@@ -19,6 +19,7 @@ import shlex
 import signal
 import tarfile
 import tempfile
+import time
 import urllib.request
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -33,6 +34,13 @@ from harbor.agents.options import AgentOptions
 from harbor.environments.base import BaseEnvironment
 from harbor.environments.langsmith import LangSmithEnvironment
 from harbor.models.agent.context import AgentContext
+from langsmith.sandbox import (
+    ResourceCreationError,
+    ResourceNotFoundError,
+    ResourceTimeoutError,
+    SandboxClient,
+    SandboxClientError,
+)
 from pydantic import Field
 
 
@@ -126,6 +134,11 @@ class RobinSandbox(LangSmithEnvironment):
     # gets less CPU or memory than it declared.
     MIN_MEM_BYTES_PER_VCPU: ClassVar[int] = 2 * 1024**3
     MAX_MEM_BYTES_PER_VCPU: ClassVar[int] = 6 * 1024**3
+    # Stale provisioning marks a sandbox `stopped`, and nothing in recovery restarts it. Treat
+    # `stopped` and `deleting` alongside `failed` as terminal rather than polling until timeout.
+    TERMINAL_RECOVERY_STATUSES: ClassVar[frozenset[str]] = frozenset(
+        {"failed", "stopped", "deleting"}
+    )
 
     @override
     def _create_sandbox_payload(self, snapshot_name: str | None) -> dict[str, object]:
@@ -140,28 +153,121 @@ class RobinSandbox(LangSmithEnvironment):
                 ) // self.MAX_MEM_BYTES_PER_VCPU
         return payload
 
-    # Harbor 0.24's `_create_sandbox`, plus `labels`; Harbor has no option for them.
+    # Harbor 0.24's `_create_sandbox`, plus `labels`; Harbor has no option for them. The SDK
+    # resends a create that got a 502-504, and when the first one went through anyway, the resend
+    # gets a 409 for the name. The name is this trial's own, so the sandbox that holds it is the
+    # one the first request made, with the same payload: it's reused once ready. One that never
+    # gets ready is deleted, and the trial fails as though the first create had; a new one can't
+    # take the name until the deletion finishes.
     @override
     def _create_sandbox(self, snapshot_name: str | None) -> object:
-        payload = self._create_sandbox_payload(snapshot_name)
         client = self._create_sandbox_client()
+        started_at = time.monotonic()
         try:
-            return client.create_sandbox(
-                snapshot_id=payload.get("snapshot_id"),
-                snapshot_name=payload.get("snapshot_name"),
-                name=payload["name"],
-                timeout=self._startup_timeout_seconds,
-                idle_ttl_seconds=payload["idle_ttl_seconds"],
-                delete_after_stop_seconds=payload["delete_after_stop_seconds"],
-                vcpus=payload.get("vcpus"),
-                mem_bytes=payload.get("mem_bytes"),
-                fs_capacity_bytes=payload.get("fs_capacity_bytes"),
-                proxy_config=payload.get("proxy_config"),
-                labels=self.LABELS,
-                headers=self._langsmith_client_headers(),
+            try:
+                return self._post_sandbox(client, snapshot_name)
+            except SandboxClientError as error:
+                # The SDK raises its base error for a 409 on create; its subclasses are other failures.
+                if type(error) is not SandboxClientError:
+                    raise
+                headers = self._langsmith_client_headers()
+                status = self._get_existing_sandbox_status(client, headers)
+                if status is None:
+                    raise
+            self.logger.warning(
+                "LangSmith sandbox %s already exists: a resent create request found the one the "
+                "first made. Reusing it once it's ready.",
+                self._sandbox_name,
             )
+            deadline = started_at + self._recovery_timeout_seconds()
+            try:
+                return self._wait_for_existing_sandbox(
+                    client, initial_status=status, deadline=deadline, headers=headers
+                )
+            except (ResourceCreationError, ResourceTimeoutError):
+                self._delete_abandoned_sandbox(client, headers)
+                raise
         finally:
             client.close()
+
+    def _recovery_timeout_seconds(self) -> float:
+        timeout = float(self._startup_timeout_seconds)
+        build_timeout = getattr(getattr(self, "task_env_config", None), "build_timeout_sec", None)
+        if isinstance(build_timeout, (int, float)) and build_timeout > 0:
+            # Stay inside Harbor's environment-start timeout so failed recovery can delete the
+            # sandbox before Harbor cancels start() and orphans this worker thread.
+            timeout = min(timeout, max(1.0, float(build_timeout) - self.EXEC_TIMEOUT_GRACE_SECONDS))
+        return timeout
+
+    def _get_existing_sandbox_status(
+        self, client: SandboxClient, headers: dict[str, str] | None
+    ) -> object | None:
+        try:
+            return client.get_sandbox_status(self._sandbox_name, headers=headers)
+        except ResourceNotFoundError:
+            return None
+
+    def _wait_for_existing_sandbox(
+        self,
+        client: SandboxClient,
+        *,
+        initial_status: object,
+        deadline: float,
+        headers: dict[str, str] | None,
+    ) -> object:
+        poll_interval = float(getattr(self, "_poll_interval_seconds", 1.0))
+        status = initial_status
+        while True:
+            state = getattr(status, "status", None)
+            if state == "ready":
+                return client.get_sandbox(self._sandbox_name, headers=headers)
+            if state in self.TERMINAL_RECOVERY_STATUSES:
+                message = getattr(status, "status_message", None)
+                raise ResourceCreationError(
+                    message
+                    or f"Sandbox '{self._sandbox_name}' entered {state!r} during provisioning",
+                    resource_type="sandbox",
+                )
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ResourceTimeoutError(
+                    f"Sandbox '{self._sandbox_name}' not ready within recovery deadline",
+                    resource_type="sandbox",
+                    last_status=state,
+                )
+            time.sleep(min(poll_interval, remaining))
+            status = client.get_sandbox_status(self._sandbox_name, headers=headers)
+
+    def _delete_abandoned_sandbox(
+        self, client: SandboxClient, headers: dict[str, str] | None
+    ) -> None:
+        try:
+            client.delete_sandbox(self._sandbox_name, headers=headers)
+        except ResourceNotFoundError:
+            return
+        except SandboxClientError as error:
+            self.logger.warning(
+                "Failed to delete unready LangSmith sandbox %s: %s",
+                self._sandbox_name,
+                error,
+            )
+
+    def _post_sandbox(self, client: SandboxClient, snapshot_name: str | None) -> object:
+        payload = self._create_sandbox_payload(snapshot_name)
+        return client.create_sandbox(
+            snapshot_id=payload.get("snapshot_id"),
+            snapshot_name=payload.get("snapshot_name"),
+            name=payload["name"],
+            timeout=self._startup_timeout_seconds,
+            idle_ttl_seconds=payload["idle_ttl_seconds"],
+            delete_after_stop_seconds=payload["delete_after_stop_seconds"],
+            vcpus=payload.get("vcpus"),
+            mem_bytes=payload.get("mem_bytes"),
+            fs_capacity_bytes=payload.get("fs_capacity_bytes"),
+            proxy_config=payload.get("proxy_config"),
+            labels=self.LABELS,
+            headers=self._langsmith_client_headers(),
+        )
 
     # Harbor 0.24's `_run_sandbox_command`, except that a dropped connection doesn't kill the
     # command: Harbor's `kill_on_disconnect=True` cut verifiers off mid-run, leaving no reward
