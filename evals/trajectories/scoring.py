@@ -36,12 +36,14 @@ class Step:
     outputs: Mapping[str, object]
     raised: bool
     agent_type: str | None
+    source: str | None = None
 
     @classmethod
     def of(cls, run: Run) -> Self | None:
         if run.run_type not in ("llm", "tool") or run.end_time is None:
             return None
         agent_type = run.metadata.get("ls_agent_type")
+        source = run.metadata.get("lc_source")
         return cls(
             name=run.name,
             kind=run.run_type,
@@ -51,6 +53,7 @@ class Step:
             outputs=run.outputs or {},
             raised=run.error is not None,
             agent_type=agent_type if isinstance(agent_type, str) else None,
+            source=source if isinstance(source, str) else None,
         )
 
     @staticmethod
@@ -102,7 +105,13 @@ class Step:
 
     @property
     def is_summary(self) -> bool:
-        return self.kind == "llm" and _SUMMARY in self.text
+        """A compaction call: tagged as summarization, or, in untagged older traces, a call
+        outside the main agent whose output carries the summary heading."""
+        if self.kind != "llm":
+            return False
+        if self.source == "summarization":
+            return True
+        return self.agent_type != "root" and _SUMMARY in self.text
 
     @property
     def message(self) -> Mapping[str, object]:
@@ -139,6 +148,12 @@ class Step:
         )
 
     @property
+    def tool_calls(self) -> int:
+        """How many tools the model asked for in this call; several at once ran in parallel."""
+        calls = self.message.get("tool_calls")
+        return len(calls) if isinstance(calls, list) else 0
+
+    @property
     def longest_sleep(self) -> int:
         return max((int(seconds) for seconds in _SLEEP.findall(self.command)), default=0)
 
@@ -172,7 +187,21 @@ class Trajectory:
         summaries = [step for step in self.steps if step.is_summary]
         replies = [step for step in self._tools(*_REPLY_TOOLS) if not step.failed]
         answered = replies or [step for step in self.steps if step.is_final_answer]
+        # The main agent's own round-trips; a subagent's calls run inside one of its tool steps.
+        model_calls = [
+            step
+            for step in self.steps
+            if step.kind == "llm"
+            and not step.raised
+            and not step.is_summary
+            and step.agent_type in (None, "root")
+        ]
+        tool_requests = [step.tool_calls for step in model_calls if step.tool_calls]
         return {
+            "model_calls": len(model_calls),
+            "tools_per_call": round(sum(tool_requests) / len(tool_requests), 2)
+            if tool_requests
+            else 0.0,
             "wall_seconds": round(self.wall_seconds),
             "blocking_execute_seconds": round(sum(step.seconds for step in blocking)),
             "longest_execute_seconds": round(max((s.seconds for s in executes), default=0)),

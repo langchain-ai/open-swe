@@ -28,7 +28,14 @@ from evals.trajectories.score import RobinTraces
 
 # The CLI prints the thread's URL on a line of its own once the backend accepts the run.
 _THREAD = re.compile(r"^(https?://\S+/agents/([0-9a-f-]{36}))$", re.MULTILINE)
-_COLUMNS = ("blocking_execute_seconds", "used_background", "slow_eval_seconds", "replied")
+_COLUMNS = (
+    "blocking_execute_seconds",
+    "used_background",
+    "slow_eval_seconds",
+    "replied",
+    "model_calls",
+    "tools_per_call",
+)
 
 
 @dataclass(frozen=True)

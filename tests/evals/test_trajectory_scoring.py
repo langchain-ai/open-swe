@@ -21,6 +21,7 @@ def _run(
     outputs: dict[str, object] | None = None,
     error: str | None = None,
     agent_type: str | None = None,
+    source: str | None = None,
 ) -> Run:
     return Run(
         id=uuid4(),
@@ -32,7 +33,7 @@ def _run(
         inputs=inputs or {},
         outputs=outputs or {},
         error=error,
-        extra={"metadata": {"ls_agent_type": agent_type}} if agent_type else {},
+        extra={"metadata": {"ls_agent_type": agent_type, "lc_source": source}},
     )
 
 
@@ -126,3 +127,26 @@ def test_only_a_delivered_slack_reply_or_root_model_answer_counts() -> None:
     assert Trajectory.of([*runs, retry]).scores()["first_reply_seconds"] == 8
     root_answer = _model(10, text="Done", agent_type="root")
     assert Trajectory.of([*runs, root_answer]).scores()["first_reply_seconds"] == 10
+
+
+def test_model_calls_count_the_main_agents_round_trips_and_how_many_tools_each_asked_for() -> None:
+    runs = [
+        _model(0, calls=3),
+        _model(5, calls=1),
+        _model(10, calls=1, agent_type="subagent"),
+        _run("ChatAnthropic", "llm", 15, 2, outputs={"text": "## SESSION INTENT ..."}),
+        _run(
+            "ChatAnthropic",
+            "llm",
+            17,
+            2,
+            outputs={"text": "Summary so far"},
+            source="summarization",
+        ),
+        _model(20, text="Done: the old summary began `## SESSION INTENT`.", agent_type="root"),
+    ]
+
+    scores = Trajectory.of(runs).scores()
+
+    assert scores["model_calls"] == 3
+    assert scores["tools_per_call"] == 2.0

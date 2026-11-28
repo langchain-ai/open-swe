@@ -15,6 +15,8 @@ The scores read only the trace, so the same numbers compare a production thread,
 | `most_repeated_failure` | The most times one tool failed in a row with the same arguments |
 | `replied` | Whether the run ever answered: `slack_reply`, or a model message with text and no tool calls |
 | `first_reply_seconds` | When that first answer came, `-1` if never |
+| `model_calls` | The main agent's model round-trips, leaving out compaction and subagents (RBN-305) |
+| `tools_per_call` | Tools asked for per model call that asked for any; above 1 means it batched independent calls |
 
 ## Run
 
