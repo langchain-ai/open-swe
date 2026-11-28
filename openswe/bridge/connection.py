@@ -15,7 +15,13 @@ from typing import Final, Self
 
 from openswe.bridge import listener
 from openswe.bridge.constants import CLOSED_EVENT, WAIT_GRACE_SECONDS
-from openswe.bridge.protocol import BridgeMethod, JsonObject, LocalActionParams
+from openswe.bridge.protocol import (
+    LOCAL_ACTION_REFUSALS,
+    BridgeMethod,
+    JsonObject,
+    LocalActionParams,
+    LocalActionRefused,
+)
 from openswe.bridge.store import Bridge, BridgeStore, BridgeUnavailableError
 from openswe.run_config import RunConfig
 
@@ -109,6 +115,8 @@ class BridgeConnection:
             )
         if not outcome.finished:
             return None
+        if outcome.error in LOCAL_ACTION_REFUSALS:
+            raise LocalActionRefused(outcome.error)
         if outcome.error is not None:
             raise RuntimeError(outcome.error)
         if outcome.result is None:

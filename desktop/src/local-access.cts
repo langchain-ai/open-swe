@@ -364,9 +364,10 @@ class LocalAccessBridge {
         ),
       ]),
     );
-    if (decision === "deny") throw new Error("Local action denied");
+    // Closing local access denies every pending approval; that is not the person's answer.
     if (this.closed || !bridge?.running || this.bridge !== bridge)
       throw new Error("Local access is offline");
+    if (decision === "deny") throw new Error("Local action denied");
     if (Date.now() / 1000 >= expiresAt) throw new Error("Local action expired");
     if (decision === "grant" && grantFolder && scope.threadId)
       this.grants.add(scope.threadId, scope.threadTitle, grantFolder);

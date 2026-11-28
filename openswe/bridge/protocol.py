@@ -4,13 +4,20 @@ The desktop reads ``params`` and writes ``result``; kept free of the agent stack
 the web app can import them.
 """
 
-from typing import Literal
+from typing import Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 BridgeMethod = Literal["local_action"]
 
 JsonObject = dict[str, JsonValue]
+
+# What the desktop answers when its owner turns an action down or lets its dialog lapse.
+LOCAL_ACTION_REFUSALS: Final = frozenset({"Local action denied", "Local action expired"})
+
+
+class LocalActionRefused(RuntimeError):
+    """The desktop's owner turned the action down: an answer for the agent, not a failure."""
 
 
 class LocalActionParams(BaseModel):

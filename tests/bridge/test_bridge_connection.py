@@ -11,7 +11,7 @@ import pytest
 from langchain_core.runnables.config import var_child_runnable_config
 
 from openswe.bridge.connection import BridgeConnection
-from openswe.bridge.protocol import JsonObject, LocalActionParams
+from openswe.bridge.protocol import JsonObject, LocalActionParams, LocalActionRefused
 from openswe.bridge.store import Bridge, BridgeStore, ClaimedRequest
 
 OWNER = "github:alice"
@@ -76,6 +76,20 @@ async def test_an_error_reply_surfaces_as_an_exception(registry_db: None) -> Non
     desktop = _desktop(bridge.bridge_id, error="the person declined")
 
     with pytest.raises(RuntimeError, match="the person declined"):
+        await connection.local_action(READ)
+
+    await desktop
+
+
+@pytest.mark.parametrize("refusal", ["Local action denied", "Local action expired"])
+async def test_the_owner_turning_an_action_down_is_a_refusal(
+    registry_db: None, refusal: str
+) -> None:
+    bridge = await _open()
+    connection = await BridgeConnection.connect(bridge.bridge_id)
+    desktop = _desktop(bridge.bridge_id, error=refusal)
+
+    with pytest.raises(LocalActionRefused, match=refusal):
         await connection.local_action(READ)
 
     await desktop

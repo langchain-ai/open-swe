@@ -326,6 +326,33 @@ test("a thread grant runs cleared actions in its checkout without asking, and no
   }
 });
 
+test("closing local access mid-approval answers offline, not denied", async () => {
+  const home = await mkdtemp(join(tmpdir(), "robin-local-close-"));
+  const harness = new LocalAccessHarness(home);
+  harness.choice = "deny";
+  harness.holdThread = "slow";
+  await writeFile(join(home, "note.txt"), "hello");
+  await harness.bridge.ensure();
+  try {
+    const slow = harness.action("local_action", {
+      thread_id: "slow",
+      operation: "read",
+      path: "~/note.txt",
+    });
+    await harness.action("local_action", {
+      thread_id: "fast",
+      operation: "read",
+      path: "~/note.txt",
+    });
+    const closing = harness.bridge.close();
+    harness.release();
+    assert.match((await slow).error, /offline/);
+    await closing;
+  } finally {
+    await rm(home, { recursive: true });
+  }
+});
+
 const { ApprovalQueue } = require("../build/approval-queue.cjs");
 
 test("only a decision by id settles a request; an abort denies it", async () => {
