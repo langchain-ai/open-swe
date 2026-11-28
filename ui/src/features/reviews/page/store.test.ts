@@ -245,6 +245,46 @@ describe("the page's lifetimes", () => {
     expect(isCollapsed(page(), first)).toBe(false)
   })
 
+  it("a step in the sidebar shows the walkthrough order, landing once the diff is laid out in it", () => {
+    const files = buildEntries([split], walkthrough, "files")
+    useReviewPage.setState({ order: "files" })
+    page().setEntryOrder(files)
+
+    page().jumpTo({ kind: "entry", id: second.id }, { order: "guide" })
+
+    expect(page().order).toBe("guide")
+    expect(page().jump).toBeNull()
+    // A click switches this visit only; the reading-order tabs set the default.
+    expect(localStorage.getItem("open-swe.review.view")).toBeNull()
+
+    page().setEntryOrder(entries)
+    expect(page().takePendingJump()).toBe(true)
+    expect(page().jump?.target).toEqual({ kind: "entry", id: second.id })
+    expect(page().activeEntry).toBe(second.id)
+    expect(page().takePendingJump()).toBe(false)
+
+    page().jumpTo({ kind: "file", path: split.path }, { order: "files" })
+    page().leave()
+    page().open(pr, split.headSha)
+    expect(page().order).toBe("guide")
+  })
+
+  it("a file in the sidebar shows the whole file in file order, opened", () => {
+    const [file] = buildEntries([split], walkthrough, "files")
+    useReviewPage.setState({ viewed: new Set([split.path]) })
+
+    page().jumpTo(
+      { kind: "file", path: split.path },
+      { reveal: true, order: "files" }
+    )
+    expect(page().order).toBe("files")
+
+    page().setEntryOrder([file!])
+    page().takePendingJump()
+    expect(page().activeEntry).toBe(file!.id)
+    expect(isCollapsed(page(), file!)).toBe(false)
+  })
+
   it("marking the last unread file viewed stays put and leaves it folded", () => {
     page().setActive(first, false)
     page().markViewed(first.id)

@@ -99,6 +99,8 @@ interface VisitState {
   atEnd: boolean
   /** Bumped per request so asking for the same target twice still scrolls. */
   jump: { key: number; target: DiffTarget } | null
+  /** A jump that switched the reading order, made once the diff shows that order. */
+  pendingJump: { target: DiffTarget; reveal?: boolean } | null
   chatDraft: { key: number; text: string } | undefined
   /** A question the chat sends as soon as it can, then clears. */
   chatQuestion: string | undefined
@@ -151,9 +153,16 @@ interface ReviewPageActions {
   setWalkthroughToolbar: (step: StepGroup | null) => void
   /**
    * Scrolls to a target. Only `reveal` opens a folded file there; a line
-   * target always does, since a folded file has no line to show.
+   * target always does, since a folded file has no line to show. An `order`
+   * shows the diff in that order for this visit first, without changing the
+   * saved preference, and scrolls once the diff has been laid out in it.
    */
-  jumpTo: (target: DiffTarget, options?: { reveal?: boolean }) => void
+  jumpTo: (
+    target: DiffTarget,
+    options?: { reveal?: boolean; order?: DiffOrder }
+  ) => void
+  /** Makes the jump waiting on a reading-order switch; whether there was one. */
+  takePendingJump: () => boolean
   /** Opens a finding's note and brings its lines into view. */
   showFinding: (id: string, target: DiffTarget) => void
   setComposer: (target: CommentDraftTarget | null) => void
@@ -316,6 +325,7 @@ function freshVisit(): VisitState {
     visitedSteps: new Set(),
     atEnd: false,
     jump: null,
+    pendingJump: null,
     chatDraft: undefined,
     chatQuestion: undefined,
     chatReplies: [],
@@ -420,7 +430,8 @@ export const useReviewPage = create<ReviewPageState & ReviewPageActions>()((
         ...freshHead(pr, headSha),
       })
     },
-    leave: () => set(freshVisit()),
+    // A sidebar click can show the other reading order for one visit; coming back shows the saved one.
+    leave: () => set({ ...freshVisit(), ...storedPreferences() }),
     setRailTab: (railTab) => {
       set({ railTab })
       get().setRailOpen(true)
@@ -478,12 +489,23 @@ export const useReviewPage = create<ReviewPageState & ReviewPageActions>()((
       const next = order === "guide" ? step : null
       if (walkthroughToolbar !== next) set({ walkthroughToolbar: next })
     },
-    jumpTo: (target, { reveal = target.kind === "line" } = {}) => {
+    jumpTo: (target, { reveal, order } = {}) => {
+      if (order && order !== get().order) {
+        // The entries are still the other order's; the diff makes the jump once it shows this one.
+        set({
+          order,
+          ...(order === "files" && { walkthroughToolbar: null }),
+          pendingJump: { target, reveal },
+          narrowNavigatorOpen: false,
+          narrowRailOpen: false,
+        })
+        return
+      }
       // Claim the target now so a key pressed before the scroll settles moves on from it.
       const landing =
         target.kind === "top" ? undefined : findEntry(get().entryOrder, target)
       const opens =
-        reveal &&
+        (reveal ?? target.kind === "line") &&
         landing &&
         isRenderable(landing.file) &&
         isCollapsed(get(), landing)
@@ -498,6 +520,13 @@ export const useReviewPage = create<ReviewPageState & ReviewPageActions>()((
           ? { collapsed: flipped(get().collapsed, landing.readKey) }
           : {}),
       })
+    },
+    takePendingJump: () => {
+      const pending = get().pendingJump
+      if (!pending) return false
+      set({ pendingJump: null })
+      get().jumpTo(pending.target, { reveal: pending.reveal })
+      return true
     },
     showFinding: (id, target) => {
       set({ expandedFinding: id })

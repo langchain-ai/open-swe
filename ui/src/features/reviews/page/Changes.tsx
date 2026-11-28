@@ -438,11 +438,13 @@ export const Changes = memo(function Changes({ pr }: { pr: PullRequestRef }) {
     [scrollTo]
   )
 
-  // Switching reading order keeps you on the file you were reading.
+  // Switching reading order goes where the switch asked to, else stays on the file you were reading.
+  // This runs after the effects above, so the store's entries and the scroll subscription show the new order.
   const shownOrder = useRef(order)
   useEffect(() => {
     if (shownOrder.current === order) return
     shownOrder.current = order
+    if (useReviewPage.getState().takePendingJump()) return
     const path = useReviewPage.getState().activePath
     if (path) scrollTo({ kind: "file", path })
   }, [order, scrollTo])

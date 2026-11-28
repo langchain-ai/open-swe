@@ -229,7 +229,6 @@ function StepList({
   walkthrough: ReviewWalkthrough
 }) {
   const jumpTo = useReviewPage((state) => state.jumpTo)
-  const order = useReviewPage((state) => state.order)
   const markStepRead = useReviewPage((state) => state.markStepRead)
   const current = useReviewPage(activeStep)
   const viewed = useReviewPage((state) => state.viewed)
@@ -294,11 +293,10 @@ function StepList({
               type="button"
               aria-current={active ? "step" : undefined}
               onClick={() =>
-                // Stacked beside a diff in file order, guide entry ids aren't in the diff.
+                // Only the walkthrough order shows a step's own hunks.
                 jumpTo(
-                  order === "guide"
-                    ? { kind: "entry", id: entries[0]!.id }
-                    : { kind: "file", path: entries[0]!.file.path }
+                  { kind: "entry", id: entries[0]!.id },
+                  { order: "guide" }
                 )
               }
               className="h-auto min-w-0 flex-1 items-start justify-start gap-space-2 border-0 px-space-2 pt-space-2 pb-1.5 text-left leading-5 whitespace-normal hover:bg-transparent focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none dark:hover:bg-transparent"
@@ -547,7 +545,11 @@ function FileRow({
         aria-current={active ? "location" : undefined}
         aria-label={description}
         onClick={() =>
-          jumpTo({ kind: "file", path: file.path }, { reveal: true })
+          // The whole file: in the walkthrough order it would land on one step's part of it.
+          jumpTo(
+            { kind: "file", path: file.path },
+            { reveal: true, order: "files" }
+          )
         }
         title={file.path}
         style={{ paddingLeft: 22 + depth * 12 }}
