@@ -33,6 +33,7 @@ import {
 import { eventMatchesShortcut } from "./hotkeys"
 import type { AgentThread } from "@/features/agents/lib/types"
 import type { AppCommand } from "./appCommands"
+import type { DesktopCommandId } from "@/desktop"
 import { buildPaletteResults } from "@/components/AppCommandPalette"
 
 function command(id: string, label = id): AppCommand {
@@ -101,9 +102,13 @@ describe("app commands", () => {
       commandId: string,
       viaShortcut: boolean
     ) => void = () => undefined
+    let runShellCommand: (commandId: DesktopCommandId) => void = () => undefined
     window.openSweDesktop = {
       isDesktop: true,
-      onCommand: () => () => undefined,
+      onCommand: (callback: (commandId: DesktopCommandId) => void) => {
+        runShellCommand = callback
+        return () => undefined
+      },
       setMenuCommands,
       onMenuCommand: (
         callback: (commandId: string, viaShortcut: boolean) => void
@@ -132,6 +137,26 @@ describe("app commands", () => {
       view.getByRole("textbox").focus()
       act(() => runMenuCommand("new-thread", true))
       expect(newThread).toHaveBeenCalledOnce()
+      for (const [id, desktopId, role, name] of [
+        ["search-commands", "show-command-palette", "textbox", "Search"],
+        [
+          "show-keyboard-shortcuts",
+          "show-keyboard-shortcuts",
+          "heading",
+          "Keyboard shortcuts",
+        ],
+      ] as const) {
+        act(() => runMenuCommand(id, true))
+        expect(view.queryByRole(role, { name })).not.toBeNull()
+        act(() => runMenuCommand(id, false))
+        expect(view.queryByRole(role, { name })).not.toBeNull()
+        act(() => runMenuCommand(id, true))
+        expect(view.queryByRole(role, { name })).toBeNull()
+        act(() => runShellCommand(desktopId))
+        expect(view.queryByRole(role, { name })).not.toBeNull()
+        act(() => runShellCommand(desktopId))
+        expect(view.queryByRole(role, { name })).toBeNull()
+      }
       act(() => runMenuCommand("search-commands", true))
       expect(view.queryByRole("textbox", { name: "Search" })).not.toBeNull()
       view.getByRole("textbox", { name: "Composer" }).focus()

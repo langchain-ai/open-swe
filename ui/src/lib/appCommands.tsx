@@ -33,6 +33,7 @@ export interface AppCommand {
   enableInFormFields?: boolean
   group: string
   run?: () => void | Promise<void>
+  runShortcut?: () => void | Promise<void>
   available?: boolean
   showInPalette?: boolean
   /** The desktop shell's built-in menu item, shown until the page publishes its commands. */
@@ -229,6 +230,7 @@ export function AppCommandProvider({
         shortcuts: ["mod+k"],
         group: "General",
         run: openPalette,
+        runShortcut: () => setPaletteOpen(!paletteOpen),
         showInPalette: false,
         desktopId: "show-command-palette",
         desktopShortcuts: ["mod+k"],
@@ -290,13 +292,21 @@ export function AppCommandProvider({
         shortcuts: ["mod+/", "?"],
         group: "General",
         run: openShortcutReference,
+        runShortcut: () => setShortcutReferenceOpen(!shortcutReferenceOpen),
         desktopId: "show-keyboard-shortcuts",
         desktopShortcuts: ["mod+/"],
         enableInFormFields: true,
         menu: "help",
       },
     ],
-    [navigate, openPalette, openShortcutReference, toggleTheme]
+    [
+      navigate,
+      openPalette,
+      openShortcutReference,
+      paletteOpen,
+      shortcutReferenceOpen,
+      toggleTheme,
+    ]
   )
 
   const register = useCallback((commands: ReadonlyArray<AppCommand>) => {
@@ -324,12 +334,17 @@ export function AppCommandProvider({
   }, [commands, dialogOpen, enabled])
 
   const [desktopMenu] = useState(() => new DesktopMenuCommands())
-  const runCommand = useCallback((command: AppCommand | undefined) => {
-    if (!command?.run) return
-    setPaletteOpen(false)
-    setShortcutReferenceOpen(false)
-    void command.run()
-  }, [])
+  const runCommand = useCallback(
+    (command: AppCommand | undefined, viaShortcut = false) => {
+      if (!command?.run) return
+      setPaletteOpen(false)
+      setShortcutReferenceOpen(false)
+      void (
+        viaShortcut && command.runShortcut ? command.runShortcut : command.run
+      )()
+    },
+    []
+  )
 
   useEffect(() => {
     if (!enabled) return
@@ -355,7 +370,7 @@ export function AppCommandProvider({
       )
         return
       event.preventDefault()
-      runCommand(command)
+      runCommand(command, true)
     }
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
@@ -379,7 +394,8 @@ export function AppCommandProvider({
         commandsRef.current.find(
           (candidate) =>
             candidate.desktopId === commandId && candidate.run !== undefined
-        )
+        ),
+        true
       )
     })
     const stopMenuCommands = desktop.onMenuCommand?.(
@@ -401,7 +417,7 @@ export function AppCommandProvider({
           )
         )
           return
-        runCommand(command)
+        runCommand(command, viaShortcut)
       }
     )
     return () => {
