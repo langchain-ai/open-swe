@@ -101,8 +101,11 @@ export function useSidebarLayout() {
     [collapsed, setCollapsed]
   )
 
+  const [peeking, setPeeking] = useState(false)
+
   const closeOnMobile = useCallback(() => {
     if (typeof window === "undefined") return
+    setPeeking(false)
     // State-only: don't persist, so the desktop collapsed preference is preserved.
     if (window.matchMedia("(max-width: 767px)").matches) {
       setViewport((current) => ({ ...current, collapsed: true }))
@@ -117,6 +120,10 @@ export function useSidebarLayout() {
     /** For a page that wants the room while it is open; the stored preference is untouched. */
     setCollapsedForPage,
     toggle,
+    /** Whether the collapsed sidebar is shown over the page from the window edge. */
+    peeking,
+    setPeeking,
+    /** After navigating from a sidebar that covers the page, uncovers it. */
     closeOnMobile,
   }
 }
@@ -151,11 +158,192 @@ export function useSidebarControls(): SidebarLayout | null {
   return useContext(SidebarLayoutContext)
 }
 
+/**
+ * Shows the collapsed sidebar over the page while a mouse rests
+ * on the window's left edge, and hides it once the pointer has been away for a
+ * moment. A menu, dialog or text field in use inside it, or a drag that started
+ * in it, keeps it open.
+ */
+class SidebarPeek {
+  static readonly OPEN_DELAY_MS = 200
+  static readonly CLOSE_DELAY_MS = 250
+  static readonly HOLDS =
+    'input, textarea, [contenteditable="true"], [role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"]'
+
+  private panel: HTMLElement | null = null
+  private open = false
+  private timer: ReturnType<typeof setTimeout> | undefined
+  private pointerInside = false
+  private focusInside = false
+  private pressing = false
+  private dragging = false
+  private pressedInside = false
+
+  constructor(private readonly onOpenChange: (open: boolean) => void) {}
+
+  enterEdge(event: React.PointerEvent) {
+    if (this.open || event.pointerType !== "mouse" || event.buttons !== 0) {
+      return
+    }
+    this.schedule(SidebarPeek.OPEN_DELAY_MS, () => {
+      this.open = true
+      this.pointerInside = true
+      this.onOpenChange(true)
+    })
+  }
+
+  leaveEdge() {
+    if (!this.open) this.cancel()
+  }
+
+  attach(panel: HTMLElement | null) {
+    this.panel = panel
+  }
+
+  enterPanel() {
+    this.pointerInside = true
+    this.pressing = false
+    this.settle()
+  }
+
+  leavePanel(event: React.PointerEvent) {
+    this.pointerInside = false
+    this.pressing = event.buttons !== 0
+    this.settle()
+  }
+
+  /** A native drag sends no pointer events until it ends, so it is held separately. */
+  dragFromPanel(event: React.DragEvent) {
+    if (event.defaultPrevented) return
+    this.dragging = true
+    this.settle()
+  }
+
+  focusPanel(focused: boolean) {
+    this.focusInside = focused
+    this.settle()
+  }
+
+  pressPanel() {
+    this.pressedInside = true
+  }
+
+  /** Window listeners for an open peek; returns their removal, which also resets it. */
+  listen(): () => void {
+    const abort = new AbortController()
+    const { signal } = abort
+    window.addEventListener(
+      "pointerdown",
+      () => {
+        const inside = this.pressedInside
+        this.pressedInside = false
+        if (!inside && !this.held()) this.close()
+      },
+      { signal }
+    )
+    window.addEventListener(
+      "pointerup",
+      () => {
+        if (!this.pressing) return
+        this.pressing = false
+        this.settle()
+      },
+      { signal }
+    )
+    window.addEventListener(
+      "dragend",
+      (event) => {
+        if (!this.dragging) return
+        this.dragging = false
+        this.pressing = false
+        this.pointerInside = this.covers(event.clientX, event.clientY)
+        this.settle()
+      },
+      { capture: true, signal }
+    )
+    // Capture runs before an open menu's own Escape handling closes it.
+    window.addEventListener(
+      "keydown",
+      (event) => {
+        if (event.key === "Escape" && !this.held()) this.close()
+      },
+      { capture: true, signal }
+    )
+    return () => {
+      abort.abort()
+      this.reset()
+    }
+  }
+
+  reset() {
+    this.pointerInside = false
+    this.focusInside = false
+    this.pressing = false
+    this.dragging = false
+    this.pressedInside = false
+    this.close()
+  }
+
+  private close() {
+    this.cancel()
+    if (!this.open) return
+    this.open = false
+    this.onOpenChange(false)
+  }
+
+  private settle() {
+    if (!this.open) return
+    if (this.kept()) this.cancel()
+    else if (this.timer === undefined) {
+      this.schedule(SidebarPeek.CLOSE_DELAY_MS, () => {
+        if (!this.kept()) this.close()
+      })
+    }
+  }
+
+  private kept() {
+    return this.pointerInside || this.pressing || this.dragging || this.held()
+  }
+
+  private covers(x: number, y: number) {
+    const rect = this.panel?.getBoundingClientRect()
+    return (
+      rect !== undefined &&
+      x >= rect.left &&
+      x < rect.right &&
+      y >= rect.top &&
+      y < rect.bottom
+    )
+  }
+
+  private held() {
+    return (
+      this.focusInside &&
+      document.activeElement?.closest(SidebarPeek.HOLDS) != null
+    )
+  }
+
+  private schedule(delay: number, run: () => void) {
+    this.cancel()
+    this.timer = setTimeout(() => {
+      this.timer = undefined
+      run()
+    }, delay)
+  }
+
+  private cancel() {
+    clearTimeout(this.timer)
+    this.timer = undefined
+  }
+}
+
 interface SidebarFrameProps {
   width: number
   setWidth: (next: number) => void
   collapsed: boolean
   toggle: () => void
+  peeking: boolean
+  setPeeking: (next: boolean) => void
   className?: string
   historyControls?: boolean
   hidden?: boolean
@@ -167,6 +355,8 @@ export function SidebarFrame({
   setWidth,
   collapsed,
   toggle,
+  peeking,
+  setPeeking,
   className,
   historyControls = true,
   hidden = false,
@@ -174,6 +364,19 @@ export function SidebarFrame({
 }: SidebarFrameProps) {
   const isDesktop =
     typeof window !== "undefined" && Boolean(window.openSweDesktop)
+  // Only the desktop app: in a browser the viewport's left edge often belongs
+  // to the browser's own hover-revealed tab sidebar.
+  const peekable = isDesktop && collapsed && !hidden
+  const [peek] = useState(() => new SidebarPeek(setPeeking))
+  const overlaid = peekable && peeking
+  useEffect(() => {
+    if (!peekable) return
+    return () => peek.reset()
+  }, [peek, peekable])
+  useEffect(() => {
+    if (!overlaid) return
+    return peek.listen()
+  }, [peek, overlaid])
   // Rendered by the root layout in the same commit, so it exists once mounted.
   const [controlsHost, setControlsHost] = useState<Element | null>(null)
   useEffect(() => {
@@ -188,14 +391,33 @@ export function SidebarFrame({
         collapsed={collapsed}
         toggle={hidden ? undefined : toggle}
         historyControls={historyControls}
+        raised={overlaid}
       />,
       controlsHost
     )
 
   if (hidden) return windowControls
 
-  if (collapsed) {
-    if (isDesktop) return windowControls
+  if (collapsed && !overlaid) {
+    if (isDesktop) {
+      return (
+        <>
+          {peekable && (
+            <div
+              aria-hidden
+              data-sidebar-peek-edge=""
+              onPointerEnter={(event) => peek.enterEdge(event)}
+              onPointerLeave={() => peek.leaveEdge()}
+              onPointerDown={() => peek.leaveEdge()}
+              className="group fixed top-11 bottom-0 left-0 z-sidebar w-4 [.version-mismatch_&]:top-21"
+            >
+              <div className="pointer-events-none absolute inset-y-0 left-0 border-l-2 border-transparent transition-colors duration-normal group-hover:border-default" />
+            </div>
+          )}
+          {windowControls}
+        </>
+      )
+    }
     return createPortal(
       <IconButton
         icon={SidebarSimpleIcon}
@@ -210,22 +432,48 @@ export function SidebarFrame({
     )
   }
 
+  // A peek floats over the page without a title-bar drag region, so the
+  // pointer stays inside it on its way to the header's controls. It is the
+  // same element as the docked sidebar, so pinning it keeps its state.
   return (
     <aside
-      data-sidebar-frame=""
+      data-sidebar-frame={overlaid ? undefined : ""}
+      data-sidebar-peek={overlaid ? "" : undefined}
+      data-no-drag={overlaid ? "" : undefined}
+      ref={overlaid ? (node) => peek.attach(node) : undefined}
       style={{ width }}
+      onPointerEnter={overlaid ? () => peek.enterPanel() : undefined}
+      onPointerLeave={overlaid ? (event) => peek.leavePanel(event) : undefined}
+      onPointerDown={overlaid ? () => peek.pressPanel() : undefined}
+      onDragStart={overlaid ? (event) => peek.dragFromPanel(event) : undefined}
+      onFocus={overlaid ? () => peek.focusPanel(true) : undefined}
+      onBlur={overlaid ? () => peek.focusPanel(false) : undefined}
       className={cn(
         // Navigation chrome: rows and labels are clicked, never selected.
-        "relative flex h-svh shrink-0 flex-col select-none",
-        "max-md:fixed max-md:inset-0 max-md:z-pane max-md:!w-full",
-        "max-md:duration-normal max-md:ease-out max-md:animate-in max-md:fade-in-0 max-md:slide-in-from-left-4",
+        "flex h-svh flex-col select-none",
+        overlaid
+          ? [
+              "fixed top-0 left-0 z-pane shadow-lg [.version-mismatch_&]:top-10",
+              "motion-safe:duration-normal motion-safe:ease-out motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-left-4",
+            ]
+          : [
+              "relative shrink-0",
+              // On a phone it takes the screen; in a narrow desktop window it
+              // keeps its width over the page, like a peek.
+              isDesktop
+                ? "max-md:fixed max-md:top-0 max-md:left-0 max-md:z-pane max-md:shadow-lg"
+                : "max-md:fixed max-md:inset-0 max-md:z-pane max-md:!w-full",
+              "max-md:duration-normal max-md:ease-out max-md:animate-in max-md:fade-in-0 max-md:slide-in-from-left-4",
+            ],
         className
       )}
     >
       {children}
-      <div className="max-md:hidden">
-        <ResizeHandle width={width} onResize={setWidth} />
-      </div>
+      {!overlaid && (
+        <div className="max-md:hidden">
+          <ResizeHandle width={width} onResize={setWidth} />
+        </div>
+      )}
       {windowControls}
     </aside>
   )
@@ -240,10 +488,13 @@ function WindowControls({
   collapsed,
   toggle,
   historyControls,
+  raised = false,
 }: {
   collapsed: boolean
   toggle?: () => void
   historyControls: boolean
+  /** Above a peek; an open sidebar over a narrow window raises them too. */
+  raised?: boolean
 }) {
   const subscribe = (onChange: () => void) => {
     window.navigation?.addEventListener("currententrychange", onChange)
@@ -296,7 +547,10 @@ function WindowControls({
   return (
     <div
       data-no-drag=""
-      className="fixed top-2 left-[90px] z-sidebar flex items-center gap-0.5 [.desktop-fullscreen_&]:left-[12px] [.version-mismatch_&]:left-[12px]"
+      className={cn(
+        "fixed top-2 left-[90px] flex items-center gap-0.5 [.desktop-fullscreen_&]:left-[12px] [.version-mismatch_&]:left-[12px]",
+        raised ? "z-pane" : collapsed ? "z-sidebar" : "z-sidebar max-md:z-pane"
+      )}
     >
       {toggle && (
         <IconButton

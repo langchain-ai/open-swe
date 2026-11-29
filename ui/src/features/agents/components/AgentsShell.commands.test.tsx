@@ -614,6 +614,8 @@ it("suspends approvals behind mobile navigation and composer writing, and opens 
           setCollapsed: stub.noop,
           setCollapsedForPage: stub.noop,
           toggle: stub.noop,
+          peeking: false,
+          setPeeking: stub.noop,
           closeOnMobile: stub.noop,
         }}
       >
