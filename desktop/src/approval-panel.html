@@ -35,24 +35,26 @@
           --warn-bg: #2e2716;
         }
       }
-      html,
-      body {
-        margin: 0;
+      html {
         height: 100%;
         background: var(--backdrop);
         color: var(--text);
       }
       body {
+        margin: 0;
+        height: 100%;
         display: grid;
+        grid-template: minmax(0, 1fr) / minmax(0, 1fr);
         place-items: center;
         padding: 24px;
         box-sizing: border-box;
+        overflow: hidden;
       }
       .card {
         width: min(640px, 100%);
         max-height: 100%;
         display: grid;
-        grid-template-rows: auto auto 1fr auto;
+        grid-template: auto auto 1fr auto / minmax(0, 1fr);
         gap: 14px;
         background: var(--card);
         border: 1px solid var(--line);
@@ -69,6 +71,7 @@
       .from {
         margin: 2px 0 0;
         color: var(--muted);
+        overflow-wrap: anywhere;
       }
       .concern {
         background: var(--warn-bg);
@@ -96,6 +99,7 @@
         margin: 0;
         color: var(--muted);
         font-size: 13px;
+        overflow-wrap: anywhere;
       }
       .actions {
         display: flex;
