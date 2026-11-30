@@ -887,11 +887,11 @@ async def integration_tools(
         return {}
     loaded = None if fresh else _integrations.get(login)
     if loaded is not None and loaded[0] > time.monotonic():
-        return loaded[1]
-    tools = await _run_mcp_tools(cfg.thread_id or "", login, unattended=cfg.unattended)
-    by_name: dict[str, BaseTool] = {tool.name: tool for tool in tools if isinstance(tool, BaseTool)}
-    _keep_integrations(login, by_name)
-    return by_name
+        tools = MCPTools(loaded[1].values())
+    else:
+        tools = await _run_mcp_tools(cfg.thread_id or "", login, unattended=cfg.unattended)
+        _keep_integrations(login, {tool.name: tool for tool in tools})
+    return {tool.name: tool for tool in await BotTools.for_run(tools, cfg)}
 
 
 async def _mcp_tools_for(credential_login: str | None, *, unattended: bool = False) -> MCPTools:
@@ -1977,7 +1977,9 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
     configurable["resolved_agent_effort"] = profile_effort
 
     # Its own span (``factory.mcp_tools``) starts once the credential scope is known.
-    mcp_tools = await _timed(thread_id, "factory.mcp_wait", mcp_tools_task)
+    mcp_tools = await BotTools.for_run(
+        await _timed(thread_id, "factory.mcp_wait", mcp_tools_task), cfg
+    )
     if cfg.source == "incidents_agent":
         # Status-page updates publish to customers; a kickoff run only researches.
         mcp_tools = mcp_tools.without("status_page_update")

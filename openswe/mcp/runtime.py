@@ -78,7 +78,11 @@ class MCPTools(list[BaseTool]):
 
     def without(self, tool_name: str) -> MCPTools:
         """These tools less every one named ``tool_name`` on its server."""
-        kept = MCPTools(t for t in self if (t.metadata or {}).get("mcp_tool_name") != tool_name)
+        return self.where(lambda t: (t.metadata or {}).get("mcp_tool_name") != tool_name)
+
+    def where(self, keep: Callable[[BaseTool], bool]) -> MCPTools:
+        """These tools less every one ``keep`` rejects."""
+        kept = MCPTools(t for t in self if keep(t))
         kept.failures = list(self.failures)
         kept.connectable = list(self.connectable)
         kept.loading = list(self.loading)

@@ -1328,3 +1328,47 @@ async def test_a_pending_consent_polls_again_through_the_queue_until_it_expires(
     scheduled.assert_not_awaited()
     with pytest.raises(managed.ManagedToolsError):
         await managed.PersonalTools("alice").consent_status("b")
+
+
+async def test_alert_only_bot_tools_load_only_in_a_named_bots_own_thread(monkeypatch):
+    """The bot kit acts as Robin, so its production-write servers must not reach a run a
+    person started, or a bot's run in another channel."""
+    from langchain_core.tools import StructuredTool
+
+    from openswe.run_config import RunConfig
+
+    async def answer() -> str:
+        return "ok"
+
+    def tool(name: str) -> StructuredTool:
+        return StructuredTool.from_function(
+            coroutine=answer,
+            name=f"mcp_lmt_{name}",
+            description=name,
+            metadata={"mcp_tool_name": name},
+        )
+
+    tools = runtime.MCPTools(
+        [tool("homebase_bot_data_planes_recover"), tool("homebase_bot_crons_list")]
+    )
+    alerts = RunConfig(source="slack", slack_thread={"channel_id": "CALERTS", "thread_ts": "1.0"})
+    elsewhere = RunConfig(source="slack", slack_thread={"channel_id": "COTHER", "thread_ts": "1.0"})
+    datadog = SimpleNamespace(bot_id="BDATADOG")
+    authorized = AsyncMock(return_value=datadog)
+    monkeypatch.setattr(managed, "authorized_slack_bot_run", authorized)
+
+    async def names(cfg: RunConfig) -> list[str]:
+        return [t.name for t in await managed.BotTools.for_run(tools, cfg)]
+
+    # Nothing names the alert channel, so no run gets them.
+    assert await names(alerts) == ["mcp_lmt_homebase_bot_crons_list"]
+
+    monkeypatch.setenv("LMT_BOT_ALERT_TRIGGERS", "CALERTS:BDATADOG")
+    assert await names(alerts) == [
+        "mcp_lmt_homebase_bot_data_planes_recover",
+        "mcp_lmt_homebase_bot_crons_list",
+    ]
+    assert await names(elsewhere) == ["mcp_lmt_homebase_bot_crons_list"]
+    # A person's run in the alert thread is no bot's own run.
+    authorized.return_value = None
+    assert await names(alerts) == ["mcp_lmt_homebase_bot_crons_list"]

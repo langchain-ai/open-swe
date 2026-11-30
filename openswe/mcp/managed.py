@@ -40,6 +40,7 @@ from urllib.parse import quote
 import httpx2
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
+from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 
 from openswe.config import ENV
@@ -52,12 +53,13 @@ from openswe.dashboard.langsmith_oauth import (
 )
 from openswe.encryption import EncryptionKeyMissingError
 from openswe.mcp.models import MCPConnection, MCPScope
-from openswe.mcp.runtime import MCPSource, refresh_mcp_catalog
+from openswe.mcp.runtime import MCPSource, MCPTools, refresh_mcp_catalog
 from openswe.mcp.sealed import SealedListing
 from openswe.mcp.transport import MCPCredentialMissing, MCPDiscoveryError, mcp_http_client
+from openswe.slack.allowed_bots import authorized_slack_bot_run
 
 if TYPE_CHECKING:
-    pass
+    from openswe.run_config import RunConfig
 
 logger = logging.getLogger(__name__)
 
@@ -873,6 +875,31 @@ class BotTools(ManagedTools):
     async def _authorize(self) -> None:
         """Any run may call the bot's tools."""
         return
+
+    @staticmethod
+    def alert_only(tool: BaseTool) -> bool:
+        """Whether only alert runs may use ``tool``."""
+        name = (tool.metadata or {}).get("mcp_tool_name")
+        return isinstance(name, str) and any(
+            name.startswith(prefix) for prefix in ENV.LMT_BOT_ALERT_ONLY_TOOLS.get_list()
+        )
+
+    @staticmethod
+    async def alert_run(cfg: RunConfig) -> bool:
+        """Whether the run is an allowed bot's own thread in a channel
+        ``LMT_BOT_ALERT_TRIGGERS`` pairs it with, with no person behind the run."""
+        triggers = ENV.LMT_BOT_ALERT_TRIGGERS.get_list()
+        if not triggers or cfg.slack_thread is None:
+            return False
+        bot = await authorized_slack_bot_run(cfg)
+        return bot is not None and f"{cfg.slack_thread.channel_id}:{bot.bot_id}" in triggers
+
+    @classmethod
+    async def for_run(cls, tools: MCPTools, cfg: RunConfig) -> MCPTools:
+        """``tools`` less the alert-only ones, unless the run is an alert run."""
+        if not any(cls.alert_only(tool) for tool in tools) or await cls.alert_run(cfg):
+            return tools
+        return tools.where(lambda tool: not cls.alert_only(tool))
 
 
 class BotKitViewer(PersonalTools):

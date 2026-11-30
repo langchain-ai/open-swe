@@ -527,10 +527,9 @@ async def test_unlinked_person_in_a_public_thread_still_loads_the_bot_kit(
     import openswe.server as server
 
     server._integrations.clear()
-    bot_tool = SimpleNamespace(name="bot-tool")
+    bot_tool = SimpleNamespace(name="bot-tool", metadata=None)
     load = AsyncMock(return_value=[bot_tool])
     monkeypatch.setattr(server, "_run_mcp_tools", load)
-    monkeypatch.setattr(server, "BaseTool", SimpleNamespace)
 
     assert await server.integration_tools(unlinked()) == {"bot-tool": bot_tool}
     load.assert_awaited_once_with("thread-1", None, unattended=False)
