@@ -76,7 +76,7 @@ class RobinSandbox(LangSmithEnvironment):
     it didn't create. The sandbox API only takes labels at creation."""
 
     LABELS: ClassVar[dict[str, str]] = {"robin.external": "true"}
-    # Harbor 0.24's grace on a command's own timeout before it gives up waiting.
+    # Harbor's grace on a command's own timeout before it gives up waiting.
     EXEC_TIMEOUT_GRACE_SECONDS = 10
 
     def __init__(self, *args: object, **kwargs: object) -> None:
@@ -153,7 +153,9 @@ class RobinSandbox(LangSmithEnvironment):
                 ) // self.MAX_MEM_BYTES_PER_VCPU
         return payload
 
-    # Harbor 0.24's `_create_sandbox`, plus `labels`; Harbor has no option for them. The SDK
+    # Harbor's `_create_sandbox`, with `_post_sandbox` adding `labels`; Harbor has no option for
+    # them. Harbor 0.27 adopts the sandbox on a 409 too, but waits out its whole startup timeout on
+    # one that stopped and leaves it behind; this fails fast and deletes it. The SDK
     # resends a create that got a 502-504, and when the first one went through anyway, the resend
     # gets a 409 for the name. The name is this trial's own, so the sandbox that holds it is the
     # one the first request made, with the same payload: it's reused once ready. One that never
@@ -165,7 +167,7 @@ class RobinSandbox(LangSmithEnvironment):
         started_at = time.monotonic()
         try:
             try:
-                return self._post_sandbox(client, snapshot_name)
+                return self._post_sandbox(client, self._create_sandbox_payload(snapshot_name))
             except SandboxClientError as error:
                 # The SDK raises its base error for a 409 on create; its subclasses are other failures.
                 if type(error) is not SandboxClientError:
@@ -252,8 +254,8 @@ class RobinSandbox(LangSmithEnvironment):
                 error,
             )
 
-    def _post_sandbox(self, client: SandboxClient, snapshot_name: str | None) -> object:
-        payload = self._create_sandbox_payload(snapshot_name)
+    @override
+    def _post_sandbox(self, client: SandboxClient, payload: dict[str, object]) -> object:
         return client.create_sandbox(
             snapshot_id=payload.get("snapshot_id"),
             snapshot_name=payload.get("snapshot_name"),
@@ -269,49 +271,20 @@ class RobinSandbox(LangSmithEnvironment):
             headers=self._langsmith_client_headers(),
         )
 
-    # Harbor 0.24's `_run_sandbox_command`, except that a dropped connection doesn't kill the
-    # command: Harbor's `kill_on_disconnect=True` cut verifiers off mid-run, leaving no reward
-    # file. The handle reconnects to the command instead, and its own timeout still bounds it.
+    # Forwards the SDK's reconnect logs into the trial's log while a command runs.
     @override
     async def _run_sandbox_command(
-        self, command: str, *, cwd: str | None, env: dict[str, str] | None, timeout_sec: int
+        self,
+        command: str,
+        *,
+        cwd: str | None,
+        env: dict[str, str] | None,
+        timeout_sec: int,
+        user: str | None = None,
     ) -> object:
-        client = self._create_async_sandbox_client()
-        try:
-            sandbox = self._async_sandbox_from_state(client)
-            with _TrialLogForwarder.capture(self.logger):
-                async with asyncio.timeout(
-                    None if timeout_sec <= 0 else timeout_sec + self.EXEC_TIMEOUT_GRACE_SECONDS
-                ):
-                    handle = await sandbox.run(
-                        command,
-                        timeout=timeout_sec,
-                        cwd=cwd,
-                        env=env,
-                        idle_timeout=-1,
-                        kill_on_disconnect=False,
-                        ttl_seconds=max(600, timeout_sec + 60),
-                        headers=self._langsmith_client_headers(),
-                        wait=False,
-                    )
-                    # The result is read in a task of its own, so a cancelled wait leaves the
-                    # command's stream open to carry the kill: closing it no longer kills the command.
-                    result = asyncio.ensure_future(handle.result)
-                    try:
-                        return await asyncio.shield(result)
-                    except BaseException:
-                        await self._bounded_command_cleanup(
-                            handle.kill(), "Failed to kill abandoned LangSmith sandbox command"
-                        )
-                        result.cancel()
-                        await self._bounded_command_cleanup(
-                            asyncio.gather(result, return_exceptions=True),
-                            "Failed to stop reading an abandoned LangSmith sandbox command",
-                        )
-                        raise
-        finally:
-            await self._bounded_command_cleanup(
-                client.aclose(), "Failed to close LangSmith async sandbox client"
+        with _TrialLogForwarder.capture(self.logger):
+            return await super()._run_sandbox_command(
+                command, cwd=cwd, env=env, timeout_sec=timeout_sec, user=user
             )
 
 

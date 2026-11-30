@@ -75,6 +75,31 @@ class SandboxCreateRecoveryTest(unittest.TestCase):
         client.close.assert_called_once()
         sleep_mock.assert_called_once()
 
+    def test_creates_the_sandbox_with_robins_label(self) -> None:
+        sandbox = self._make_sandbox()
+        client = MagicMock()
+        client.create_sandbox.return_value = SimpleNamespace(
+            id="sb-123", dataplane_url="https://dp.example"
+        )
+
+        self._run_start(sandbox, client)
+
+        self.assertEqual(client.create_sandbox.call_args.kwargs["labels"], RobinSandbox.LABELS)
+
+    def test_root_commands_reach_the_sandbox_as_root(self) -> None:
+        # Harbor's setup (`_ensure_runtime_dirs`) runs as root through `exec(user="root")`, which
+        # reaches the sandbox only if the override passes `user` on.
+        sandbox = self._make_sandbox()
+        result = SimpleNamespace(stdout="", stderr="", exit_code=0)
+        with patch.object(
+            harbor_adapter.LangSmithEnvironment,
+            "_run_sandbox_command",
+            new=AsyncMock(return_value=result),
+        ) as base:
+            asyncio.run(sandbox.exec("id", cwd="/", user="root"))
+
+        self.assertEqual(base.await_args.kwargs["user"], "0")
+
     def test_provisioning_to_stopped_fails_fast_and_deletes_sandbox(self) -> None:
         sandbox = self._make_sandbox()
         client = MagicMock()

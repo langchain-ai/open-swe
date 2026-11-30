@@ -6,8 +6,8 @@ version = "0.1.0"
 description = "Harbor adapter that runs Robin on Terminal-Bench."
 requires-python = ">=3.12,<3.14"
 dependencies = [
-    "harbor[langsmith]==0.24.0",
-    "langsmith>=0.15,<0.16",
+    "harbor[langsmith]==0.27.0",
+    "langsmith>=0.16,<0.17",
     "python-dotenv>=1.2,<2",
 ]
 

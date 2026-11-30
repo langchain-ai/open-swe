@@ -55,7 +55,7 @@ Point it at a deployment with a service key (`lsv2_sk_…`) from the deployment'
 export ROBIN_EVAL_BACKEND_URL=https://staging.robin.langchain.dev
 export ROBIN_EVAL_API_KEY=lsv2_sk_...
 export LANGSMITH_API_KEY="$ROBIN_EVAL_API_KEY"
-PYTHONPATH=. uvx --python 3.13 --from 'harbor[langsmith]==0.26.0' harbor run -p evals/trajectories/tasks -n 3 \
+PYTHONPATH=. uvx --python 3.13 --from 'harbor[langsmith]==0.27.0' harbor run -p evals/trajectories/tasks -n 3 \
   -a evals.terminal_bench.harbor_adapter:RobinAgent -e evals.terminal_bench.harbor_adapter:RobinSandbox
 ```
 
