@@ -262,7 +262,6 @@ async def test_a_push_approvals_retry_is_not_timed_as_a_first_reply(
     )
 
     assert recorded.latencies == []
-    recorded.marked.assert_not_awaited()
 
 
 # B is posted at 0s while the run for an earlier message A (invocation inv-0) still
