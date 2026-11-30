@@ -96,8 +96,7 @@ class HeartbeatDecision(BaseModel):
 @dataclass(frozen=True)
 class ProactiveHeartbeat:
     JOB: ClassVar[str] = "proactive_heartbeat"
-    # Weekdays at 14:00 UTC: the morning across US time zones.
-    SCHEDULE: ClassVar[str] = "0 14 * * 1-5"
+    SCHEDULE: ClassVar[str] = "0 */3 * * 1-5"
 
     engine: ProactivityEngine
     now: datetime
