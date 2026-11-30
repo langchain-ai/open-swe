@@ -1,4 +1,3 @@
-import { Link as MacawLink } from "@langchain/macaw-components/Link"
 import {
   InfoRegularIcon,
   WarningRegularIcon,
@@ -156,25 +155,59 @@ const MediaUrlTransform = createContext<((src: string) => string) | undefined>(
   undefined
 )
 
+const GITHUB_ATTACHMENT =
+  /^https:\/\/github\.com\/user-attachments\/assets\/[\da-f-]+$/i
+
+/** The URL of a GitHub attachment written bare as the element's only content, which GitHub embeds as a video. */
+function standaloneAttachment(node: HastElement | undefined) {
+  const content = node?.children.filter(
+    (child) => child.type !== "text" || child.value.trim()
+  )
+  const link = content?.length === 1 ? content[0] : undefined
+  if (link?.type !== "element" || link.tagName !== "a") return undefined
+  const href = link.properties.href
+  const label = link.children.length === 1 ? link.children[0] : undefined
+  if (
+    typeof href === "string" &&
+    GITHUB_ATTACHMENT.test(href) &&
+    label?.type === "text" &&
+    label.value === href
+  )
+    return href
+  return undefined
+}
+
+/** Shows the attachment's link until the browser confirms it plays as a video, since its URL doesn't say whether it is one; the video keeps its URL as hidden text for copying. */
 function GithubAttachment({ href }: { href: string }) {
   const transformMediaUrl = use(MediaUrlTransform)
-  const [failed, setFailed] = useState(false)
-  if (failed)
-    return (
-      <MacawLink variant="xs" href={href} target="_blank" rel="noreferrer">
-        {href}
-      </MacawLink>
-    )
+  const [state, setState] = useState<"probing" | "video" | "failed">("probing")
+  const link = (
+    <a href={href} target="_blank" rel="noreferrer">
+      {href}
+    </a>
+  )
+  if (state === "failed") return link
   return (
-    <video
-      src={transformMediaUrl ? transformMediaUrl(href) : href}
-      controls
-      playsInline
-      preload="metadata"
-      aria-label="GitHub attachment video"
-      className="max-h-[70vh] max-w-full rounded-lg border border-subtle"
-      onError={() => setFailed(true)}
-    />
+    <>
+      {state === "probing" ? (
+        link
+      ) : (
+        <span className="sr-only" aria-hidden>
+          {href}
+        </span>
+      )}
+      <video
+        src={transformMediaUrl ? transformMediaUrl(href) : href}
+        controls
+        playsInline
+        preload="metadata"
+        hidden={state === "probing"}
+        aria-label="GitHub attachment video"
+        className="max-h-[70vh] max-w-full rounded-lg border border-subtle"
+        onLoadedMetadata={() => setState("video")}
+        onError={() => setState("failed")}
+      />
+    </>
   )
 }
 
@@ -190,6 +223,15 @@ function ExternalLink({
   )
 }
 
+/** Tab-separated rows, trimming each cell so a block such as a video adds no line break. */
+function tableText(table: HTMLTableElement | null | undefined) {
+  return [...(table?.rows ?? [])]
+    .map((row) =>
+      [...row.cells].map((cell) => cell.innerText.trim()).join("\t")
+    )
+    .join("\n")
+}
+
 function MarkdownTable({ children, ...props }: ComponentProps<"table">) {
   const [open, setOpen] = useState(false)
   const inline = useRef<HTMLDivElement>(null)
@@ -203,9 +245,7 @@ function MarkdownTable({ children, ...props }: ComponentProps<"table">) {
       size="xs"
       color="secondary"
       variant="plain"
-      onClick={() =>
-        onCopy(inline.current?.querySelector("table")?.innerText ?? "")
-      }
+      onClick={() => onCopy(tableText(inline.current?.querySelector("table")))}
     />
   )
 
@@ -226,7 +266,12 @@ function MarkdownTable({ children, ...props }: ComponentProps<"table">) {
             color="secondary"
             variant="plain"
             aria-haspopup="dialog"
-            onClick={() => setOpen(true)}
+            onClick={() => {
+              for (const video of inline.current?.querySelectorAll("video") ??
+                [])
+                video.pause()
+              setOpen(true)
+            }}
           />
         </div>
       </div>
@@ -263,27 +308,18 @@ const COMPONENTS: Components = {
   h5: passthrough("h5"),
   h6: passthrough("h6"),
   p: ({ node, children, ...props }: ExtraProps & ComponentProps<"p">) => {
+    const attachment = standaloneAttachment(node)
+    if (attachment)
+      return (
+        <p {...props}>
+          <GithubAttachment key={attachment} href={attachment} />
+        </p>
+      )
     const content = node?.children.filter(
       (child) => child.type !== "text" || child.value.trim()
     )
     const link = content?.length === 1 ? content[0] : undefined
     const href = link?.type === "element" ? link.properties.href : undefined
-    if (
-      link?.type === "element" &&
-      link.tagName === "a" &&
-      typeof href === "string" &&
-      /^https:\/\/github\.com\/user-attachments\/assets\/[\da-f-]+$/i.test(
-        href
-      ) &&
-      link.children.length === 1 &&
-      link.children[0]?.type === "text" &&
-      link.children[0].value === href
-    )
-      return (
-        <p {...props}>
-          <GithubAttachment key={href} href={href} />
-        </p>
-      )
     const paragraph = <p {...props}>{children}</p>
     const label = link?.type === "element" ? link.children[0] : undefined
     if (
@@ -362,6 +398,15 @@ const COMPONENTS: Components = {
     <MarkdownTable {...props} />
   ),
   thead: passthrough("thead"),
+  th: passthrough("th"),
+  td: ({ node, children, ...props }: ExtraProps & ComponentProps<"td">) => {
+    const href = standaloneAttachment(node)
+    return (
+      <td {...props}>
+        {href ? <GithubAttachment key={href} href={href} /> : children}
+      </td>
+    )
+  },
   inlineCode: ({
     node: _node,
     ...props

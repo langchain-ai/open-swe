@@ -63,7 +63,7 @@ it("expands a table without removing its inline copy and returns focus on Escape
   expect(document.activeElement).toBe(trigger)
 })
 
-it("embeds a standalone GitHub attachment and restores its link if playback fails", () => {
+it("shows a standalone GitHub attachment's link until it loads as a video", () => {
   render(
     <Markdown
       content={attachment}
@@ -76,12 +76,53 @@ it("embeds a standalone GitHub attachment and restores its link if playback fail
   expect(video.getAttribute("src")).toBe(
     `/proxy?url=${encodeURIComponent(attachment)}`
   )
+  expect(video.hidden).toBe(true)
+  expect(
+    screen.getByRole("link", { name: attachment }).getAttribute("href")
+  ).toBe(attachment)
+
+  fireEvent.loadedMetadata(video)
+  expect(video.hidden).toBe(false)
   expect(video.hasAttribute("controls")).toBe(true)
-  fireEvent.error(video)
+  expect(screen.queryByRole("link", { name: attachment })).toBeNull()
+})
+
+it("keeps a standalone GitHub attachment as a link when it isn't a playable video", () => {
+  render(<Markdown content={attachment} />)
+
+  fireEvent.error(screen.getByLabelText("GitHub attachment video"))
   expect(screen.queryByLabelText("GitHub attachment video")).toBeNull()
   expect(
     screen.getByRole("link", { name: attachment }).getAttribute("href")
   ).toBe(attachment)
+})
+
+it("embeds a GitHub attachment that fills a body cell, but not a header cell, as GitHub does", () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    }
+  )
+  render(
+    <Markdown
+      content={`| ${attachment} |\n| --- |\n| ${attachment} |\n| See ${attachment} |`}
+    />,
+    { wrapper: TooltipProvider }
+  )
+
+  const video = screen.getByLabelText("GitHub attachment video")
+  expect(screen.getByRole("columnheader", { name: attachment })).not.toBeNull()
+  expect(screen.getByRole("cell", { name: `See ${attachment}` })).not.toBeNull()
+
+  const pause = vi
+    .spyOn(HTMLMediaElement.prototype, "pause")
+    .mockImplementation(() => {})
+  fireEvent.click(screen.getByRole("button", { name: "Expand table" }))
+  // The dialog shows its own copy of the table, so the inline video stops.
+  expect(pause.mock.contexts).toContain(video)
+  pause.mockRestore()
 })
 
 it.each([
