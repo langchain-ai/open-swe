@@ -1527,7 +1527,7 @@ export function AgentsShell({
 
   return (
     <SidebarLayoutProvider value={layout}>
-      <TooltipProvider delayDuration={500} skipDelayDuration={100}>
+      <TooltipProvider>
         <SidebarRowHoverProvider>
           <div className="agents-ui flex h-svh overflow-hidden bg-surface-level-1">
             <AgentsSidebar

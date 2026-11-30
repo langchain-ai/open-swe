@@ -385,7 +385,7 @@ export const Messages = memo(function MessagesComponent({
   }
 
   return (
-    <TooltipProvider delayDuration={250}>
+    <TooltipProvider>
       <div className="relative min-h-0 min-w-0 flex-1">
         <ConversationFind
           key={scrollKey ?? threadId}
