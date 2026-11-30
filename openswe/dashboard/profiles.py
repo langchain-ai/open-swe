@@ -12,12 +12,15 @@ each other's fields even when they interleave.
 
 import logging
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 
 from fastapi import APIRouter
 from pydantic import Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from openswe.audit_logs.context import current_audit_log
 from openswe.audit_logs.middleware import audit_endpoint
 from openswe.dashboard.deps import DashboardReadDep
 from openswe.dashboard.oauth import (
@@ -28,9 +31,9 @@ from openswe.dashboard.oauth import (
 from openswe.dashboard.oauth_refresh import refresh_guard
 from openswe.database import postgres
 from openswe.encryption import decrypt_token, encrypt_token
-from openswe.users import UserPreferencesPatch
+from openswe.users import User, UserPreferencesPatch
 from openswe.users.preferences import ThreadTitlePreference
-from openswe.users.records import UserRecords
+from openswe.users.records import UserRecords, user_id_for_login
 from openswe.utils import ttl_cache
 from openswe.utils.json_types import JsonObject
 from openswe.utils.time import now_iso
@@ -77,16 +80,30 @@ class ProfileRecords(UserRecords):
     async def put(
         self, login: str, value: JsonObject, key: str = "", *, session: AsyncSession | None = None
     ) -> None:
-        await super().put(
-            login,
-            {
-                field: setting
-                for field, setting in value.items()
-                if field not in RETIRED_PROFILE_KEYS
-            },
-            key,
-            session=session,
-        )
+        entry = current_audit_log.get()
+        async with postgres.session(session) as db:
+            user_id = (
+                await db.scalar(
+                    select(User.id).where(User.id == user_id_for_login(login)).with_for_update()
+                )
+                if entry is not None
+                else None
+            )
+            before = await self.get(login, key, session=db) if entry is not None else None
+            await super().put(
+                login,
+                {
+                    field: setting
+                    for field, setting in value.items()
+                    if field not in RETIRED_PROFILE_KEYS
+                },
+                key,
+                session=db,
+            )
+            if entry is not None and user_id is not None:
+                await postgres.AfterCommit.defer(
+                    db, partial(entry.record_personal_flags, user_id, before or {}, value)
+                )
         # A setting someone just changed applies to their next run, not 30s later.
         ttl_cache.invalidate(self.cache_key(login))
 

@@ -11,6 +11,7 @@ reference ``users.id`` instead of a provider-specific handle.
 import logging
 from collections.abc import Collection, Iterable, Mapping
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Literal, Self
 from uuid import UUID, uuid7
 
@@ -433,6 +434,8 @@ class User(Base):
         session: AsyncSession | None = None,
     ) -> UserPreferences:
         """Persist a typed patch without replacing unrelated saved preferences."""
+        from openswe.audit_logs.context import current_audit_log
+
         changes = patch.model_dump(exclude_none=True)
         if not changes:
             return self.typed_preferences
@@ -442,13 +445,26 @@ class User(Base):
             if keep_existing
             else User.preferences.op("||")(incoming)
         )
+        entry = current_audit_log.get()
         async with postgres.session(session) as session:
+            before = (
+                await session.scalar(
+                    select(User.preferences).where(User.id == self.id).with_for_update()
+                )
+                if entry is not None
+                else None
+            )
             stored = await session.scalar(
                 update(User)
                 .where(User.id == self.id)
                 .values(preferences=merged)
                 .returning(User.preferences)
             )
+            if entry is not None:
+                await postgres.AfterCommit.defer(
+                    session,
+                    partial(entry.record_personal_flags, self.id, before or {}, stored or {}),
+                )
         return UserPreferences.model_validate(stored or {})
 
     @classmethod

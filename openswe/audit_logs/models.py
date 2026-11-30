@@ -1,5 +1,6 @@
 """LangSmith's audit envelope adapted to Open SWE identities."""
 
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Literal, TypedDict
 from uuid import UUID, uuid7
@@ -47,7 +48,7 @@ class AuditLogEnrichments(BaseModel):
     thread_id: str | None = None
     run_id: str | None = None
     delegated_from_sandbox_id: str | None = None
-    settings_scope: Literal["instance", "workspace", "execution"] | None = None
+    settings_scope: Literal["instance", "workspace", "execution", "personal"] | None = None
     settings_changes: dict[str, SettingsChange] | None = None
     expedited_exclusions: ExpeditedExclusions | None = None
 
@@ -74,6 +75,29 @@ class AuditLog(BaseModel):
     api_key_id: str | None = None
     user_id: UUID | None = None
     enrichments: AuditLogEnrichments = Field(default_factory=AuditLogEnrichments)
+
+    async def record_personal_flags(
+        self, user_id: UUID, before: Mapping[str, object], after: Mapping[str, object]
+    ) -> None:
+        """Retain only boolean personal flags, never other profile or preference values."""
+        self.enrichments.settings_scope = "personal"
+        changes = self.enrichments.settings_changes
+        if changes is None:
+            changes = self.enrichments.settings_changes = {}
+        for field in (
+            "concierge_mode",
+            "experimental_proactivity",
+            "experimental_background_callbacks",
+        ):
+            old, new = before.get(field), after.get(field)
+            if (
+                old != new
+                and (old is None or isinstance(old, bool))
+                and (new is None or isinstance(new, bool))
+            ):
+                changes[field] = {"before": old, "after": new}
+        if str(user_id) not in self.enrichments.resource_ids:
+            self.enrichments.resource_ids.append(str(user_id))
 
     async def enrich_tool(self) -> None:
         from openswe.sandboxes.state import SANDBOX_BACKENDS

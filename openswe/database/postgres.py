@@ -1,7 +1,8 @@
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from dataclasses import dataclass, field
 from operator import attrgetter
 from pathlib import Path
 from time import monotonic, perf_counter
@@ -237,16 +238,40 @@ async def snapshot_transaction() -> AsyncIterator[AsyncConnection]:
                 await transaction.rollback()
 
 
+@dataclass
+class AfterCommit:
+    callbacks: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
+
+    @classmethod
+    async def defer(cls, session: AsyncSession, callback: Callable[[], Awaitable[None]]) -> None:
+        pending = session.info.get("openswe_after_commit")
+        if not isinstance(pending, cls):
+            raise ValueError("After-commit callbacks require a postgres.session-owned transaction")
+        pending.callbacks.append(callback)
+
+    async def run(self) -> None:
+        for callback in self.callbacks:
+            await callback()
+
+
 @asynccontextmanager
 async def session(existing: AsyncSession | None = None) -> AsyncIterator[AsyncSession]:
     """Borrow a caller-owned session, or own a transaction and flush before commit."""
     if existing is not None:
         yield existing
         return
-    async with transaction() as conn:
-        async with AsyncSession(bind=conn, expire_on_commit=False) as orm:
-            yield orm
-            await orm.flush()
+    pending = AfterCommit()
+    try:
+        async with transaction() as conn:
+            async with AsyncSession(bind=conn, expire_on_commit=False) as orm:
+                orm.info["openswe_after_commit"] = pending
+                yield orm
+                await orm.flush()
+                if not conn.in_transaction():
+                    pending.callbacks.clear()
+        await pending.run()
+    finally:
+        pending.callbacks.clear()
 
 
 async def migrate() -> None:

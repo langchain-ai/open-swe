@@ -14,11 +14,13 @@ from openswe.audit_logs.models import AuditLog, AuditLogEnrichments, AuditLogsCu
 from openswe.audit_logs.routes import router
 from openswe.bridge import routes as bridge_routes
 from openswe.bridge.store import BridgeStore
-from openswe.dashboard import deps, oauth, settings
+from openswe.dashboard import deps, oauth, profiles, settings
 from openswe.dashboard.langsmith_api_keys import LangSmithApiKey
 from openswe.dashboard.settings_records import INSTANCE_SETTINGS
+from openswe.database import postgres
 from openswe.threads import principals
 from openswe.threads.principals import PrincipalDep
+from openswe.users import User
 from tests.conftest import LangSmithUsers
 
 
@@ -205,6 +207,90 @@ async def test_settings_audit_changes_are_redacted_and_track_resets(
     }
     assert all("secret" not in entry.model_dump_json() for entry in entries)
     assert current_audit_log.get() is None
+
+
+@pytest.mark.usefixtures("registry_db")
+async def test_personal_flag_audit_combines_stores_without_private_profile_values(
+    monkeypatch: pytest.MonkeyPatch, langsmith_users: LangSmithUsers
+) -> None:
+    monkeypatch.setenv("DASHBOARD_JWT_SECRET", "audit-test-secret-that-is-at-least-32-bytes")
+    monkeypatch.setenv("ALLOWED_GITHUB_USERS", "alice")
+    monkeypatch.setenv("ALLOWED_GITHUB_ORGS", "")
+    person = await User.sign_in("github", "alice", login="alice")
+    langsmith_users.add("alice", user_id=person.id)
+    entries: list[AuditLog] = []
+
+    async def append(entry: AuditLog) -> None:
+        entries.append(entry)
+
+    monkeypatch.setattr(middleware, "append_safely", append)
+    application = app()
+    application.include_router(profiles.router, prefix="/dashboard/api")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=application, raise_app_exceptions=False),
+        base_url="http://test",
+        cookies=cookie("alice", str(person.id)),
+    ) as client:
+        for enabled in (True, True, False):
+            response = await client.put(
+                "/dashboard/api/profile",
+                json={
+                    "concierge_mode": enabled,
+                    "experimental_proactivity": enabled,
+                    "experimental_background_callbacks": enabled,
+                    "thread_title_instructions": "private-secret",
+                    "default_repo": "private-secret",
+                },
+            )
+            assert response.status_code == 200
+        response = await client.put(
+            "/dashboard/api/profile",
+            json={"concierge_mode": True, "branch_prefix": "invalid\u0000prefix"},
+        )
+        assert response.status_code == 500
+    changed, noop, disabled, failed = entries
+    stored = await User.get(person.id)
+    assert stored is not None and stored.typed_preferences.concierge_mode is False
+    assert failed.operation_succeeded is False
+    assert not failed.enrichments.settings_changes
+    flags = ("concierge_mode", "experimental_proactivity", "experimental_background_callbacks")
+    assert changed.enrichments.settings_changes == {
+        field: {"before": None, "after": True} for field in flags
+    }
+    assert noop.enrichments.settings_changes == {}
+    assert disabled.enrichments.settings_changes == {
+        field: {"before": True, "after": False} for field in flags
+    }
+    for entry in (changed, noop, disabled):
+        assert entry.user_id == person.id
+        assert entry.enrichments.resource_ids == [str(person.id)]
+        assert entry.enrichments.settings_scope == "personal"
+        assert entry.operation_succeeded is True
+        assert "private-secret" not in entry.model_dump_json()
+
+
+@pytest.mark.usefixtures("registry_db")
+async def test_personal_profile_audit_waits_for_borrowed_transaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ALLOWED_GITHUB_USERS", "alice")
+    monkeypatch.setenv("ALLOWED_GITHUB_ORGS", "")
+    person = await User.sign_in("github", "alice", login="alice")
+    entry = AuditLog(operation_name="profile")
+    token = current_audit_log.set(entry)
+    try:
+        with pytest.raises(RuntimeError, match="abort"):
+            async with postgres.session() as session:
+                await profiles.PROFILES.put(
+                    f"user:{person.id}",
+                    {"experimental_background_callbacks": True},
+                    session=session,
+                )
+                raise RuntimeError("abort")
+    finally:
+        current_audit_log.reset(token)
+    assert await profiles.PROFILES.get(f"user:{person.id}") is None
+    assert entry.enrichments.settings_changes is None
 
 
 @pytest.mark.parametrize("failure", ["read", "write"])

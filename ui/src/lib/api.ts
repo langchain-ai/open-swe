@@ -53,7 +53,7 @@ export interface AuditLog {
     workspace: string | null
     thread_id: string | null
     delegated_from_sandbox_id: string | null
-    settings_scope: "instance" | "workspace" | null
+    settings_scope: "instance" | "workspace" | "execution" | "personal" | null
     settings_changes: Record<
       string,
       {

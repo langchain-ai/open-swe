@@ -38,7 +38,12 @@ A null value means the override was unset, restoring defaults, not the effective
 Unchanged fields, timestamps, and unknown fields are excluded.
 These changes are attached only after persistence succeeds, even if a later step fails; a no-op save records an empty map.
 A failed comparison read omits the changes rather than inventing previous values.
-Concurrent saves can observe the same previous value; this is not transactional change capture.
+Concurrent global saves can observe the same previous value; this is not transactional change capture.
+
+Personal flag saves use `settings_scope: personal` and record stored before/after values for `concierge_mode`, `experimental_proactivity`, and `experimental_background_callbacks`.
+The affected person's immutable user ID appears in `resource_ids`, separately from the actor.
+Dashboard and opted-in tool writes share this capture, combining changes across profile and user-preference storage in one event.
+Other personal settings, free-text instructions, and credentials are excluded; browser-local preferences such as thread source are not captured.
 
 Request/response bodies, tool arguments/results, query strings, headers, credentials, and exception text are never stored.
 No IP address is inferred from untrusted forwarded headers.

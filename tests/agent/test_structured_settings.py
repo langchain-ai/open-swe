@@ -4,9 +4,12 @@ from collections.abc import Callable
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy.exc import DBAPIError
 
 from openswe.agent_api.runs import run_config
 from openswe.agent_api.tokens import RemoteRun
+from openswe.audit_logs import tools as audit_tools
+from openswe.audit_logs.models import AuditLog
 from openswe.dashboard import user_preferences
 from openswe.dashboard.execution_defaults import EXECUTION_DEFAULTS, ExecutionDefaults
 from openswe.dashboard.settings import (
@@ -224,10 +227,47 @@ async def test_admin_can_access_other_person_without_toggle(
 ) -> None:
     user = await User.sign_in("github", "other", login="other")
     monkeypatch.setattr(module, "actor_is_admin", AsyncMock(return_value=True))
+    entries: list[AuditLog] = []
+
+    async def append(entry: AuditLog) -> None:
+        entries.append(entry)
+
+    monkeypatch.setattr(audit_tools, "append_safely", append)
     await patch_settings("instructions", {"instructions": "User guidance"}, user_id=user.id)
     assert (await read_settings("instructions", user_id=user.id))["values"][
         "instructions"
     ] == "User guidance"
+    await patch_settings(
+        "profile",
+        {"experimental_background_callbacks": True, "branch_prefix": "private-secret"},
+        user_id=user.id,
+    )
+    await patch_settings("user_preferences", {"concierge_mode": True}, user_id=user.id)
+    profile, preferences = entries[1:]
+    assert profile.enrichments.settings_changes == {
+        "experimental_background_callbacks": {"before": None, "after": True}
+    }
+    assert preferences.enrichments.settings_changes == {
+        "concierge_mode": {"before": None, "after": True}
+    }
+    for entry in (profile, preferences):
+        assert entry.operation_succeeded is True
+        assert entry.enrichments.settings_scope == "personal"
+        assert entry.enrichments.resource_ids == [str(user.id)]
+        assert "private-secret" not in entry.model_dump_json()
+    with pytest.raises(DBAPIError, match="unsupported Unicode escape sequence"):
+        await patch_settings(
+            "profile",
+            {"concierge_mode": False, "branch_prefix": "invalid\u0000prefix"},
+            user_id=user.id,
+        )
+    failed = entries[-1]
+    stored = await User.get(user.id)
+    assert stored is not None and stored.typed_preferences.concierge_mode is False
+    assert failed.operation_succeeded is False
+    assert failed.enrichments.settings_changes == {
+        "concierge_mode": {"before": True, "after": False}
+    }
 
 
 def test_all_resource_schemas_use_model_fields() -> None:

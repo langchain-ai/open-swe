@@ -869,7 +869,8 @@
                 "enum": [
                   "instance",
                   "workspace",
-                  "execution"
+                  "execution",
+                  "personal"
                 ],
                 "type": "string"
               },
