@@ -13,6 +13,7 @@ To capture several states or steps, keep one browser session open (`agent-browse
 
 In GitHub PR descriptions, always embed screenshots with explicit HTML `<img>` tags and an explicit `width` (for example, `<img width="640" alt="Screenshot" src="EXACT_TOOL_URL">`), including inside Before/After table cells.
 Do not use Markdown image syntax (`![alt](url)`) for PR screenshots.
+GitHub does not play video from external URLs, so put a video in a PR description as a GIF in an `<img width="720">` tag, converted with `ffmpeg -i in.mp4 -filter_complex '[0:v]fps=12,scale=720:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse' -loop 0 out.gif`, and link the MP4 beneath it.
 
 Default PR screenshots to dark mode.
 Do not request or capture both light and dark mode unless the change affects theme-specific behavior or appearance, or the user explicitly requests both.
@@ -27,6 +28,8 @@ For PR comparison screenshots:
   If capture is pending, unavailable, or not configured, state that explicitly instead of presenting a link as completed evidence.
 - Capture before/after from the real running app, signed in as needed, showing the exact element the user reported, with matching viewport, theme, and data.
   Use a synthetic fixture only when the real app cannot run in the sandbox; then say so in the PR and your reply, and never present it as before/after proof of the fix.
+- Capture changes that show in Robin's desktop app in its real Electron shell, following `open-swe/.agents/skills/desktop-screenshots/SKILL.md` in `langchain-ai/langchainplus`; a browser page with `window.openSweDesktop` stubbed is a mock.
+- Sandbox captures render on Linux, with Inter standing in for the macOS system font and no window traffic lights; say so in the caption of desktop captures and of any capture where typography or window chrome matters.
 - Label every image not captured from the real running app where it appears, not only in a footnote: start its heading, table header or caption with `⚠️` and name its source, such as `⚠️ After (mocked Storybook)` for a Storybook story with mocked data or copied markup, or `⚠️ After (simulated)` for a hand-built fixture or mockup, and put the same label in its `alt` text.
   Leave unlabelled only screenshots of the real running app.
 - Compare the pair before publishing: the reported element must visibly change.
