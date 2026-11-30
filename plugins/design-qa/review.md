@@ -48,7 +48,9 @@ Always record one with `record_app_review_outcome`:
      A placement in shared chrome is shot on the app's landing or home page.
 1. **Reach each surface.**
    Find where its gates hold on both sides: switch to an organization, workspace or project that meets them, open the route handle's page, or turn a flag on with the app's own client-side override (its flag panel, `localStorage` or a query parameter) on both sides.
-   Never change server data or settings to reach one.
+   On LangSmith's local, dev and preview deployments, override `/info` instance flags with the `instance_flag_overrides` query parameter, a JSON object of boolean or numeric values such as `{"org_dashboards_supported":true}`, and UI toggles such as `VITE_HOST_ENABLED` or `VITE_SELF_HOSTED_CLIO_ENABLED` with `env_overrides`, such as `{"VITE_HOST_ENABLED":"1"}`; both persist in `localStorage` until set to `{}`, and production and staging ignore them, so a surface they gate is missed when either side is one.
+   Look for a `design-qa-fixture-*` workspace, project, dataset, experiment or dashboard before calling a surface unreachable for lack of data.
+   Never change server data or settings to reach one, and never run a seed script yourself.
    Every surface you can't reach goes in `coverage.missed` with the gate that kept it hidden.
 1. **Shoot.**
    Shoot every surface on the map, the PR's targets first, then shared chrome, then the rest, up to fifteen; list any beyond that in `coverage.missed`.
