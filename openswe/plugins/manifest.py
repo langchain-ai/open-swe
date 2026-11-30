@@ -98,7 +98,9 @@ class ReviewStep(BaseModel):
     ``writes`` (each app-written, so people cannot forge what it saves), and gets the
     thread's browser when ``browser`` asks for it. With ``paths``, glob patterns where
     ``**`` spans folders and a leading ``!`` excludes, it does this only for a pull
-    request that changes a file one pattern matches and no ``!`` pattern does.
+    request that changes a file one pattern matches and no ``!`` pattern does. With
+    ``triage``, a cheap model first reads the diff of those files and leaves the app out
+    when it finds nothing the step needs to look at.
     """
 
     instructions: str = Field(min_length=1, max_length=16_000)
@@ -106,6 +108,7 @@ class ReviewStep(BaseModel):
     browser: bool = False
     path: str | None = Field(default=None, min_length=1, max_length=512)
     paths: list[ReviewPath] = Field(default_factory=list, max_length=64)
+    triage: str | None = Field(default=None, min_length=1, max_length=4_000)
 
     @field_validator("path")
     @classmethod
@@ -130,23 +133,23 @@ class ReviewStep(BaseModel):
 
     def covers(self, files: Iterable[str]) -> bool:
         """Whether a pull request changing ``files`` is one this step works on."""
-        if not self.paths:
-            return True
+        return not self.paths or any(self.matches(file) for file in files)
+
+    def matches(self, file: str) -> bool:
+        """Whether ``file`` is one ``paths`` names; every file when there are none."""
+        found = PurePosixPath(file)
         included = [path for path in self.paths if not path.startswith("!")]
         excluded = [path[1:] for path in self.paths if path.startswith("!")]
-        for file in files:
-            found = PurePosixPath(file)
-            if any(found.full_match(path) for path in included) and not any(
-                found.full_match(path) for path in excluded
-            ):
-                return True
-        return False
+        return not self.paths or (
+            any(found.full_match(path) for path in included)
+            and not any(found.full_match(path) for path in excluded)
+        )
 
-    @field_validator("instructions")
+    @field_validator("instructions", "triage")
     @classmethod
-    def _stays_in_its_block(cls, instructions: str) -> str:
-        # Reviews read them inside <app>…</app>, which they may not close early.
-        if "</app" in instructions.lower():
+    def _stays_in_its_block(cls, instructions: str | None) -> str | None:
+        # Models read them inside <app>…</app>, which they may not close early.
+        if instructions is not None and "</app" in instructions.lower():
             raise ValueError("review instructions may not contain </app")
         return instructions
 

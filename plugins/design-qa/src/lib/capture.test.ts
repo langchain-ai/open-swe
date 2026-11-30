@@ -325,6 +325,10 @@ describe("CaptureAttempt", () => {
       attempt("skipped", "No visual changes: internal refactor only.").nonvisual
     ).toBe(true)
     expect(
+      attempt("skipped", "No visual changes: Only logs a missing response.")
+        .nonvisual
+    ).toBe(true)
+    expect(
       attempt("skipped", "No frontend files have a preview available.")
         .nonvisual
     ).toBe(false)

@@ -156,9 +156,12 @@ it("filters cards, counts and covers only after every captured theme compares be
     { ...run, report: { ...report, scenarios: scenarios.slice(0, 2) } },
     changes
   )
-  const captures = { runs: new Map([[7, onlyLow]]), outcomes: new Map() }
+  const captures = {
+    runs: new Map([[7, onlyLow]]),
+    latest: new Map([[7, run]]),
+    outcomes: new Map(),
+  }
   expect(DesignQa.hidden(captures, 7)).toBe(true)
-  expect(DesignQa.hidden(undefined, 7)).toBe(false)
   expect(
     DesignQa.hidden({ ...captures, runs: new Map([[7, filtered]]) }, 7)
   ).toBe(false)

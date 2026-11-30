@@ -26,7 +26,6 @@ import { useEffect } from "react"
 
 import {
   CAPTURES,
-  CaptureAttempt,
   captureKey,
   capturePrefix,
   type CaptureKey,
@@ -35,6 +34,7 @@ import {
   type ScenarioShots,
   StoredCapture,
 } from "./capture"
+import { pairedScenarios } from "./coverage"
 import { InboxSnapshot } from "./inboxSnapshot"
 import { Limiter } from "./limiter"
 import { Pins, type Pin, type PinKey } from "./pins"
@@ -70,13 +70,15 @@ export interface PullRequestRuns {
   outcome: ReviewOutcome | null
 }
 
-/** An open pull request and its latest capture attempt, including those without evidence. */
+/** An open pull request, its latest saved comparison, and any later attempt that saved none. */
 export interface InboxItem {
   repository: string
   pull: PullRequest | PullRequestSummary
-  /** Its latest capture. */
+  /** Its latest capture with a before-and-after pair. */
   run: FrontendReviewRun | null
   outcome: ReviewOutcome | null
+  /** The newest attempt since `run` that saved no pair, as an outcome. */
+  attempt: ReviewOutcome | null
 }
 
 /** An inbox tab's pull requests, as far as they have loaded. */
@@ -101,9 +103,12 @@ export interface InboxPage {
   fetching: boolean
 }
 
-/** A repository's latest capture and capture outcome of each pull request, by number. */
+/** A repository's latest captures and capture outcome of each pull request, by number. */
 export interface RepositoryCaptures {
+  /** The latest capture with a before-and-after pair. */
   runs: Map<number, FrontendReviewRun>
+  /** The latest capture, whatever it saved. */
+  latest: Map<number, FrontendReviewRun>
   outcomes: Map<number, ReviewOutcome>
 }
 
@@ -291,28 +296,36 @@ export class DesignQa {
   }
 
   /**
-   * Each pull request's latest capture in `repository`, by number. One read
-   * of the whole collection, in pages, costs far less than one per pull
-   * request: closing a pull request deletes its captures, so few are kept.
+   * Each pull request's latest capture in `repository`, and its latest with a
+   * before-and-after pair, by number. One read of the whole collection, in
+   * pages, costs far less than one per pull request: closing a pull request
+   * deletes its captures, so few are kept.
    */
   async latestRunByPull(
     repository: string
-  ): Promise<Map<number, FrontendReviewRun>> {
-    const latest = new Map<number, StoredDocument<JsonObject, CaptureKey>>()
+  ): Promise<Pick<RepositoryCaptures, "runs" | "latest">> {
+    const runs = new Map<number, FrontendReviewRun>()
+    const latest = new Map<number, FrontendReviewRun>()
     for await (const stored of this.documents(
       this.captures(repository),
       "pulls/"
     )) {
       const pull = Number(stored.key.split("/")[1])
-      const kept = latest.get(pull)
-      // Ids are time-ordered, so the greatest key is the newest capture.
-      if (!kept || stored.key > kept.key) latest.set(pull, stored)
+      const run = StoredCapture.settled(StoredCapture.read(stored))
+      // Ids are time-ordered, so the greatest is the newest capture.
+      const newer = (kept: FrontendReviewRun | undefined) =>
+        !kept || run.id > kept.id
+      if (newer(latest.get(pull))) latest.set(pull, run)
+      if (DesignQa.paired(run) && newer(runs.get(pull))) runs.set(pull, run)
     }
-    return new Map(
-      [...latest].map(([pull, stored]) => [
-        pull,
-        StoredCapture.settled(StoredCapture.read(stored)),
-      ])
+    return { runs, latest }
+  }
+
+  /** Whether `run` saved a before-and-after pair to review. */
+  static paired(run: FrontendReviewRun): boolean {
+    return (
+      run.status === "complete" &&
+      pairedScenarios(run.report?.scenarios ?? []).length > 0
     )
   }
 
@@ -401,36 +414,61 @@ export class DesignQa {
     })
   }
 
-  static hidden(found: RepositoryCaptures | undefined, number: number) {
+  /**
+   * The newest attempt since the pull request's latest pair that saved none,
+   * from the review's outcome or the capture it saved; null when there is none.
+   */
+  static attempt(
+    found: RepositoryCaptures | undefined,
+    number: number
+  ): ReviewOutcome | null {
+    const saved = found?.runs.get(number)
+    const latest = found?.latest.get(number)
     const outcome = found?.outcomes.get(number)
-    const run = found?.runs.get(number)
-    const current =
-      outcome &&
-      (!run || Date.parse(outcome.created_at) > Date.parse(run.created_at))
-        ? outcome
-        : null
-    if (current?.status === "skipped") return true
-    if (run?.status === "complete" && (run.report?.scenarios.length ?? 0) > 0)
-      return false
-    if (current)
-      return (
-        current.status === "failed" ||
-        (current.status === "blocked" &&
-          !new CaptureAttempt(current).previewPending)
-      )
-    return (
-      run?.status === "failed" ||
-      run?.status === "complete" ||
-      (run?.status === "blocked" && !CaptureAttempt.isPreviewPending(run.error))
+    const attempts: ReviewOutcome[] = []
+    if (outcome && outcome.status !== "complete") attempts.push(outcome)
+    if (latest && latest.id !== saved?.id && !DesignQa.paired(latest))
+      attempts.push({
+        id: latest.id,
+        head_sha: latest.head_sha,
+        status:
+          latest.status === "pending" || latest.status === "running"
+            ? "queued"
+            : latest.status === "blocked"
+              ? "blocked"
+              : "failed",
+        created_at: latest.created_at,
+        reason:
+          latest.error ??
+          (latest.status === "complete"
+            ? "The capture saved no before-and-after pair."
+            : ""),
+      })
+    const newest = attempts.reduce<ReviewOutcome | null>(
+      (kept, one) =>
+        !kept || Date.parse(one.created_at) > Date.parse(kept.created_at)
+          ? one
+          : kept,
+      null
     )
+    return newest &&
+      (!saved || Date.parse(newest.created_at) > Date.parse(saved.created_at))
+      ? newest
+      : null
+  }
+
+  /** Whether the inbox leaves the pull request out: it lists only those with a saved pair. */
+  static hidden(found: RepositoryCaptures | undefined, number: number) {
+    const saved = found?.runs.get(number)
+    return !saved || !DesignQa.paired(saved)
   }
 
   async repositoryCaptures(repository: string): Promise<RepositoryCaptures> {
-    const [runs, outcomes] = await Promise.all([
+    const [{ runs, latest }, outcomes] = await Promise.all([
       this.latestRunByPull(repository),
       this.latestOutcomes(repository),
     ])
-    return { runs, outcomes }
+    return { runs, latest, outcomes }
   }
 
   /**
@@ -448,7 +486,7 @@ export class DesignQa {
 
   /**
    * A card: the pull request as GitHub has it now once `current` is read, with
-   * its latest capture. Closed pull requests are eligible only when pinned.
+   * its latest saved pair. Closed pull requests are eligible only when pinned.
    */
   static item(
     pull: PullRequestSummary,
@@ -463,6 +501,7 @@ export class DesignQa {
       pull: current ?? pull,
       run: found?.runs.get(pull.number) ?? null,
       outcome: found?.outcomes.get(pull.number) ?? null,
+      attempt: DesignQa.attempt(found, pull.number),
     }
   }
 

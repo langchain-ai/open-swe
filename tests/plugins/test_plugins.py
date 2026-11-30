@@ -783,6 +783,7 @@ async def test_people_cannot_change_a_collection_the_app_writes_even_over_http(
         forged = DocumentWrite(repository="acme/app", document={"status": "forged"})
         writes = [
             plugin_routes.api_put_plugin_document("review_outcomes", "pulls/7/run", forged, plugin),
+            plugin_routes.api_put_plugin_document("review_triage", "pulls/7/run", forged, plugin),
             plugin_routes.api_delete_plugin_document(
                 "review_outcomes", "pulls/7/run", plugin, "acme/app"
             ),

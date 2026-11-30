@@ -1,3 +1,4 @@
+import asyncio
 import json
 from datetime import UTC, datetime
 from io import BytesIO
@@ -31,10 +32,12 @@ from openswe.review.diff import review_diff_range
 from openswe.review_apps import apps as review_apps_module
 from openswe.review_apps import browser as review_browser_module
 from openswe.review_apps import outcomes as review_outcomes_module
+from openswe.review_apps import triage as triage_module
 from openswe.review_apps.apps import ReviewApp, ReviewApps, SandboxFile
 from openswe.review_apps.browser import ReviewBrowser
 from openswe.review_apps.cleanup import ReviewAppData
-from openswe.review_apps.outcomes import ReviewOutcome, ReviewOutcomes
+from openswe.review_apps.outcomes import PASSED_REASON, ReviewOutcome, ReviewOutcomes
+from openswe.review_apps.triage import REVIEW_TRIAGE, AppTriage, StoredTriage, TriageAnswer
 from openswe.run_config import RunConfig
 from openswe.sandboxes.tool_runtime import ToolSurface
 from openswe.threads import index as thread_index
@@ -130,10 +133,9 @@ def test_a_review_step_writes_only_app_written_collections_and_stays_in_its_bloc
 
     with pytest.raises(ValidationError, match="app-written"):
         PluginManifest.model_validate(_manifest(review, {}))
-    with pytest.raises(ValidationError, match="</app"):
-        PluginManifest.model_validate(
-            _manifest({"instructions": "x </APP> y"}, {"captures": {"write": "app"}})
-        )
+    for step in ({"instructions": "x </APP> y"}, {"instructions": "C.", "triage": "</app>"}):
+        with pytest.raises(ValidationError, match="</app"):
+            PluginManifest.model_validate(_manifest(step, {"captures": {"write": "app"}}))
 
 
 def test_an_apps_title_stays_inside_its_block() -> None:
@@ -304,7 +306,8 @@ async def test_a_review_leaves_out_an_app_whose_paths_the_pull_request_misses(
         "releases",
         AsyncMock(return_value=[Mock(app=app, id=release, manifest=manifest)]),
     )
-    monkeypatch.setattr(ReviewApps, "changed_files", AsyncMock(return_value=files))
+    listed = None if files is None else [{"filename": file} for file in files]
+    monkeypatch.setattr(ReviewApps, "listed_files", AsyncMock(return_value=listed))
 
     found = await ReviewApps.of(_review())
     triaged = await ReviewApps.triaged(_review())
@@ -440,6 +443,197 @@ def _check_passed(
         },
         "repository": {"id": 1, "owner": {"login": "acme"}, "name": "widgets", "private": private},
     }
+
+
+def _configure(
+    monkeypatch: pytest.MonkeyPatch, *reviews: dict[str, object], checks: tuple[str, ...] = ()
+) -> list[UUID]:
+    """Global reviews of private acme/widgets that work for an app per review step, with
+    ``checks`` as preview checks of a repository Robin reviews automatically."""
+    apps = [uuid4() for _ in reviews]
+    releases = [uuid4() for _ in reviews]
+    settings = Settings(
+        {
+            "review_apps": [
+                {"app": str(app), "release": str(release)}
+                for app, release in zip(apps, releases, strict=True)
+            ],
+            "review_app_preview_checks": list(checks),
+        }
+    )
+    monkeypatch.setattr(review_apps_module, "cached_settings", AsyncMock(return_value=settings))
+    monkeypatch.setattr(settings_cache, "cached_settings", AsyncMock(return_value=settings))
+    monkeypatch.setattr(webhook_common, "is_repo_allowed", lambda _repo: True)
+    monkeypatch.setattr(webhook_common, "is_repo_auto_review_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        review_apps_module.Repository, "get", AsyncMock(return_value=Mock(private=True))
+    )
+    manifests = [
+        PluginManifest.model_validate(_manifest(review, {"captures": {"write": "app"}}))
+        for review in reviews
+    ]
+    monkeypatch.setattr(
+        PluginApps,
+        "releases",
+        AsyncMock(
+            return_value=[
+                Mock(app=app, id=release, manifest=manifest)
+                for app, release, manifest in zip(apps, releases, manifests, strict=True)
+            ]
+        ),
+    )
+    return apps
+
+
+@pytest.mark.parametrize(
+    ("checks", "event", "browses"),
+    [
+        ((_PREVIEW_CHECK,), None, False),
+        ((_PREVIEW_CHECK,), "preview_ready", True),
+        ((), None, True),
+    ],
+)
+async def test_only_the_run_for_a_deployed_preview_takes_on_apps_that_browse(
+    monkeypatch: pytest.MonkeyPatch, checks: tuple[str, ...], event: str | None, browses: bool
+) -> None:
+    capture = {"instructions": "Capture.", "writes": ["captures"], "browser": True}
+    browser, reader = _configure(
+        monkeypatch, capture, {"instructions": "Check copy."}, checks=checks
+    )
+
+    found = await ReviewApps.triaged(
+        _review(
+            source="github_push" if event is None else "github_preview",
+            re_review=event is None,
+            reviewer_event=event,
+        )
+    )
+
+    assert found is not None
+    assert [app.id for app in found.apps] == ([browser, reader] if browses else [reader])
+    assert not found.passed
+
+
+class _TriageModel:
+    """The cheap model triage asks, answering ``answer`` or raising it."""
+
+    def __init__(self, answer: object) -> None:
+        self.answer = answer
+        self.calls = 0
+        self.retries: list[object] = []
+
+    def built(self, *_args: object, **kwargs: object) -> _TriageModel:
+        self.retries.append(kwargs.get("max_retries"))
+        return self
+
+    def with_structured_output(self, _schema: object) -> _TriageModel:
+        return self
+
+    async def ainvoke(self, _messages: object, *, config: object) -> object:
+        self.calls += 1
+        await asyncio.sleep(0.05)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+@pytest.mark.usefixtures("registry_db")
+@pytest.mark.parametrize(
+    ("answer", "patched", "works"),
+    [
+        (TriageAnswer(verdict="nonvisual", reason="Only renames a hook."), True, False),
+        (TriageAnswer(verdict="visual", reason="Changes the header's markup."), True, True),
+        (TriageAnswer(verdict="unsure", reason="Can't tell."), True, True),
+        (TimeoutError("The model timed out"), True, True),
+        (TriageAnswer(verdict="nonvisual", reason="Only renames a hook."), False, True),
+    ],
+)
+async def test_an_apps_triage_decides_once_a_commit_whether_its_work_runs(
+    monkeypatch: pytest.MonkeyPatch, answer: object, patched: bool, works: bool
+) -> None:
+    monkeypatch.setenv("ALLOWED_GITHUB_USERS", "ada")
+    monkeypatch.setenv("ALLOWED_GITHUB_ORGS", "")
+    triaging = {"instructions": "Capture.", "paths": ["**/*.tsx"], "triage": "Visual changes."}
+    release = await _published(triaging)
+    app = release.app
+    settings = Settings({"review_apps": [{"app": str(app), "release": str(release.id)}]})
+    monkeypatch.setattr(review_apps_module, "cached_settings", AsyncMock(return_value=settings))
+    monkeypatch.setattr(
+        review_apps_module.Repository, "get", AsyncMock(return_value=Mock(private=True))
+    )
+    model = _TriageModel(answer)
+    monkeypatch.setattr(triage_module, "make_model", model.built)
+    monkeypatch.setattr(triage_module, "cached_settings", AsyncMock(return_value=Settings({})))
+    monkeypatch.setattr(AppTriage, "POLL_SECONDS", 0.01)
+    files: list[dict[str, JsonValue]] = [
+        {
+            "filename": "web/src/Page.tsx",
+            "status": "modified",
+            **({"patch": "-useA()\n+useB()"} if patched else {}),
+        },
+        {"filename": "go/main.go", "status": "modified", "patch": "-a\n+b"},
+    ]
+    monkeypatch.setattr(ReviewApps, "listed_files", AsyncMock(return_value=files))
+    monkeypatch.setattr(ReviewApps, "base_at_head", AsyncMock(return_value="a" * 40))
+
+    found = await asyncio.gather(*(ReviewApps.triaged(_review()) for _ in range(3)))
+
+    assert model.calls == int(patched)
+    assert model.retries == [0] * int(patched)
+    for apps in found:
+        assert apps is not None
+        assert [a.id for a in apps.apps] == ([app] if works else [])
+        assert apps.skip_reason(app) == (
+            None if works else "No visual changes: Only renames a hook."
+        )
+    await ReviewApps.triaged(_review(head_sha="c" * 40))
+    assert model.calls == 2 * int(patched)
+    monkeypatch.setattr(ReviewApps, "base_at_head", AsyncMock(return_value="d" * 40))
+    await ReviewApps.triaged(_review())
+    assert model.calls == 3 * int(patched)
+
+
+@pytest.mark.usefixtures("registry_db")
+async def test_an_abandoned_triage_claim_runs_the_app_without_asking_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ALLOWED_GITHUB_USERS", "ada")
+    monkeypatch.setenv("ALLOWED_GITHUB_ORGS", "")
+    triaging = {"instructions": "Capture.", "paths": ["**/*.tsx"], "triage": "Visual changes."}
+    release = await _published(triaging)
+    settings = Settings({"review_apps": [{"app": str(release.app), "release": str(release.id)}]})
+    monkeypatch.setattr(review_apps_module, "cached_settings", AsyncMock(return_value=settings))
+    monkeypatch.setattr(
+        review_apps_module.Repository, "get", AsyncMock(return_value=Mock(private=True))
+    )
+    model = _TriageModel(TriageAnswer(verdict="nonvisual", reason="Only renames a hook."))
+    monkeypatch.setattr(triage_module, "make_model", model.built)
+    files: list[dict[str, JsonValue]] = [
+        {"filename": "web/src/Page.tsx", "status": "modified", "patch": "-useA()\n+useB()"}
+    ]
+    monkeypatch.setattr(ReviewApps, "listed_files", AsyncMock(return_value=files))
+    monkeypatch.setattr(ReviewApps, "base_at_head", AsyncMock(return_value="a" * 40))
+    crashed = StoredTriage(
+        release=str(release.id),
+        base_sha="a" * 40,
+        head_sha="b" * 40,
+        verdict="pending",
+        claim="crashed",
+        created_at=(datetime.now(UTC) - AppTriage.CLAIM).isoformat(),
+    )
+    await PluginDocuments(release.app).put(
+        REVIEW_TRIAGE,
+        DocumentScope(repository="acme/widgets"),
+        f"pulls/7/{release.id}/{crashed.base_sha}/{crashed.head_sha}",
+        crashed.model_dump(mode="json"),
+        by=None,
+    )
+
+    async with asyncio.timeout(5):
+        found = await ReviewApps.triaged(_review())
+
+    assert found is not None and [app.id for app in found.apps] == [release.app]
+    assert model.calls == 0
 
 
 class _Preview:
@@ -1097,6 +1291,98 @@ async def test_a_preview_run_another_reviewer_run_cancelled_starts_again(
 
     assert preview.dispatch.await_count == 2
     assert not preview.jobs
+
+
+@pytest.mark.usefixtures("no_local_threads", "memory_event_claims")
+async def test_a_review_that_ends_before_the_preview_is_up_leaves_the_capture_to_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    preview = _Preview(monkeypatch)
+    assert preview.settings is not None
+    app = next(iter(preview.settings.review_app_releases))
+    monkeypatch.setattr(
+        review_outcomes_module, "cached_settings", AsyncMock(return_value=preview.settings)
+    )
+    step = ReviewStep(instructions="Capture.", writes=["captures"], browser=True)
+    monkeypatch.setattr(
+        PluginApps, "releases", AsyncMock(return_value=[Mock(manifest=Mock(review=step))])
+    )
+    outcomes = ReviewOutcomes(app, "acme/widgets", 7)
+    deploy = {"id": 1, "name": _PREVIEW_CHECK, "app": {"id": 15368}, "check_suite": {"id": 1}}
+    preview.head_runs = [{**deploy, "conclusion": "failure"}]
+    await outcomes.queued("failed-deploy", _HEAD, "")
+    assert not await outcomes.settled("failed-deploy", _HEAD, "")
+    failed = await outcomes.get("failed-deploy")
+    assert failed is not None and failed.status == "failed"
+
+    preview.head_runs = [{**deploy, "id": 2, "conclusion": None}]
+    preview.overflow = True
+    await outcomes.queued("overflow-run", _HEAD, "")
+    assert not await outcomes.settled("overflow-run", _HEAD, "")
+    overflowed = await outcomes.get("overflow-run")
+    assert overflowed is not None and overflowed.status == "blocked"
+    preview.overflow = False
+
+    await outcomes.queued("push-run", _HEAD, "")
+    assert not await outcomes.settled("push-run", _HEAD, "")
+    waiting = await outcomes.get("push-run")
+    assert waiting is not None and (waiting.status, waiting.reason) == (
+        "blocked",
+        f"Preview pending: waiting for {_PREVIEW_CHECK} on {_HEAD[:7]}.",
+    )
+
+    preview.head_runs = [{**deploy, "id": 3, "conclusion": "success"}]
+    await PreviewReady.run(_check_passed())
+    await preview.work()
+    assert preview.dispatch.await_count == 1
+    await outcomes.queued("late-run", _HEAD, "")
+    assert not await outcomes.settled("late-run", _HEAD, "")
+    late = await outcomes.get("late-run")
+    assert late is not None and late.status == "failed"
+
+
+@pytest.mark.usefixtures("no_local_threads", "memory_event_claims")
+async def test_a_requested_capture_triage_finds_nothing_to_look_at_is_skipped_unbrowsed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    preview = _Preview(monkeypatch)
+    assert preview.settings is not None
+    app = next(iter(preview.settings.review_app_releases))
+    step = ReviewStep(instructions="C.", browser=True)
+    skipped = ReviewApp(app, uuid4(), "design-qa", "Design QA", step)
+    unchanged = ReviewApp(uuid4(), uuid4(), "audit", "Audit", step)
+    reason = "No visual changes: Only renames a hook."
+    triaged = ReviewApps((), "acme/widgets", 7, (skipped, unchanged), skips=((app, reason),))
+    monkeypatch.setattr(ReviewApps, "triaged", AsyncMock(return_value=triaged))
+    monkeypatch.setattr(ReviewOutcomes, "closed", AsyncMock(return_value=False))
+    outcomes = ReviewOutcomes(app, "acme/widgets", 7)
+    await outcomes.queued("request-1", _HEAD, _PREVIEW_CHECK)
+    await job_queue.schedule(
+        PreviewReady.JOB,
+        {
+            "owner": "acme",
+            "repo": "widgets",
+            "number": 7,
+            "head_sha": _HEAD,
+            "check": _PREVIEW_CHECK,
+            "repo_private": True,
+            "app": str(app),
+            "request_id": "request-1",
+        },
+        key="request",
+    )
+
+    await preview.drain()
+
+    preview.dispatch.assert_not_awaited()
+    for run in ("request-1", f"preview-{_HEAD}"):
+        outcome = await outcomes.get(run)
+        assert outcome is not None and (outcome.status, outcome.reason) == ("skipped", reason)
+    left_out = await ReviewOutcomes(unchanged.id, "acme/widgets", 7).get(f"preview-{_HEAD}")
+    assert left_out is not None and (left_out.status, left_out.reason) == (
+        "skipped",
+        PASSED_REASON,
+    )
 
 
 @pytest.mark.usefixtures("no_local_threads", "memory_event_claims")

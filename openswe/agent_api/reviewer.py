@@ -92,7 +92,10 @@ class ReviewerKind(RunKind):
                     outcomes = ReviewOutcomes(app.id, apps.repository, apps.number)
                     if not await outcomes.closed():
                         await outcomes.passed(
-                            started.run_id, cfg.head_sha, files_read=apps.files_read
+                            started.run_id,
+                            cfg.head_sha,
+                            files_read=apps.files_read,
+                            reason=apps.skip_reason(app.id),
                         )
         except Exception:
             logger.exception(

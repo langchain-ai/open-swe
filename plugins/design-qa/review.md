@@ -54,6 +54,7 @@ Always record one with `record_app_review_outcome`:
    Shoot every surface on the map, the PR's targets first, then shared chrome, then the rest, up to fifteen; list any beyond that in `coverage.missed`.
    The save takes at most 72 files: four per surface shot in both themes, two per recording.
    For each, reach the same state on both sides at one viewport, such as 1440×900, and run `return await shoot('<id>-before')` (`-after` on the preview) to save `/workspace/design-qa/<id>-before.png`, never a full page.
+   Sign in once per side and keep that page across `browser_run` calls: step through the base's surfaces and states in order, then the preview's, navigating within the signed-in session instead of rerunning a script from sign-in for each shot.
    Never fabricate screenshot evidence with hand-written HTML, recreated components, or painted mock images.
    If no real app or Storybook can run, record the blocker rather than substituting a mock.
    Shoot each dark too (`<id>-before-dark`, `-after-dark`) via `page.emulateMedia({ colorScheme: 'dark' })` or else the app's theme toggle, then switch back.

@@ -27,6 +27,7 @@ from PIL import Image
 from pydantic import TypeAdapter
 
 from openswe.dashboard.settings_cache import cached_settings
+from openswe.github.changed_files import FileList
 from openswe.github.http import GitHubAppUnavailable
 from openswe.github.pull_request_status import PullRequestClient
 from openswe.github.pull_requests import PullRequest
@@ -44,6 +45,7 @@ from openswe.plugins.records import (
     PluginApps,
     PluginDocuments,
 )
+from openswe.review_apps.triage import AppTriage
 from openswe.run_config import RunConfig
 from openswe.sandboxes.state import get_sandbox_backend
 from openswe.utils.dashboard_links import dashboard_base_url
@@ -245,9 +247,11 @@ class ReviewApps:
     repository: str
     number: int
     # Other configured apps, left out because the pull request changes none of their
-    # paths, or because GitHub wouldn't list its files when ``files_read`` is False.
+    # paths, because their triage found nothing to review (``skips``), or because GitHub
+    # wouldn't list its files when ``files_read`` is False.
     passed: tuple[ReviewApp, ...] = ()
     files_read: bool = True
+    skips: tuple[tuple[UUID, str], ...] = ()
     # Saves still running, held so a cancelled call's save is not collected mid-write.
     _saving: ClassVar[set[asyncio.Task[str]]] = set()
 
@@ -259,10 +263,13 @@ class ReviewApps:
 
     @classmethod
     async def triaged(cls, cfg: RunConfig) -> Self | None:
-        """The global review apps split by changed paths; None when none are configured."""
+        """The global review apps split by changed paths and each app's triage; None when
+        none are configured. A push's re-review leaves apps that browse to the run for the
+        commit's deployed preview when one will start."""
         if cfg.is_eval or cfg.repo is None or cfg.pr_number is None or not cfg.head_sha:
             return None
-        pinned = (await cached_settings()).review_app_releases
+        settings = await cached_settings()
+        pinned = settings.review_app_releases
         if not pinned:
             return None
         name = f"{cfg.repo.owner}/{cfg.repo.name}"
@@ -274,35 +281,108 @@ class ReviewApps:
             for release in await PluginApps.releases(pinned)
             if (app := ReviewApp.of(release)) is not None
         )
+        if (
+            cfg.source == "github_push"
+            and cfg.re_review
+            and settings.review_app_preview_checks
+            and any(app.step.browser for app in apps)
+            and await cls.previews_browse(cfg.repo.owner, cfg.repo.name)
+        ):
+            apps = tuple(app for app in apps if not app.step.browser)
         if not apps:
             return None
-        triaging = any(app.step.paths for app in apps)
+        repository_name = normalize_repo_full_name(name).lower()
         files = (
-            await cls.changed_files(cfg.repo.owner, cfg.repo.name, cfg.pr_number)
-            if triaging
+            await cls.listed_files(cfg.repo.owner, cfg.repo.name, cfg.pr_number)
+            if any(app.step.paths or app.step.triage for app in apps)
             else []
         )
-        working = tuple(
+        names = None if files is None else cls.names(files)
+        covered = tuple(
             app
             for app in apps
-            if not app.step.paths or (files is not None and app.step.covers(files))
+            if not app.step.paths or (names is not None and app.step.covers(names))
         )
-        passed = tuple(app for app in apps if app not in working)
+        skips: list[tuple[UUID, str]] = []
+        triaging = [app for app in covered if app.step.triage]
+        if triaging and files and (base_sha := await cls.base_at_head(cfg)) is not None:
+            for app in triaging:
+                triage = AppTriage(app, repository_name, cfg.pr_number, base_sha, cfg.head_sha)
+                if (reason := await triage.skip_reason(files)) is not None:
+                    skips.append((app.id, reason))
+        skipped = {app for app, _ in skips}
+        working = tuple(app for app in covered if app.id not in skipped)
         return cls(
             working,
-            normalize_repo_full_name(name).lower(),
+            repository_name,
             cfg.pr_number,
-            passed,
+            tuple(app for app in apps if app not in working),
             files_read=files is not None,
+            skips=tuple(skips),
         )
 
     @staticmethod
-    async def changed_files(owner: str, repo: str, number: int) -> list[str] | None:
+    async def previews_browse(owner: str, repo: str) -> bool:
+        """Whether runs for deployed previews do the repository's browsing apps' work."""
+        from openswe.github.webhook import PreviewReady
+
+        return bool(await PreviewReady.checks({"owner": owner, "name": repo}))
+
+    @staticmethod
+    async def base_at_head(cfg: RunConfig) -> str | None:
+        """The pull request's base, while its head is still the review's; None otherwise."""
+        if cfg.repo is None or cfg.pr_number is None:
+            return None
+        try:
+            async with PullRequestClient.as_app(
+                cfg.repo.owner, cfg.repo.name, cfg.pr_number
+            ) as pull:
+                tips = await pull.tips()
+        except GitHubAppUnavailable, httpx2.HTTPError, ValueError:
+            logger.warning(
+                "Could not read a pull request's head for its review apps' triage",
+                extra={"pr_number": cfg.pr_number},
+                exc_info=True,
+            )
+            return None
+        return tips.base_sha if tips is not None and tips.head_sha == cfg.head_sha else None
+
+    def skip_reason(self, app: UUID) -> str | None:
+        """Why triage left ``app`` out; None when it didn't."""
+        return dict(self.skips).get(app)
+
+    def left_out(self, app: UUID) -> str | None:
+        """Why the review skips ``app``, by its triage or its paths; None when it doesn't."""
+        from openswe.review_apps.outcomes import PASSED_REASON
+
+        if not self.files_read or all(found.id != app for found in self.passed):
+            return None
+        return self.skip_reason(app) or PASSED_REASON
+
+    async def record_skips(self, run_id: str, head_sha: str) -> None:
+        """Record each browsing app the review skips as skipped at ``head_sha``."""
+        from openswe.review_apps.outcomes import ReviewOutcomes
+
+        for app in self.passed:
+            outcomes = ReviewOutcomes(app.id, self.repository, self.number)
+            reason = self.left_out(app.id)
+            if app.step.browser and reason is not None and not await outcomes.closed():
+                await outcomes.passed(run_id, head_sha, files_read=True, reason=reason)
+
+    @classmethod
+    async def changed_files(cls, owner: str, repo: str, number: int) -> list[str] | None:
         """The pull request's changed paths as GitHub lists them, at most 3,000, a rename's
         old path included; None when GitHub won't answer even after retrying."""
+        files = await cls.listed_files(owner, repo, number)
+        return None if files is None else cls.names(files)
+
+    @staticmethod
+    async def listed_files(owner: str, repo: str, number: int) -> FileList | None:
+        """The pull request's changed files as GitHub lists them, with their patches, at most
+        3,000; None when GitHub won't answer even after retrying."""
         try:
             async with PullRequestClient.as_app(owner, repo, number) as pull:
-                files = await pull.files(max_pages=_FILE_PAGES)
+                return await pull.files(max_pages=_FILE_PAGES)
         except GitHubAppUnavailable, httpx2.HTTPError, ValueError:
             logger.warning(
                 "Could not list a pull request's files for its review apps",
@@ -310,6 +390,10 @@ class ReviewApps:
                 exc_info=True,
             )
             return None
+
+    @staticmethod
+    def names(files: FileList) -> list[str]:
+        """The paths of ``files``, a rename's old path included."""
         return [
             path
             for file in files
@@ -391,7 +475,7 @@ class ReviewApps:
         for a reason the review could not see.
         """
         app = self.app(app_id)
-        if collection == "review_outcomes":
+        if collection in PluginDocuments.REVIEW_RECORDS:
             raise ValueError("Review outcomes are recorded by the review, not written as documents")
         if collection not in app.step.writes:
             raise ValueError(f"{app.name} has reviews write only {', '.join(app.step.writes)}")

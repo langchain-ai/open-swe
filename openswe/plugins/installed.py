@@ -116,7 +116,7 @@ class InstalledPlugin:
         install still pinned to a version or preview without it.
         """
         scope = await self.document_scope(repository)
-        if collection == "review_outcomes":
+        if collection in PluginDocuments.REVIEW_RECORDS:
             raise CollectionWrittenByApp(collection)
         if self.installation.manifest.app_writes(collection):
             raise CollectionWrittenByApp(collection)

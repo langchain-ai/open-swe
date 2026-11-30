@@ -7,8 +7,9 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from openswe.dashboard.settings_cache import cached_settings
 from openswe.github.pull_requests import PullRequest
-from openswe.plugins.records import DocumentScope, PluginDocuments
+from openswe.plugins.records import DocumentScope, PluginApps, PluginDocuments
 from openswe.threads.store import THREADS
 
 REVIEW_OUTCOMES = "review_outcomes"
@@ -76,15 +77,18 @@ class ReviewOutcomes:
             create=True,
         )
 
-    async def passed(self, run_id: str, head_sha: str, *, files_read: bool) -> None:
-        """The review left the app out: the pull request changes none of its ``paths``, or,
-        without ``files_read``, GitHub wouldn't list its files, which a retry may fix."""
+    async def passed(
+        self, run_id: str, head_sha: str, *, files_read: bool, reason: str | None = None
+    ) -> None:
+        """The review left the app out: the pull request changes none of its ``paths``, its
+        triage gave ``reason`` to skip it, or, without ``files_read``, GitHub wouldn't list
+        its files, which a retry may fix."""
         await self.put(
             ReviewOutcome(
                 id=run_id,
                 head_sha=head_sha,
                 status="skipped" if files_read else "failed",
-                reason=PASSED_REASON if files_read else UNREAD_REASON,
+                reason=(reason or PASSED_REASON) if files_read else UNREAD_REASON,
             ),
             create=True,
         )
@@ -146,7 +150,9 @@ class ReviewOutcomes:
         )
 
     async def settled(self, run_id: str, head_sha: str, check: str) -> bool:
-        """A stopped run is done only if this app recorded an outcome for this commit."""
+        """A stopped run is done only if this app recorded an outcome for this commit. One
+        that didn't, before the commit's preview is up, is blocked waiting for it instead of
+        failed; it isn't done either, so a run for the preview still does the work."""
         outcome = await self.get(run_id)
         if outcome is not None and outcome.head_sha == head_sha:
             if outcome.status in ("blocked", "skipped"):
@@ -159,6 +165,19 @@ class ReviewOutcomes:
                     return True
             if outcome.status == "failed":
                 return False
+        pending = None if check else await self.preview_pending(head_sha)
+        if pending is not None:
+            await self.put(
+                ReviewOutcome(
+                    id=run_id,
+                    head_sha=head_sha,
+                    status="blocked",
+                    reason=pending,
+                    retryable=True,
+                    created_at=outcome.created_at if outcome else datetime.now(UTC).isoformat(),
+                )
+            )
+            return False
         await self.put(
             ReviewOutcome(
                 id=run_id,
@@ -170,6 +189,20 @@ class ReviewOutcomes:
             )
         )
         return False
+
+    async def preview_pending(self, head_sha: str) -> str | None:
+        """Why a browsing app's work waits on a preview check not yet passed on ``head_sha``."""
+        from openswe.github.webhook import PreviewReady
+
+        release = (await cached_settings()).review_app_releases.get(self.app)
+        if release is None:
+            return None
+        approved = await PluginApps.releases({self.app: release})
+        if not any(found.manifest.review and found.manifest.review.browser for found in approved):
+            return None
+        owner, repo = self.repository.split("/", 1)
+        check = await PreviewReady.waiting(owner, repo, self.number, head_sha)
+        return None if check is None else f"Preview pending: waiting for {check} on {head_sha[:7]}."
 
     @classmethod
     async def completed(cls, thread_id: str, run_id: str | None, status: object) -> None:

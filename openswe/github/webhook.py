@@ -6,7 +6,7 @@ object (``common.X``) so tests that monkeypatch them keep working.
 
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 from uuid import UUID
 
 import httpx
@@ -21,6 +21,7 @@ from openswe.expedited_review.reviews import REVIEW_BODY_PREFIX
 from openswe.github.comments import GitHubAuthError
 from openswe.github.http import GitHubClient, RepoClient
 from openswe.github.notifications import notify_slack_review
+from openswe.github.pull_request_status import HeadChecks
 from openswe.github.pull_requests import PullRequest, PullRequestEvent, PullRequestPayload
 from openswe.human_review.lifecycle import close_for_pull_request
 from openswe.human_review.requests import HumanReviewRequest
@@ -69,6 +70,9 @@ from openswe.threads.store import THREADS
 from openswe.users import User
 from openswe.walkthrough.record import Walkthrough
 from openswe.webhooks import common
+
+if TYPE_CHECKING:
+    from openswe.review_apps.apps import ReviewApps
 
 
 async def _trusted_authors(*logins: str, comments: Iterable[dict[str, Any]] = ()) -> frozenset[str]:
@@ -1197,6 +1201,52 @@ class PreviewReady:
         return {check for check in candidates if cls.deployed(runs, check, workflows)}
 
     @classmethod
+    async def _passed(
+        cls, repository: RepoClient, head: HeadChecks, checks: frozenset[str]
+    ) -> set[str]:
+        """Which of ``checks`` say a preview of ``head`` is up."""
+        if head.runs is None:
+            return await cls._passed_over_rest(repository, head.sha, checks)
+        return {check for check in checks if cls.deployed(head.runs, check, head.workflows)}
+
+    @classmethod
+    async def waiting(cls, owner: str, repo: str, number: int, head_sha: str) -> str | None:
+        """The first preview check still deploying on the open pull's ``head_sha``, if any."""
+        checks = await cls.checks({"owner": owner, "name": repo})
+        if not checks:
+            return None
+        try:
+            async with GitHubClient.as_app(owner, repo) as github:
+                repository = github.repo(owner, repo)
+                head = await repository.pull_request(number).head_checks()
+                if head.state != "open" or head.sha != head_sha:
+                    return None
+                runs = (
+                    head.runs
+                    if head.runs is not None
+                    else await repository.check_runs(head_sha, include_superseded=True)
+                )
+                passed = await cls._passed(repository, head, checks)
+        except Exception:
+            common.logger.warning(
+                "Looking for a pull request's deployed previews failed",
+                extra={"repository": f"{owner}/{repo}", "pr_number": number},
+                exc_info=True,
+            )
+            return None
+        return min((check for check in checks - passed if cls.deploying(runs, check)), default=None)
+
+    @staticmethod
+    def deploying(runs: Sequence[Mapping[str, Any]], check: str) -> bool:
+        """Whether a run of ``check`` on a commit is still queued or in progress."""
+        return any(
+            isinstance(name := run.get("name"), str)
+            and check in {name, name.rsplit(" / ", 1)[-1]}
+            and run.get("conclusion") is None
+            for run in runs
+        )
+
+    @classmethod
     async def reconcile(cls, job: Job) -> None:
         """The watch on a pull request's head. A look that fails waits for the next one
         instead of raising: the queue's retries would give up well inside ``WINDOW``."""
@@ -1221,15 +1271,7 @@ class PreviewReady:
                     head = await repository.pull_request(number).head_checks()
                     if head.state != "open" or head.sha != head_sha:
                         return
-                    passed = (
-                        {
-                            check
-                            for check in checks
-                            if cls.deployed(head.runs, check, head.workflows)
-                        }
-                        if head.runs is not None
-                        else await cls._passed_over_rest(repository, head_sha, checks)
-                    )
+                    passed = await cls._passed(repository, head, checks)
                 again = passed != checks
                 for check in passed:
                     again |= await cls.enqueue(
@@ -1411,11 +1453,23 @@ class PreviewReady:
         queued = await cls._start(
             thread_id, repo_config, number, pr, mark=mark, check=check, repo_private=repo_private
         )
-        if queued is None:
+        if not isinstance(queued, tuple):
             # No app the review works for browses.
-            await cls.request_status(
-                job, "blocked", "No approved browser review app is available for this repository."
+            if queued is not None:
+                await queued.record_skips(f"preview-{head_sha}", head_sha)
+            skip = (
+                queued.left_out(UUID(requested_app))
+                if queued is not None and isinstance(requested_app, str)
+                else None
             )
+            if skip is not None:
+                await cls.request_status(job, "skipped", skip)
+            else:
+                await cls.request_status(
+                    job,
+                    "blocked",
+                    "No approved browser review app is available for this repository.",
+                )
             await event_claims.claim(cls.CLAIMS, done, ttl=timedelta(days=7))
             return
         await cls.request_status(job, "started", "")
@@ -1432,7 +1486,7 @@ class PreviewReady:
 
     @classmethod
     async def request_status(
-        cls, job: Job, status: Literal["started", "blocked", "failed"], reason: str
+        cls, job: Job, status: Literal["started", "blocked", "failed", "skipped"], reason: str
     ) -> None:
         app, request_id = job.payload.get("app"), job.payload.get("request_id")
         if not isinstance(app, str) or not isinstance(request_id, str):
@@ -1565,10 +1619,10 @@ class PreviewReady:
         mark: str,
         check: str,
         repo_private: bool | None,
-    ) -> tuple[str, str] | None:
+    ) -> tuple[str, str] | ReviewApps | None:
         """Queue the commit's apps-only run on the review thread of ``pr``, open and ready at
-        that commit: the thread and run it queued, or ``None`` when no app the review works
-        for looks at the preview."""
+        that commit: the thread and run it queued. When no app the review works for looks at
+        the preview, the apps it left out, or ``None`` when there are none."""
         # Imported here: it loads the agent stack, which the web app never imports.
         from openswe.review_apps.apps import ChangedFilesUnavailable, ReviewApps
 
@@ -1599,8 +1653,7 @@ class PreviewReady:
             # Not knowing whether an app applies isn't knowing it doesn't: the queue retries.
             raise ChangedFilesUnavailable(f"{repo_config['owner']}/{repo_config['name']}#{number}")
         if apps is None or not apps.browses:
-            # No app this review works for looks at the preview.
-            return None
+            return apps
         thread_id = await succession.succeed(thread_id, restart_deleted=True)
         # Not stored as the thread's current reviewer run: a review it queues behind still
         # owns the check and settles it if it fails.

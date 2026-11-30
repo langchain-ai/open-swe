@@ -177,14 +177,18 @@ export class CaptureAttempt {
   }
 
   get nonvisual(): boolean {
+    if (this.outcome?.status !== "skipped") return false
+    const reason = this.outcome.reason
     return (
-      this.outcome?.status === "skipped" &&
-      /^(?:No visual changes:|The pull request changes no file this app reviews)|\b(?:no frontend files|no visual changes|nothing visible)\b/i.test(
-        this.outcome.reason
+      /^(?:No visual changes:|The pull request changes no file this app reviews)/.test(
+        reason
+      ) ||
+      (/\b(?:no frontend files|no visual changes|nothing visible)\b/i.test(
+        reason
       ) &&
-      !/\b(?:preview|base|unavailable|missing|cannot|could not)\b/i.test(
-        this.outcome.reason
-      )
+        !/\b(?:preview|base|unavailable|missing|cannot|could not)\b/i.test(
+          reason
+        ))
     )
   }
 

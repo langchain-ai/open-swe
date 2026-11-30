@@ -157,12 +157,14 @@ const TAB_ACTIONS = {
 const DESCRIPTIONS: Record<InboxScope, string> = {
   "review-requested":
     "Open PRs with a GitHub review request for you or a team you belong to, in the repositories you shared. Comment mentions are not included.",
-  mine: "Your open PRs and their capture status, in the repositories you shared.",
-  pinned:
-    "Your pins are private. PRs with skipped or unsuccessful captures, or only changes below 0.1%, are left out.",
+  mine: "Your open PRs in the repositories you shared.",
+  pinned: "Your pins are private.",
   people:
-    "Anyone's open PRs and their capture status, in the repositories you shared. Search by name or GitHub handle.",
+    "Anyone's open PRs in the repositories you shared. Search by name or GitHub handle.",
 }
+
+const LISTED =
+  "Only PRs with a saved before-and-after capture are listed; changes below 0.1% are left out."
 
 const EMPTY: Record<InboxScope, { title: string; body: string }> = {
   "review-requested": {
@@ -171,7 +173,7 @@ const EMPTY: Record<InboxScope, { title: string; body: string }> = {
   },
   mine: {
     title: "No open PRs in your shared repositories",
-    body: "Your open PRs appear here, including those without captures. Open any PR above to view its QA page.",
+    body: "Your open PRs appear here once a capture saves a before-and-after pair. Open any PR above to view its QA page.",
   },
   pinned: {
     title: "You don't have anything pinned yet! Get to pinning!",
@@ -179,7 +181,7 @@ const EMPTY: Record<InboxScope, { title: string; body: string }> = {
   },
   people: {
     title: "No open PRs from them",
-    body: "Their open PRs in the repositories you shared appear here, including those without captures.",
+    body: "Their open PRs in the repositories you shared appear here once a capture saves a before-and-after pair.",
   },
 }
 
@@ -259,7 +261,9 @@ function PullRequests({
               : "Requested PRs for Design QA"
       }
     >
-      <p className="mb-space-3 text-xs text-secondary">{DESCRIPTIONS[scope]}</p>
+      <p className="mb-space-3 text-xs text-secondary">
+        {DESCRIPTIONS[scope]} {LISTED}
+      </p>
       <div className="mb-space-4 flex flex-wrap items-center gap-space-3">
         {scope === "people" && (
           <PersonPicker
@@ -381,11 +385,11 @@ function PullRequests({
           </h2>
           <p className="max-w-sm text-sm text-secondary">
             {shown.length > 0
-              ? "This page's captures are left out of Design QA, including changes below 0.1%. Try another page or open a PR above to request a new capture."
+              ? "This page's captures changed less than 0.1%, so they are left out. Try another page or open a PR above to request a new capture."
               : filter
                 ? "Try a different title, repository, or PR number."
                 : hidden.length > 0
-                  ? "PRs with skipped or unsuccessful captures are left out. Open a PR above to request a new capture."
+                  ? "PRs still capturing, waiting for a preview, or without a saved capture are left out. Open a PR above to see why or request a capture."
                   : EMPTY[scope].body}
           </p>
         </Card>
@@ -478,63 +482,35 @@ type Status = {
 
 /**
  * What a card says about its capture beyond the screenshot: a later attempt
- * that failed, and anything keeping its capture from being current and
+ * that saved no pair, and anything keeping its capture from being current and
  * reviewed. A ready capture says nothing.
  */
 function cardStatuses(
   run: FrontendReviewRun | null,
-  outcome: ReviewOutcome | null,
+  attempt: ReviewOutcome | null,
   stale: boolean
 ): Status[] {
-  const attempt =
-    outcome &&
-    outcome.status !== "complete" &&
-    (!run || Date.parse(outcome.created_at) > Date.parse(run.created_at))
-      ? outcome
-      : null
-  const statuses: Status[] = attempt
-    ? [
-        {
-          label: new CaptureAttempt(attempt).label,
-          color: new CaptureAttempt(attempt).previewPending
-            ? "primary"
-            : attempt.status === "failed"
-              ? "error"
-              : attempt.status === "blocked"
-                ? "warning"
-                : "secondary",
-          reason: attempt.reason,
-        },
-      ]
-    : []
+  const tried = attempt && new CaptureAttempt(attempt)
+  const statuses: Status[] =
+    attempt && tried
+      ? [
+          {
+            label: tried.label,
+            color: tried.previewPending
+              ? "primary"
+              : attempt.status === "failed"
+                ? "error"
+                : attempt.status === "blocked"
+                  ? "warning"
+                  : "secondary",
+            reason: attempt.reason,
+          },
+        ]
+      : []
   if (!run)
     return statuses.length
       ? statuses
       : [{ label: "Not captured", color: "secondary" }]
-  if (run.status === "pending")
-    return [...statuses, { label: "Queued", color: "secondary" }]
-  if (run.status === "running")
-    return [...statuses, { label: "Capturing", color: "primary" }]
-  if (run.status === "blocked" || run.status === "failed")
-    return statuses.length
-      ? statuses
-      : [
-          {
-            label:
-              run.status === "blocked"
-                ? CaptureAttempt.isPreviewPending(run.error)
-                  ? "Preview pending"
-                  : "Capture blocked"
-                : "Capture failed",
-            color:
-              run.status === "failed"
-                ? "error"
-                : CaptureAttempt.isPreviewPending(run.error)
-                  ? "primary"
-                  : "warning",
-            reason: run.error ?? undefined,
-          },
-        ]
   if (stale) return [...statuses, { label: "Earlier commit", color: "warning" }]
   if (run.report?.ai_review_status === "running")
     return [...statuses, { label: "AI reviewing", color: "primary" }]
@@ -550,12 +526,12 @@ function PullRequestCard({
   item: InboxItem
   author: Person | undefined
 }) {
-  const { pull: pr, run } = item
+  const { pull: pr, run, attempt } = item
   const repository = splitRepository(item.repository)
   const stale = Boolean(
     run && "headSha" in pr && pr.headSha && run.head_sha !== pr.headSha
   )
-  const statuses = cardStatuses(run, item.outcome, stale)
+  const statuses = cardStatuses(run, attempt, stale)
   const report = !stale && run?.status === "complete" ? run.report : null
   const reviewed = report?.ai_review_status === "complete"
   const risk = reviewed && report.risk ? Assessment.risk(report.risk) : null
@@ -650,7 +626,7 @@ function PullRequestCard({
       <div className="flex items-center justify-between gap-space-2 p-space-4 pt-0">
         <CaptureAction
           pr={ref}
-          outcome={item.outcome}
+          outcome={attempt ?? item.outcome}
           currentHeadSha={"headSha" in pr ? pr.headSha : undefined}
           hasCapture={Boolean(run)}
           run={run}

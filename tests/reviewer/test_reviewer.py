@@ -375,8 +375,10 @@ async def test_re_review_context_appends_after_history_without_changing_system_p
     monkeypatch.setattr(reviewer, "fetch_scoped_agents_md", scoped)
     monkeypatch.setattr(
         reviewer.ReviewApps,
-        "changed_files",
-        AsyncMock(return_value=["smith-go/app.go", "deployments/main.tf"]),
+        "listed_files",
+        AsyncMock(
+            return_value=[{"filename": "smith-go/app.go"}, {"filename": "deployments/main.tf"}]
+        ),
     )
     findings = AsyncMock(return_value=[])
     monkeypatch.setattr(reviewer, "list_findings_async", findings)

@@ -7549,7 +7549,7 @@
         "type": "object"
       },
       "ReviewStep": {
-        "description": "What the app has a pull request's review do for it, once a workspace adds it to reviews.\n\nThe review follows ``instructions`` beside its own, writes only the collections in\n``writes`` (each app-written, so people cannot forge what it saves), and gets the\nthread's browser when ``browser`` asks for it. With ``paths``, glob patterns where\n``**`` spans folders and a leading ``!`` excludes, it does this only for a pull\nrequest that changes a file one pattern matches and no ``!`` pattern does.",
+        "description": "What the app has a pull request's review do for it, once a workspace adds it to reviews.\n\nThe review follows ``instructions`` beside its own, writes only the collections in\n``writes`` (each app-written, so people cannot forge what it saves), and gets the\nthread's browser when ``browser`` asks for it. With ``paths``, glob patterns where\n``**`` spans folders and a leading ``!`` excludes, it does this only for a pull\nrequest that changes a file one pattern matches and no ``!`` pattern does. With\n``triage``, a cheap model first reads the diff of those files and leaves the app out\nwhen it finds nothing the step needs to look at.",
         "properties": {
           "browser": {
             "default": false,
@@ -7584,6 +7584,19 @@
             "maxItems": 64,
             "title": "Paths",
             "type": "array"
+          },
+          "triage": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Triage"
           },
           "writes": {
             "items": {

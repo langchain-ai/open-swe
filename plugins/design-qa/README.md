@@ -7,15 +7,14 @@ The app itself uses only the generic app API.
 
 ## Inbox
 
-The inbox lists open pull requests, including those without captures, in the repositories you shared with the app: **Requested from you** (GitHub's `review-requested`, which includes your teams) and **My PRs**.
+The inbox lists open pull requests with a saved before-and-after capture in the repositories you shared with the app: **Requested from you** (GitHub's `review-requested`, which includes your teams) and **My PRs**.
 **People** lists anyone's open pull requests: search the people Robin knows by name or GitHub handle and pick one; the tab's path names them (`/people/<login>`), so going back returns to them.
 **Pinned** lists eligible pull requests you pinned from a card or a pull request's page, closed ones included; each card is read from GitHub.
 Pins stay in your private storage until you unpin them, even while a card is hidden; a pin in a repository you stop sharing is hidden until you share it again.
-All tabs, including Pinned, omit skipped and unsuccessful captures before counting, sorting and pagination; there is no visibility switch.
-A newer queued attempt or a preview known to be deploying remains visible even if an earlier capture failed or saved no paired screenshots.
-Older outcomes do not hide a newer pending or running capture.
-Saved paired screenshots remain visible after a later failed or blocked attempt, but a newer skipped outcome hides the card, including its pin.
-Each tab lists 10, 15 (the default), 20, 50 or 100 pull requests a page, sorted by recent updates, highest or lowest risk, most design system issues, or newest or oldest; Design QA keeps both choices for you in its private storage.
+All tabs, including Pinned, list a pull request only once a capture marked complete saved at least one paired scenario, before counting, sorting and pagination: one never captured, queued or capturing, waiting for its preview, or whose captures failed or were blocked without a pair stays out.
+To see why one has no capture, open it with **Open PR** or Robin's review link: its page shows the latest attempt's status and reason above the captures, with **Capture** or **Retry capture** to request one.
+A pull request's latest saved pair stays on its card after a later attempt is queued, waits for its preview, is skipped, is blocked or fails, with that attempt's badge, and **Earlier commit** when the pair is of a commit before the pull request's head.
+Each tab lists 10, 15 (the default), 20, 50 or 100 pull requests a page, sorted by recent updates, highest or lowest risk, most design system issues, or newest or oldest; Design QA keeps these choices for you in its private storage.
 Pull requests with no risk score or design system check follow the rest when sorting by those.
 When a newer Design QA release is out, a banner at the top offers to update; the web UI confirms it, asking about any new permissions, and reloads Design QA on the new release.
 GitHub's search is read a page at a time: the first page's cards show as soon as it answers while the rest load, and until then the tab shows the list its last search found, kept in your private storage.
@@ -66,6 +65,7 @@ Nothing is sent until you press Send.
 Design QA captures through its [review step](../../docs/PLUGINS.md#review-steps): an instance admin adds it in **Defaults → Apps in reviews** (`/settings`), and reviews of private repositories then follow its approved release's instructions.
 The manifest's review `paths` name the frontend files Design QA captures: components, styles, markup, images and fonts, but not tests, stories, type declarations or scripts.
 A review of a pull request that changes none of them leaves Design QA out and records it as skipped without running anything, so docs, backend and test-only changes never reach a capture.
+When it does change them, the review step's `triage` ([`triage.md`](triage.md)) has one cheap model call per commit read just those files' diff: a change that can't alter what renders, such as hooks, data plumbing, types, refactors, tests or logging, is recorded as skipped with `No visual changes: <reason>` without opening a browser, and anything else, a diff GitHub doesn't show in full, or a failed call, captures as before.
 The review reserves `skipped` for genuinely nonvisual changes.
 A missing preview/base is a blocked comparison, a known build in progress is **Preview pending**, and a failed build or sign-in keeps its concrete actionable error.
 Shared library components are traced to running consumers or their real Storybook stories, not dismissed because they lack an app route; unavailable evidence is never replaced by fabricated screenshots.
@@ -84,6 +84,7 @@ For implementation PRs, Robin's canonical pre-PR instructions organize screensho
 A PR description does not claim a capture exists just because the app is installed.
 
 Previews usually deploy after the review finishes, so name the check that passes once a preview is deployed under **Preview checks**; when it passes, Robin captures against that preview.
+With a preview check named, a push's re-review leaves Design QA to that run entirely, and a review that ends while the preview check is still deploying records **Preview pending** rather than a failure; a failed or skipped deploy stays a failure you can retry.
 A later run of that check on the same commit that is skipped or cancelled, as when editing or labelling the pull request starts the preview's workflow again, leaves the deploy standing.
 Robin has no Design QA code of its own: the instructions, and the capture document they describe, are [`review.md`](review.md), which the build puts in the manifest.
 Design QA fills in what a review leaves out: a capture's id and times come from its key and the store (`StoredCapture.read`).
@@ -116,8 +117,9 @@ It does not renew that watch indefinitely and starts at most five recovery revie
 Drafts follow the author's existing draft-review preference, falling back to the instance default.
 
 Publishing and merging are separate steps.
-Build version 0.7.0 from this directory, publish `bundle/index.html` as a new release of the existing app, update the installed app in Settings → Apps, and have an instance admin approve that same release globally under Defaults → Apps in reviews.
-Reviews follow `review.md` and `paths` from the approved release only, so the design system check, recordings and frontend-only triage start once that release is approved, and triage once the backend that reads `paths` is deployed; an earlier backend ignores them.
+Build version 0.8.0 from this directory, publish `bundle/index.html` as a new release of the existing app, update the installed app in Settings → Apps, and have an instance admin approve that same release globally under Defaults → Apps in reviews.
+Reviews follow `review.md` and `paths` from the approved release only, so the design system check, recordings and the frontend-file filter start once that release is approved, and the filter once the backend that reads `paths` is deployed; an earlier backend ignores them.
+The cheap triage starts once 0.8.0 is approved and the backend that reads `review.triage` is deployed; an earlier backend ignores it, and the inbox's saved-pair filter works on any backend.
 Dark captures start once 0.5.0 is approved, and surface mapping and **Not captured** once 0.6.0 is; 0.6.0's review instructions exceed 8,000 characters, so publish it only once the backend that accepts up to 16,000 is deployed; the **People** tab needs a web UI and backend with `people.search` and `pulls.search`'s `author`, and fails to search on an earlier one; reading the inbox's search a page at a time and **Robin PR view** need a web UI and backend with the paged search and `nav.openReview`, and an earlier web UI reads every page at once.
 
 The backend must support `review.path`, returned app result URLs, completed-result publication and retryable outcomes before approving a release that uses them.

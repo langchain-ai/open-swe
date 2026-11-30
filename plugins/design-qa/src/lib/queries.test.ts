@@ -56,29 +56,43 @@ function host(documents: Record<string, Record<string, object>>): PluginHost {
 }
 
 describe("DesignQa", () => {
-  it("selects each pull request's newest capture across pages", async () => {
+  it("selects each pull request's newest capture, and newest pair, across pages", async () => {
+    const paired = {
+      status: "complete",
+      report: { scenarios: [{ before_url: "base.png", after_url: "pr.png" }] },
+    }
     // Enough captures of other pull requests to fill more than one page.
-    const captures = Object.fromEntries(
-      [
-        key(7, 1),
-        key(7, 2),
-        key(9, 1),
-        ...Array.from({ length: 600 }, (_, index) => key(1000 + index, 1)),
-      ].map((name) => [name, { status: "complete" }])
-    )
+    const captures = Object.fromEntries([
+      [key(7, 1), paired],
+      [key(7, 2), { status: "failed" }],
+      [key(9, 1), { status: "complete" }],
+      ...Array.from({ length: 600 }, (_, index) => [
+        key(1000 + index, 1),
+        paired,
+      ]),
+    ])
     const qa = DesignQa.of(host({ captures }))
 
-    const { runs } = await qa.repositoryCaptures(REPOSITORY)
+    const { runs, latest } = await qa.repositoryCaptures(REPOSITORY)
 
-    expect(runs.get(7)?.id).toBe(key(7, 2).split("/")[2])
-    expect(runs.get(9)?.id).toBe(key(9, 1).split("/")[2])
+    expect(latest.get(7)?.id).toBe(key(7, 2).split("/")[2])
+    expect(runs.get(7)?.id).toBe(key(7, 1).split("/")[2])
+    expect(latest.get(9)?.id).toBe(key(9, 1).split("/")[2])
+    expect(runs.has(9)).toBe(false)
     expect(runs.get(1599)?.id).toBe(key(1599, 1).split("/")[2])
-    expect(runs.has(8)).toBe(false)
+    expect(latest.has(8)).toBe(false)
   })
 
-  it("keeps newer capture attempts and saved evidence visible, but omits skipped and unsuccessful cards, including pins", async () => {
+  it("lists only saved pairs, keeping one through a later attempt", async () => {
     const created = new Date(Date.now() - 60_000).toISOString()
     const requested = new Date().toISOString()
+    const paired = {
+      status: "complete",
+      created_at: created,
+      report: {
+        scenarios: [{ before_url: "base.png", after_url: "pr.png" }],
+      },
+    }
     const qa = DesignQa.of(
       host({
         captures: {
@@ -94,18 +108,13 @@ describe("DesignQa", () => {
             created_at: requested,
             updated_at: requested,
           },
-          [key(17, 1)]: {
-            status: "complete",
-            created_at: created,
-            report: {
-              scenarios: [{ before_url: "base.png", after_url: "pr.png" }],
-            },
-          },
-          [key(14, 1)]: {
-            status: "complete",
-            report: {
-              scenarios: [{ before_url: "base.png", after_url: "pr.png" }],
-            },
+          [key(17, 1)]: paired,
+          [key(14, 1)]: paired,
+          [key(18, 1)]: paired,
+          [key(18, 2)]: {
+            status: "failed",
+            error: "Browser unavailable",
+            created_at: requested,
           },
         },
         review_outcomes: Object.fromEntries(
@@ -144,15 +153,15 @@ describe("DesignQa", () => {
       createdAt: null,
       updatedAt: null,
     }
+    const numbers = [7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
     for (const pinned of [false, true]) {
-      const items = [7, 9, 10, 11, 12, 13, 14, 15, 16, 17].flatMap((number) => {
+      const listed = numbers.flatMap((number) => {
         const item = DesignQa.item({ ...pull, number }, found, null, pinned)
         return item ? [item] : []
       })
-      expect(items.map((item) => item.pull.number)).toEqual([
-        11, 12, 13, 14, 16,
-      ])
-      expect(items[3]?.run?.report?.scenarios[0]?.before_url).toBe("base.png")
+      expect(listed.map((item) => item.pull.number)).toEqual([14, 17, 18])
+      expect(listed[2]?.run?.report?.scenarios[0]?.before_url).toBe("base.png")
+      expect(listed[2]?.attempt?.reason).toBe("Browser unavailable")
     }
   })
 

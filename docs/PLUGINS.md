@@ -105,7 +105,7 @@ The manifest is a JSON script inside the bundle, read when a version is publishe
 | `sidebar.icon` | One of `puzzle-piece`, `notebook`, `file-text`, `book-open`, `kanban`, `chart-bar`, `chat-circle`, `calendar`, `lightbulb`, `images`, `siren`, `robot`. |
 | `permissions` | What the plugin may ask for; see below. |
 | `collections` | Optional rules for storage collections, by name: `{ "captures": { "write": "app" } }`; see [Who writes a collection](#who-writes-a-collection). |
-| `review` | Optional work pull request reviews do for the app: `{ "instructions": "…", "writes": ["captures"], "browser": true, "paths": ["**/*.tsx"] }`; see [Review steps](#review-steps). |
+| `review` | Optional work pull request reviews do for the app: `{ "instructions": "…", "writes": ["captures"], "browser": true, "paths": ["**/*.tsx"], "triage": "…" }`; see [Review steps](#review-steps). |
 
 ### Permissions
 
@@ -356,7 +356,8 @@ An app can have pull request reviews do work for it, such as screenshotting a fr
   "instructions": "Screenshot the routes the diff changes on the preview and on the base…",
   "writes": ["captures"],
   "browser": true,
-  "paths": ["**/*.tsx", "**/*.css", "!**/*.test.*"]
+  "paths": ["**/*.tsx", "**/*.css", "!**/*.test.*"],
+  "triage": "Work is needed when the change alters markup, styles or copy…"
 }
 ```
 
@@ -381,6 +382,10 @@ An app can have pull request reviews do work for it, such as screenshotting a fr
   A review of any other pull request leaves the app out, records its outcome as `skipped` without running its instructions, and starts no run for its preview.
   Robin reads the changed files as the GitHub App and judges the first 3,000, all GitHub lists.
   When GitHub won't answer even after retrying, the app is left out too, with its outcome recorded as `failed` so a person can retry it.
+- `triage`, optional, at most 4,000 characters, says which changes the step's work is and isn't needed for.
+  Before a review takes the app on, one cheap model call per app release, base and head commit, shared by every review, tool and replica, reads the diff of only the files `paths` names, at most 40,000 characters, and answers `visual`, `nonvisual` or `unsure` with a one-sentence reason.
+  `nonvisual` leaves the app out, records its outcome as `skipped` with `No visual changes: <reason>`, and starts no run for its preview.
+  Anything else, a file GitHub shows no text diff for, a diff over that size, a head that moved on, or a failed call, runs the step as before.
 
 An admin adds apps to reviews in **Defaults → Apps in reviews**, or with `manage_review_apps`.
 Reviews follow the release that was newest when the admin added the app, so a later release changes no review until an admin updates it, and only on private repositories, whose previews run only code the organization's members pushed.
@@ -389,6 +394,7 @@ A review usually finishes before its pull request's preview is up.
 Under **Preview checks** there, or with `manage_review_apps`, the admin names the checks whose success means a pull request's preview serves its head commit, such as a deploy workflow's last job.
 Name a check that is skipped when no preview is built, so pull requests without one start nothing.
 When one of them passes for an open pull request whose head is still that commit, in a private repository Robin reviews automatically, and the review works for an app whose step browses, Robin runs its review again to do only the apps' review steps against the preview.
+A push's re-review then leaves apps that browse to that run entirely, and a review that took one on but ends without its outcome while a check is still deploying its commit records it `blocked` with `Preview pending: waiting for <check> on <commit>`, not `failed`.
 A preview can deploy before Robin has reviewed the pull request, or while it's a draft, so Robin looks again every five minutes for an hour.
 An explicitly blocked temporary prerequisite can request `retryable: true` when recording its outcome; it uses this existing three-run budget, without another webhook.
 Missing access, failed deployments and unsupported previews should remain terminal blocked outcomes.
@@ -652,7 +658,7 @@ Shared automatic-review and preview-check gates still apply.
 Duplicate queued work is reused; requests are limited to three per app and PR per hour.
 The call returns a `ReviewOutcome`, including an actionable blocked reason when preview reviews are not configured.
 
-Apps with storage access may read the reserved `review_outcomes` collection in their repository scope.
+Apps with storage access may read the reserved `review_outcomes` collection in their repository scope; `review_triage`, where Robin keeps each commit's triage, is reserved the same way.
 Keys are `pulls/<number>/<run-or-request-id>`; documents contain `id`, `head_sha`, `created_at`, `status` (`queued`, `complete`, `blocked`, `failed`, `skipped`) and `reason`.
 Only the host writes this collection.
 Order by `created_at` when selecting the latest attempt: runtime run IDs are not necessarily time ordered.

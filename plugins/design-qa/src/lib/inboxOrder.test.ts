@@ -50,7 +50,9 @@ it("orders the inbox by time, risk or design system issues, unranked last", () =
 })
 
 it("reads saved preferences, falling back on what it doesn't know", () => {
-  expect(InboxOrder.read({ pageSize: 50, sort: "risk-high" })).toEqual({
+  expect(
+    InboxOrder.read({ pageSize: 50, sort: "risk-high", attention: true })
+  ).toEqual({
     pageSize: 50,
     sort: "risk-high",
   })
