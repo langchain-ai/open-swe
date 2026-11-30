@@ -46,7 +46,7 @@ async def _cached(name: str, load: Callable[[], Awaitable[Settings]]) -> Setting
 
 async def cached_settings() -> Settings:
     """The global defaults used by every run."""
-    return await cached_instance_settings()
+    return Settings.current() or await cached_instance_settings()
 
 
 async def cached_instance_settings() -> Settings:

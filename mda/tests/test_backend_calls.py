@@ -1501,11 +1501,15 @@ async def test_turn_reconciliation_reaches_runtime_root_llm_and_nested_calls(
         "billing_bucket": "user",
         "ls_git_repo": "org/configured",
     }
+    flags: dict[str, JsonValue] = {
+        "instance": {"model_routing_enabled": True, "model_routing_split": False},
+        "personal": {"experimental_background_callbacks": False},
+    }
     final = {**actor, "ls_git_repo": "org/actual", "ls_git_branch": "Exact/PR-head"}
     backend = _run_backend(
         invocation_id="turn",
         catalog=Catalog(
-            trace_metadata=actor,
+            trace_metadata={**actor, "feature_flags": flags},
             trace_tags=["model_routing:active"],
             inbox=_INBOX,
             loop=LoopRules(routing=RoutingRules(shadow=True)),
@@ -1601,6 +1605,7 @@ async def test_turn_reconciliation_reaches_runtime_root_llm_and_nested_calls(
         "model_route": "default",
     }
     assert "ls_git_repo" not in parent.metadata
+    assert "feature_flags" not in parent.metadata
     created = {call.kwargs["id"]: call.kwargs for call in client.create_run.call_args_list}
     assert any(run["run_type"] == "llm" for run in created.values())
     assert any(run["run_type"] == "tool" for run in created.values())
@@ -1608,6 +1613,7 @@ async def test_turn_reconciliation_reaches_runtime_root_llm_and_nested_calls(
     for run in created.values():
         if run["run_type"] == "llm" or run["name"] == "look":
             sent = _run_metadata(run)
+            assert sent["feature_flags"] == flags
             assert {key for key, value in actor.items() if sent.get(key) != value} <= {
                 "LANGSMITH_AGENT_VERSION",
                 "ls_git_repo",
@@ -1636,6 +1642,7 @@ async def test_turn_reconciliation_reaches_runtime_root_llm_and_nested_calls(
     for run_id in attributed:
         metadata = reconciled[run_id]
         assert metadata.items() >= final.items()
+        assert metadata["feature_flags"] == flags
         assert metadata["open_swe_git_targets"] == [
             {"repo": "org/actual", "branch": "Exact/PR-head"},
             {"repo": "org/later", "branch": "later/head"},
@@ -1794,9 +1801,10 @@ def test_labeled_calls_skip_their_parent_steps_own_tags() -> None:
 async def test_a_resumed_runs_calls_are_labeled_without_its_root() -> None:
     client = MagicMock(spec=Client)
     trace = TurnTrace()
+    flags: dict[str, JsonValue] = {"instance": {"model_routing_split": False}}
 
     async def resumed(_: object) -> None:
-        with trace.labeled({"ls_git_repo": "org/repo"}):
+        with trace.labeled({"ls_git_repo": "org/repo", "feature_flags": flags}):
             await FakeListChatModel(responses=["done"]).ainvoke("hello")
 
     await RunnableLambda(resumed).ainvoke(
@@ -1808,6 +1816,7 @@ async def test_a_resumed_runs_calls_are_labeled_without_its_root() -> None:
     ]
     assert trace.root is None
     assert _run_metadata(llm)["ls_git_repo"] == "org/repo"
+    assert _run_metadata(llm)["feature_flags"] == flags
     assert _run_metadata(llm)["ls_harness_name"] == "robin"
 
 

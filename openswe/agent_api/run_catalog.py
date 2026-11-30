@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Final
+from uuid import UUID
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
@@ -38,6 +39,8 @@ from openswe.agent_api.runs import run_config
 from openswe.agent_api.tokens import AGENT_TURN_KEY, AgentTurnSettings, RemoteRun, RunSettings
 from openswe.agent_api.tool_sets import ToolSet
 from openswe.config import ENV
+from openswe.dashboard.profiles import get_profile
+from openswe.dashboard.settings_cache import cached_settings
 from openswe.dispatch import COMPLETION_WEBHOOK_URL
 from openswe.execution import ExecutionProfile
 from openswe.prompts import common_prompt, prompt
@@ -53,6 +56,7 @@ from openswe.server import (
 )
 from openswe.threads.access import agent_version_metadata
 from openswe.trace_metadata import RunOrigin, TraceVisibility
+from openswe.users import User
 from openswe.utils.json_types import thread_metadata
 from openswe.utils.startup_trace import apm_span
 from openswe.utils.thread_reads import read_thread, shared_thread_reads
@@ -82,6 +86,15 @@ _DESCRIBED_TOOLS: Final = ("eval",)
 _FILE_TOOLS: Final = frozenset(DEEP_AGENT_TOOL_NAMES) - _MDA_TOOLS
 
 _json_object = TypeAdapter(dict[str, JsonValue])
+_optional_flag = TypeAdapter(bool | None)
+_TRACE_FLAGS: Final = (
+    "review_draft_prs",
+    "implementation_walkthrough_enabled",
+    "concise_walkthrough_enabled",
+    "pr_summaries",
+    "model_selection_enabled",
+    "slack_follow_up_suggestions",
+)
 
 
 @dataclass(frozen=True)
@@ -110,6 +123,7 @@ class RunCatalog:
         self.config = config
         self.execution = execution
         self.visibility = visibility
+        self.feature_flags: dict[str, JsonValue] = {}
 
     @classmethod
     async def of(cls, kind: RunKind, run: RemoteRun) -> RunCatalog:
@@ -123,7 +137,8 @@ class RunCatalog:
             }
         surface = ToolSurface()
         # The kind's lookups consult the thread's ownership and access many times over.
-        with ExecutionProfile.bind(execution):
+        defaults = await cached_settings()
+        with ExecutionProfile.bind(execution), defaults.bind():
             async with shared_thread_reads():
                 with apm_span("start_run.catalog.kind", {}):
                     await kind.catalog(config, surface)
@@ -131,7 +146,12 @@ class RunCatalog:
                     await surface.prepare()
                 with apm_span("start_run.catalog.visibility", {}):
                     visibility = await cls.thread_visibility(run.thread_id)
-        return cls(kind, run, surface, config, execution, visibility)
+                catalog = cls(kind, run, surface, config, execution, visibility)
+                try:
+                    catalog.feature_flags = await catalog._feature_flags()
+                except Exception:
+                    logger.warning("Could not snapshot run feature flags", exc_info=True)
+        return catalog
 
     @staticmethod
     async def thread_visibility(thread_id: str) -> str | None:
@@ -290,6 +310,57 @@ class RunCatalog:
             model_call_limit=surface.model_call_limit,
         )
 
+    async def _feature_flags(self) -> dict[str, JsonValue]:
+        """Allowlisted effective defaults and actor opt-ins observed at catalog creation."""
+        defaults = await cached_settings()
+        cfg = RunConfig.from_config(self.config)
+        mode = defaults.get("slack_bot_trigger_mode")
+        snapshot: dict[str, JsonValue] = {
+            "instance": {
+                **{name: defaults.get(name) is True for name in _TRACE_FLAGS},
+                "review_trace_links": defaults.review_trace_links_enabled,
+                "model_routing_enabled": defaults.model_routing_enabled,
+                "model_routing_split": defaults.model_routing_split,
+                "fable_enabled": defaults.fable_enabled,
+                "expedited_review_enabled": defaults.expedited_review_enabled,
+                "human_review_auto_merge_enabled": defaults.human_review_auto_merge_enabled,
+                "slack_bot_trigger_mode": mode if mode in {"true", "false"} else "mentions",
+            },
+            "run": {"personal_settings_tools_enabled": cfg.personal_settings_tools_enabled},
+        }
+        try:
+            metadata = thread_metadata(await read_thread(self.run.thread_id))
+        except Exception:
+            logger.warning("Could not resolve personal flag trace audience", exc_info=True)
+            return snapshot
+        if (
+            metadata.get("visibility") != "private"
+            or metadata.get("owner_type") != "user"
+            or not metadata.get("owner_user_id")
+        ):
+            return snapshot
+        turn = self.settings().agent
+        if turn is not None:
+            person = await User.get(turn.profile_user_id) if turn.profile_user_id else None
+        elif cfg.user_id:
+            person = await User.get(UUID(cfg.user_id))
+        else:
+            person = await User.for_login("github", cfg.github_login) if cfg.github_login else None
+        if person is not None and str(person.id) == metadata["owner_user_id"]:
+            preferences = person.typed_preferences
+            profile = await get_profile(cfg.github_login) if cfg.github_login else None
+            snapshot["personal"] = {
+                "concierge_mode": preferences.concierge_mode,
+                "experimental_proactivity": preferences.experimental_proactivity,
+                "experimental_background_callbacks": bool(
+                    profile
+                    and _optional_flag.validate_python(
+                        profile.get("experimental_background_callbacks")
+                    )
+                ),
+            }
+        return snapshot
+
     async def granted(self) -> Catalog:
         """The catalog, with who the run acts for, the sandbox MDA creates for it, and the
         grant of each operation to the run."""
@@ -303,6 +374,7 @@ class RunCatalog:
             update={
                 "trace_metadata": {
                     **trace_actor(self.config),
+                    **({"feature_flags": self.feature_flags} if self.feature_flags else {}),
                     "origin": RunOrigin.resolve(
                         metadata.get("origin"),
                         inherited=self.run.configurable.get("origin"),

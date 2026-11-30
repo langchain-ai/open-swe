@@ -3,7 +3,9 @@
 import asyncio
 import logging
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, get_args
 from uuid import UUID
 
@@ -32,6 +34,8 @@ from openswe.ui_invalidations import Topic
 from openswe.utils.time import now_iso
 
 logger = logging.getLogger(__name__)
+
+_run_settings: ContextVar[Settings | None] = ContextVar("run_settings", default=None)
 
 # Cap the guidelines so a runaway value can't dominate the reviewer
 # prompt. Generous enough for a detailed policy, small enough to stay bounded.
@@ -475,7 +479,7 @@ async def get_instance_settings() -> Settings:
 
 async def get_settings() -> Settings:
     """The global defaults used by every run."""
-    return await get_instance_settings()
+    return Settings.current() or await get_instance_settings()
 
 
 def _record_values(update: SettingsUpdate) -> dict[str, Any]:
@@ -570,6 +574,19 @@ class Settings(Mapping[str, Any]):
 
     def __init__(self, values: Mapping[str, Any]) -> None:
         self._values = dict(values)
+
+    @staticmethod
+    def current() -> Settings | None:
+        return _run_settings.get()
+
+    @contextmanager
+    def bind(self) -> Generator[None]:
+        """Keep catalog decisions and their trace snapshot on the same defaults."""
+        token = _run_settings.set(self)
+        try:
+            yield
+        finally:
+            _run_settings.reset(token)
 
     @staticmethod
     async def load(*, session: AsyncSession) -> Settings:

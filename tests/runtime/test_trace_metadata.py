@@ -4,6 +4,11 @@ from uuid import uuid4
 
 import pytest
 
+from openswe.agent_api.run_catalog import RunCatalog
+from openswe.agent_api.run_kinds import RunKind
+from openswe.agent_api.tokens import AGENT_TURN_KEY, AgentTurnSettings, RemoteRun
+from openswe.dashboard import settings
+from openswe.sandboxes.tool_runtime import ToolSurface
 from openswe.threads import runtimes
 from openswe.threads.store import THREADS
 from openswe.users import User
@@ -116,3 +121,133 @@ async def test_run_is_stamped_with_its_kind(
     )
     assert rewritten["metadata"]["kind"] == expected
     assert rewritten["config"]["metadata"]["kind"] == expected
+
+
+@pytest.mark.parametrize(
+    ("enabled", "actor", "audience"),
+    [
+        (None, "canonical", "private"),
+        (True, "canonical", "private"),
+        (False, "legacy", "private"),
+        (True, "unlinked", "private"),
+        (True, "system", "private"),
+        (True, "canonical", "collaborator"),
+        (True, "canonical", "public"),
+        (True, "canonical", "unowned"),
+        (True, "canonical", "unavailable"),
+        (True, "canonical", "system"),
+    ],
+)
+async def test_catalog_snapshots_only_effective_feature_flags(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool | None, actor: str, audience: str
+) -> None:
+    owner_id = uuid4()
+    sender_id = uuid4() if audience == "collaborator" else owner_id
+    monkeypatch.setattr(
+        "openswe.agent_api.run_catalog.read_thread",
+        AsyncMock(
+            return_value={
+                "thread_id": "t",
+                "metadata": {
+                    "visibility": "public" if audience == "public" else "private",
+                    "owner_type": "system" if audience == "system" else "user",
+                    "owner_user_id": str(owner_id) if audience != "unowned" else None,
+                },
+            },
+            side_effect=LookupError("unavailable") if audience == "unavailable" else None,
+        ),
+    )
+    person = User(
+        id=sender_id,
+        preferences={
+            **(
+                {"concierge_mode": enabled, "experimental_proactivity": enabled}
+                if enabled is not None
+                else {}
+            ),
+            "thread_title_instructions": "private-instructions",
+            "proactive_offered_at": {"private-playbook": "private-timestamp"},
+            "future_flag": True,
+        },
+    )
+    lookup = AsyncMock(return_value=person)
+    legacy = AsyncMock(return_value=person)
+    monkeypatch.setattr(User, "get", lookup)
+    monkeypatch.setattr(User, "for_login", legacy)
+    monkeypatch.setattr(
+        settings.INSTANCE_SETTINGS,
+        "get",
+        AsyncMock(
+            return_value={
+                "review_draft_prs": enabled,
+                "pr_summaries": enabled,
+                "model_routing_enabled": enabled,
+                "slack_bot_trigger_mode": "false" if enabled is False else None,
+                "org_guidelines": "private-guidelines",
+                "future_flag": True,
+            }
+        ),
+    )
+    defaults = await settings.load_instance_settings()
+    profile = AsyncMock(
+        return_value={
+            "experimental_background_callbacks": enabled,
+            "concierge_mode": not bool(enabled),
+            "thread_title_instructions": "private-profile",
+            "future_flag": True,
+        }
+    )
+    monkeypatch.setattr("openswe.agent_api.run_catalog.get_profile", profile)
+    configurable = {
+        "user_id": str(owner_id),
+        "github_login": "sender" if actor != "unlinked" else None,
+        "personal_settings_tools_enabled": enabled is True,
+    }
+    if actor in {"canonical", "system", "unlinked"}:
+        configurable[AGENT_TURN_KEY] = AgentTurnSettings(
+            title_model_id="openai:gpt-6.1-sol",
+            profile_user_id=sender_id if actor != "system" else None,
+        ).model_dump(mode="json")
+    if actor == "legacy":
+        configurable.pop("user_id")
+    catalog = RunCatalog(
+        RunKind(),
+        RemoteRun(thread_id="t", assistant_id="agent", expires_at=1, configurable={}),
+        ToolSurface(),
+        {"configurable": configurable},
+    )
+    with defaults.bind():
+        assert await settings.get_settings() is defaults
+        snapshot = await catalog._feature_flags()
+    assert settings.Settings.current() is None
+    assert snapshot["instance"] == {
+        "review_draft_prs": bool(enabled),
+        "implementation_walkthrough_enabled": False,
+        "concise_walkthrough_enabled": False,
+        "pr_summaries": enabled if enabled is not None else True,
+        "review_trace_links": True,
+        "model_routing_enabled": enabled if enabled is not None else True,
+        "model_routing_split": False,
+        "model_selection_enabled": False,
+        "fable_enabled": False,
+        "expedited_review_enabled": False,
+        "slack_follow_up_suggestions": False,
+        "human_review_auto_merge_enabled": True,
+        "slack_bot_trigger_mode": "false" if enabled is False else "mentions",
+    }
+    assert snapshot["run"] == {"personal_settings_tools_enabled": enabled is True}
+    if actor == "system" or audience != "private":
+        assert "personal" not in snapshot
+        profile.assert_not_awaited()
+    else:
+        assert snapshot["personal"] == {
+            "concierge_mode": bool(enabled),
+            "experimental_proactivity": bool(enabled),
+            "experimental_background_callbacks": bool(enabled) and actor != "unlinked",
+        }
+        if actor == "legacy":
+            legacy.assert_awaited_once_with("github", "sender")
+        else:
+            lookup.assert_awaited_once_with(sender_id)
+    assert "private-" not in str(snapshot)
+    assert "future_flag" not in str(snapshot)
