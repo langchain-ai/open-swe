@@ -1,6 +1,7 @@
 import asyncio
 import importlib
 import time
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +22,7 @@ from openswe.monitors.sandbox import (
 )
 from openswe.sandboxes.scripts import SandboxScript, source
 from openswe.sandboxes.tool_access import ToolAccess
+from openswe.tasks import schemas
 from openswe.webhooks import event_matches
 from openswe.webhooks.event_matches import EventMatch
 
@@ -339,6 +341,38 @@ async def test_monitor_output_is_owed_once_however_often_it_is_read() -> None:
 
 
 @pytest.mark.usefixtures("registry_db")
+async def test_monitor_events_resume_a_shared_thread_as_whoever_started_that_monitor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bob = SimpleNamespace(id=uuid.uuid4(), github_login="bob")
+    carol = SimpleNamespace(id=uuid.uuid4(), github_login="carol")
+    people = {person.id: person for person in (bob, carol)}
+    monkeypatch.setattr(schemas.User, "get", AsyncMock(side_effect=people.get))
+    metadata = {
+        "visibility": "public",
+        "owner_type": "user",
+        "owner_login": "alice",
+        "source": "slack",
+        "monitor_requesters": {"mon-bob": str(bob.id), "mon-carol": str(carol.id)},
+    }
+    event = MonitorEvent.model_validate({"seq": 1, "at_raw_line": 1, "lines": ["ERROR"]})
+    started = [
+        PendingMonitor(monitor_id=monitor_id, status="running", events_pending=[event])
+        for monitor_id in ("mon-bob", "mon-carol", "mon-unknown")
+    ]
+
+    monitors = SandboxMonitors(LocalShell(), "thread-1")
+    await ThreadMonitorDelivery("thread-1", metadata, monitors)._record(started)
+
+    logins = {
+        match.delivery_id: match.run_config.get("github_login")
+        for match in await EventMatch.owed("thread-1")
+    }
+    # Never the thread's owner: with no one recorded, the run asks for an @mention again.
+    assert logins == {"mon-bob:1": "bob", "mon-carol:1": "carol", "mon-unknown:1": None}
+
+
+@pytest.mark.usefixtures("registry_db")
 async def test_dashboard_lists_event_listeners_without_waking_an_idle_sandbox(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -606,8 +640,11 @@ async def test_a_concurrent_sync_cannot_untrack_a_starting_monitor(
         lambda *_: SimpleNamespace(start=AsyncMock(return_value=60)),
     )
     monkeypatch.setattr(monitor_tool, "uses_completion_callback", AsyncMock(return_value=True))
+    bob = SimpleNamespace(id=uuid.uuid4())
     monkeypatch.setattr(
-        monitor_tool.RunConfig, "from_runtime", lambda: SimpleNamespace(origin="dashboard")
+        monitor_tool.RunConfig,
+        "from_runtime",
+        lambda: SimpleNamespace(origin="dashboard", github_requester=AsyncMock(return_value=bob)),
     )
 
     launching = asyncio.Event()
@@ -646,3 +683,4 @@ async def test_a_concurrent_sync_cannot_untrack_a_starting_monitor(
     assert result["success"] is True
     assert running is True
     assert threads.metadata["running_monitors"] == [result["monitor_id"]]
+    assert threads.metadata["monitor_requesters"] == {result["monitor_id"]: str(bob.id)}

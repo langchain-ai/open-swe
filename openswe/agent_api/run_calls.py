@@ -273,6 +273,11 @@ class TokenRun:
         self.run = run
         self.run_id = run_id
         self.config = self._config()
+        self._inbox = ThreadInbox(
+            run.thread_id,
+            background_requester_id=RunConfig.from_config(self.config).background_requester_id,
+            requester_id=run.settings.agent.profile_user_id if run.settings.agent else None,
+        )
         self.activity = SegmentActivity(run)
 
     @classmethod
@@ -335,9 +340,8 @@ class TokenRun:
     async def inbox(self, request: InboxRead) -> Inbox:
         if request.spec is None:
             return Inbox()
-        inbox = ThreadInbox(self.run.thread_id)
-        await inbox.receive(request.received.queued, request.received.events)
-        taken = await inbox.read(request.run_id or str(uuid4()), request.spec)
+        await self._inbox.receive(request.received.queued, request.received.events)
+        taken = await self._inbox.read(request.run_id or str(uuid4()), request.spec)
         return Inbox(
             messages=dump_messages(as_messages(taken.messages)),
             update=taken.state_update(request.run_id),
@@ -345,7 +349,7 @@ class TokenRun:
         )
 
     async def inbox_received(self, request: InboxReceipt) -> Done:
-        await ThreadInbox(self.run.thread_id).receive(request.items.queued, request.items.events)
+        await self._inbox.receive(request.items.queued, request.items.events)
         return Done()
 
     async def _reporting[T](
@@ -476,7 +480,7 @@ class TokenRun:
         await self._report_stale_execution()
         if events := _carried_events(self.config):
             # The events this run was started to carry are its input: it holds them now.
-            await ThreadInbox(self.run.thread_id).receive(events=events)
+            await self._inbox.receive(events=events)
         # Off the event loop: rebuilding a long conversation, or a review's diff line set,
         # takes seconds of CPU that would stall every other request.
         state = await asyncio.to_thread(call_state, request, self.kind.restore)

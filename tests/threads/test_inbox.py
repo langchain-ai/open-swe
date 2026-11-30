@@ -1,7 +1,9 @@
 from typing import Any
 from unittest.mock import AsyncMock, patch
+from uuid import UUID, uuid4
 
 import pytest
+from pydantic import JsonValue
 from runtime_api.catalog import InboxSpec
 
 from openswe.input_messages import RunMessage
@@ -146,34 +148,58 @@ async def test_inbox_receives_only_the_follow_ups_it_read(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("requester_id", "background"), [(None, False), (uuid4(), True), (uuid4(), False)]
+)
 async def test_a_run_holds_the_events_it_was_started_with_once_prepared(
-    registry_db: None,
+    registry_db: None, requester_id: UUID | None, background: bool
 ) -> None:
-    from runtime_api.loop import InboxRead, Prepare
+    from runtime_api.loop import InboxItems, InboxRead, InboxReceipt, Prepare
 
     from openswe.agent_api.run_calls import TokenRun
     from openswe.agent_api.run_kinds import RunKind
-    from openswe.agent_api.tokens import RemoteRun
+    from openswe.agent_api.tokens import AgentTurnSettings, RemoteRun, RunSettings
     from openswe.database import postgres
     from openswe.webhooks.event_matches import EventMatch
 
     class Parts(RunKind):
         assistant_id = "agent"
 
+    configurable: dict[str, JsonValue] = (
+        {"background_requester_id": str(requester_id)} if requester_id else {}
+    )
     carried = EventMatch(
-        thread_id="thread-1", source="sandbox", delivery_id="m:1", content="ran", run_config={}
+        thread_id="thread-1",
+        source="sandbox",
+        delivery_id="m:1",
+        content="ran",
+        run_config=configurable,
     )
     pending = EventMatch(
-        thread_id="thread-1", source="sandbox", delivery_id="m:2", content="ran", run_config={}
+        thread_id="thread-1",
+        source="sandbox",
+        delivery_id="m:2",
+        content="ran",
+        run_config=configurable,
+    )
+    other = EventMatch(
+        thread_id="thread-1",
+        source="sandbox",
+        delivery_id="m:3",
+        content="Someone else's command finished",
+        run_config={"background_requester_id": str(uuid4())},
     )
     async with postgres.session() as session:
-        await carried.record(session)
-        await pending.record(session)
+        for match in (carried, pending, other):
+            await match.record(session)
     run = RemoteRun(
         thread_id="thread-1",
         assistant_id="agent",
-        configurable={},
-        metadata={"event_match_ids": [str(carried.id)]},
+        configurable=configurable if background else {},
+        settings=RunSettings(
+            agent=AgentTurnSettings(title_model_id="test", profile_user_id=requester_id)
+        ),
+        metadata={"event_match_ids": [str(carried.id), str(other.id)]},
     )
 
     # The thread has no sandbox here: MDA opened none for the run.
@@ -183,8 +209,81 @@ async def test_a_run_holds_the_events_it_was_started_with_once_prepared(
     )
     prepared = await TokenRun.answer(Parts(), run, "prepare", asked.model_dump(mode="json"))
 
-    assert [match.id for match in await EventMatch.owed("thread-1")] == [pending.id]
+    assert [match.id for match in await EventMatch.owed("thread-1")] == [pending.id, other.id]
     # The first model call's inbox read comes back with the preparation: it holds what
     # the run was not started with, which stays owed until the run receives it.
     assert isinstance(prepared, dict) and isinstance(inbox := prepared["inbox"], dict)
     assert inbox["items"] == {"queued": [], "events": [str(pending.id)]}
+    await TokenRun.answer(
+        Parts(),
+        run,
+        "inbox_received",
+        InboxReceipt(items=InboxItems(events=[pending.id, other.id])).model_dump(mode="json"),
+    )
+    assert [match.id for match in await EventMatch.owed("thread-1")] == [other.id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("requester", "background"),
+    [("bob", True), ("carol", True), (None, False), ("bob", False), ("carol", False)],
+)
+async def test_active_run_inbox_keeps_other_background_requesters_owed(
+    monkeypatch: pytest.MonkeyPatch, requester: str | None, background: bool
+) -> None:
+    from runtime_api.loop import InboxRead
+
+    from openswe.agent_api.run_calls import TokenRun
+    from openswe.agent_api.run_kinds import RunKind
+    from openswe.agent_api.tokens import AgentTurnSettings, RemoteRun, RunSettings
+    from openswe.tasks.messages import TaskMessage
+    from openswe.webhooks.event_matches import EventMatch
+
+    class Parts(RunKind):
+        assistant_id = "agent"
+
+    people = {"bob": uuid4(), "carol": uuid4()}
+    matches = [
+        EventMatch(
+            thread_id="thread-1",
+            source="sandbox",
+            delivery_id=f"monitor:{person}",
+            content="Command finished",
+            run_config={"background_requester_id": str(people[person])} if person else {},
+        )
+        for person in ("bob", "carol", None, "bob")
+    ]
+    monkeypatch.setattr(EventMatch, "owed", AsyncMock(return_value=matches))
+    monkeypatch.setattr(TaskMessage, "owed", AsyncMock(return_value=[]))
+    monkeypatch.setattr(QueuedMessage, "for_thread", AsyncMock(return_value=[]))
+    run = RemoteRun(
+        thread_id="thread-1",
+        assistant_id="agent",
+        configurable={"background_requester_id": str(people[requester])}
+        if background and requester
+        else {},
+        settings=RunSettings(
+            agent=AgentTurnSettings(
+                title_model_id="test",
+                profile_user_id=people["carol" if requester == "bob" else "bob"]
+                if background
+                else people.get(requester)
+                if requester
+                else None,
+            )
+        ),
+    )
+    answered = await TokenRun.answer(
+        Parts(),
+        run,
+        "inbox",
+        InboxRead(run_id="run-1", spec=InboxSpec(events=True, surface="web")).model_dump(
+            mode="json"
+        ),
+    )
+    assert isinstance(answered, dict) and isinstance(items := answered["items"], dict)
+    allowed = {people[requester]} if requester else {None}
+    if not background:
+        allowed.add(None)
+    expected = [str(match.id) for match in matches if match.background_requester_id in allowed]
+    assert items["events"] == expected

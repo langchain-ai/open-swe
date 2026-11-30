@@ -1,6 +1,7 @@
 """Authorized agent threads listening for event log rows."""
 
 import logging
+from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from typing import Self
 from uuid import UUID, uuid7
@@ -430,6 +431,8 @@ class EventSubscription(Base):
             return False
         complete = True
         strategies: dict[str, MultitaskStrategy] = {}
+        # Per thread, the requester scopes whose events asked to stop its current work.
+        interrupting: dict[str, set[UUID | None]] = {}
         for subscription in subscriptions:
             try:
                 if not await subscription.sees(event, summary):
@@ -449,16 +452,28 @@ class EventSubscription(Base):
                 continue
             if strategies.get(subscription.thread_id) != "interrupt":
                 strategies[subscription.thread_id] = subscription.multitask_strategy
+            if subscription.multitask_strategy == "interrupt":
+                interrupting.setdefault(subscription.thread_id, set()).add(
+                    RunConfig.from_config(
+                        {"configurable": subscription.run_config}
+                    ).background_requester_id
+                )
         for thread_id, strategy in strategies.items():
-            await cls.deliver_to(thread_id, strategy)
+            await cls.deliver_to(thread_id, strategy, interrupting=interrupting.get(thread_id, ()))
 
         return complete
 
     @classmethod
-    async def deliver_to(cls, thread_id: str, strategy: MultitaskStrategy) -> None:
+    async def deliver_to(
+        cls,
+        thread_id: str,
+        strategy: MultitaskStrategy,
+        *,
+        interrupting: Collection[UUID | None] = (),
+    ) -> None:
         """Start a run for what ``thread_id`` is owed, when one is needed. Never raises."""
         try:
-            await EventMatch.deliver(thread_id, strategy)
+            await EventMatch.deliver(thread_id, strategy, interrupting=interrupting)
         except NotFoundError:
             logger.info("Event subscription thread is gone", extra={"agent_thread_id": thread_id})
             await cls.forget(thread_id)

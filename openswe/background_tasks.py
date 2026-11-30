@@ -25,10 +25,12 @@ from openswe.sandboxes.this_mac import MacSandbox
 from openswe.sandboxes.tool_access import SANDBOX_HOST_THREAD_KEY, ToolAccess
 from openswe.slack.thinking import refresh_slack_background_status
 from openswe.source_context import SourceContext
+from openswe.tasks.schemas import ThreadMetadata
 from openswe.tasks.store import TaskDelegation
 from openswe.tools.background_execute import TASK_ROOT, list_tasks
 from openswe.utils.background_task_state import (
     RUNNING_BACKGROUND_TASKS_KEY,
+    RunningWorkKey,
     update_background_task_state,
 )
 from openswe.utils.thread_ops import langgraph_url
@@ -94,10 +96,19 @@ def _notification(task: dict[str, Any]) -> str:
 
 
 async def completion_configurable(
-    thread_id: str, metadata: Mapping[str, object], *, background_task_completion: bool = True
+    thread_id: str,
+    metadata: Mapping[str, object],
+    *,
+    work_id: str | None = None,
+    key: RunningWorkKey = RUNNING_BACKGROUND_TASKS_KEY,
+    background_task_completion: bool = True,
 ) -> dict[str, JsonValue]:
     """The configurable of a run that reports work back to ``thread_id``: sandbox work, or
-    with ``background_task_completion`` off, other work done for it."""
+    with ``background_task_completion`` off, other work done for it.
+
+    A shared thread's run resumes as whoever started ``work_id``, so it may open the pull
+    request they asked for; with no one recorded, it acts for no one and asks again.
+    """
     if metadata.get("task_id") or (
         metadata.get("visibility") == "private" and metadata.get("owner_type") == "user"
     ):
@@ -106,6 +117,13 @@ async def completion_configurable(
         configurable = await recipient_config(thread_id)
     else:
         configurable = follow_up_configurable(metadata, thread_id)
+        if work_id is not None:
+            requester = await ThreadMetadata.model_validate(metadata).work_requester(key, work_id)
+            if requester is not None and requester.github_login:
+                for field in ("user_id", "github_linked", "auth_provider"):
+                    configurable.pop(field, None)
+                configurable["github_login"] = requester.github_login
+                configurable["background_requester_id"] = str(requester.id)
     if background_task_completion:
         configurable["background_task_completion"] = True
     return configurable
@@ -239,9 +257,8 @@ async def _reconcile(thread_id: str, *, access: ToolAccess | None = None) -> _Re
                 client,
                 thread_id,
                 running=sorted(keep),
-                finished=[
-                    task_id for task_id in (*finished_ids, *tracked_ids) if task_id not in keep
-                ],
+                finished=[task_id for task_id in tracked_ids if task_id not in keep],
+                settled=[task_id for task_id in finished_ids if task_id not in keep],
             )
             tracked_successfully = True
         except Exception:
@@ -278,7 +295,7 @@ async def _reconcile(thread_id: str, *, access: ToolAccess | None = None) -> _Re
             continue
         message = _notification(task)
         try:
-            configurable = await completion_configurable(thread_id, metadata)
+            configurable = await completion_configurable(thread_id, metadata, work_id=task_id)
             # A completion run can change task state before delivery finishes.
             status_metadata = None
             await dispatch_agent_run(
@@ -307,7 +324,7 @@ async def _reconcile(thread_id: str, *, access: ToolAccess | None = None) -> _Re
         )
     if settled_ids := [*delivered_ids, *dropped_ids]:
         try:
-            await update_background_task_state(client, thread_id, finished=settled_ids)
+            await update_background_task_state(client, thread_id, settled=settled_ids)
         except Exception:
             tracked_successfully = False
             logger.warning(

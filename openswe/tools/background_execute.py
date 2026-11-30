@@ -109,14 +109,25 @@ async def uses_completion_callback() -> bool:
     return bool(profile and _CallbackFlag.model_validate(profile).experimental_background_callbacks)
 
 
-async def _track(thread_id: str, task_id: str, *, running: bool = True) -> None:
+async def _track(
+    thread_id: str, task_id: str, *, running: bool = True, settled: bool = False
+) -> None:
+    """``settled`` when the task will never report back, as when its launch failed."""
     ids = [task_id]
+    requester = None
+    try:
+        requester = await RunConfig.from_runtime().github_requester() if running else None
+    except Exception:
+        # Tracked without them, their result asks for an @mention as before.
+        logger.warning("Could not resolve who started background work", exc_info=True)
     try:
         await update_background_task_state(
             langgraph_client(),
             thread_id,
             running=ids if running else (),
-            finished=() if running else ids,
+            finished=() if running or settled else ids,
+            settled=ids if settled else (),
+            requested_by=requester.id if requester is not None else None,
         )
     except Exception:
         logger.warning(
@@ -153,7 +164,7 @@ class CallbackLaunch:
                 owner_thread_id=self.thread_id,
             )
         except Exception:
-            await _track(self.thread_id, self.task_id, running=False)
+            await _track(self.thread_id, self.task_id, running=False, settled=True)
             raise
         if state.get("status") == "running":
             await _track(self.thread_id, self.task_id)

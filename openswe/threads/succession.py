@@ -13,6 +13,7 @@ from openswe.tasks.schemas import ThreadMetadata
 from openswe.thread_ids import mda_successor_thread_id
 from openswe.threads import index
 from openswe.threads.store import THREADS
+from openswe.utils.background_task_state import REQUESTERS_KEYS, RUNNING_BACKGROUND_TASKS_KEY
 
 SUCCEEDED_BY_KEY: Final = "succeeded_by"
 # Point at runs on another thread, which a successor or a copy has none of.
@@ -43,7 +44,13 @@ async def succeed(thread_id: str, *, restart_deleted: bool = False) -> str:
                 key: value
                 for key, value in thread.metadata.items()
                 if key not in RUN_KEYS
-                and key not in {RUNTIME_METADATA_KEY, SUCCEEDED_BY_KEY, "running_background_tasks"}
+                and key
+                not in {
+                    RUNTIME_METADATA_KEY,
+                    SUCCEEDED_BY_KEY,
+                    RUNNING_BACKGROUND_TASKS_KEY,
+                    *REQUESTERS_KEYS.values(),
+                }
                 and not key.startswith("sandbox_")
             },
         )

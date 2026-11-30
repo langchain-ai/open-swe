@@ -237,6 +237,7 @@ class RunConfig(BaseModel):
     automation_invocation_id: str | None = None
     automation_slack_reply: AutomationSlackReply | None = None
     background_task_completion: bool | None = None
+    background_requester_id: UUID | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -412,6 +413,14 @@ class RunConfig(BaseModel):
         if self.slack_ask_mode:
             return bool(self.slack_thread.channel_id.strip())
         return bool(self.slack_thread.channel_id.strip() and self.slack_thread.thread_ts.strip())
+
+    async def github_requester(self) -> User | None:
+        """The person whose GitHub account this run acts for, if it acts for one."""
+        from openswe.users import User
+
+        if not self.github_linked or not self.github_login:
+            return None
+        return await User.for_login("github", self.github_login)
 
     async def automation_creator(self) -> User | None:
         """Resolve the saved personal automation creator for spend attribution."""

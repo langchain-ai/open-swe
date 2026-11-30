@@ -90,7 +90,9 @@ def repository_access(monkeypatch: pytest.MonkeyPatch) -> None:
 def delivered(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, MultitaskStrategy]]:
     calls: list[tuple[str, MultitaskStrategy]] = []
 
-    async def deliver(thread_id: str, strategy: MultitaskStrategy) -> bool:
+    async def deliver(
+        thread_id: str, strategy: MultitaskStrategy, *, interrupting: object = ()
+    ) -> bool:
         calls.append((thread_id, strategy))
         return True
 

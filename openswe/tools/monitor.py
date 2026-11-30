@@ -31,15 +31,28 @@ def _error(message: str) -> dict[str, JsonValue]:
 
 
 async def _track(
-    thread_id: str, *, running: Sequence[str] = (), finished: Sequence[str] = ()
+    thread_id: str,
+    *,
+    running: Sequence[str] = (),
+    finished: Sequence[str] = (),
+    settled: Sequence[str] = (),
 ) -> bool:
-    """Note running monitors on the thread, which is what lets the dashboard list them."""
+    """Note running monitors on the thread, which is what lets the dashboard list them,
+    and who started them, whom their events resume the thread as."""
+    requester = None
+    try:
+        requester = await RunConfig.from_runtime().github_requester() if running else None
+    except Exception:
+        # Tracked without them, their result asks for an @mention as before.
+        logger.warning("Could not resolve who started background work", exc_info=True)
     try:
         await update_background_task_state(
             langgraph_client(),
             thread_id,
             running=running,
             finished=finished,
+            settled=settled,
+            requested_by=requester.id if requester is not None else None,
             key=RUNNING_MONITORS_KEY,
         )
     except Exception:
@@ -112,7 +125,7 @@ async def monitor(
                     origin=origin,
                 )
             except BaseException:
-                await _track(thread_id, finished=[new_id])
+                await _track(thread_id, settled=[new_id])
                 raise
         # Tracking before launch changed the metadata while the monitor wasn't listed yet.
         await Topic.THREAD_BACKGROUND_WORK.invalidate(key=thread_id)

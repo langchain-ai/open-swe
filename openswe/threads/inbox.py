@@ -189,11 +189,20 @@ class ThreadInbox:
     Slack is told when a person's dashboard follow-up moves its answers to the web.
     """
 
-    def __init__(self, thread_id: str) -> None:
+    def __init__(
+        self,
+        thread_id: str,
+        *,
+        background_requester_id: UUID | None = None,
+        requester_id: UUID | None = None,
+    ) -> None:
         self.thread_id = thread_id
+        self._requester_scopes = {background_requester_id}
+        if background_requester_id is None and requester_id is not None:
+            self._requester_scopes.add(requester_id)
 
     async def read(self, run_id: str, spec: InboxSpec) -> Taken:
-        """Everything the thread is owed, for ``run_id``'s next model call."""
+        """What this requester scope is owed, for ``run_id``'s next model call."""
         taken = Taken()
         # Each read takes a connection of its own.
         messages, matches, _ = await asyncio.gather(
@@ -225,7 +234,11 @@ class ThreadInbox:
         if not spec.events:
             return []
         try:
-            return await EventMatch.owed(self.thread_id)
+            return [
+                match
+                for match in await EventMatch.owed(self.thread_id)
+                if match.background_requester_id in self._requester_scopes
+            ]
         except Exception:
             logger.warning(
                 "Loading owed event matches failed",
@@ -247,7 +260,10 @@ class ThreadInbox:
         await QueuedMessage.remove(self.thread_id, queued)
         if events:
             await TaskMessage.received(self.thread_id, events)
-            await EventMatch.received(self.thread_id, events)
+            for requester_id in self._requester_scopes:
+                await EventMatch.received(
+                    self.thread_id, events, background_requester_id=requester_id
+                )
 
     async def _read_follow_ups(  # noqa: C901, PLR0912
         self, taken: Taken, run_id: str, spec: InboxSpec

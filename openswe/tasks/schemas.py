@@ -11,6 +11,7 @@ from openswe.invocation import resolve_invocation_id
 from openswe.threads.identity import ThreadIdentity
 from openswe.trace_metadata import RunOrigin
 from openswe.users import User
+from openswe.utils.background_task_state import RUNNING_MONITORS_KEY, RunningWorkKey
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +47,8 @@ class ThreadMetadata(BaseModel):
     admin_thread: bool = False
     github_token_repositories: list[str] | None = None
     running_background_tasks: list[str] = Field(default_factory=list)
+    background_task_requesters: dict[str, UUID] = Field(default_factory=dict)
+    monitor_requesters: dict[str, UUID] = Field(default_factory=dict)
     source: str = "dashboard"
     title: str | None = None
     repo_owner: str | None = None
@@ -97,6 +100,16 @@ class ThreadMetadata(BaseModel):
                 raise PermissionError("Task identity does not match its owner")
             return self.owner_login
         return owner.github_login
+
+    async def work_requester(self, key: RunningWorkKey, work_id: str) -> User | None:
+        """Who started this thread's sandbox command or monitor ``work_id``, as recorded then."""
+        requesters = (
+            self.monitor_requesters
+            if key == RUNNING_MONITORS_KEY
+            else self.background_task_requesters
+        )
+        user_id = requesters.get(work_id)
+        return await User.get(user_id) if user_id is not None else None
 
     async def owner_if_any(self) -> User | None:
         """The owning person, by the pinned ``owner_user_id`` first; None for system threads."""

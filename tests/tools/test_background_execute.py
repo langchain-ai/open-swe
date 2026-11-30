@@ -23,6 +23,7 @@ from openswe.background_tasks import monitor_background_tasks, reconcile_backgro
 from openswe.sandboxes import state, tool_access, tool_routes
 from openswe.sandboxes.scripts import source
 from openswe.slack import thinking as slack_thinking
+from openswe.tasks import schemas
 from openswe.tasks import service as task_service
 from openswe.tools import threads
 from openswe.tools.background_execute import TASK_ROOT, background_execute, current_backend
@@ -497,11 +498,21 @@ async def test_background_execute_reports_monitor_scheduling_failure() -> None:
 
 
 @pytest.mark.parametrize(
-    ("tracking_failure", "worker", "private"),
-    [(False, False, False), (True, False, False), (False, True, False), (False, False, True)],
+    ("tracking_failure", "worker", "private", "unlinked_owner"),
+    [
+        (False, False, False, False),
+        (True, False, False, False),
+        (False, True, False, False),
+        (False, False, True, False),
+        (False, False, False, True),
+    ],
 )
 async def test_reconcile_enqueues_one_claimed_completion(
-    monkeypatch: pytest.MonkeyPatch, tracking_failure: bool, worker: bool, private: bool
+    monkeypatch: pytest.MonkeyPatch,
+    tracking_failure: bool,
+    worker: bool,
+    private: bool,
+    unlinked_owner: bool,
 ) -> None:
     task = {
         "task_id": "task-1",
@@ -513,6 +524,8 @@ async def test_reconcile_enqueues_one_claimed_completion(
         "notification": "pending",
         "origin": "github",
     }
+    # Whoever started the command in a shared thread, so its completion can open their PR.
+    requester = SimpleNamespace(id=uuid.uuid4(), github_login="requester")
     backend = AsyncMock()
     backend.aexecute.return_value = SimpleNamespace(exit_code=0)
     client = AsyncMock()
@@ -522,8 +535,11 @@ async def test_reconcile_enqueues_one_claimed_completion(
             "source": "slack",
             "source_context": {"slack_thread": {"channel_id": "C123", "thread_ts": "123.45"}},
             "running_background_tasks": ["task-1"],
+            "background_task_requesters": {"task-1": str(requester.id)},
         }
     }
+    if unlinked_owner:
+        client.threads.get.return_value["metadata"]["owner_login"] = f"user:{uuid.uuid4()}"
     if worker or private:
         client.threads.get.return_value["metadata"].update(
             source="dashboard",
@@ -546,6 +562,8 @@ async def test_reconcile_enqueues_one_claimed_completion(
         monkeypatch.setattr(task_service, "get_profile", AsyncMock(return_value={}))
         monkeypatch.setattr(task_service, "resolve_run_email", AsyncMock(return_value=None))
         monkeypatch.setattr(threads, "enforce_github_login_gate", AsyncMock())
+    else:
+        monkeypatch.setattr(schemas.User, "get", AsyncMock(return_value=requester))
 
     with (
         patch("openswe.background_tasks._client", return_value=client),
@@ -572,6 +590,18 @@ async def test_reconcile_enqueues_one_claimed_completion(
     assert configurable["background_task_completion"] is True
     assert dispatch.await_args.kwargs["source"] == source
     assert dispatch.await_args.kwargs["origin"] == "github"
+    if not worker and not private:
+        from openswe.dispatch import prepare_durable_run
+        from openswe.run_config import RunConfig
+
+        prepared = await prepare_durable_run(
+            "agent", {"configurable": configurable}, {}, source=source
+        )
+        resumed = RunConfig.parse(prepared["configurable"])
+        assert resumed.github_login == "requester"
+        assert resumed.github_linked is True
+        assert resumed.user_id is None
+        assert resumed.background_requester_id == requester.id
     if private:
         from openswe.credential_scope import private_owner_login
         from openswe.run_config import RunConfig
@@ -646,12 +676,21 @@ async def test_reconcile_uses_fresh_state_for_concurrent_launch(
     monkeypatch: pytest.MonkeyPatch, tracking_failure: bool
 ) -> None:
     client = AsyncMock()
+    requester_id = str(uuid.uuid4())
     metadata: dict[str, object] = {
         "sandbox_id": "sandbox-1",
         "running_background_tasks": ["cmd-old"],
+        "background_task_requesters": {"cmd-old": requester_id},
         "source_context": {"slack_thread": {"channel_id": "C1", "thread_ts": "1.0"}},
     }
-    current = {**metadata, "running_background_tasks": ["cmd-old", "cmd-concurrent"]}
+    current = {
+        **metadata,
+        "running_background_tasks": ["cmd-old", "cmd-concurrent"],
+        "background_task_requesters": {
+            "cmd-old": requester_id,
+            "cmd-concurrent": requester_id,
+        },
+    }
     reads: list[object] = [{"metadata": metadata}, {"metadata": current}]
     if tracking_failure:
         reads.insert(1, RuntimeError("metadata unavailable"))
@@ -674,7 +713,8 @@ async def test_reconcile_uses_fresh_state_for_concurrent_launch(
         client.threads.update.assert_not_awaited()
     else:
         client.threads.update.assert_awaited_once_with(
-            "thread-1", metadata={"running_background_tasks": ["cmd-concurrent"]}
+            "thread-1",
+            metadata={"running_background_tasks": ["cmd-concurrent"]},
         )
 
 
@@ -801,9 +841,11 @@ async def test_a_callback_launch_is_tracked_exactly_while_it_runs(
         *,
         running: Sequence[str] = (),
         finished: Sequence[str] = (),
+        settled: Sequence[str] = (),
+        requested_by: object = None,
     ) -> None:
         tracked.update(running)
-        tracked.difference_update(finished)
+        tracked.difference_update([*finished, *settled])
 
     async def launch(backend: object, action: str, **fields: object) -> dict[str, object]:
         if action == "status":
@@ -948,7 +990,7 @@ async def test_a_cancelled_workers_completions_are_dropped_not_run(
     assert result == {"status": "idle", "delivered": 0 if cancelled else 1, "pending": 0}
     assert dispatch.await_count == (0 if cancelled else 1)
     mark_delivered.assert_awaited_once()
-    track.assert_awaited_with(client, "worker-1", finished=["task-1"])
+    track.assert_awaited_with(client, "worker-1", settled=["task-1"])
 
 
 async def test_no_worker_lookup_while_nothing_is_owed(monkeypatch: pytest.MonkeyPatch) -> None:

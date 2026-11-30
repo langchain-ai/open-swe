@@ -5,7 +5,7 @@ as delivered only once a run of the thread received it: a run it started, once
 that run begins, or a running one, once the model call it read the event for goes
 ahead (``received``). LangGraph's own run queue is never trusted with it: an
 ``interrupt`` run cancels every queued run on the thread, so whichever run comes
-next delivers everything still owed, oldest first.
+next delivers what is still owed in its requester scope, oldest first.
 """
 
 import logging
@@ -174,8 +174,18 @@ class EventMatch(Base):
             logger.info("Event match access refused", extra={"event_match_id": str(self.id)})
             return False
 
+    @property
+    def background_requester_id(self) -> UUID | None:
+        return RunConfig.from_config({"configurable": self.run_config}).background_requester_id
+
     @classmethod
-    async def received(cls, thread_id: str, match_ids: Collection[UUID]) -> None:
+    async def received(
+        cls,
+        thread_id: str,
+        match_ids: Collection[UUID],
+        *,
+        background_requester_id: UUID | None = None,
+    ) -> None:
         """A run of ``thread_id`` holds ``match_ids``: none is owed again."""
         if not match_ids:
             return
@@ -185,6 +195,8 @@ class EventMatch(Base):
                 .where(
                     cls.thread_id == thread_id,
                     cls.id.in_(list(match_ids)),
+                    cls.run_config["background_requester_id"].as_string()
+                    == (str(background_requester_id) if background_requester_id else None),
                     cls.delivered_at.is_(None),
                 )
                 .values(delivered_at=func.now())
@@ -221,12 +233,22 @@ class EventMatch(Base):
         return _SYSTEM, self.source
 
     @classmethod
-    async def deliver(cls, thread_id: str, strategy: MultitaskStrategy) -> bool:
-        """Start a run carrying everything the thread is owed; ``False`` when none was needed.
+    async def deliver(
+        cls,
+        thread_id: str,
+        strategy: MultitaskStrategy,
+        *,
+        interrupting: Collection[UUID | None] = (),
+    ) -> bool:
+        """Start a run carrying one requester scope; ``False`` when no scope can wake.
 
-        ``enqueue`` leaves a busy thread alone: its next model call takes what is
-        owed, and the completion webhook calls this again once it finishes. A match
-        that ``_MAX_ATTEMPTS`` runs failed to deliver no longer starts one, so a
+        Each run carries one requester scope's events, oldest first. ``enqueue``
+        leaves a busy thread alone: its next model call takes what its scope is owed,
+        and the completion webhook calls this again once it finishes. ``interrupt``
+        starts only an ``interrupting`` scope, the one whose event asked to stop the
+        current work; the rest wait for that run to finish. A scope whose run is
+        refused, as when its requester lost access, does not hold up the others. A
+        match that ``_MAX_ATTEMPTS`` runs failed to deliver no longer starts one, so a
         thread whose runs keep failing is not retried forever.
         Raises ``NotFoundError`` when the thread is gone.
         """
@@ -241,24 +263,45 @@ class EventMatch(Base):
                 thread = _Thread.model_validate(await client.threads.get(thread_id))
                 if thread.status == "busy":
                     return False
-            owed = [match for match in await cls._pending(thread_id) if match.id in readable]
-            if all(match.delivery_attempts >= _MAX_ATTEMPTS for match in owed):
+            scopes: dict[UUID | None, list[Self]] = {}
+            for match in await cls._pending(thread_id):
+                if match.id in readable:
+                    scopes.setdefault(match.background_requester_id, []).append(match)
+            for scope, owed in scopes.items():
+                if strategy == "interrupt" and interrupting and scope not in interrupting:
+                    continue
+                if await cls._start(thread_id, owed, strategy):
+                    return True
+        if strategy == "interrupt" and interrupting:
+            # No interrupting scope could start, so nothing stops the current work.
+            return await cls.deliver(thread_id, "enqueue")
+        return False
+
+    @classmethod
+    async def _start(cls, thread_id: str, owed: list[Self], strategy: MultitaskStrategy) -> bool:
+        """Start a run carrying ``owed``, one scope's events; ``False`` when it may not."""
+        client = dispatch_client()
+        if all(match.delivery_attempts >= _MAX_ATTEMPTS for match in owed):
+            return False
+        # Monitor output alone may start only so many runs between human
+        # messages; past that it waits for a run a person starts.
+        budget: tuple[str, int] | None = None
+        if all(match.source == "sandbox" for match in owed):
+            generation, count = await MONITOR_WAKES.used(client, thread_id)
+            if count >= MONITOR_WAKES.limit:
                 return False
-            # Monitor output alone may start only so many runs between human
-            # messages; past that it waits for a run a person starts.
-            if all(match.source == "sandbox" for match in owed) and not await MONITOR_WAKES.spend(
-                client, thread_id
-            ):
-                return False
-            owed_ids = [match.id for match in owed]
-            async with postgres.session() as session:
-                await session.execute(
-                    update(cls)
-                    .where(cls.id.in_(owed_ids))
-                    .values(delivery_attempts=cls.delivery_attempts + 1)
-                )
-            latest = owed[-1]
-            turn_id = uuid7()
+            await MONITOR_WAKES.record(client, thread_id, generation, count + 1)
+            budget = generation, count
+        owed_ids = [match.id for match in owed]
+        async with postgres.session() as session:
+            await session.execute(
+                update(cls)
+                .where(cls.id.in_(owed_ids))
+                .values(delivery_attempts=cls.delivery_attempts + 1)
+            )
+        latest = owed[-1]
+        turn_id = uuid7()
+        try:
             await create_durable_run(
                 thread_id,
                 "agent",
@@ -282,7 +325,20 @@ class EventMatch(Base):
                 multitask_strategy=strategy,
                 if_not_exists="reject",
             )
-            return True
+        except (HTTPException, PermissionError) as exc:
+            if isinstance(exc, HTTPException) and exc.status_code not in (401, 403):
+                raise
+            logger.info(
+                "Event match run refused for its requester",
+                extra={
+                    "agent_thread_id": thread_id,
+                    "background_requester_id": str(latest.background_requester_id),
+                },
+            )
+            if budget is not None:
+                await MONITOR_WAKES.record(client, thread_id, *budget)
+            return False
+        return True
 
     @classmethod
     async def forget(cls, thread_id: str) -> None:

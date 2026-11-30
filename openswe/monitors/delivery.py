@@ -172,10 +172,11 @@ class ThreadMonitorDelivery:
         # across tracking and sandbox launch, so a concurrent sync cannot untrack
         # one before its sandbox state exists; this only removes, so an earlier
         # sync never restores what a later one removed.
+        settled = [item for item in _tracked(self._metadata) if item not in running]
         untrack = update_background_task_state(
             langgraph_client(),
             self._thread_id,
-            finished=[item for item in _tracked(self._metadata) if item not in running],
+            settled=settled,
             key=RUNNING_MONITORS_KEY,
         )
         budget = ThreadMonitorBudget(langgraph_client(), self._thread_id)
@@ -188,7 +189,9 @@ class ThreadMonitorDelivery:
                 # Events past the allowance are skipped, not saved for later: the
                 # monitors stop, and their end notices say why.
                 spent = spent or granted < wanted
-                await self._record(_within(owed, granted))
+                delivering = _within(owed, granted)
+                await self._record(delivering)
+                settled.extend(m.monitor_id for m in delivering if m.end is not None)
                 for monitor in owed:
                     last = monitor.events_pending[-1].seq if monitor.events_pending else 0
                     await self._monitors.ack(
@@ -210,11 +213,14 @@ class ThreadMonitorDelivery:
         return bool(running)
 
     async def _record(self, monitors: list[PendingMonitor]) -> None:
-        run_config: dict[str, JsonValue] = await completion_configurable(
-            self._thread_id, self._metadata
-        )
         matches: list[EventMatch] = []
         for monitor in monitors:
+            run_config: dict[str, JsonValue] = await completion_configurable(
+                self._thread_id,
+                self._metadata,
+                work_id=monitor.monitor_id,
+                key=RUNNING_MONITORS_KEY,
+            )
             monitor_config = {**run_config, "origin": monitor.origin or "automation"}
             matches.extend(
                 EventMatch(
