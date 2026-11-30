@@ -3,7 +3,7 @@
 import asyncio
 
 import pytest
-from sqlalchemy import func, select, update
+from sqlalchemy import func, insert, literal, select, text, update
 
 from openswe.database import postgres
 from openswe.users import (
@@ -13,6 +13,7 @@ from openswe.users import (
     UserPreferences,
     UserPreferencesPatch,
 )
+from openswe.users.models import UserIdentity
 
 pytestmark = pytest.mark.usefixtures("registry_db")
 
@@ -26,6 +27,42 @@ def _authorized_logins(monkeypatch: pytest.MonkeyPatch) -> None:
 async def _user_count() -> int:
     async with postgres.session() as session:
         return await session.scalar(select(func.count()).select_from(User)) or 0
+
+
+@pytest.mark.parametrize("field", ["login", "email"])
+async def test_identity_indexes_are_eligible_for_generic_plans(field: str) -> None:
+    person = await User.sign_in("github", "1", login="ada", email="ada@example.com")
+    lookup = "ada" if field == "login" else "ada@example.com"
+    predicate = (
+        UserIdentity.login_in([lookup]) if field == "login" else UserIdentity.email_in([lookup])
+    )
+    query = select(UserIdentity.user_id).where(UserIdentity.provider == "github", predicate)
+    async with postgres.transaction() as conn:
+        await conn.execute(
+            insert(UserIdentity),
+            [
+                {
+                    "provider": "github",
+                    "external_id": f"other-{number}",
+                    "user_id": person.id,
+                    "login": f"other-{number}",
+                    "email": f"other-{number}@example.com",
+                }
+                for number in range(1000)
+            ],
+        )
+        await conn.execute(text("ANALYZE user_identity"))
+        await conn.execute(text("SET LOCAL plan_cache_mode = force_generic_plan"))
+        await conn.execute(text("SET LOCAL enable_seqscan = off"))
+        compiled = query.compile(dialect=conn.dialect, compile_kwargs={"render_postcompile": True})
+        value = literal(lookup).compile(
+            dialect=conn.dialect, compile_kwargs={"literal_binds": True}
+        )
+        await conn.exec_driver_sql(f"PREPARE identity_lookup AS {compiled}")
+        rows = await conn.exec_driver_sql(f"EXPLAIN EXECUTE identity_lookup('github', {value})")
+        plan = "\n".join(rows.scalars())
+        await conn.exec_driver_sql("DEALLOCATE identity_lookup")
+    assert f"user_identity_{field}_idx" in plan
 
 
 async def test_sync_admins_matches_github_logins_and_identity_emails_and_demotes() -> None:

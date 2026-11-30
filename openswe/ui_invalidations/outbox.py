@@ -37,10 +37,13 @@ LAST_INVALIDATED = text(
 """When any of ``topics`` was last invalidated, and the database's clock as it answered."""
 _INVALIDATED_SINCE = text(
     """
-    SELECT DISTINCT wanted.topic
+    SELECT wanted.topic
     FROM unnest(:topics, :ages) AS wanted (topic, age)
-    JOIN ui_invalidation ON ui_invalidation.topic = wanted.topic
-    WHERE ui_invalidation.created_at >= clock_timestamp() - make_interval(secs => wanted.age)
+    WHERE EXISTS (
+        SELECT 1 FROM ui_invalidation
+        WHERE ui_invalidation.topic = wanted.topic
+          AND ui_invalidation.created_at >= statement_timestamp() - make_interval(secs => wanted.age)
+    )
     """
 ).bindparams(bindparam("topics", type_=ARRAY(Text)), bindparam("ages", type_=ARRAY(Float)))
 _PRUNE = text(

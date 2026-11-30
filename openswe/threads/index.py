@@ -54,22 +54,12 @@ _TITLE: Final = """(CASE
 END)"""
 
 
-def _values(path: str) -> str:
-    """The values at a JSON path as plain text, so quotes and backslashes match unescaped."""
-    return f"(SELECT string_agg(v #>> '{{}}', ' ') FROM jsonb_path_query(metadata, '{path}') AS v)"
-
-
-# Every metadata field the dashboard's thread search reads, lowercased. It may
-# hold more than the dashboard matches, never less, since the dashboard checks
-# each thread it gets back again.
-_SEARCHABLE: Final = f"""lower(concat_ws(' ',
-    {_TITLE},
-    metadata->>'repo_owner', metadata->>'repo_name',
-    (metadata->>'repo_owner') || '/' || (metadata->>'repo_name'),
-    (metadata->'repo'->>'owner') || '/' || (metadata->'repo'->>'name'),
-    metadata->>'branch_name', metadata->>'base_branch',
-    metadata->>'pr_url', metadata->>'pr_number',
-    {_values("lax $.repo.*")}, {_values("lax $.pr.*")}, {_values("lax $.pull_requests[*].*")}))"""
+# Every metadata field the dashboard's thread search reads, lowercased, as the
+# trigram-indexed ``thread_search_text`` function (migration 0116) derives it.
+# It may hold more than the dashboard matches, never less, since the dashboard
+# checks each thread it gets back again; changing it takes a migration that
+# replaces the function and rebuilds its index.
+_SEARCHABLE: Final = "thread_search_text(metadata)"
 # A title match outranks a match elsewhere at any age (3 x the floor > 1); within
 # each, recent activity counts most, its weight halving every half-life down to
 # the floor, so an old thread stays findable.
@@ -245,10 +235,11 @@ class ThreadSearch(BaseModel):
         params: dict[str, object] = {"filter": json.dumps(self.metadata)}
         if self.text:
             clauses.append(
-                f"(strpos({_SEARCHABLE}, :text) > 0 OR "
-                f"(length(:text) >= 3 AND :text ~ '^[[:alpha:] _-]+$' AND public.word_similarity(:text, {_SEARCHABLE}) >= 0.5))"
+                f"({_SEARCHABLE} LIKE :pattern OR "
+                f"(length(:text) >= 3 AND :text ~ '^[[:alpha:] _-]+$' AND :text OPERATOR(public.<%) {_SEARCHABLE}))"
             )
             params["text"] = self.text.lower()
+            params["pattern"] = f"%{self._escaped_text}%"
         if self.ids is not None:
             clauses.append("thread_id = ANY(:ids)")
             params["ids"] = self.ids
@@ -256,6 +247,20 @@ class ThreadSearch(BaseModel):
             clauses.append("status = :status")
             params["status"] = self.status
         return " AND ".join(clauses), params
+
+    @property
+    def _escaped_text(self) -> str:
+        """The search text as a ``LIKE`` literal, its wildcards and escape character matched as-is."""
+        text = (self.text or "").lower()
+        return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+    async def _limit_text_search(self, conn: AsyncConnection) -> None:
+        """Bound a text search's time and set the fuzzy match's ``word_similarity`` floor for ``<%``."""
+        if not self.text:
+            return
+        # Past this a text search errors instead of holding the caller (and the database) for minutes.
+        await conn.execute(text(f"SET LOCAL statement_timeout = '{TEXT_SEARCH_TIMEOUT}'"))
+        await conn.execute(text("SET LOCAL pg_trgm.word_similarity_threshold = 0.5"))
 
     async def run(self) -> list[IndexedThread]:
         where, params = self._where()
@@ -267,10 +272,7 @@ class ThreadSearch(BaseModel):
         if self.text:
             columns, ranking = f"{_COLUMNS}, {_RANK} AS rank", "rank DESC, "
         async with transaction() as conn:
-            if self.text:
-                # Text search scans every thread's searchable text; past this it errors instead of
-                # holding the caller (and the database) for minutes.
-                await conn.execute(text(f"SET LOCAL statement_timeout = '{TEXT_SEARCH_TIMEOUT}'"))
+            await self._limit_text_search(conn)
             rows = (
                 await conn.execute(
                     text(
@@ -286,6 +288,7 @@ class ThreadSearch(BaseModel):
     async def count(self) -> int:
         where, params = self._where()
         async with transaction() as conn:
+            await self._limit_text_search(conn)
             counted = await conn.scalar(
                 text(f"SELECT count(*) FROM thread_index WHERE {where}"), params
             )

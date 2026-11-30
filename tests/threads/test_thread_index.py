@@ -148,6 +148,7 @@ async def test_a_text_search_matches_derived_titles_and_unescaped_values() -> No
         ("untitled", {}),
         ("review", {"kind": "reviewer", "pr": {"number": 12, "title": "Ship it"}}),
         ("branch", {"title": "Other", "branch_name": "review-12"}),
+        ("percent", {"title": "Ship 100% of it"}),
     ]:
         await index.create(thread_id, runtime="mda", metadata=metadata, updated_at=now)
 
@@ -158,6 +159,8 @@ async def test_a_text_search_matches_derived_titles_and_unescaped_values() -> No
     assert await ids("untitled") == ["untitled"]
     assert await ids("review: #12") == ["review"]
     assert await ids("review") == ["review", "branch"]
+    assert await ids("100%") == ["percent"]
+    assert await ids("1_0") == []
 
 
 async def test_a_status_change_restarts_its_clock_but_a_repeat_does_not() -> None:

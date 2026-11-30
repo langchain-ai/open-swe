@@ -755,7 +755,7 @@ async def _link_interaction_authors(session: AsyncSession, rows: list[FindingRow
         return
     matches = await session.execute(
         select(func.lower(UserIdentity.login), UserIdentity.user_id)
-        .where(UserIdentity.provider == "github", func.lower(UserIdentity.login).in_(logins))
+        .where(UserIdentity.provider == "github", UserIdentity.login_in(logins))
         .order_by(UserIdentity.last_seen_at)
     )
     user_ids = dict(matches.tuples().all())

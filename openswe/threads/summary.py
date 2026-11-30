@@ -1,10 +1,10 @@
 """Thread metadata readers and the summary shape the dashboard renders."""
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from urllib.parse import urlencode
 
 from fastapi import HTTPException
@@ -455,16 +455,37 @@ def _pull_request_summary(record: object, fallback_title: str) -> dict[str, Any]
     }
 
 
-async def _apply_stored_diff_stats(pull_requests: list[dict[str, Any]]) -> None:
-    try:
-        stored = await PullRequest.diff_stats_for(
-            [(pr["repoFullName"], pr["number"]) for pr in pull_requests]
-        )
-    except Exception:  # noqa: BLE001
-        logger.warning("Failed to load stored pull request diff stats", exc_info=True)
-        return
-    for pr in pull_requests:
-        pr["diffStats"] = stored.get((pr["repoFullName"].lower(), pr["number"]), pr["diffStats"])
+class ThreadSummary(dict[str, object]):
+    @classmethod
+    async def apply_stored_diff_stats(cls, summaries: Sequence[dict[str, object]]) -> None:
+        """Replace the summaries' PR line counts with stored ones in one read."""
+        pull_requests: list[tuple[dict[str, object], str, int]] = []
+        for summary in summaries:
+            records = summary.get("pullRequests")
+            if not isinstance(records, list):
+                continue
+            for record in records:
+                if not isinstance(record, dict):
+                    continue
+                pr = cast(dict[str, object], record)
+                repo, number = pr.get("repoFullName"), pr.get("number")
+                if isinstance(repo, str) and isinstance(number, int):
+                    pull_requests.append((pr, repo, number))
+        if not pull_requests:
+            return
+        try:
+            stored = await PullRequest.diff_stats_for(
+                [(repo, number) for _, repo, number in pull_requests]
+            )
+        except Exception:
+            logger.warning("Failed to load stored pull request diff stats", exc_info=True)
+            return
+        for pr, repo, number in pull_requests:
+            pr["diffStats"] = stored.get((repo.lower(), number), pr.get("diffStats"))
+        for summary in summaries:
+            records = summary.get("pullRequests")
+            if isinstance(records, list) and records and isinstance(records[-1], dict):
+                summary["diffStats"] = records[-1].get("diffStats")
 
 
 def _run_costs(metadata: Mapping[str, Any]) -> dict[str, float]:
@@ -539,7 +560,9 @@ async def _thread_summary(
     read_states: Mapping[str, JsonObject] | None = None,
     owner_ids: Mapping[str, str] | None = None,
     include_automation_capability: bool = True,
+    stored_diff_stats: bool = True,
 ) -> dict[str, Any]:
+    """The thread's dashboard summary; ``stored_diff_stats=False`` leaves stored PR line counts to the caller."""
     metadata = thread_metadata(thread)
     workflow_review = WorkflowReview(WorkflowReview.parse(metadata))
     owner, name, full_name = _metadata_repo(metadata)
@@ -614,7 +637,8 @@ async def _thread_summary(
             except HTTPException:
                 logger.debug("Automation composer is read-only", extra={"thread_id": thread_id})
     run_costs = _run_costs(metadata)
-    summary: dict[str, Any] = {
+    summary = ThreadSummary()
+    summary |= {
         "id": thread_id,
         "title": title,
         "repo": name,
@@ -710,7 +734,6 @@ async def _thread_summary(
         if legacy_pr:
             pull_requests.append(legacy_pr)
     if pull_requests:
-        await _apply_stored_diff_stats(pull_requests)
         latest_pr = pull_requests[-1]
         summary["pullRequests"] = pull_requests
         summary["pr"] = {
@@ -732,6 +755,8 @@ async def _thread_summary(
     # The transcript hydrates client-side from the SDK (`GET …/state` →
     # `stream.messages`); the summary only carries metadata.
     summary["messages"] = []
+    if stored_diff_stats:
+        await ThreadSummary.apply_stored_diff_stats([summary])
     return summary
 
 

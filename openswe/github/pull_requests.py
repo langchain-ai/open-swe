@@ -315,7 +315,9 @@ class PullRequest(Base):
                     .offset(offset)
                 )
             )
-            if rows or await session.scalar(select(exact.exists())):
+            # An empty first page already shows nothing matches exactly; a later one may only
+            # have run past the exact matches, which must not fall back to fuzzy ones.
+            if rows or (offset > 0 and await session.scalar(select(exact.exists()))):
                 return rows
             rows = await session.scalars(
                 cls._with_links(select(cls))
@@ -336,13 +338,15 @@ class PullRequest(Base):
         if not keys:
             return {}
         async with postgres.session() as session:
-            rows = await session.scalars(
-                select(cls).join(cls.repository).where(tuple_(Repository.key, cls.number).in_(keys))
+            rows = await session.execute(
+                select(Repository.key, cls.number, cls.changed_files, cls.additions, cls.deletions)
+                .join(cls.repository)
+                .where(tuple_(Repository.key, cls.number).in_(keys))
             )
             return {
-                (row.repo_full_name.lower(), row.number): stats
-                for row in rows
-                if (stats := row.diff_stats) is not None
+                (key, number): DiffStats(files=files, additions=additions, deletions=deletions)
+                for key, number, files, additions, deletions in rows.tuples()
+                if files is not None and additions is not None and deletions is not None
             }
 
     @property
@@ -683,7 +687,7 @@ class PullRequest(Base):
         if self.author_github_id is not None:
             matches = UserIdentity.external_id == str(self.author_github_id)
         elif self.author:
-            matches = func.lower(UserIdentity.login) == self.author.lower()
+            matches = UserIdentity.login_in([self.author.lower()])
         else:
             return None
         return await session.scalar(

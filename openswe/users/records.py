@@ -45,7 +45,7 @@ def user_id_for_login(login: str) -> ScalarSelect[UUID]:
         select(UserIdentity.user_id)
         .where(
             UserIdentity.provider == "github",
-            func.lower(UserIdentity.login) == login.strip().lower(),
+            UserIdentity.login_in([login.strip().lower()]),
         )
         .order_by(UserIdentity.last_seen_at.desc())
         .limit(1)

@@ -29,6 +29,7 @@ from openswe.threads.summary import (
     SLACK_BOT_TRIGGER_KIND,
     SURFACED_SOURCES,
     TRIGGERING_BOT_KEY,
+    ThreadSummary,
     _is_automation_thread,
     _is_thread_resolved,
     _metadata_repo,
@@ -464,6 +465,7 @@ async def _summarize_thread(
     owner_ids: Mapping[str, str] | None = None,
     refresh_active_run: bool = True,
     minimal_run_update: bool = False,
+    stored_diff_stats: bool = True,
 ) -> dict[str, Any]:
     thread = await settle_review_walkthrough(client, thread)
     latest_run_status = latest_run_id = None
@@ -479,6 +481,7 @@ async def _summarize_thread(
         read_states=read_states,
         owner_ids=owner_ids,
         include_automation_capability=False,
+        stored_diff_stats=stored_diff_stats,
     )
 
 
@@ -528,9 +531,11 @@ async def _summarize_threads(
                 viewer_login=viewer_login,
                 read_states=read_states,
                 owner_ids=owner_ids,
+                stored_diff_stats=False,
             )
 
     summaries = list(await asyncio.gather(*(summarize(thread) for thread in threads)))
+    await ThreadSummary.apply_stored_diff_stats(summaries)
     await attach_subagents(summaries)
     return summaries
 

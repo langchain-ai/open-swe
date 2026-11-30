@@ -286,9 +286,11 @@ class TokenRun:
     ) -> JsonValue:
         """Answer one call the MDA run makes (``runtime_api``)."""
         raw_id = raw.get("run_id") if isinstance(raw, Mapping) else None
-        execution = (
-            await ExecutionProfile.kept(run.settings.execution) if run.settings.execution else None
-        )
+        digest = run.settings.execution
+        # A report batch answers each of its reports inside this call, already bound to the profile.
+        execution = ExecutionProfile.current() if digest else None
+        if digest and (execution is None or execution.digest() != digest):
+            execution = await ExecutionProfile.kept(digest)
         with ExecutionProfile.bind(execution):
             call = cls(kind, run, raw_id if isinstance(raw_id, str) else None)
             if endpoint != PREPARE.name:
