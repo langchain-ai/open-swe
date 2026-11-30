@@ -142,7 +142,8 @@ class TestRecoveryDelivery:
         assert slack.posts == 1
 
     @pytest.mark.parametrize("outcome", ["confirmed", "replacement", "uncertain", "forbidden"])
-    async def test_conflict_notice_deduplicates_across_ticks(self, monkeypatch, outcome):
+    @pytest.mark.parametrize("reason", ["conflict", "unresolved_threads"])
+    async def test_conflict_notice_deduplicates_across_ticks(self, monkeypatch, outcome, reason):
         service, _, slack = await self.setup(monkeypatch)
         service.config.repository, service.config.repository_id = "acme/widgets", 42
         service.queue.id = uuid7()
@@ -160,6 +161,7 @@ class TestRecoveryDelivery:
             diagnosis.User, "for_login", AsyncMock(return_value=Mock(slack_user_id="UAUTHOR"))
         )
         request = ConflictRemoval(
+            reason=reason,
             repository_id=42,
             entry_id="entry-7",
             number=7,
@@ -188,10 +190,14 @@ class TestRecoveryDelivery:
         assert "<@UAUTHOR>" in text
         assert {
             "confirmed": "Robin dequeued",
-            "replacement": "changed during automatic conflict removal",
+            "replacement": "changed during automatic removal",
             "uncertain": "could not confirm",
             "forbidden": "permissions",
         }[outcome] in text
+        if outcome == "confirmed":
+            assert (
+                "review conversation" if reason == "unresolved_threads" else "merge conflicts"
+            ) in text
         if outcome == "uncertain":
             with pytest.raises(TimeoutError):
                 await service.notify_conflict(later, ConflictRemovalResult(removed=removed))

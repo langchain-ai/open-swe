@@ -5,7 +5,7 @@ import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Literal
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, Mock
 from uuid import uuid7
 
 import httpx2
@@ -17,7 +17,9 @@ from openswe.github.repositories import Repository
 from openswe.merge_queue.admission import CheckSource, QueuePolicy
 from openswe.merge_queue.configuration import QueueConfiguration
 from openswe.merge_queue.controller import QueueController
+from openswe.merge_queue.native import NativeQueueRuntime
 from openswe.merge_queue.recovery import RecoveryDecision, RecoveryMember, RecoveryProposal
+from openswe.merge_queue.runtime import QueueJob
 from openswe.merge_queue.store import MergeQueue
 from openswe.merge_queue.validation_contract import ValidationPolicy
 
@@ -49,6 +51,10 @@ def native_response(
                     "headRefOid": head,
                     "state": "OPEN",
                     "reviewDecision": "APPROVED",
+                    "reviewThreads": {
+                        "nodes": [],
+                        "pageInfo": {"hasNextPage": False},
+                    },
                     "isDraft": False,
                     "baseRefName": "main",
                     "headRepository": {"nameWithOwner": "acme/widgets"},
@@ -69,6 +75,32 @@ def native_response(
             },
         },
     }
+
+
+@pytest.mark.parametrize("unresolved,more", [(False, False), (True, False), (False, True)])
+async def test_native_review_probes_do_not_block_later_entries(monkeypatch, unresolved, more):
+    from openswe.jobs import queue as jobs
+
+    response = native_response((1, 2, 3))
+    entries = response["mergeQueue"]["entries"]["nodes"]
+    entries[0]["pullRequest"]["reviewThreads"] = {
+        "nodes": [{"isResolved": not unresolved}],
+        "pageInfo": {"hasNextPage": more},
+    }
+    entries[-1]["pullRequest"]["mergeable"] = "CONFLICTING"
+    queue = MagicMock(
+        spec=MergeQueue, id=uuid7(), bound_routing_id=uuid7(), paused=False, target_branch="main"
+    )
+    schedule = AsyncMock()
+    monkeypatch.setattr(jobs, "schedule", schedule)
+    worker = NativeQueueRuntime(queue.id, 42, Mock())
+
+    await worker._schedule_conflict(queue, NativeQueueSnapshot.model_validate(response), Mock())
+
+    requests = [QueueJob.model_validate(call.args[1]).conflict for call in schedule.await_args_list]
+    assert [(request.number, request.reason) for request in requests] == (
+        [(1, "unresolved_threads")] if unresolved or more else []
+    ) + [(3, "conflict")]
 
 
 @pytest.mark.parametrize("stacked", [False, True])

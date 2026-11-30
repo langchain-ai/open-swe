@@ -331,7 +331,8 @@ class NativeQueueRuntime:
                 }
             )
             current = await repo.native_queue(queue.target_branch)
-            exclude = {"queue": {"entries": {"nodes": {"__all__": {"pull": {"mergeable"}}}}}}
+            ignored = {"mergeable", "review_threads"}
+            exclude = {"queue": {"entries": {"nodes": {"__all__": {"pull": ignored}}}}}
             if current.model_dump(exclude=exclude) != snapshot.model_dump(exclude=exclude):
                 raise ValueError("Queue changed during dependency checks; operator review required")
             await queue.renew(lease, timedelta(seconds=60))
@@ -420,37 +421,47 @@ class NativeQueueRuntime:
     ) -> None:
         if snapshot.queue is None or queue.paused:
             return
-        entry = next(
-            (
-                entry
-                for entry in sorted(snapshot.queue.entries.nodes, key=lambda entry: entry.position)
-                if entry.pull.mergeable == "CONFLICTING"
-                and entry.pull.state == "OPEN"
-                and entry.pull.branch == queue.target_branch
-                and (entry.pull.repository or "").lower() == snapshot.repository.lower()
-            ),
-            None,
-        )
-        if entry is None:
-            return
-        request = ConflictRemoval(
-            repository_id=snapshot.repository_id,
-            entry_id=entry.id,
-            number=entry.pull.number,
-            head_sha=entry.pull.head_sha,
-            main_sha=snapshot.main_sha,
-            enqueued_at=entry.enqueued_at,
-            expires_at=datetime.now(UTC) + timedelta(minutes=5),
-        )
-        async with queue.native_publication(lease):
-            await jobs.schedule(
-                JOB_KIND,
-                QueueJob(
-                    queue_id=queue.id, routing_id=queue.bound_routing_id, conflict=request
-                ).model_dump(mode="json"),
-                key=f"merge-queue-conflict:{queue.id}:{entry.id}:{entry.pull.head_sha}:{snapshot.main_sha}",
-                replace=False,
+        now = datetime.now(UTC)
+        for entry in sorted(snapshot.queue.entries.nodes, key=lambda entry: entry.position):
+            pull = entry.pull
+            if (
+                pull.state != "OPEN"
+                or pull.branch != queue.target_branch
+                or (pull.repository or "").lower() != snapshot.repository.lower()
+            ):
+                continue
+            if pull.mergeable == "CONFLICTING":
+                reason = "conflict"
+            elif pull.review_decision == "REVIEW_REQUIRED":
+                reason = "review_required"
+            elif pull.review_decision == "CHANGES_REQUESTED":
+                reason = "changes_requested"
+            elif pull.review_decision in {None, "APPROVED"} and (
+                pull.review_threads is None or pull.review_threads.may_have_unresolved
+            ):
+                reason = "unresolved_threads"
+            else:
+                continue
+            request = ConflictRemoval(
+                repository_id=snapshot.repository_id,
+                entry_id=entry.id,
+                number=pull.number,
+                head_sha=pull.head_sha,
+                main_sha=snapshot.main_sha,
+                enqueued_at=entry.enqueued_at,
+                expires_at=now + timedelta(minutes=5),
+                reason=reason,
             )
+            async with queue.native_publication(lease):
+                await jobs.schedule(
+                    JOB_KIND,
+                    QueueJob(
+                        queue_id=queue.id, routing_id=queue.bound_routing_id, conflict=request
+                    ).model_dump(mode="json"),
+                    due_at=now if reason == "conflict" else now + timedelta(minutes=1),
+                    key=f"merge-queue-{reason}:{queue.id}:{entry.id}:{pull.head_sha}:{snapshot.main_sha}",
+                    replace=False,
+                )
 
     async def reconcile(self, payload: QueueJob) -> None:
         if payload.queue_id != self.queue_id:

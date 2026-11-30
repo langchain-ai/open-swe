@@ -1319,6 +1319,10 @@ class RepoClient:
                         mergeable
                         number headRefOid state reviewDecision isDraft baseRefName
                         stack { baseRefName }
+                        reviewThreads(first:20) {
+                          nodes { isResolved }
+                          pageInfo { hasNextPage }
+                        }
                         headRepository { nameWithOwner }
                       }
                     }

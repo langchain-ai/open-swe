@@ -117,12 +117,28 @@ class GitReference(Snapshot):
     sha: str = Field(validation_alias=AliasPath("object", "sha"), pattern=r"^[0-9a-f]{40}$")
 
 
+class NativeReviewThread(Snapshot):
+    resolved: bool = Field(validation_alias="isResolved")
+
+
+class NativeReviewThreads(Snapshot):
+    nodes: tuple[NativeReviewThread, ...]
+    has_next: bool = Field(validation_alias=AliasPath("pageInfo", "hasNextPage"))
+
+    @property
+    def may_have_unresolved(self) -> bool:
+        return self.has_next or any(not thread.resolved for thread in self.nodes)
+
+
 class NativePull(Snapshot):
     number: int = Field(gt=0)
     head_sha: GitSHA = Field(validation_alias="headRefOid")
     state: str
     mergeable: str = "UNKNOWN"
     review_decision: str | None = Field(validation_alias="reviewDecision")
+    review_threads: NativeReviewThreads | None = Field(
+        default=None, validation_alias="reviewThreads"
+    )
     draft: bool = Field(validation_alias="isDraft")
     branch: str = Field(validation_alias="baseRefName")
     repository: str | None = Field(validation_alias=AliasPath("headRepository", "nameWithOwner"))

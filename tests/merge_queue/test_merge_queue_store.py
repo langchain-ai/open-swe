@@ -2948,6 +2948,7 @@ class TestNativeRecovery:
             "multi_removed",
             "multi_partial",
             "mergeability_refreshed",
+            "review_threads_changed",
             "head_changed_during_checks",
             "lost_response",
             "publication_timeout",
@@ -3002,6 +3003,13 @@ class TestNativeRecovery:
                 node["pull"]["mergeable"] = "MERGEABLE"
                 if outcome == "head_changed_during_checks":
                     node["pull"]["head_sha"] = "f" * 40
+            current = NativeQueueSnapshot.model_validate(data)
+        elif outcome == "review_threads_changed":
+            data = snapshot.model_dump()
+            data["queue"]["entries"]["nodes"][-1]["pull"]["review_threads"] = {
+                "nodes": [{"resolved": False}],
+                "has_next": False,
+            }
             current = NativeQueueSnapshot.model_validate(data)
         repo.native_queue = AsyncMock(
             side_effect=[current, snapshot if outcome == "publication_timeout" else after]
@@ -3623,7 +3631,19 @@ async def test_operator_controls_preserve_active_batch_and_reject_stale_changes(
     assert current.paused and current.recovery_pause_id is None
 
 
-@pytest.mark.parametrize("state", ["CONFLICTING", "UNKNOWN", "MERGEABLE", "stack", "paused"])
+@pytest.mark.parametrize(
+    "state",
+    [
+        "CONFLICTING",
+        "UNKNOWN",
+        "MERGEABLE",
+        "stack",
+        "paused",
+        "REVIEW_REQUIRED",
+        "CHANGES_REQUESTED",
+        "unresolved_threads",
+    ],
+)
 async def test_conflict_job_retries_contention_and_respects_pause(queue, state):
     from openswe.jobs import queue as jobs
     from tests.merge_queue.test_queue_controller import native_response
@@ -3632,7 +3652,18 @@ async def test_conflict_job_retries_contention_and_respects_pause(queue, state):
     response = native_response((1,), "a" * 40)
     entry = response["mergeQueue"]["entries"]["nodes"][0]
     entry["pullRequest"].update(
-        mergeable="CONFLICTING" if state == "stack" else state,
+        reviewDecision=state if state in {"REVIEW_REQUIRED", "CHANGES_REQUESTED"} else "APPROVED",
+        reviewThreads={
+            "nodes": [{"isResolved": state != "unresolved_threads"}],
+            "pageInfo": {"hasNextPage": False},
+        },
+        mergeable=(
+            state
+            if state in {"CONFLICTING", "UNKNOWN", "MERGEABLE"}
+            else "CONFLICTING"
+            if state == "stack"
+            else "MERGEABLE"
+        ),
         baseRefName="lower-pr" if state == "stack" else "main",
     )
     snapshot = NativeQueueSnapshot.model_validate(response)
@@ -3651,16 +3682,22 @@ async def test_conflict_job_retries_contention_and_respects_pause(queue, state):
     queue = await MergeQueue.load(queue.id, queue.bound_routing_id)
     assert queue is not None
     await worker._schedule_conflict(queue, snapshot, lease)
-    key = f"merge-queue-conflict:{queue.id}:{entry['id']}:{entry['pullRequest']['headRefOid']}:{snapshot.main_sha}"
+    reason = "conflict" if state == "CONFLICTING" else state.lower()
+    key = f"merge-queue-{reason}:{queue.id}:{entry['id']}:{entry['pullRequest']['headRefOid']}:{snapshot.main_sha}"
     job = await jobs.get(key)
-    if state != "CONFLICTING":
+    if state in {"UNKNOWN", "MERGEABLE", "stack", "paused"}:
         assert job is None
         await queue.release(lease)
         return
     assert job is not None
+    payload = QueueJob.model_validate(job.payload)
+    assert payload.conflict is not None
+    if reason != "conflict":
+        assert job.due_at == payload.conflict.expires_at - timedelta(minutes=4)
+        assert await jobs.claim_due(1) == []
     await worker._schedule_conflict(queue, snapshot, lease)
     assert (await jobs.get(key)).payload == job.payload
-    payload = QueueJob.model_validate(job.payload)
+    assert (await jobs.get(key)).due_at == job.due_at
     with pytest.raises(LeaseLost):
         await worker.reconcile(payload)
     gateway.remove_conflict.assert_not_called()

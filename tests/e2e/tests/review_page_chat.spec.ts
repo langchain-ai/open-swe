@@ -4,6 +4,7 @@ import {
   SAME_USER,
   loginAs,
   openReviewChatTab,
+  readyComposerEditor,
   seedOpenPullRequest,
   typeIntoComposer,
   type SeededPullRequest,
@@ -1045,7 +1046,8 @@ test.describe("review page", () => {
       chat.getByText("The pull request adds two constant modules."),
     ).toBeVisible();
     await expect(chat).toBeVisible();
-    const input = chat.getByTestId("composer-editor");
+    const input = await readyComposerEditor(page);
+    await input.click();
     await input.pressSequentially("follow-up question");
     await expect(input).toHaveText("follow-up question");
     await expect(chat).toBeVisible();

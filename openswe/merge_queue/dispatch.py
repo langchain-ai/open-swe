@@ -38,6 +38,9 @@ class ConflictRemoval(RecoveryMember):
     enqueued_at: AwareDatetime
     expires_at: AwareDatetime
     receipt_only: bool = False
+    reason: Literal["conflict", "review_required", "changes_requested", "unresolved_threads"] = (
+        Field(default="conflict", exclude_if=lambda value: value == "conflict")
+    )
 
 
 class ConflictRemovalResult(BaseModel):
