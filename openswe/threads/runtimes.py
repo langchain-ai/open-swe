@@ -583,6 +583,28 @@ class MdaRuntime:
             active += sorted(_runs.validate_python(response.json()), key=lambda run: run.created_at)
         return active
 
+    async def has_queued_run(self, thread_id: str, *, marked: str) -> bool:
+        """Whether a run still waiting to start on the thread has ``marked`` true in its metadata.
+
+        ``False`` when MDA can't list the thread's runs.
+        """
+        try:
+            async with self.read_http as client:
+                response = await client.get(
+                    f"/threads/{thread_id}/runs",
+                    params=(("status", "pending"), ("limit", "10"), *_RUN_FIELDS),
+                )
+            response.raise_for_status()
+            runs = _runs.validate_python(response.json())
+        except Exception:  # noqa: BLE001 - callers fall back to acting as if none is queued
+            logger.warning(
+                "Could not list a thread's queued runs",
+                extra={"thread_id": thread_id},
+                exc_info=True,
+            )
+            return False
+        return any(run.metadata.get(marked) is True for run in runs)
+
     @staticmethod
     async def trace_access(thread_id: str) -> dict[str, JsonValue]:
         """The root trace metadata access policies read: the stored thread's owner and visibility.

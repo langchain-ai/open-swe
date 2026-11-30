@@ -30,6 +30,7 @@ from runtime_api.slack import SEND_DOTTED_ORDER_KEY, SEND_PROJECT_KEY, SEND_TRAC
 
 from openswe.dashboard.ttft import DashboardRunTimeline, DashboardSendTrace
 from openswe.invocation import resolve_invocation_id
+from openswe.threads.workflow_approval import WORKFLOW_PUSH_RETRY_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -92,8 +93,11 @@ class SlackRunTimeline:
         started_at_ms: int | None = None,
         created_at_ms: int | None = None,
         trace: SlackSendTrace | None = None,
+        reported: bool = True,
     ) -> None:
         self.posted_at_ms = posted_at_ms
+        # Whether the wait goes to the latency histograms (see ``of_run``).
+        self.reported = reported
         self.run_id = run_id
         # Output before the run started is an earlier run's: a message sent while one
         # worked queues a run that starts only once that one ends.
@@ -152,6 +156,11 @@ class SlackRunTimeline:
             started_at_ms=round(started.timestamp() * 1000) if started is not None else None,
             created_at_ms=round(created.timestamp() * 1000) if created is not None else None,
             trace=trace,
+            # A push approval's card says at once that Robin will retry the push, so
+            # nobody waits on this run's first reply. Its run also queues behind
+            # whatever the thread is doing, so counting it would report how long the
+            # thread was busy as a slow first reply.
+            reported=metadata.get(WORKFLOW_PUSH_RETRY_KEY) is not True,
         )
         values = run.get("values")
         messages = values.get("messages") if isinstance(values, Mapping) else None
@@ -248,6 +257,7 @@ class SlackRunTimeline:
         if (
             thread is not None
             and timeline.marks
+            and timeline.reported
             and not DashboardRunTimeline.timed_already(thread, timeline.run_id, key=TIMED_RUNS_KEY)
         ):
             timeline.record(thread_id=thread_id)

@@ -12,9 +12,11 @@ from openswe.slack.records import lookup_slack_thread_id
 from openswe.slack.responses import WebhookResponse, accepted, ignored
 from openswe.tasks.store import TaskMembership
 from openswe.threads.plan_api import fetch_thread_metadata
+from openswe.threads.runtimes import RUNTIMES
 from openswe.threads.summary import assert_thread_postable, thread_is_owner
 from openswe.threads.workflow_approval import (
     WORKFLOW_APPROVAL_PENDING,
+    WORKFLOW_PUSH_RETRY_KEY,
     decide_workflow_push_approval,
     get_workflow_push_approvals,
 )
@@ -108,6 +110,11 @@ async def handle_button(
     )
     if is_dm_channel(channel_context):
         await note_for_concierge(user_id, channel_id, confirmation)
+    if approved and await RUNTIMES.mda_runtime.has_queued_run(
+        thread_id, marked=WORKFLOW_PUSH_RETRY_KEY
+    ):
+        # A retry an earlier approval queued hasn't started yet, and pushes this one too.
+        return accepted("Push approved, retry already queued")
     if approved:
         background_tasks.add_task(
             dispatch_followup,

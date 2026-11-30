@@ -9,6 +9,7 @@ import httpx
 import httpx2
 import pytest
 from httpcore2._async import http11
+from pydantic import JsonValue
 
 from openswe.threads import runtimes
 from openswe.utils.http_pool import close_pool
@@ -126,6 +127,66 @@ async def test_latest_work_run_keeps_the_live_run_ahead_of_a_queued_follow_up(
     assert run is not None and run.run_id == "live" and run.active
     # MDA lists a run whole, kwargs included, unless asked for fields.
     assert selected == [list(runtimes.MdaRun.model_fields)] * 2
+
+
+@pytest.mark.parametrize(
+    ("pending", "queued"),
+    [
+        ([{"workflow_push_retry": True}], True),
+        ([{"slack_trigger_ts": "171.1"}], False),
+        ([{}], False),
+        ([], False),
+    ],
+)
+async def test_a_queued_run_is_found_by_its_metadata_mark(
+    mda: runtimes.MdaRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+    pending: list[dict[str, JsonValue]],
+    queued: bool,
+) -> None:
+    params: list[httpx2.QueryParams] = []
+
+    def runs(request: httpx2.Request) -> httpx2.Response:
+        params.append(request.url.params)
+        return httpx2.Response(
+            200,
+            json=[
+                runtimes.MdaRun(
+                    run_id=f"r{index}",
+                    status="pending",
+                    created_at=datetime.now(UTC),
+                    metadata=metadata,
+                ).model_dump(mode="json")
+                for index, metadata in enumerate(pending)
+            ],
+        )
+
+    monkeypatch.setattr(
+        runtimes.MdaRuntime,
+        "read_http",
+        property(
+            lambda self: httpx2.AsyncClient(base_url=mda.url, transport=httpx2.MockTransport(runs))
+        ),
+    )
+
+    assert await mda.has_queued_run("t1", marked="workflow_push_retry") is queued
+    assert [(p["status"], p["limit"]) for p in params] == [("pending", "10")]
+
+
+async def test_an_unreadable_queue_has_no_queued_run(
+    mda: runtimes.MdaRuntime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        runtimes.MdaRuntime,
+        "read_http",
+        property(
+            lambda self: httpx2.AsyncClient(
+                base_url=mda.url, transport=httpx2.MockTransport(lambda _: httpx2.Response(503))
+            )
+        ),
+    )
+
+    assert await mda.has_queued_run("t1", marked="workflow_push_retry") is False
 
 
 @pytest.mark.parametrize("bypass", ["127.0.0.1", "*.0.0.1"])

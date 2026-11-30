@@ -211,6 +211,27 @@ async def test_runs_no_slack_message_just_started_are_not_timed(
     assert recorded.latencies == []
 
 
+async def test_a_push_approvals_retry_is_not_timed_as_a_first_reply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The approval card answered the click at once; the retry queued behind the thread's
+    # work for two minutes, which is no first reply anyone waited for.
+    recorded = _Recorded(monkeypatch)
+
+    await SlackRunTimeline.settle(
+        _finished_run(
+            [
+                _reply("", output_at=POSTED_MS + 150_000, calls=("c1",)),
+                _posted("c1", "1767225752.123456"),
+            ],
+            workflow_push_retry=True,
+        )
+    )
+
+    assert recorded.latencies == []
+    recorded.marked.assert_not_awaited()
+
+
 # B is posted at 0s while the run for an earlier message A (invocation inv-0) still
 # works: that run replies at 30s, then B's run, queued at once, starts at 35s and
 # replies at 50s.

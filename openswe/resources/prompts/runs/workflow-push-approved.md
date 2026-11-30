@@ -1,2 +1,2 @@
-The push approval was approved.
-Retry the blocked git push now; do not alter the protected files before pushing.
+Push approval was granted.
+Retry the blocked git pushes now; do not alter the protected files before pushing.

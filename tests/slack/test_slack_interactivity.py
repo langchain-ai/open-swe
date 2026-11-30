@@ -298,6 +298,8 @@ async def test_retry_is_channel_scoped_and_dispatches_only_once(
         ("coordinator", "owner", "pending", True),
         ("legacy", "owner", "pending", True),
         ("dm", "owner", "pending", True),
+        # An earlier approval's retry is still queued and pushes this one too.
+        ("queued", "owner", "pending", True),
         ("dm-reject", "owner", "pending", False),
         ("unrelated", "owner", "pending", False),
         ("unmapped", "owner", "pending", False),
@@ -390,6 +392,12 @@ async def test_workflow_approval_requires_owner_and_authorized_card_location(
     )
     monkeypatch.setattr(workflow_approval, "decide_workflow_push_approval", decide)
     monkeypatch.setattr(workflow_approval, "dispatch_followup", dispatch)
+    queued = AsyncMock(return_value=location == "queued")
+    monkeypatch.setattr(
+        workflow_approval,
+        "RUNTIMES",
+        SimpleNamespace(mda_runtime=SimpleNamespace(has_queued_run=queued)),
+    )
     monkeypatch.setattr(workflow_approval, "post_slack_ephemeral_message", confirm)
     monkeypatch.setattr(workflow_approval, "note_for_concierge", note)
     monkeypatch.setattr(workflow_approval, "update_slack_message", update)
@@ -409,7 +417,9 @@ async def test_workflow_approval_requires_owner_and_authorized_card_location(
     assert confirm.await_args.args[:2] == ("C1", "U1")
     if is_dm:
         note.assert_awaited_once()
-    if approved:
+    if location == "queued":
+        dispatch.assert_not_awaited()
+    elif approved:
         assert dispatch.await_args.args[:2] == (target, metadata)
         assert dispatch.await_args.kwargs == {
             "github_login": "owner",

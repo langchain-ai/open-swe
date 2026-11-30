@@ -66,6 +66,7 @@ from openswe.slack.webhook import SlackTurnRead
 from openswe.threads import index
 from openswe.threads.router import channel_run_metadata, channel_run_starting
 from openswe.threads.runtimes import RUNTIMES
+from openswe.threads.workflow_approval import WORKFLOW_PUSH_RETRY_KEY
 from openswe.users import User
 from openswe.users.shared_reads import SharedUserReads
 from openswe.webhooks import common
@@ -572,6 +573,10 @@ async def plan_slack_click(call: ChannelCall, plan: PlanSlackClick) -> SlackClic
             return SlackClickStart(acted=False, workflow_push=status)
         if status == "rejected":
             return SlackClickStart(workflow_push="rejected")
+        if await RUNTIMES.mda_runtime.has_queued_run(run_thread, marked=WORKFLOW_PUSH_RETRY_KEY):
+            # A retry an earlier approval queued hasn't started yet, and pushes this one too.
+            _no_run("a queued push retry covers it", **fields)
+            return SlackClickStart(workflow_push="approved")
     start = SlackClickStart(workflow_push="approved" if status == "approved" else None)
     request = await _click_request(plan, click, run_thread, channel_context, concierge=concierge)
     repo = await common.get_slack_repo_config(
@@ -582,7 +587,12 @@ async def plan_slack_click(call: ChannelCall, plan: PlanSlackClick) -> SlackClic
         thread_id=run_thread,
     )
     try:
-        turn = await _prepare_run(run_thread, request, repo)
+        turn = await _prepare_run(
+            run_thread,
+            request,
+            repo,
+            metadata={WORKFLOW_PUSH_RETRY_KEY: True} if status == "approved" else None,
+        )
     except Exception as exc:  # noqa: BLE001 - the person hears about it instead
         await service.notify_slack_processing_error(request, repo.repo if repo else None, exc)
         _no_run("building the run failed", **fields)
@@ -767,6 +777,7 @@ async def _prepare_run(
     repo: common.SlackRepoResolution | None,
     *,
     read: SlackTurnRead | None = None,
+    metadata: dict[str, JsonValue] | None = None,
 ) -> SlackTurnStarted:
     prompt = None
     if request.by_the_way is not None:
@@ -786,6 +797,7 @@ async def _prepare_run(
             CHANNEL_METADATA_KEY: mda_forwarding.CHANNEL,
             "slack_trigger_ts": prepared.trigger_ts,
             "slack_concierge_message_ts": prepared.concierge_message_ts,
+            **(metadata or {}),
         },
         source="slack",
         origin=request.origin,

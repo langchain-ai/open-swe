@@ -20,6 +20,7 @@ from openswe.threads.summary import (
     thread_source,
 )
 from openswe.threads.workflow_approval import (
+    WORKFLOW_PUSH_RETRY_KEY,
     decide_workflow_push_approval,
     get_workflow_push_approvals,
     workflow_push_approval_responses,
@@ -143,5 +144,6 @@ async def dispatch_followup(
             "kind": "system",
         },
         thread_title=None,
+        metadata={WORKFLOW_PUSH_RETRY_KEY: True},
         multitask_strategy=multitask_strategy,
     )

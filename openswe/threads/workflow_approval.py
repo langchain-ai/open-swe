@@ -16,6 +16,11 @@ WORKFLOW_APPROVAL_APPROVED = "approved"
 WORKFLOW_APPROVAL_REJECTED = "rejected"
 _MAX_APPROVAL_RECORDS = 20
 _TERMINAL_STATUSES = {WORKFLOW_APPROVAL_APPROVED, WORKFLOW_APPROVAL_REJECTED}
+# Run metadata on a run that an approval started to retry blocked pushes. The push guard
+# reads approvals as each push is retried, so such a run that hasn't started yet also
+# pushes whatever is approved before it starts, and a later approval needs no run of its
+# own. A run already working doesn't count: it may have tried the push before the approval.
+WORKFLOW_PUSH_RETRY_KEY = "workflow_push_retry"
 
 
 def _approvals_from_metadata(metadata: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
