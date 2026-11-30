@@ -9,7 +9,7 @@ import pytest
 from pydantic import JsonValue
 from sqlalchemy import text
 
-from openswe import completion
+from openswe import completion, credential_scope
 from openswe.agent_api.connections import ACTING_USER_KEY, SENDER_USER_KEY
 from openswe.database import postgres
 from openswe.github.pull_requests import PullRequest
@@ -592,6 +592,34 @@ def test_langsmith_system_followup_runs_without_github() -> None:
     assert configurable["repo_explicitly_none"] is True
     assert "github_login" not in configurable
     assert "repo" not in configurable
+
+
+async def test_private_followup_acts_as_github_linked_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    metadata = {"owner_login": "octocat", "owner_type": "user", "visibility": "private"}
+    configurable = dispatch.follow_up_configurable(metadata, "thread-1")
+    assert configurable["github_login"] == "octocat"
+
+    async def read_thread(_thread_id: str) -> dict[str, Any]:
+        return {"metadata": metadata}
+
+    monkeypatch.setattr(credential_scope, "read_thread", read_thread)
+    assert (
+        await credential_scope.private_credential_login({"configurable": configurable}) == "octocat"
+    )
+
+
+def test_followup_keeps_saved_github_login_and_skips_public_owner() -> None:
+    private = dispatch.follow_up_configurable(
+        {"owner_login": "octocat", "github_login": "other", "visibility": "private"},
+        "thread-1",
+    )
+    assert private["github_login"] == "other"
+    public = dispatch.follow_up_configurable(
+        {"owner_login": "octocat", "visibility": "public"}, "thread-1"
+    )
+    assert "github_login" not in public
 
 
 def test_prepare_run_config_rejects_conflicting_invocation_ids() -> None:

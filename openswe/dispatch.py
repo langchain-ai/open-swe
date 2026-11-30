@@ -364,6 +364,10 @@ def follow_up_configurable(metadata: Mapping[str, Any], thread_id: str) -> dict[
         )
         configurable.pop("github_login", None)
         configurable.pop("repo", None)
+    elif isinstance(owner, str) and owner and metadata.get("visibility") == "private":
+        # Dashboard threads save no github_login, and a private thread's credentials
+        # are checked against the GitHub-linked owner, so act as them.
+        configurable.setdefault("github_login", owner)
     configurable.update(SourceContext.from_metadata(metadata).dump())
     return configurable
 
