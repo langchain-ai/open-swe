@@ -178,10 +178,13 @@ async def test_one_off_help_asks_once_about_a_quiet_persons_stuck_threads(
     monkeypatch.setattr(User, "merge_preferences", ignore)
     engine = ProactivityEngine(User(id=uuid7(), preferences={}), "alice")
 
-    for hours in (0, 3, 6):
-        await ProactiveHeartbeat(engine, NOW + timedelta(hours=hours)).beat()
+    outcomes = [
+        await ProactiveHeartbeat(engine, NOW + timedelta(hours=hours)).beat() for hours in (0, 3, 6)
+    ]
 
     assert asked == [{picked.thread_id, passed.thread_id}, {passed.thread_id}]
+    assert [outcome.one_off for outcome in outcomes] == ["offered", "model_none", "nothing_stuck"]
+    assert {outcome.recurring for outcome in outcomes} == {"no_recent_activity"}
 
 
 async def test_heartbeat_reads_past_a_page_of_automation_runs(

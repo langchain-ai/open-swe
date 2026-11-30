@@ -16,7 +16,7 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import ClassVar, Final
+from typing import ClassVar, Final, Literal
 from uuid import UUID
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -121,6 +121,30 @@ class OneOffDecision(BaseModel):
         return value.replace("<", "").replace(">", "")
 
 
+# Why one pass of a beat ended.
+type PassOutcome = Literal[
+    "offered",
+    "no_recent_activity",
+    "no_candidates",
+    "nothing_stuck",
+    "decision_failed",
+    "model_none",
+    "already_covered",
+]
+
+
+@dataclass(frozen=True)
+class BeatOutcome:
+    """How a beat ended for one person: its recurring pass and its one-off pass."""
+
+    recurring: PassOutcome | Literal["no_threads"]
+    one_off: PassOutcome | Literal["no_threads"]
+
+    @property
+    def offered(self) -> bool:
+        return "offered" in (self.recurring, self.one_off)
+
+
 @dataclass(frozen=True)
 class ProactiveHeartbeat:
     JOB: ClassVar[str] = "proactive_heartbeat"
@@ -168,38 +192,51 @@ class ProactiveHeartbeat:
         if user is not None and user.typed_preferences.experimental_proactivity:
             await cls(ProactivityEngine.for_user(user), datetime.now(UTC)).beat()
 
-    async def beat(self) -> None:
+    async def beat(self) -> BeatOutcome:
         threads = await self._recent_threads()
         if not threads:
-            return
-        excerpts = await self._excerpts([thread.thread_id for thread in threads])
-        if any(thread.updated_at >= self.now - QUIET_AFTER for thread in threads):
-            await self._offer_recurring(threads, excerpts)
-        await self._offer_one_off(threads, excerpts)
+            outcome = BeatOutcome(recurring="no_threads", one_off="no_threads")
+        else:
+            excerpts = await self._excerpts([thread.thread_id for thread in threads])
+            outcome = BeatOutcome(
+                recurring=(
+                    await self._offer_recurring(threads, excerpts)
+                    if any(thread.updated_at >= self.now - QUIET_AFTER for thread in threads)
+                    else "no_recent_activity"
+                ),
+                one_off=await self._offer_one_off(threads, excerpts),
+            )
+        logger.info(
+            "Proactive heartbeat finished",
+            extra={
+                "user_id": str(self.engine.user.id),
+                "recurring_outcome": outcome.recurring,
+                "one_off_outcome": outcome.one_off,
+                "thread_count": len(threads),
+            },
+        )
+        return outcome
 
     async def _offer_recurring(
         self, threads: list[IndexedThread], excerpts: dict[str, list[dict[str, str]]]
-    ) -> None:
+    ) -> PassOutcome:
         """Propose the one automation their threads as a whole show a need for, if any."""
         candidates = await self.engine.candidates(threads, self.now)
         if not candidates:
-            return
+            return "no_candidates"
         decision = await self._decide(
             HeartbeatDecision,
             prompt("proactivity/heartbeat", candidates=candidates),
             threads,
             excerpts,
         )
-        candidate = next(
-            (c for c in candidates if decision is not None and c.playbook.id == decision.playbook),
-            None,
-        )
-        if (
-            decision is None
-            or candidate is None
-            or not candidate.playbook.admits(decision.subject, candidate.covered)
-        ):
-            return
+        if decision is None:
+            return "decision_failed"
+        candidate = next((c for c in candidates if c.playbook.id == decision.playbook), None)
+        if candidate is None:
+            return "model_none"
+        if not candidate.playbook.admits(decision.subject, candidate.covered):
+            return "already_covered"
         playbook = candidate.playbook
         proposal = prompt(
             "proactivity/proposal",
@@ -221,10 +258,11 @@ class ProactiveHeartbeat:
             "Proactive heartbeat proposed a playbook",
             extra={"playbook": playbook.id, "agent_thread_id": thread_id},
         )
+        return "offered"
 
     async def _offer_one_off(
         self, threads: list[IndexedThread], excerpts: dict[str, list[dict[str, str]]]
-    ) -> None:
+    ) -> PassOutcome:
         """Offer to help finish the one stuck thread Robin could move forward, if any."""
         stuck = [
             thread
@@ -232,19 +270,19 @@ class ProactiveHeartbeat:
             if (messages := excerpts.get(thread.thread_id)) and messages[-1]["role"] == "robin"
         ]
         if not stuck:
-            return
+            return "nothing_stuck"
         decision = await self._decide(
             OneOffDecision, prompt("proactivity/one-off"), stuck, excerpts
         )
         if decision is None:
-            return
+            return "decision_failed"
         target = next((t for t in stuck if t.thread_id == decision.thread_id), None)
         if target is None or not decision.help.strip():
             # A batch the model passed on is not asked about again until its cooldown ends.
             await self.engine.offered(
                 self.now, *(self.engine.one_off_key(t.thread_id) for t in stuck)
             )
-            return
+            return "model_none"
         key = self.engine.one_off_key(target.thread_id)
         await self.engine.offered(self.now, key)
         title = self._title(target).replace("<", "").replace(">", "")
@@ -263,6 +301,7 @@ class ProactiveHeartbeat:
             "Proactive heartbeat offered one-off help",
             extra={"stuck_thread_id": target.thread_id, "agent_thread_id": thread_id},
         )
+        return "offered"
 
     async def _recent_threads(self) -> list[IndexedThread]:
         """The person's own threads active within ``LOOKBACK``, newest activity first."""
