@@ -3,7 +3,6 @@
 import asyncio
 import hashlib
 import os
-import zlib
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -38,6 +37,7 @@ from openswe.utils import ttl_cache
 from openswe.utils.json_types import JsonObject
 from openswe.utils.thread_ops import langgraph_url
 from openswe.webhooks import common as webhook_common
+from tests.sharding import pytest_collection_modifyitems as pytest_collection_modifyitems
 from tests.support.postgres import MigratedTemplate, isolated_database
 
 # What `langgraph dev` sets for its in-memory runtime; langgraph_api.config reads them on import.
@@ -55,21 +55,6 @@ def pytest_make_parametrize_id(config: pytest.Config, val: object, argname: str)
     if isinstance(val, str) and len(val) > _MAX_PARAM_ID_CHARS:
         return f"{argname}-{hashlib.sha256(val.encode()).hexdigest()[:8]}"
     return None
-
-
-def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Keep only this CI shard's tests when ``PYTEST_SHARD`` is ``<n>/<total>``."""
-    shard = os.environ.get("PYTEST_SHARD")
-    if not shard:
-        return
-    index, total = (int(part) for part in shard.split("/"))
-    selected: list[pytest.Item] = []
-    deselected: list[pytest.Item] = []
-    for item in items:
-        keep = zlib.crc32(item.nodeid.encode()) % total == index - 1
-        (selected if keep else deselected).append(item)
-    config.hook.pytest_deselected(items=deselected)
-    items[:] = selected
 
 
 def patch_thread_module(monkeypatch: pytest.MonkeyPatch, name: str, value: Any) -> None:
