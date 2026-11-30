@@ -33,6 +33,11 @@ from openswe.github.sandbox_access import (
 )
 from openswe.review.findings import REVIEWER_SHADOW_THREAD_KIND, REVIEWER_THREAD_KIND
 from openswe.sandboxes.configuration import SandboxResources
+from openswe.sandboxes.errors import (
+    SandboxDeletedError,
+    SandboxHandedOverError,
+    SandboxUnreachableError,
+)
 from openswe.sandboxes.paths import declared_work_dir, remember_work_dir
 from openswe.sandboxes.providers.langsmith import (
     LangSmithCreateOptions,
@@ -43,9 +48,6 @@ from openswe.sandboxes.state import (
     SANDBOX_BACKENDS,
     SANDBOX_CONNECTIONS,
     SandboxBackendProxy,
-    SandboxDeletedError,
-    SandboxHandedOverError,
-    SandboxUnreachableError,
     get_or_create_sandbox_backend_proxy,
     get_sandbox_metadata,
     narrowed_repositories,

@@ -17,13 +17,10 @@ from openswe.reviewer import (
     ReviewerModelChoice,
     ensure_reviewer_sandbox_for_thread,
 )
+from openswe.sandboxes.errors import SandboxHandedOverError, SandboxUnreachableError
 from openswe.sandboxes.lifecycle import SANDBOX_BACKENDS, ensure_sandbox_for_thread
 from openswe.sandboxes.providers.registry import SandboxGoneError
-from openswe.sandboxes.state import (
-    SandboxHandedOverError,
-    SandboxUnreachableError,
-    set_sandbox_backend,
-)
+from openswe.sandboxes.state import set_sandbox_backend
 
 _HANDED_OVER = {"sandbox_id": None, "sandbox_base_proxy_config": None}
 

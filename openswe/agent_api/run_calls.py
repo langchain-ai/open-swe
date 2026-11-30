@@ -160,8 +160,8 @@ from openswe.middleware.transcript import TranscriptMiddleware, queue_run_notice
 from openswe.review_scout.graph import finish_scout_plan
 from openswe.run_config import RunConfig
 from openswe.sandboxes.browsers import ThreadBrowser
+from openswe.sandboxes.errors import SandboxUnreachableError
 from openswe.sandboxes.lifecycle import take_stale_boot
-from openswe.sandboxes.state import SandboxUnreachableError
 from openswe.schedules.delivery_outcomes import AutomationRunDelivery
 from openswe.slack.channel_moves import prepare_channel_move, record_channel_move
 from openswe.slack.run_timing import REPLY_TOOL, SlackRunTimeline

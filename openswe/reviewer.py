@@ -85,9 +85,9 @@ from openswe.runtime import (
     DEFAULT_LLM_MAX_TOKENS,
     ensure_sandbox_for_thread,
 )
+from openswe.sandboxes.errors import SandboxHandedOverError, SandboxUnreachableError
 from openswe.sandboxes.paths import resolve_sandbox_work_dir
 from openswe.sandboxes.repo_prep import materialize_trusted_skills, prepare_review_repo
-from openswe.sandboxes.state import SandboxHandedOverError, SandboxUnreachableError
 from openswe.sandboxes.tool_runtime import ModelChoice, SurfaceModels, SurfaceSubagent, ToolSurface
 from openswe.search_policy import SHELL_SEARCH_EXCLUDED_TOOLS
 from openswe.threads.store import THREADS

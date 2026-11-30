@@ -339,7 +339,7 @@ async def test_a_run_still_opening_its_sandbox_prepares_without_it_and_binds_it_
     from openswe.agent_api import agent, run_calls, run_sandbox
     from openswe.agent_api.tokens import AgentTurnSettings, RunSettings
     from openswe.prompt import SystemPrompt
-    from openswe.sandboxes.state import SandboxUnreachableError
+    from openswe.sandboxes.errors import SandboxUnreachableError
 
     def never_reached(thread_id: str) -> object:
         raise AssertionError("Preparing a turn never reaches a sandbox MDA is still opening")

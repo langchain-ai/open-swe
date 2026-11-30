@@ -56,6 +56,7 @@ from openswe.agent_api.client import (
 from openswe.agent_api.connections import ACTING_USER_KEY, SENDER_USER_KEY, acting_user
 from openswe.api.agent_server_auth import backend_call
 from openswe.dispatch import CHANNEL_METADATA_KEY, channel_of
+from openswe.sandboxes.errors import SandboxDeletedError
 from openswe.threads import index
 from openswe.threads.index import (
     IndexedThread,
@@ -71,7 +72,13 @@ from openswe.threads.runtimes import (
     now_ms,
 )
 from openswe.threads.start_request import RunRefused
-from openswe.threads.store import READ_ONLY, THREADS, channel_write_refusal, for_mda
+from openswe.threads.store import (
+    READ_ONLY,
+    SANDBOX_DELETED,
+    THREADS,
+    channel_write_refusal,
+    for_mda,
+)
 from openswe.threads.succession import RUN_KEYS
 
 logger = logging.getLogger(__name__)
@@ -461,12 +468,16 @@ class ThreadRouter:
             # The index answered whether the thread exists; MDA makes its own copy if
             # it has none, as when it never got one or swept it, in the same call.
             payload["if_not_exists"] = "create"
-        rewritten = await THREADS.run_payload(
-            thread_id,
-            payload,
-            thread_metadata=thread.metadata,
-            graph_id=mda_graph_for(thread.metadata),
-        )
+        try:
+            rewritten = await THREADS.run_payload(
+                thread_id,
+                payload,
+                thread_metadata=thread.metadata,
+                graph_id=mda_graph_for(thread.metadata),
+            )
+        except SandboxDeletedError:
+            await send_json(send, 410, {"detail": SANDBOX_DELETED})
+            return
         async with mda.http as client:
             await forward(
                 client, scope, recorder, json.dumps(rewritten).encode(), headers=write.headers

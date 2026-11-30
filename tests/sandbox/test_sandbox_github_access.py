@@ -273,8 +273,8 @@ async def test_a_run_ends_when_its_sandboxs_cloud_identity_cannot_be_read(
     all, and the person is told why: a sandbox LangSmith can't find is gone, and only a new
     thread goes on from it."""
     from openswe.agent_api import run_sandbox
+    from openswe.sandboxes.errors import SandboxDeletedError, SandboxUnreachableError
     from openswe.sandboxes.providers.langsmith import LiveSandboxProxy
-    from openswe.sandboxes.state import SandboxDeletedError, SandboxUnreachableError
 
     metadata = AsyncMock(return_value={"sandbox_id": "box-1", "sandbox_owner": "mda"})
     monkeypatch.setattr(lifecycle, "get_sandbox_metadata", metadata)

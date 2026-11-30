@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Literal, cast
+from typing import Final, Literal, cast
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid7
 
@@ -29,6 +29,7 @@ from openswe.database import postgres
 from openswe.dispatch import dispatch_agent_run
 from openswe.input_messages import dynamic_context_hash, person_introduction
 from openswe.message_queue import QueuedMessage
+from openswe.sandboxes.errors import SandboxDeletedError
 from openswe.tasks.store import SidebarTaskMembership
 from openswe.threads import diffs as thread_diffs
 from openswe.threads import handlers, runtimes
@@ -42,6 +43,7 @@ from openswe.threads.index import Runtime
 from openswe.threads.principals import STARTED_BY_ID, Principal, require_principal
 from openswe.threads.runtimes import RUNTIMES
 from openswe.threads.start_request import RunRefused, SentRun, StartRequest
+from openswe.threads.store import SANDBOX_DELETED
 from openswe.threads.summary import TRANSCRIPT_VERSION
 from openswe.trace_metadata import RunOrigin
 from openswe.transcript import attachments as transcript_attachments
@@ -1189,25 +1191,52 @@ async def test_proxy_commands_preserves_thread_lookup_failure(
     assert exc_info.value is error
 
 
+_RETRY: Final = (
+    "The message could not be started. Try sending it again. "
+    "If it fails again, share the debug details with the Robin team."
+)
+
+
 @pytest.mark.parametrize(
-    ("refusal", "status_code", "refused_with"),
+    ("refusal", "status_code", "refused_with", "turn_error"),
     [
-        pytest.param(httpx.ConnectError("MDA unreachable"), 500, 500, id="undeliverable"),
-        pytest.param(httpx.PoolTimeout(""), 500, 500, id="pool-exhausted"),
-        pytest.param(httpx2.ConnectError("MDA unreachable"), 500, 500, id="mda-undeliverable"),
-        pytest.param(httpx2.PoolTimeout(""), 500, 500, id="mda-pool-exhausted"),
-        pytest.param(RunRefused(410, "runtime unavailable"), 410, 410, id="http-refused"),
+        pytest.param(httpx.ConnectError("MDA unreachable"), 500, 500, _RETRY, id="undeliverable"),
+        pytest.param(httpx.PoolTimeout(""), 500, 500, _RETRY, id="pool-exhausted"),
+        pytest.param(
+            httpx2.ConnectError("MDA unreachable"), 500, 500, _RETRY, id="mda-undeliverable"
+        ),
+        pytest.param(httpx2.PoolTimeout(""), 500, 500, _RETRY, id="mda-pool-exhausted"),
+        pytest.param(
+            RunRefused(410, "runtime unavailable"),
+            410,
+            410,
+            "runtime unavailable",
+            id="http-refused",
+        ),
+        pytest.param(
+            SandboxDeletedError("tid", "box", "LangSmith can't find this thread's sandbox"),
+            410,
+            410,
+            SANDBOX_DELETED,
+            id="sandbox-deleted",
+        ),
         # The runtime's own refusal is /commands' error envelope, its status only logged.
         pytest.param(
             RunRefused(422, "failed to create run", code="unknown_error"),
             200,
             422,
+            _RETRY,
             id="runtime-refused",
         ),
     ],
 )
 async def test_proxy_commands_closes_the_turn_of_a_start_that_did_not_start(
-    monkeypatch, caplog, refusal: Exception, status_code: int, refused_with: int
+    monkeypatch,
+    caplog,
+    refusal: Exception,
+    status_code: int,
+    refused_with: int,
+    turn_error: str,
 ) -> None:
     turn_id = uuid7()
 
@@ -1247,14 +1276,7 @@ async def test_proxy_commands_closes_the_turn_of_a_start_that_did_not_start(
     )
 
     assert status == status_code
-    failed.assert_awaited_once_with(
-        "tid",
-        turn_id,
-        error=(
-            "The message could not be started. Try sending it again. "
-            "If it fails again, share the debug details with the Robin team."
-        ),
-    )
+    failed.assert_awaited_once_with("tid", turn_id, error=turn_error)
     record = next(r for r in caplog.records if r.message == "Dashboard run start failed")
     assert record.thread_id == "tid"
     assert record.turn_id == str(turn_id)
@@ -1271,6 +1293,8 @@ async def test_proxy_commands_closes_the_turn_of_a_start_that_did_not_start(
                 "error": refusal.code,
                 "message": refusal.detail,
             }
+    elif isinstance(refusal, SandboxDeletedError):
+        assert json.loads(body) == {"detail": SANDBOX_DELETED}
     else:
         delivery = next(
             r for r in caplog.records if r.message == "Delivering a thread command failed"

@@ -259,8 +259,8 @@ async def test_the_backend_binds_the_sandbox_mda_reports(
     reported: str | None,
     update: dict[str, object] | None,
 ) -> None:
+    from openswe.sandboxes.errors import SandboxUnreachableError
     from openswe.sandboxes.lifecycle import bind_mda_sandbox, ensure_sandbox_for_thread
-    from openswe.sandboxes.state import SandboxUnreachableError
 
     execution_defaults.create_params = {"proxy_config": {"rules": []}}
     updates: list[dict[str, object]] = []
@@ -294,8 +294,8 @@ async def test_the_backend_binds_the_sandbox_mda_reports(
 async def test_a_bound_sandbox_langsmith_deleted_ends_the_run(monkeypatch, deleted: bool) -> None:
     """MDA could not open the thread's sandbox: the thread keeps its binding, and the run ends
     only where LangSmith confirms the sandbox deleted, since nothing replaces it."""
+    from openswe.sandboxes.errors import SandboxDeletedError
     from openswe.sandboxes.lifecycle import bind_mda_sandbox
-    from openswe.sandboxes.state import SandboxDeletedError
 
     metadata = {"sandbox_id": "original", "sandbox_owner": "mda"}
     updates = AsyncMock()
@@ -322,8 +322,9 @@ async def test_a_bound_sandbox_langsmith_deleted_ends_the_run(monkeypatch, delet
 async def test_replicas_cannot_rebind_a_thread_to_a_different_sandbox(monkeypatch) -> None:
     from unittest.mock import MagicMock
 
+    from openswe.sandboxes.errors import SandboxUnreachableError
     from openswe.sandboxes.lifecycle import bind_mda_sandbox
-    from openswe.sandboxes.state import SANDBOX_CONNECTIONS, SandboxUnreachableError
+    from openswe.sandboxes.state import SANDBOX_CONNECTIONS
 
     metadata: dict[str, object] = {"sandbox_id": "original", "sandbox_owner": "mda"}
     updates: list[dict[str, object]] = []

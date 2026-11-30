@@ -60,6 +60,9 @@ READ_ONLY: Final = (
 MAC_THREAD: Final = (
     "This Mac threads are no longer supported. Start a new cloud thread to continue."
 )
+SANDBOX_DELETED: Final = (
+    "This thread's sandbox was deleted, so it can't run again. Start a new thread to continue."
+)
 # What a provider has the model's next call send back verbatim, by the content block that
 # carries it: OpenAI's encrypted reasoning, Anthropic's thinking signature and redacted
 # thinking. Each sits on the block as the provider returned it, or under the ``extras`` of

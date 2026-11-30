@@ -7,8 +7,9 @@ from deepagents.backends.protocol import ExecuteResponse
 
 from openswe import background_tasks
 from openswe.sandboxes import lifecycle
+from openswe.sandboxes.errors import SandboxUnreachableError
 from openswe.sandboxes.providers.registry import SandboxGoneError
-from openswe.sandboxes.state import SANDBOX_BACKENDS, SANDBOX_CONNECTIONS, SandboxUnreachableError
+from openswe.sandboxes.state import SANDBOX_BACKENDS, SANDBOX_CONNECTIONS
 from openswe.tasks import service as task_service
 from openswe.tasks.store import Task, TaskContext, TaskMembership
 from openswe.users import User

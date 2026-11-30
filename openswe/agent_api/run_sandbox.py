@@ -10,14 +10,11 @@ from runtime_api.sandbox_setup import GitIdentity
 from openswe.middleware.sandbox_circuit_breaker import post_sandbox_unreachable_notification
 from openswe.run_config import RunConfig
 from openswe.sandboxes import lifecycle
+from openswe.sandboxes.errors import SandboxDeletedError, SandboxUnreachableError
 from openswe.sandboxes.lifecycle import bind_mda_sandbox
 from openswe.sandboxes.managed import ManagedSandbox
 from openswe.sandboxes.providers.langsmith import TimeoutLangSmithSandbox
-from openswe.sandboxes.state import (
-    SANDBOX_BACKENDS,
-    SandboxDeletedError,
-    SandboxUnreachableError,
-)
+from openswe.sandboxes.state import SANDBOX_BACKENDS
 from openswe.tasks.schemas import ThreadMetadata
 
 logger = logging.getLogger(__name__)

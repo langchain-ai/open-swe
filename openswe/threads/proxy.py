@@ -16,6 +16,7 @@ from openswe.config import ENV
 from openswe.dashboard.ttft import DashboardClient, DashboardRunTimeline, DashboardSendTrace
 from openswe.dispatch import channel_of, prepare_durable_run
 from openswe.plugins.records import PluginChat
+from openswe.sandboxes.errors import SandboxDeletedError
 from openswe.threads.access import (
     _authorized_thread_metadata,
     _ensure_dashboard_github_token,
@@ -44,7 +45,7 @@ from openswe.threads.runs import (
 )
 from openswe.threads.runtimes import RUNTIMES
 from openswe.threads.start_request import RunRefused, SentRun, StartRequest
-from openswe.threads.store import POSTING_COMMANDS, THREADS, CommandReply
+from openswe.threads.store import POSTING_COMMANDS, SANDBOX_DELETED, THREADS, CommandReply
 from openswe.threads.summary import (
     DASHBOARD_SOURCE,
     TRANSCRIPT_VERSION,
@@ -382,7 +383,7 @@ class ThreadSend:
                     )
                     mentions.dispatch()
                     return requeued
-            await self._fail_requested_turn(built, refused.status_code)
+            await self._fail_requested_turn(built, refused)
             raise
         if send_trace is not None:
             send_trace.end_commands()
@@ -561,6 +562,8 @@ class ThreadSend:
                 )
         except RunRefused:
             raise
+        except SandboxDeletedError as exc:
+            raise RunRefused(410, SANDBOX_DELETED) from exc
         except Exception as exc:
             logger.exception(
                 "Delivering a thread command failed",
@@ -604,15 +607,19 @@ class ThreadSend:
             run_format=self.request.run_format,
         )
 
-    async def _fail_requested_turn(self, built: StartRequest, status: int) -> None:
-        """Record a failed start and close its turn so later follow-ups cannot join it."""
+    async def _fail_requested_turn(self, built: StartRequest, refused: RunRefused) -> None:
+        """Record a failed start and close its turn so later follow-ups cannot join it.
+
+        A thread that can never run again (410) tells the person why; any other failure
+        asks them to retry.
+        """
         turn_id = built.configurable.get("transcript_turn_id")
         logger.warning(
             "Dashboard run start failed",
             extra={
                 "thread_id": self.thread_id,
                 "turn_id": turn_id,
-                "status_code": status,
+                "status_code": refused.status_code,
             },
         )
         if not isinstance(turn_id, str):
@@ -622,7 +629,9 @@ class ThreadSend:
                 self.thread_id,
                 uuid.UUID(turn_id),
                 error=(
-                    "The message could not be started. Try sending it again. "
+                    refused.detail
+                    if refused.status_code == 410 and refused.code is None
+                    else "The message could not be started. Try sending it again. "
                     "If it fails again, share the debug details with the Robin team."
                 ),
             )

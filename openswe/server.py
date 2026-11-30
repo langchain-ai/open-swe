@@ -137,18 +137,14 @@ from openswe.runtime.constants import (
     DEFAULT_LLM_MODEL_ID as DEFAULT_LLM_MODEL_ID,
 )
 from openswe.runtime.constants import MODEL_CALL_RECURSION_LIMIT
+from openswe.sandboxes.errors import SandboxHandedOverError, SandboxUnreachableError
 from openswe.sandboxes.lifecycle import (
     take_stale_boot,
 )
 from openswe.sandboxes.paths import resolve_sandbox_work_dir
 from openswe.sandboxes.providers.langsmith import TimeoutLangSmithSandbox, service_identity_jwks_url
 from openswe.sandboxes.retry import SANDBOX_ATTACH_MAX_ELAPSED, retry_transient_sandbox_errors
-from openswe.sandboxes.state import (
-    SandboxHandedOverError,
-    SandboxUnreachableError,
-    get_or_create_sandbox_backend_proxy,
-    get_sandbox_metadata,
-)
+from openswe.sandboxes.state import get_or_create_sandbox_backend_proxy, get_sandbox_metadata
 from openswe.sandboxes.this_mac import MOVED_OFF_MAC_KEY
 from openswe.sandboxes.tool_runtime import (
     FILESYSTEM_TOOL_NAMES,

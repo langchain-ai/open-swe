@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field, JsonValue, ValidationError
 
 from openswe.config import ENV
 from openswe.github.sandbox_budget import SandboxGitHubBudget
+from openswe.sandboxes.errors import SandboxDeletedError, SandboxUnreachableError
 from openswe.sandboxes.lifecycle import (
     BackendSandbox,
     SandboxCreateConfig,
@@ -30,11 +31,7 @@ from openswe.sandboxes.lifecycle import (
 )
 from openswe.sandboxes.providers.langsmith import LangSmithCreateOptions, LiveSandboxProxy
 from openswe.sandboxes.proxy_callback import SandboxProxyCallback
-from openswe.sandboxes.state import (
-    SandboxDeletedError,
-    SandboxUnreachableError,
-    get_sandbox_metadata,
-)
+from openswe.sandboxes.state import get_sandbox_metadata
 from openswe.sandboxes.tool_access import SANDBOX_FEDERATED_RULES_KEY
 from openswe.slack.staged_files import slack_files_pending
 from openswe.tasks.schemas import ThreadMetadata
