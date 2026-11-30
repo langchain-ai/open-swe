@@ -150,3 +150,49 @@ async def test_scout_run_context_preserves_history_and_system_prefix(
         assert result.update["has_human_input"] is True
         prompts.append(system_prompt)
     assert prompts[0] == prompts[1]
+
+
+@pytest.mark.parametrize(
+    ("status", "last", "expected"),
+    [
+        (
+            "success",
+            {
+                "type": "ai",
+                "content": "Sign in to Robin again.",
+                "response_metadata": {"open_swe_model_failure": "model_access"},
+            },
+            "Sign in to Robin again.",
+        ),
+        ("success", {"type": "ai", "content": "Planned the walkthrough."}, None),
+        ("running", None, None),
+    ],
+)
+async def test_a_scout_that_could_not_call_models_reports_why(
+    monkeypatch: pytest.MonkeyPatch,
+    status: str,
+    last: dict[str, object] | None,
+    expected: str | None,
+) -> None:
+    """A scout run that ended on the runtime's reply for a model call it couldn't make (a
+    login to sign in again with) reports that reply, so the review page says why there's no
+    walkthrough; a run that ended normally, or one still going, reports nothing."""
+    runs = SimpleNamespace(
+        list=AsyncMock(
+            return_value=[{"run_id": "r", "status": status, "metadata": {"scout_head_sha": "head"}}]
+        )
+    )
+    threads = SimpleNamespace(
+        get_state=AsyncMock(return_value={"values": {"messages": [last] if last else []}})
+    )
+    monkeypatch.setattr(
+        launch, "dispatch_client", lambda: SimpleNamespace(runs=runs, threads=threads)
+    )
+    monkeypatch.setattr(
+        launch.ReviewScoutTarget, "current_thread_id", AsyncMock(return_value="scout-thread")
+    )
+    target = launch.ReviewScoutTarget(
+        owner="acme", repo="api", pr_number=7, pr_title="Change", base_sha="base", head_sha="head"
+    )
+
+    assert await target.last_failure() == expected

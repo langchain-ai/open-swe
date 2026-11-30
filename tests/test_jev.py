@@ -11,7 +11,7 @@ from openswe.agent_api.run_state import as_messages
 from openswe.dashboard.options import available_requested_models
 from openswe.input_messages import human_input
 from openswe.model_request import ModelRequestIntent, infer_requested_model
-from openswe.utils.jev import JEV, JevDecision
+from openswe.utils.jev import JEV, Jev, JevDecision
 
 type ResponseHandler = (
     Callable[[httpx2.Request], httpx2.Response]
@@ -137,6 +137,53 @@ async def test_missing_credentials_skips_classification(
     decision = JevDecision()
     assert await classify(decision) is None
     assert decision == JevDecision(outcome="classifier_failure", reason="missing_credentials")
+
+
+@pytest.mark.parametrize("has_token", [True, False])
+async def test_a_run_jev_calls_with_its_runs_credential_not_the_deployment_key(
+    transport: InstallTransport, has_token: bool
+) -> None:
+    """Jev working for a run bills whoever the run's model calls bill: it sends the run's
+    bearer, never the deployment key, and asks nothing when the run has none."""
+    sent: list[str] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        sent.append(request.headers["Authorization"])
+        return httpx2.Response(
+            200,
+            json={
+                "model": "jev-1.13.0",
+                "answers": {
+                    "route": {
+                        "type": "choice",
+                        "choice": "fast",
+                        "confidence": 0.95,
+                        "probabilities": {"fast": 1.0},
+                    }
+                },
+            },
+        )
+
+    async def token() -> str:
+        if not has_token:
+            raise RuntimeError("The run's person must sign in again")
+        return "person-token"
+
+    transport(handle)
+    decision = JevDecision()
+    choice = await Jev(token=token).choose_one(
+        "Fix the bug",
+        question="route",
+        instructions="Choose a route",
+        criteria={"fast": "Small task"},
+        decision=decision,
+    )
+
+    if has_token:
+        assert (choice, sent) == ("fast", ["Bearer person-token"])
+    else:
+        assert (choice, sent) == (None, [])
+        assert decision == JevDecision(outcome="classifier_failure", reason="missing_credentials")
 
 
 async def test_classifier_deadline_cancels_stalled_request(

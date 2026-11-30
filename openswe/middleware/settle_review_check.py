@@ -8,6 +8,7 @@ the review not completing is reviewer infrastructure failing, not the PR.
 """
 
 import logging
+from collections.abc import Awaitable, Callable
 
 from openswe.github.thread_token import resolve_thread_github_token
 from openswe.review.findings import get_thread_metadata
@@ -21,8 +22,18 @@ from openswe.run_config import RunConfig
 logger = logging.getLogger(__name__)
 
 
-async def settle_review_check() -> None:
-    """Settle the run's tracked review check run if the run ended without publishing, as the run."""
+async def _not_blocked() -> str | None:
+    return None
+
+
+async def settle_review_check(
+    blocked: Callable[[], Awaitable[str | None]] = _not_blocked,
+) -> None:
+    """Settle the run's tracked review check run if the run ended without publishing, as the run.
+
+    ``blocked`` says why the run could not call models (a login to sign in again with), so
+    the check tells the pull request's author instead of asking them to re-trigger blindly.
+    """
     cfg = RunConfig.from_runtime()
     thread_id = cfg.thread_id
     if not thread_id or not cfg.repo:
@@ -41,11 +52,20 @@ async def settle_review_check() -> None:
         # PATCH failed transiently — retry with the real conclusion instead of
         # misreporting a published review as failed. Otherwise neutral, not
         # failure: an incomplete review is a reviewer-infra problem.
-        result = tracked.review_check_pending_result or ReviewCheckResult(
-            conclusion="neutral",
-            title="Review did not complete",
-            summary="The Robin review run ended without publishing a review. "
-            "Re-trigger the review by pushing a commit or re-requesting it.",
+        why = None if tracked.review_check_pending_result else await blocked()
+        result = tracked.review_check_pending_result or (
+            ReviewCheckResult(
+                conclusion="neutral",
+                title="Review needs a LangSmith sign-in",
+                summary=f"{why} Then re-request the review or push a commit.",
+            )
+            if why
+            else ReviewCheckResult(
+                conclusion="neutral",
+                title="Review did not complete",
+                summary="The Robin review run ended without publishing a review. "
+                "Re-trigger the review by pushing a commit or re-requesting it.",
+            )
         )
         await settle_review_check_run(
             thread_id=thread_id, owner=owner, repo=repo, token=token, **result.model_dump()

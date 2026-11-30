@@ -756,7 +756,15 @@ class TokenRun:
         return Done()
 
     async def settle_review_check(self, _request: RunRequest) -> Done:
-        await self.in_run("settle_review_check", settle_review_check)
+        async def blocked() -> str | None:
+            # Why the run couldn't call models, when that's a login its person must fix.
+            try:
+                return (await LangSmithModelAccess.for_run(self.config).credential()).unavailable
+            except Exception:
+                logger.warning("Could not read why a review run stopped", exc_info=True)
+                return None
+
+        await self.in_run("settle_review_check", lambda: settle_review_check(blocked))
         return Done()
 
     async def finish_scout_plan(self, request: ScoutPlanEnd) -> Done:

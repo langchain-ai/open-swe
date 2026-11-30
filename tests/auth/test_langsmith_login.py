@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
 from urllib.parse import parse_qs, urlparse
+from uuid import uuid4
 
 import httpx
 import httpx2
@@ -1058,7 +1059,10 @@ async def test_a_run_calls_models_as_the_person_who_started_it(
 ) -> None:
     """A run a person started goes through the gateway on their login, refreshed as it
     nears expiry, and never falls back to the deployment's key once that login is gone.
-    One only attributed to them (a wakeup, an event match) bills the deployment."""
+    One billed to them that they didn't send (a review of their pull request, their
+    automation, a wakeup) uses their login too, and never falls back either: it asks them
+    to sign in again. One only attributed to them, or in another bucket, bills the
+    deployment."""
     server, client = langsmith_client
     exchanged = await server.exchange(client, await server.desktop_login(client))
     subject = oauth.decode_session(exchanged.json()["session"])["sub"]
@@ -1076,6 +1080,12 @@ async def test_a_run_calls_models_as_the_person_who_started_it(
     user_id = subject.removeprefix("user:")
     person: RunnableConfig = {"metadata": {"user_id": user_id, SENDER_USER_KEY: user_id}}
     attributed: RunnableConfig = {"metadata": {"user_id": user_id}}
+    billed: RunnableConfig = {
+        "metadata": {"billing_bucket": "user", "billed_robin_user_id": user_id}
+    }
+    channel: RunnableConfig = {
+        "metadata": {"billing_bucket": "channel", "billed_robin_user_id": user_id}
+    }
 
     credential = await langsmith_oauth.LangSmithModelAccess.for_run(person).credential()
 
@@ -1085,6 +1095,69 @@ async def test_a_run_calls_models_as_the_person_who_started_it(
         )
     else:
         assert credential == GatewayCredential(token="access")
+    billed_credential = await langsmith_oauth.LangSmithModelAccess.for_run(billed).credential()
+    if revoked:
+        assert billed_credential.token is None
+        assert billed_credential.unavailable is not None
+        assert "sign in to Robin again" in billed_credential.unavailable
+    else:
+        assert billed_credential == GatewayCredential(token="access")
     assert await langsmith_oauth.LangSmithModelAccess.for_run(attributed).credential() == (
         GatewayCredential()
     )
+    assert await langsmith_oauth.LangSmithModelAccess.for_run(channel).credential() == (
+        GatewayCredential()
+    )
+
+
+@pytest.mark.parametrize("case", ["never_linked", "lapsed", "langsmith_down", "langsmith_blip"])
+async def test_a_billed_run_without_a_usable_login(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """A run billed to someone who never signed in with LangSmith bills the deployment, as
+    one for an author who isn't a Robin user does. A lapsed login stops the run and names
+    who must sign in again. LangSmith failing to hand over the token is asked again, then
+    stops the run: it never spends the deployment's key in the person's place."""
+    monkeypatch.setattr(langsmith_oauth, "langsmith_oauth_configured", lambda: True)
+    monkeypatch.setattr(langsmith_oauth, "OAUTH_RETRY_DELAYS", (0.0, 0.0))
+    user_id = uuid4()
+    asked: list[str] = []
+
+    async def access_token(login: str) -> str | None:
+        asked.append(login)
+        if case == "langsmith_down" or (case == "langsmith_blip" and len(asked) < 3):
+            raise langsmith_oauth.LangSmithOAuthError(503, "unavailable")
+        return "access" if case == "langsmith_blip" else None
+
+    person = Mock(
+        identities=[] if case == "never_linked" else [Mock(provider="langsmith")],
+        github_login="octocat",
+        email="octocat@example.com",
+    )
+
+    async def get(_user_id: object) -> object:
+        return person
+
+    monkeypatch.setattr(langsmith_oauth, "langsmith_access_token", access_token)
+    monkeypatch.setattr(User, "get", get)
+    monkeypatch.setattr(User, "key_id", lambda _key: user_id)
+    billed: RunnableConfig = {
+        "metadata": {"billing_bucket": "user", "billed_robin_user_id": str(user_id)}
+    }
+
+    credential = await langsmith_oauth.LangSmithModelAccess.for_run(billed).credential()
+
+    if case == "never_linked":
+        assert credential == GatewayCredential()
+    elif case == "langsmith_blip":
+        assert credential == GatewayCredential(token="access")
+        assert len(asked) == 3
+    else:
+        assert credential.token is None
+        assert credential.unavailable is not None
+        assert "octocat" in credential.unavailable
+        if case == "langsmith_down":
+            assert len(asked) == 3
+            assert "Retry in a few minutes" in credential.unavailable
+        else:
+            assert "sign in to Robin again" in credential.unavailable

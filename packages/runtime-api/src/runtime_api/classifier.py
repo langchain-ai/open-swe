@@ -2,13 +2,14 @@
 
 Both sides ask it: the backend to read a model request and pick reviewers, the runtime
 to route a thread (``mda/rt/routing.py``). A key from the environment authenticates it,
-as the run's models are (``runtime_api.models``); without one, or when it fails or is
-unsure, it chooses nothing and ``JevDecision`` says why.
+unless its caller hands it the credential of the run it works for (``token``), as the
+runtime does so routing bills whoever the run's model calls bill. Without one, or when it
+fails or is unsure, it chooses nothing and ``JevDecision`` says why.
 """
 
 import asyncio
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from math import isfinite
 from typing import Literal
@@ -60,15 +61,31 @@ class Jev:
 
     transport: Callable[[], httpx2.AsyncBaseTransport] | None = None
     timeout: float | None = None
+    # The bearer of the run Jev works for, read on every call; the environment's key when
+    # unset. Raising means the run has none to call with.
+    token: Callable[[], Awaitable[str]] | None = None
 
     @staticmethod
     def configured() -> bool:
         """Whether this deployment has a gateway key to reach Jev with."""
         return bool(gateway_api_key())
 
+    async def _api_key(self, questions: Mapping[str, Question]) -> str | None:
+        if self.token is None:
+            return gateway_api_key()
+        try:
+            return await self.token()
+        except Exception:
+            logger.warning(
+                "Jev classification has no credential for its run",
+                exc_info=True,
+                extra={"questions": list(questions)},
+            )
+            return None
+
     async def ask(self, task: State, *, questions: Mapping[str, Question]) -> ClassifierResponse:
         """Jev's answers to ``questions`` about ``task``; raises ``JevUnavailable`` without one."""
-        api_key = gateway_api_key()
+        api_key = await self._api_key(questions)
         if not api_key:
             logger.warning(
                 "Jev classification has no API key", extra={"questions": list(questions)}
