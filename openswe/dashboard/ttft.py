@@ -9,13 +9,19 @@ Every mark is measured from the moment the backend received the send:
 
 Managed Deep Agents stamps each of the agent's replies with when its model call opened
 its message and first streamed text (``runtime_api.loop.FIRST_OUTPUT_AT_KEY``), or with
-when the call returned if it streamed nothing. The run's completion webhook reads them back from
-the run's messages, so every send is timed however its client reads the run: a
-transcript dashboard starts runs that stream no messages to the thread.
+when the call returned if it streamed nothing, and reports each reply to the backend
+(``model_result``) as its call returns, whether or not the run's client streams. The send
+rides in the run's token, so each mark is recorded as the reply that reaches it is
+reported, not when the run ends: a run that never ends still records the output it gave.
+The run's completion webhook reads the same stamps back from the run's messages and
+records any mark no report did, such as a run started before its token named the send.
+A claim per run and mark (``event_claims``) has each recorded once, however often its
+report or the completion is delivered.
 
-Each mark goes to an OTLP latency histogram labelled by client, and to a
-span of the send's own LangSmith trace (``DashboardSendTrace``), which the run itself
-nests in.
+Each mark goes to an OTLP latency histogram labelled by client, and each send is counted
+as it arrives (``open_swe_dashboard_thread_sends``), so a monitor can gate on sends
+rather than on runs that finished. The run's completion also spans each stage on the
+send's own LangSmith trace (``DashboardSendTrace``), which the run itself nests in.
 """
 
 import asyncio
@@ -36,6 +42,7 @@ from langsmith.utils import tracing_is_enabled
 from pydantic import JsonValue
 from runtime_api.loop import FIRST_OUTPUT_AT_KEY, FIRST_TEXT_AT_KEY
 
+from openswe import event_claims
 from openswe.config import ENV
 from openswe.threads.runtimes import MdaRuntime
 from openswe.trace_metadata import BILLING_FIELDS, RunOrigin
@@ -441,6 +448,11 @@ class DashboardRunTimeline:
     the run's completion comes to when the backend's start of it returned.
     """
 
+    # Where each run's reported marks are claimed, and for how long, so a report or a
+    # completion delivered again records none of them twice.
+    _CLAIM_SCOPE: Final = "run_timing"
+    _CLAIM_TTL: Final = timedelta(days=2)
+
     # The run metadata the send leaves for its run's completion to time it by.
     RECEIVED_AT_KEY: Final = "dashboard_ttft_started_at_ms"
     SUBMITTED_AT_KEY: Final = "dashboard_submitted_at_ms"
@@ -451,10 +463,9 @@ class DashboardRunTimeline:
     # completion is heard.
     STARTED_RUNS_KEY: Final = "dashboard_send_runs"
     _STARTED_RUNS_KEPT: Final = 8
-    # The thread metadata naming its latest runs whose timing is reported, so a run's
-    # completion delivered again reports nothing twice.
+    # The thread metadata naming runs whose every mark was reported before claims kept
+    # them; a completion of one delivered again reports nothing.
     TIMED_RUNS_KEY: Final = "timed_run_ids"
-    _TIMED_RUNS_KEPT: Final = 16
     # Where the thread does not name it, a run created this long after the send it
     # names inherited that metadata.
     _MAX_START_DELAY: Final = timedelta(minutes=2)
@@ -463,6 +474,7 @@ class DashboardRunTimeline:
         "first_generation": "open_swe_dashboard_thread_first_generation",
         "ttft": "open_swe_dashboard_thread_ttft",
     }
+    _SENDS_METRIC: Final = "open_swe_dashboard_thread_sends"
     _definitions: ClassVar[dict[str, MetricDef]] = {}
     _settling: ClassVar[set[asyncio.Task[None]]] = set()
 
@@ -513,48 +525,81 @@ class DashboardRunTimeline:
         return min(submitted, received_at_ms)
 
     @classmethod
-    def of_run(cls, run: Mapping[str, object]) -> DashboardRunTimeline | None:
-        """The send a finished run's metadata names, marked from the run's replies.
+    def of_send(cls, metadata: Mapping[str, object], *, run_id: str) -> Self | None:
+        """The dashboard send a run's metadata names, unmarked.
 
-        ``None`` when no dashboard send started the run: the run was created so long
-        after the send it names that it inherited the send's metadata, or a Slack message
-        came after the send and started this run.
+        ``None`` when it names none, or a Slack message came after the send and started
+        the run.
         """
-        metadata = run.get("metadata")
-        run_id = run.get("run_id")
-        if not isinstance(metadata, Mapping) or not isinstance(run_id, str):
-            return None
         received = cls.epoch_ms(metadata.get(cls.RECEIVED_AT_KEY))
         if received is None:
-            return None
-        created = DashboardSendTrace.time_of(run.get("created_at"))
-        if created is not None and created - DashboardSendTrace.at(received) > cls._MAX_START_DELAY:
             return None
         from openswe.slack.run_timing import TRIGGER_TS_KEY, SlackRunTimeline
 
         posted = SlackRunTimeline.ts_ms(metadata.get(TRIGGER_TS_KEY))
         if posted is not None and posted > received:
             return None
-        submitted = cls.epoch_ms(metadata.get(cls.SUBMITTED_AT_KEY))
         client = metadata.get(cls.CLIENT_KEY)
-        timeline = cls(
+        return cls(
             received,
             run_id=run_id,
             client=DashboardClient(client)
             if client in DashboardClient._value2member_map_
             else DashboardClient.OTHER,
-            submitted_at_ms=submitted,
-            accepted_at_ms=round(created.timestamp() * 1000) if created is not None else None,
-            trace=DashboardSendTrace.of_run(
-                metadata,
-                thread_id=thread_id if isinstance(thread_id := run.get("thread_id"), str) else None,
-                started_at_ms=submitted or received,
-            ),
+            submitted_at_ms=cls.epoch_ms(metadata.get(cls.SUBMITTED_AT_KEY)),
+        )
+
+    @classmethod
+    def of_run(cls, run: Mapping[str, object]) -> Self | None:
+        """The send a finished run's metadata names, marked from the run's replies.
+
+        ``None`` when no dashboard send started the run (:meth:`of_send`), or the run was
+        created so long after the send it names that it inherited the send's metadata.
+        """
+        metadata = run.get("metadata")
+        run_id = run.get("run_id")
+        if not isinstance(metadata, Mapping) or not isinstance(run_id, str):
+            return None
+        timeline = cls.of_send(metadata, run_id=run_id)
+        if timeline is None:
+            return None
+        created = DashboardSendTrace.time_of(run.get("created_at"))
+        if created is not None:
+            if created - DashboardSendTrace.at(timeline.received_at_ms) > cls._MAX_START_DELAY:
+                return None
+            timeline.accepted_at_ms = round(created.timestamp() * 1000)
+        timeline.trace = DashboardSendTrace.of_run(
+            metadata,
+            thread_id=thread_id if isinstance(thread_id := run.get("thread_id"), str) else None,
+            started_at_ms=timeline.submitted_at_ms or timeline.received_at_ms,
         )
         values = run.get("values")
         messages = values.get("messages") if isinstance(values, Mapping) else None
         timeline.read(messages if isinstance(messages, list) else [])
         return timeline
+
+    @classmethod
+    async def replied(
+        cls,
+        metadata: Mapping[str, object],
+        replies: Sequence[Mapping[str, object]],
+        *,
+        thread_id: str,
+        run_id: str,
+        first: bool,
+    ) -> None:
+        """Record the marks a reply reached of the send its run's token names, as the run
+        reports the reply rather than once it ends.
+
+        Only the run's ``first`` reply opens its output; any reply may give its first text.
+        """
+        timeline = cls.of_send(metadata, run_id=run_id)
+        if timeline is None:
+            return
+        timeline.read(replies)
+        if not first:
+            timeline.marks.pop("first_generation", None)
+        await timeline.report(thread_id=thread_id)
 
     def read(self, messages: Sequence[object]) -> None:
         """Mark the earliest output and text the agent's replies gave since the send."""
@@ -631,12 +676,11 @@ class DashboardRunTimeline:
         started = runs.get(str(timeline.received_at_ms)) if isinstance(runs, Mapping) else None
         if started is not None and started != timeline.run_id:
             return
-        # A completion may be delivered again. The marks are reported once, as the thread
-        # records them, and the trace is closed once, as its end shows; each is retried by
-        # a later delivery when it did not happen the first time.
+        # A completion may be delivered again, and the run's reports may have recorded its
+        # marks as it ran. Each mark is recorded once, as its claim shows, and the trace is
+        # closed once, as its end shows; a later delivery does what the first did not.
         if thread is not None and timeline.marks and not cls.timed_already(thread, timeline.run_id):
-            timeline.report(thread_id=thread_id)
-            await cls.mark_timed(thread_id, thread, timeline.run_id)
+            await timeline.report(thread_id=thread_id)
         if timeline.trace is not None and not await timeline.trace.ended():
             timeline.trace_stages()
             await timeline.trace.close(run, failed=failed)
@@ -645,32 +689,26 @@ class DashboardRunTimeline:
     def timed_already(
         cls, thread: Mapping[str, object], run_id: str, *, key: str | None = None
     ) -> bool:
-        """Whether the thread records ``run_id``'s timing as reported already."""
+        """Whether the thread lists ``run_id`` as timed, every mark reported, as it did of
+        runs timed before claims kept their reports."""
         runs = thread.get(key or cls.TIMED_RUNS_KEY)
         return isinstance(runs, list) and run_id in runs
 
     @classmethod
-    async def mark_timed(
-        cls, thread_id: str, thread: Mapping[str, object], run_id: str, *, key: str | None = None
-    ) -> None:
-        """Record on the thread that ``run_id``'s timing is reported, among its latest."""
-        from openswe.threads.store import THREADS
-
-        key = key or cls.TIMED_RUNS_KEY
-        runs = thread.get(key)
-        kept: list[JsonValue] = (
-            [r for r in runs if isinstance(r, str) and r != run_id]
-            if isinstance(runs, list)
-            else []
-        )
+    async def first_report(cls, source: str, run_id: str, mark: str) -> bool:
+        """Claim the report of ``run_id``'s ``mark`` from ``source``: ``False`` when an
+        earlier report holds it, or when it cannot be claimed."""
         try:
-            await THREADS.update(thread_id, {key: [*kept, run_id][-cls._TIMED_RUNS_KEPT :]})
+            return await event_claims.claim(
+                cls._CLAIM_SCOPE, f"{source}:{run_id}:{mark}", ttl=cls._CLAIM_TTL
+            )
         except Exception:
             logger.warning(
-                "Could not record a run's timing as reported",
-                extra={"agent_thread_id": thread_id, "run_id": run_id},
+                "Could not claim a run's timing report",
+                extra={"run_id": run_id, "timing_mark": mark, "timing_source": source},
                 exc_info=True,
             )
+            return False
 
     @classmethod
     def started(
@@ -725,10 +763,15 @@ class DashboardRunTimeline:
         except Exception:
             logger.warning("Failed to trace a dashboard send's stages", exc_info=True)
 
-    def report(self, *, thread_id: str) -> None:
-        """Record the marks the run reached to the histograms and the log; never raises."""
+    async def report(self, *, thread_id: str) -> None:
+        """Record the marks the run reached that no report recorded yet to the histograms
+        and the log; never raises."""
         run_id = self.run_id
-        seconds = self.seconds()
+        seconds = {
+            name: value
+            for name, value in self.seconds().items()
+            if await self.first_report("dashboard", run_id, name)
+        }
         if not seconds:
             return
         try:
@@ -771,6 +814,28 @@ class DashboardRunTimeline:
             if metric is None:
                 metric = cls._definitions[name] = def_latency(name, METRIC_TIER_INFO)
             reporter.record_latency(metric, value, attributes=dict(attributes))
+
+    @classmethod
+    def count_send(cls, client: DashboardClient) -> None:
+        """Count a send that starts a run as it arrives, whatever its run does next."""
+        cls.count(cls._SENDS_METRIC, attributes={"source": "dashboard", "client": client.value})
+
+    @classmethod
+    def count(cls, name: str, *, attributes: Mapping[str, str]) -> None:
+        """Add one to the OTLP counter ``name``; never raises."""
+        try:
+            from langgraph_api.metrics_otlp import (
+                METRIC_TIER_INFO,
+                def_counter,
+                get_otlp_metrics_reporter,
+            )
+
+            metric = cls._definitions.get(name)
+            if metric is None:
+                metric = cls._definitions[name] = def_counter(name, METRIC_TIER_INFO)
+            get_otlp_metrics_reporter().inc_counter(metric, attributes=dict(attributes))
+        except Exception:
+            logger.warning("Failed to count a send", extra={"metric": name}, exc_info=True)
 
     def _points(self) -> list[tuple[str, int]]:
         """The send's points in the order they happen, none earlier than the one before.

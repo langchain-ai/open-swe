@@ -351,6 +351,7 @@ class ThreadSend:
         # A start that loses the thread to another run is queued as it was sent.
         requeueable = not creating and not self.principal.machine and not offloading
 
+        DashboardRunTimeline.count_send(self.client)
         run_input = params.get("input")
         send_trace = await DashboardSendTrace.open(
             thread_id=self.thread_id,

@@ -51,6 +51,7 @@ from openswe.slack.failures import report_slack_failure
 from openswe.slack.parsed_message import ParsedSlackMessage
 from openswe.slack.payloads import SlackChannelContext
 from openswe.slack.request import SlackRequest
+from openswe.slack.run_timing import SlackRunTimeline
 from openswe.slack.staged_files import (
     queue_slack_files,
     slack_file_entries,
@@ -121,6 +122,8 @@ async def _dispatch_or_queue_slack_run(
     """Dispatch Slack turns using their channel's interruption policy."""
     if isinstance(run_input, list):
         run_input = {"messages": cast(list[Any], run_input)}
+    if configurable.get("source") != "web":
+        SlackRunTimeline.count_message()
     return as_json_object(
         await common.dispatch_agent_run(
             thread_id,

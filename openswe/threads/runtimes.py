@@ -76,6 +76,12 @@ _TOKEN_METADATA_KEYS: Final = (
     ACTING_USER_KEY,
     SENDER_USER_KEY,
     *BILLING_FIELDS,
+    # The dashboard send or Slack message that started the run, which its reports time as
+    # the run reaches each mark (``DashboardRunTimeline``, ``SlackRunTimeline``).
+    "dashboard_ttft_started_at_ms",
+    "dashboard_submitted_at_ms",
+    "dashboard_client",
+    "slack_trigger_ts",
 )
 # Whom a run is for, which ``MdaRuntime.run_payload`` settles before signing its token and
 # writes the same into its config metadata, whatever its caller sent.

@@ -60,6 +60,7 @@ from openswe.slack.payloads import SlackChannelContext, SlackEventEnvelope, Slac
 from openswe.slack.records import lookup_slack_thread_id
 from openswe.slack.request import SlackRequest
 from openswe.slack.retry import SlackRetry
+from openswe.slack.run_timing import SlackRunTimeline
 from openswe.slack.solo_threads import allow_solo_thread_followup, track_explicit_mention
 from openswe.slack.tools.search import SlackSearchGrant
 from openswe.slack.webhook import SlackTurnRead
@@ -786,6 +787,7 @@ async def _prepare_run(
         prepared, prompt = await service.prepare_slack_channel_run(request, repo, read=read)
     if prepared is None:
         return SlackTurnStarted()
+    SlackRunTimeline.count_message()
     if request.move_thread:
         _mark_move(prepared.input, request.move_channel_id)
 

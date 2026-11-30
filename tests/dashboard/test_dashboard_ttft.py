@@ -93,16 +93,23 @@ class _Recorded:
                 str(SENT_AT + 60_000): "run-newer",
             }
 
+        # The marks whose report is claimed, as ``event_claims`` keeps them.
+        self.claimed: set[tuple[str, str, str]] = set()
+
         def record(timeline: ttft.DashboardRunTimeline, seconds: dict[str, float]) -> None:
             self.histograms.append(dict(seconds))
 
         async def metadata(*_: object) -> dict[str, object]:
             return thread
 
+        async def first_report(source: str, run_id: str, mark: str) -> bool:
+            claimed = (source, run_id, mark) not in self.claimed
+            self.claimed.add((source, run_id, mark))
+            return claimed
+
         monkeypatch.setattr(ttft.DashboardRunTimeline, "_record_histograms", record)
         monkeypatch.setattr(ttft.DashboardRunTimeline, "thread_metadata", staticmethod(metadata))
-        self.marked = AsyncMock()
-        monkeypatch.setattr(ttft.DashboardRunTimeline, "mark_timed", self.marked)
+        monkeypatch.setattr(ttft.DashboardRunTimeline, "first_report", staticmethod(first_report))
 
 
 class _RecordingClient:
@@ -307,6 +314,44 @@ async def test_run_completion_times_the_send_from_its_replies_and_closes_its_tra
     }
 
 
+async def test_a_send_is_timed_as_its_run_reports_each_reply_and_only_once(
+    monkeypatch: pytest.MonkeyPatch, langsmith: _RecordingClient
+) -> None:
+    recorded = _Recorded(monkeypatch)
+    # What the run's token carries of the send.
+    token = {"dashboard_ttft_started_at_ms": SENT_AT, "dashboard_client": "web"}
+    opened = _reply("", output_at=SENT_AT + 9_000)
+    answered = _reply("Done", output_at=SENT_AT + 29_000, text_at=SENT_AT + 30_000)
+
+    await ttft.DashboardRunTimeline.replied(
+        token, [opened], thread_id="thread-1", run_id="run-1", first=True
+    )
+    assert recorded.histograms == [{"first_generation": 9.0}]
+
+    # The run's first reply reported again, and its first text after the tool calls.
+    await ttft.DashboardRunTimeline.replied(
+        token, [opened], thread_id="thread-1", run_id="run-1", first=True
+    )
+    await ttft.DashboardRunTimeline.replied(
+        token, [answered], thread_id="thread-1", run_id="run-1", first=False
+    )
+    assert recorded.histograms == [{"first_generation": 9.0}, {"ttft": 30.0}]
+
+    # The run's completion records nothing again, and still traces the send's stages.
+    await ttft.DashboardRunTimeline.settle(
+        _finished_run([{"type": "human", "content": "Fix login"}, opened, answered]),
+        failed=False,
+    )
+    assert recorded.histograms == [{"first_generation": 9.0}, {"ttft": 30.0}]
+    assert [span["name"] for span in langsmith.runs] == [
+        "client.request",
+        "first_generation",
+        "first_text",
+        "time_to_first_reply",
+    ]
+    assert len(langsmith.updates) == 1
+
+
 async def test_a_run_that_gave_no_output_traces_only_its_request_stages(
     monkeypatch: pytest.MonkeyPatch, langsmith: _RecordingClient
 ) -> None:
@@ -382,9 +427,13 @@ def test_client_send_time_is_believed_only_near_the_backend_clock(
 class _Reporter:
     def __init__(self) -> None:
         self.latencies: list[tuple[str, float, dict[str, str]]] = []
+        self.counts: list[tuple[str, dict[str, str]]] = []
 
     def record_latency(self, metric: object, seconds: float, *, attributes: dict[str, str]) -> None:
         self.latencies.append((metric.name, seconds, attributes))  # type: ignore[attr-defined]
+
+    def inc_counter(self, metric: object, *, attributes: dict[str, str]) -> None:
+        self.counts.append((metric.name, attributes))  # type: ignore[attr-defined]
 
 
 async def test_each_mark_goes_to_its_histogram_labelled_by_client(
@@ -394,17 +443,33 @@ async def test_each_mark_goes_to_its_histogram_labelled_by_client(
 
     reporter = _Reporter()
     monkeypatch.setattr(metrics_otlp, "get_otlp_metrics_reporter", lambda: reporter)
+    monkeypatch.setattr(ttft.DashboardRunTimeline, "first_report", AsyncMock(return_value=True))
     timeline = ttft.DashboardRunTimeline(
         SENT_AT, run_id="run-1", client=ttft.DashboardClient.DESKTOP
     )
     timeline.read([_reply("Hi", output_at=SENT_AT + 1_500, text_at=SENT_AT + 2_000)])
 
-    timeline.report(thread_id="thread-1")
+    await timeline.report(thread_id="thread-1")
 
     labels = {"source": "dashboard", "client": "desktop"}
     assert sorted(reporter.latencies) == [
         ("lg_api_open_swe_dashboard_thread_first_generation", 1.5, labels),
         ("lg_api_open_swe_dashboard_thread_ttft", 2.0, labels),
+    ]
+
+
+def test_each_send_is_counted_as_it_arrives_labelled_by_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from langgraph_api import metrics_otlp
+
+    reporter = _Reporter()
+    monkeypatch.setattr(metrics_otlp, "get_otlp_metrics_reporter", lambda: reporter)
+
+    ttft.DashboardRunTimeline.count_send(ttft.DashboardClient.WEB)
+
+    assert reporter.counts == [
+        ("lg_api_open_swe_dashboard_thread_sends", {"source": "dashboard", "client": "web"})
     ]
 
 
@@ -424,9 +489,9 @@ def test_the_thread_keeps_the_runs_its_latest_sends_started() -> None:
     [
         # Both were done the first time.
         (True, True),
-        # The first delivery reported the marks, but closing the trace failed.
+        # The marks were reported, but closing the trace failed.
         (True, False),
-        # The first delivery could not read the thread, but closed the trace.
+        # The first delivery could not report the marks, but closed the trace.
         (False, True),
     ],
 )
@@ -435,7 +500,10 @@ async def test_a_completion_delivered_again_does_only_what_the_first_did_not(
 ) -> None:
     recorded = _Recorded(monkeypatch)
     if reported:
-        recorded.thread["timed_run_ids"] = ["run-0", "run-1"]
+        recorded.claimed |= {
+            ("dashboard", "run-1", "first_generation"),
+            ("dashboard", "run-1", "ttft"),
+        }
     if closed:
         langsmith.ended_at = datetime(2026, 1, 1, 0, 1, tzinfo=UTC)
 
@@ -445,7 +513,6 @@ async def test_a_completion_delivered_again_does_only_what_the_first_did_not(
     )
 
     assert bool(recorded.histograms) is not reported
-    assert bool(recorded.marked.await_count) is not reported
     assert bool(langsmith.updates) is not closed
     # Stages traced again keep their ids, so they rewrite the spans already posted.
     trace_id = UUID("0194a9b2-0000-7000-8000-000000000001")
@@ -462,22 +529,3 @@ async def test_a_completion_delivered_again_does_only_what_the_first_did_not(
             )
         ]
     )
-
-
-async def test_a_timed_run_is_recorded_on_its_thread(monkeypatch: pytest.MonkeyPatch) -> None:
-    updates: list[tuple[str, dict[str, object]]] = []
-
-    class Threads:
-        async def update(self, thread_id: str, metadata: dict[str, object]) -> None:
-            updates.append((thread_id, metadata))
-
-    from openswe.threads import store
-
-    monkeypatch.setattr(store, "THREADS", Threads())
-    thread = {"timed_run_ids": [f"run-{i}" for i in range(16)]}
-
-    await ttft.DashboardRunTimeline.mark_timed("thread-1", thread, "run-new")
-
-    assert updates == [
-        ("thread-1", {"timed_run_ids": [*(f"run-{i}" for i in range(1, 16)), "run-new"]})
-    ]

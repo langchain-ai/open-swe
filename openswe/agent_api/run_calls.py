@@ -148,6 +148,7 @@ from openswe.agent_api.tokens import RemoteRun
 from openswe.agent_api.tool_sets import ToolSet, ToolSetNotKeptError
 from openswe.analytics.segment_activity import SegmentActivity
 from openswe.dashboard.langsmith_oauth import LangSmithModelAccess
+from openswe.dashboard.ttft import DashboardRunTimeline
 from openswe.execution import ExecutionProfile
 from openswe.middleware.notify_step_limit import notify_step_limit
 from openswe.middleware.plugin_chat import PluginChatTools
@@ -163,6 +164,7 @@ from openswe.sandboxes.lifecycle import take_stale_boot
 from openswe.sandboxes.state import SandboxUnreachableError
 from openswe.schedules.delivery_outcomes import AutomationRunDelivery
 from openswe.slack.channel_moves import prepare_channel_move, record_channel_move
+from openswe.slack.run_timing import REPLY_TOOL, SlackRunTimeline
 from openswe.slack.tools.reply import send_slack_reply
 from openswe.threads.inbox import ThreadInbox
 from openswe.threads.interjections import RunInterjections
@@ -416,7 +418,43 @@ class TokenRun:
             if request.mid_turn
             else "run_first",
         )
+        if not request.namespace:
+            # Only the agent's own replies time a send; a subagent's come after them.
+            await self._time_send(self._replied(response, first=not request.mid_turn))
         return Done()
+
+    async def _replied(self, response: Sequence[BaseMessage], *, first: bool) -> None:
+        """Record what the agent's reply reached of the send that started the run."""
+        replies = [reply.model_dump() for reply in response if isinstance(reply, AIMessage)]
+        if not replies or self.run_id is None:
+            return
+        await DashboardRunTimeline.replied(
+            self.run.metadata,
+            replies,
+            thread_id=self.run.thread_id,
+            run_id=self.run_id,
+            first=first,
+        )
+        await SlackRunTimeline.replied(
+            self.run.metadata,
+            replies,
+            thread_id=self.run.thread_id,
+            run_id=self.run_id,
+            invocation_id=RunConfig.from_config(self.config).invocation_id,
+            first=first,
+        )
+
+    async def _time_send(self, timing: Awaitable[None]) -> None:
+        """Time the send that started the run as it reaches each mark, without failing the
+        call: a report refused is sent again, holding up every report after it."""
+        try:
+            await timing
+        except Exception:
+            logger.warning(
+                "Could not time the send that started a run",
+                extra={"agent_thread_id": self.run.thread_id, "run_id": self.run_id},
+                exc_info=True,
+            )
 
     async def prepare(self, request: Prepare) -> Prepared:
         """Ready the run's turn from its token and the conversation.
@@ -569,6 +607,15 @@ class TokenRun:
         )
         if delivery := AutomationRunDelivery.of(cfg, self.run_id):
             await delivery.tool_finished(request.name, result.content)
+        if request.name == REPLY_TOOL and self.run_id is not None:
+            await self._time_send(
+                SlackRunTimeline.posted(
+                    self.run.metadata,
+                    result.content,
+                    thread_id=self.run.thread_id,
+                    run_id=self.run_id,
+                )
+            )
         if request.name not in _JOINS_TASK or result.status == "error":
             return result
         joined = await self._task_context_message()
