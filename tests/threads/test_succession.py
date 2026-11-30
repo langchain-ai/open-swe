@@ -129,6 +129,17 @@ class TestDeletedReviewerRecovery:
         assert len(self.store.rows) == 3
         assert self.store.rows[THREAD].metadata["sandbox_id"] == "deleted-box"
 
+    async def test_restarts_a_walkthrough_whose_sandbox_was_deleted(self) -> None:
+        self.store.rows[THREAD].metadata["kind"] = "review-scout"
+        with patch(
+            "openswe.sandboxes.providers.langsmith.sandbox_exists",
+            new=AsyncMock(return_value=False),
+        ):
+            successor = await succession.succeed(THREAD, restart_deleted=True)
+        assert successor == mda_successor_thread_id(THREAD)
+        assert self.store.rows[successor].metadata["kind"] == "review-scout"
+        assert await index.current_thread_id(THREAD) == successor
+
     @pytest.mark.parametrize("exists", [True, RuntimeError("provider unavailable")])
     async def test_does_not_restart_without_confirmed_deletion(
         self, exists: bool | Exception

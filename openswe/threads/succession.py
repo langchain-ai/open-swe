@@ -1,4 +1,4 @@
-"""Carry legacy work and deleted-sandbox reviews onto fresh threads.
+"""Carry legacy work, and reviews and walkthroughs whose sandbox was deleted, onto fresh threads.
 
 A ``local`` thread takes no new activity. Work whose state lives on its thread, such
 as a pull request's reviewer or an incident, continues on the thread's successor,
@@ -18,6 +18,8 @@ from openswe.utils.background_task_state import REQUESTERS_KEYS, RUNNING_BACKGRO
 SUCCEEDED_BY_KEY: Final = "succeeded_by"
 # Point at runs on another thread, which a successor or a copy has none of.
 RUN_KEYS: Final = frozenset({"latest_run_id", "latest_run_status", "current_reviewer_run_id"})
+# Pull request work that starts over on a successor once its sandbox is deleted.
+RESTARTABLE_KINDS: Final = frozenset({"reviewer", "review-scout"})
 
 
 async def succeed(thread_id: str, *, restart_deleted: bool = False) -> str:
@@ -28,7 +30,7 @@ async def succeed(thread_id: str, *, restart_deleted: bool = False) -> str:
         thread = await index.get(thread_id) if restart_deleted else None
         if (
             thread is None
-            or thread.metadata.get("kind") != "reviewer"
+            or thread.metadata.get("kind") not in RESTARTABLE_KINDS
             or not await ThreadMetadata.model_validate(thread.metadata).mda_sandbox_deleted()
         ):
             return thread_id

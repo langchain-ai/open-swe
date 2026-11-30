@@ -288,7 +288,7 @@ class ReviewScoutTarget(BaseModel):
             )
         client = dispatch_client()
         thread_id = await succession.succeed(
-            review_scout_thread_id(self.owner, self.repo, self.pr_number)
+            review_scout_thread_id(self.owner, self.repo, self.pr_number), restart_deleted=True
         )
         await ensure_titled_thread(
             client, thread_id, title=f"Walkthrough: {self.pr_title} #{self.pr_number}"

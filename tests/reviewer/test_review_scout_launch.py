@@ -23,6 +23,7 @@ async def test_scout_records_security_identity_before_starting_or_reusing_a_run(
     )
     client = SimpleNamespace(threads=threads)
     monkeypatch.setattr(launch, "dispatch_client", lambda: client)
+    monkeypatch.setattr(launch.index, "get", AsyncMock(return_value=None))
     target = launch.ReviewScoutTarget(
         owner="acme",
         repo="api",
