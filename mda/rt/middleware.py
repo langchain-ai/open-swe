@@ -68,7 +68,7 @@ from langgraph.types import Command
 from langgraph_sdk.errors import APIConnectionError, APIStatusError
 from langsmith import trace
 from pydantic import BaseModel, JsonValue, TypeAdapter
-from runtime_api.catalog import JOINED_TASK_CONTEXT, InboxSpec
+from runtime_api.catalog import JOINED_TASK_CONTEXT, Catalog, InboxSpec
 from runtime_api.endpoint import call
 from runtime_api.loop import (
     INBOX,
@@ -87,7 +87,8 @@ from runtime_api.loop import (
     RunStarted,
 )
 from runtime_api.model_errors import classify_exception, is_model_failure_reply
-from runtime_api.workers import LAUNCH_WORKER, WORKER_LAUNCHED, Launch, Launched
+from runtime_api.models import FABLE_MODEL_IDS, chosen_model
+from runtime_api.workers import LAUNCH_WORKER, WORKER_LAUNCHED, Launch, Launched, LaunchReply
 
 from rt.backend import (
     BackendCallError,
@@ -131,6 +132,25 @@ _TRACKED_BY_OPEN_SWE: Final = frozenset(
 WORKER_GRANT_KEY: Final = "__worker_grant"
 # The catalog a run's graph is built from, planned by the backend as the run starts.
 CATALOG_KEY: Final = "__catalog"
+# What ``start_async_task`` takes besides deepagents' own arguments: the worker's model.
+_WORKER_MODEL_PROPERTIES: Final[Mapping[str, JsonValue]] = {
+    "model_id": {
+        "type": "string",
+        "description": (
+            "The model the worker runs on, as a Robin model id (`provider:model`). "
+            "Omit it for the model workers get by default, normally this thread's; an "
+            "unavailable id is refused with the ids that are available."
+        ),
+    },
+    "effort": {
+        "type": "string",
+        "description": (
+            "The reasoning effort of the worker's model. Omit it for this thread's effort "
+            "when the worker keeps this thread's model, otherwise the model's default; an "
+            "effort the model does not support is refused with the ones it does."
+        ),
+    },
+}
 # Waits before launching again a worker MDA failed to start for a reason that may pass.
 _LAUNCH_RETRY_SECONDS: Final = (4.0, 12.0)
 
@@ -180,6 +200,62 @@ def _apply(reply: PhaseResult) -> dict[str, object]:
     return update
 
 
+class OfferedTools:
+    """Tools as the model is offered them, with arguments of Robin's own in their schema.
+
+    Each tool's copy is made once per run, so every model call offers the same object
+    and a tool call can tell the copy from the tool it runs.
+    """
+
+    def __init__(self, backend: OpenSweBackend) -> None:
+        self._backend = backend
+        self._offered = RunLocal[dict[tuple[int, str], tuple[BaseTool, BaseTool]]](dict)
+
+    def extended(
+        self,
+        tool: BaseTool,
+        properties: Mapping[str, JsonValue],
+        *,
+        required: Sequence[str] = (),
+        first: bool = False,
+    ) -> BaseTool:
+        """``tool`` taking ``properties`` too, before its own if ``first``; itself if it already does."""
+        key = (id(tool), json.dumps([properties, required, first], sort_keys=True))
+        cache = self._offered.get(self._backend.run)
+        cached = cache.get(key)
+        if cached is not None and cached[0] is tool:
+            return cached[1]
+        schema = tool.tool_call_schema
+        parameters = (
+            schema
+            if isinstance(schema, dict)
+            else schema.model_json_schema()
+            if issubclass(schema, BaseModel)
+            else schema.schema()
+        )
+        found = parameters.get("properties")
+        own = found if isinstance(found, dict) else {}
+        if properties.keys() <= own.keys():
+            cache[key] = (tool, tool)
+            return tool
+        own_required = parameters.get("required")
+        offered = tool.model_copy(
+            update={
+                "args_schema": {
+                    **parameters,
+                    "type": "object",
+                    "properties": {**properties, **own} if first else {**own, **properties},
+                    "required": [
+                        *required,
+                        *(own_required if isinstance(own_required, list) else []),
+                    ],
+                }
+            }
+        )
+        cache[key] = (tool, offered)
+        return offered
+
+
 class DescribedToolsMiddleware(AgentMiddleware):
     """Have the model label its calls of the named tools, for the dashboard to show.
 
@@ -193,52 +269,17 @@ class DescribedToolsMiddleware(AgentMiddleware):
 
     def __init__(self, backend: OpenSweBackend) -> None:
         self._backend = backend
-        self._offered = RunLocal[dict[tuple[int, str], tuple[BaseTool, BaseTool]]](dict)
+        self._tools = OfferedTools(backend)
 
     @property
     def _described(self) -> Mapping[str, str]:
         return self._backend.run.catalog.described
 
     def _offered_as(self, tool: BaseTool) -> BaseTool:
-        label = self._described[tool.name]
-        offered_cache = self._offered.get(self._backend.run)
-        cached = offered_cache.get((id(tool), label))
-        if cached is not None and cached[0] is tool:
-            return cached[1]
-        schema = tool.tool_call_schema
-        parameters = (
-            schema
-            if isinstance(schema, dict)
-            else schema.model_json_schema()
-            if issubclass(schema, BaseModel)
-            else schema.schema()
+        label = {"type": "string", "description": self._described[tool.name]}
+        return self._tools.extended(
+            tool, {DISPLAY_DESCRIPTION: label}, required=[DISPLAY_DESCRIPTION], first=True
         )
-        properties = parameters.get("properties")
-        if isinstance(properties, dict) and DISPLAY_DESCRIPTION in properties:
-            offered_cache[(id(tool), label)] = (tool, tool)
-            return tool
-        required = parameters.get("required")
-        offered = tool.model_copy(
-            update={
-                "args_schema": {
-                    **parameters,
-                    "type": "object",
-                    "properties": {
-                        DISPLAY_DESCRIPTION: {
-                            "type": "string",
-                            "description": label,
-                        },
-                        **(properties if isinstance(properties, dict) else {}),
-                    },
-                    "required": [
-                        DISPLAY_DESCRIPTION,
-                        *(required if isinstance(required, list) else []),
-                    ],
-                }
-            }
-        )
-        offered_cache[(id(tool), label)] = (tool, offered)
-        return offered
 
     async def awrap_model_call(
         self,
@@ -1014,6 +1055,21 @@ class AsyncWorkerLaunchMiddleware(AgentMiddleware):
 
     def __init__(self, backend: OpenSweBackend) -> None:
         self._backend = backend
+        self._tools = OfferedTools(backend)
+
+    async def awrap_model_call(
+        self,
+        request: ModelRequest,
+        handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
+    ) -> ModelResponse:
+        # deepagents' launch, with the worker's model to pick as well.
+        tools = [
+            self._tools.extended(tool, _WORKER_MODEL_PROPERTIES)
+            if isinstance(tool, BaseTool) and tool.name == LAUNCH_WORKER_TOOL
+            else tool
+            for tool in request.tools
+        ]
+        return await handler(request.override(tools=tools))
 
     async def awrap_tool_call(
         self,
@@ -1031,10 +1087,26 @@ class AsyncWorkerLaunchMiddleware(AgentMiddleware):
             )
         if tool_call["name"] != LAUNCH_WORKER_TOOL:
             return await handler(request)
-        description = tool_call["args"].get("description")
+        args = tool_call["args"]
+        description = args.get("description")
+        picked = {name: args.get(name) for name in _WORKER_MODEL_PROPERTIES}
+        if any(value is not None and not isinstance(value, str) for value in picked.values()):
+            return _refused(tool_call["name"], tool_call_id, "model_id and effort must be strings.")
+        model_id, effort = (
+            value.strip() if isinstance(value, str) and value.strip() else None
+            for value in picked.values()
+        )
         launch = Launch(
             tool_call_id=tool_call_id,
             instructions=description if isinstance(description, str) else "",
+            model_id=model_id,
+            effort=effort,
+        )
+        request = request.override(
+            tool_call={
+                **tool_call,
+                "args": {k: v for k, v in args.items() if k not in _WORKER_MODEL_PROPERTIES},
+            }
         )
         try:
             return await self._launch(request, handler, launch)
@@ -1057,6 +1129,11 @@ class AsyncWorkerLaunchMiddleware(AgentMiddleware):
                 return _worker_message(reply.worker, tool_call_id)
             if reply.grant is None or reply.assignment is None:
                 raise BackendCallError("launch_worker returned no grant")
+            if reply.model_id is None and (launch.model_id or launch.effort):
+                raise BackendCallError(
+                    "This deployment can't pick a worker's model yet; launch it without "
+                    "model_id and effort, or try again in a few minutes."
+                )
             # The worker is told its assignment as Open SWE words it, not the bare description.
             launched_call = ToolCall(
                 name=tool_call["name"],
@@ -1072,13 +1149,17 @@ class AsyncWorkerLaunchMiddleware(AgentMiddleware):
                             reply.grant,
                             # A worker runs on its coordinator's catalog until it adopts its own.
                             _json_object.validate_python(
-                                self._backend.run.catalog.names_only().model_dump(mode="json")
+                                self._launch_catalog(launch, reply).model_dump(mode="json")
                             ),
                         ),
                     )
                 )
             if (launched := _launched_task(result)) is not None:
-                return await self._register(launch, launched, tool_call_id)
+                # Registered on the model the backend resolved, as the worker's grant is.
+                resolved = launch.model_copy(
+                    update={"model_id": reply.model_id, "effort": reply.effort}
+                )
+                return await self._register(resolved, launched, tool_call_id)
             if any(map(_transient, errors)) and (wait := next(waits, None)) is not None:
                 logger.warning(
                     "MDA did not start a task worker; launching it again",
@@ -1088,6 +1169,26 @@ class AsyncWorkerLaunchMiddleware(AgentMiddleware):
                 await asyncio.sleep(wait)
                 continue
             return _refused(tool_call["name"], tool_call_id, _not_launched(result, tool_call_id))
+
+    def _launch_catalog(self, launch: Launch, reply: LaunchReply) -> Catalog:
+        """The catalog the worker's graph is built from until it adopts its own: its
+        coordinator's, with the model picked for the worker, which deepagents summarizes with."""
+        catalog = self._backend.run.catalog.names_only()
+        models = catalog.models
+        picked = launch.model_id is not None or launch.effort is not None
+        # The graph keeps its model for the whole run, past the backend's Fable switch,
+        # so a Fable pick takes it only from its adopted catalog's own calls.
+        if (
+            models is None
+            or reply.model_id is None
+            or not picked
+            or reply.model_id in FABLE_MODEL_IDS
+        ):
+            return catalog
+        model = chosen_model(
+            reply.model_id, reply.effort, fallback_model_id=models.fallback_model_id
+        )
+        return catalog.model_copy(update={"models": models.model_copy(update={"model": model})})
 
     async def _register(
         self, launch: Launch, launched: _Launched, tool_call_id: str

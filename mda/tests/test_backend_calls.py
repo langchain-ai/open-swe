@@ -65,7 +65,7 @@ from managed_deepagents import (
 from managed_deepagents._memory.layers import MemoryLayers
 from managed_deepagents._memory_instructions import create_memory_instructions_middleware
 from managed_deepagents.runtime import _parent_trace
-from pydantic import BaseModel, JsonValue, SecretStr
+from pydantic import BaseModel, Field, JsonValue, SecretStr
 from rt.backend import (
     BackendCallError,
     BackendUnavailableError,
@@ -2803,7 +2803,12 @@ async def test_repository_skill_reads_are_tagged_without_changing_the_shared_too
 
 
 class _ToolCallingModel(GenericFakeChatModel):
+    # The tools of each call, as the model was offered them.
+    offered: list[object] = Field(default_factory=list)
+
     def bind_tools(self, tools: object, **kwargs: object) -> Self:
+        if isinstance(tools, Sequence):
+            self.offered.extend(tools)
         return self
 
 
@@ -2822,9 +2827,13 @@ async def _launch_worker(
     also: Sequence[ToolCall] = (),
     task_context: str | None = None,
     backend: OpenSweBackend | None = None,
+    launch_args: Mapping[str, str] | None = None,
+    offered: list[object] | None = None,
+    resolves_models: bool = True,
 ) -> tuple[list[ToolMessage], list[tuple[str, dict[str, object]]], Mapping[str, object]]:
     """Run a coordinator that launches a worker through deepagents' ``start_async_task``;
-    registering it answers with ``task_context``."""
+    registering it answers with ``task_context``. Unless the backend predates picks
+    (``resolves_models=False``), the launch answers with the model it resolved."""
     from deepagents.middleware import async_subagents
     from rt.middleware import AsyncWorkerLaunchMiddleware
 
@@ -2843,7 +2852,13 @@ async def _launch_worker(
         name = path.rsplit("/", 1)[-1]
         calls.append((name, dict(body)))
         if name == "launch_worker":
-            return {"grant": "worker-grant", "assignment": "Your assignment: Fix login"}
+            reply: dict[str, JsonValue] = {
+                "grant": "worker-grant",
+                "assignment": "Your assignment: Fix login",
+            }
+            if resolves_models:
+                reply.update(model_id=body["model_id"] or "coordinator-model", effort="high")
+            return reply
         return {
             "worker": {"worker_thread_id": body["worker_thread_id"], "task_id": "task-1"},
             "task_context": task_context,
@@ -2866,11 +2881,16 @@ async def _launch_worker(
     monkeypatch.setattr(async_subagents._ClientCache, "get_async", lambda self, name: client)
     launch: ToolCall = {
         "name": "start_async_task",
-        "args": {"description": "Fix login", "subagent_type": "general-purpose"},
+        "args": {
+            "description": "Fix login",
+            "subagent_type": "general-purpose",
+            **(launch_args or {}),
+        },
         "id": "launch-1",
     }
     model = _ToolCallingModel(
-        messages=iter([AIMessage("", tool_calls=[launch, *also]), AIMessage("Launched.")])
+        messages=iter([AIMessage("", tool_calls=[launch, *also]), AIMessage("Launched.")]),
+        offered=[],
     )
 
     held: dict[str, object] = {}
@@ -2906,6 +2926,8 @@ async def _launch_worker(
     # Open SWE's task messages report the worker; deepagents does not poll it too.
     assert not values.get("async_tasks")
     messages = [m for m in values["messages"] if isinstance(m, ToolMessage)]
+    if offered is not None:
+        offered.extend(model.offered)
     return messages, calls, held
 
 
@@ -2954,12 +2976,22 @@ async def test_a_launched_worker_carries_a_grant_never_its_coordinators_run_toke
         "parent_thread_id": "coordinator-thread",
     }
     assert calls == [
-        ("launch_worker", {"tool_call_id": "launch-1", "instructions": "Fix login"}),
+        (
+            "launch_worker",
+            {
+                "tool_call_id": "launch-1",
+                "instructions": "Fix login",
+                "model_id": None,
+                "effort": None,
+            },
+        ),
         (
             "worker_launched",
             {
                 "tool_call_id": "launch-1",
                 "instructions": "Fix login",
+                "model_id": "coordinator-model",
+                "effort": "high",
                 "worker_thread_id": "worker-thread",
                 "worker_run_id": "worker-run",
             },
@@ -2969,6 +3001,88 @@ async def test_a_launched_worker_carries_a_grant_never_its_coordinators_run_toke
     assert "worker-thread" in str(by_call["launch-1"].content)
     assert by_call["check-1"].status == by_call["update-1"].status == "error"
     client.runs.create.assert_awaited_once()
+
+
+async def test_a_coordinator_picks_the_model_its_worker_runs_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from langchain_core.tools import BaseTool
+
+    client = MagicMock()
+    client.threads.create = AsyncMock(return_value={"thread_id": "worker-thread"})
+    client.runs.create = AsyncMock(return_value={"run_id": "worker-run"})
+    offered: list[object] = []
+
+    monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
+    coordinator_model = ModelSpec(model_id="anthropic:claude-opus-5-5", kwargs={})
+    catalog = COORDINATOR_CATALOG.model_copy(
+        update={"models": RunModels(model=coordinator_model, subagent_model=coordinator_model)}
+    )
+
+    _, calls, _ = await _launch_worker(
+        monkeypatch,
+        client,
+        launch_args={"model_id": "google_genai:gemini-4-carbon", "effort": "high"},
+        offered=offered,
+        backend=_run_backend("coordinator-token", catalog=catalog),
+    )
+
+    # The model is offered deepagents' launch with the worker's model to pick as well.
+    launchers = [t for t in offered if isinstance(t, BaseTool) and t.name == "start_async_task"]
+    assert launchers
+    for launcher in launchers:
+        schema = launcher.tool_call_schema
+        assert isinstance(schema, dict)
+        assert {"description", "subagent_type", "model_id", "effort"} <= set(schema["properties"])
+        assert set(schema["required"]) == {"description", "subagent_type"}
+    # The backend hears the pick on both calls, so whichever registers the worker records it.
+    picked = {"model_id": "google_genai:gemini-4-carbon", "effort": "high"}
+    assert [{k: body[k] for k in picked} for _, body in calls] == [picked, picked]
+    # The worker's graph is built with its own model, which deepagents summarizes with.
+    assert client.runs.create.await_args is not None
+    catalog = client.runs.create.await_args.kwargs["context"]["__catalog"]
+    assert catalog["models"]["model"]["model_id"] == "google_genai:gemini-4-carbon"
+
+
+async def test_a_fable_pick_leaves_the_launch_graph_on_the_coordinators_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = MagicMock()
+    client.threads.create = AsyncMock(return_value={"thread_id": "worker-thread"})
+    client.runs.create = AsyncMock(return_value={"run_id": "worker-run"})
+    monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
+    coordinator_model = ModelSpec(model_id="anthropic:claude-opus-5-5", kwargs={})
+    catalog = COORDINATOR_CATALOG.model_copy(
+        update={"models": RunModels(model=coordinator_model, subagent_model=coordinator_model)}
+    )
+
+    await _launch_worker(
+        monkeypatch,
+        client,
+        launch_args={"model_id": "anthropic:claude-fable-5-2"},
+        backend=_run_backend("coordinator-token", catalog=catalog),
+    )
+
+    # Its calls take Fable from the adopted catalog, which the backend gates; the graph,
+    # which keeps its model for the run, stays on the coordinator's.
+    assert client.runs.create.await_args is not None
+    launched = client.runs.create.await_args.kwargs["context"]["__catalog"]
+    assert launched["models"]["model"]["model_id"] == "anthropic:claude-opus-5-5"
+
+
+async def test_a_pick_an_older_backend_would_ignore_launches_no_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = MagicMock()
+    client.threads.create = AsyncMock(return_value={"thread_id": "worker-thread"})
+    client.runs.create = AsyncMock(return_value={"run_id": "worker-run"})
+    results, calls, _ = await _launch_worker(
+        monkeypatch, client, launch_args={"effort": "high"}, resolves_models=False
+    )
+
+    assert results[0].status == "error"
+    assert [name for name, _ in calls] == ["launch_worker"]
+    client.runs.create.assert_not_awaited()
 
 
 async def test_a_coordinators_first_worker_tells_its_run_the_task_it_joined(
@@ -3017,7 +3131,9 @@ async def test_a_worker_launch_mda_failed_to_start_is_made_again_while_it_may_pa
 
     attempts = [body for hook, body in calls if hook == "launch_worker"]
     # Every attempt is the same launch, so one launch still registers one worker.
-    assert attempts == [{"tool_call_id": "launch-1", "instructions": "Fix login"}] * len(attempts)
+    assert attempts == [
+        {"tool_call_id": "launch-1", "instructions": "Fix login", "model_id": None, "effort": None}
+    ] * len(attempts)
     if launched:
         assert len(attempts) == len(failures) + 1
         assert result.status == "success"

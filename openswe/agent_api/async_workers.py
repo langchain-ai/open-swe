@@ -101,13 +101,23 @@ async def _actor(run: RemoteRun) -> service.Actor:
 async def launch(run: RemoteRun, body: Launch) -> LaunchReply:
     """A worker grant and assignment for the coordinator's launch, or the worker a replay made."""
     actor = await _actor(run)
-    launched = await service.authorize_async_worker(actor, body.tool_call_id, body.instructions)
-    if launched is not None:
-        return LaunchReply(worker=_json_object.validate_python(launched))
-    grant = WorkerGrant(coordinator=run, request_id=body.tool_call_id)
+    authorized = await service.authorize_async_worker(
+        actor, body.tool_call_id, body.instructions, model=body.model_id, effort=body.effort
+    )
+    if isinstance(authorized, dict):
+        return LaunchReply(worker=_json_object.validate_python(authorized))
+    # The model as resolved now, so both registrations reserve the worker on the same one.
+    grant = WorkerGrant(
+        coordinator=run,
+        request_id=body.tool_call_id,
+        model_id=authorized.model,
+        effort=authorized.effort,
+    )
     return LaunchReply(
         grant=sign_worker_grant(grant),
         assignment=_assignment(run.thread_id, body.instructions.strip()),
+        model_id=authorized.model,
+        effort=authorized.effort,
     )
 
 
@@ -116,7 +126,12 @@ async def launched(run: RemoteRun, body: Launched) -> Worker:
     launched_run = LaunchedRun(body.worker_thread_id, body.worker_run_id)
     try:
         worker = await service.register_async_worker(
-            actor, body.tool_call_id, body.worker_thread_id, body.instructions
+            actor,
+            body.tool_call_id,
+            body.worker_thread_id,
+            body.instructions,
+            model=body.model_id,
+            effort=body.effort,
         )
     except store.WorkerAlreadyLaunchedError as replay:
         # A replayed launch started this thread too: the coordinator keeps the first worker.
@@ -153,7 +168,14 @@ async def adopt(grant: WorkerGrant, body: Adopt) -> Adopted:
         if body.instructions.strip()
         else ""
     )
-    await service.register_async_worker(actor, grant.request_id, body.thread_id, instructions)
+    await service.register_async_worker(
+        actor,
+        grant.request_id,
+        body.thread_id,
+        instructions,
+        model=grant.model_id,
+        effort=grant.effort,
+    )
     invocation_id = (
         body.invocation_id.strip()
         if body.invocation_id and body.invocation_id.strip()

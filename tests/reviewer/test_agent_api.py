@@ -1701,6 +1701,13 @@ async def test_a_worker_grant_only_adopts_a_run_token(
 ) -> None:
     coordinator = RemoteRun(thread_id="coordinator", assistant_id="agent", configurable={})
     grant = sign_worker_grant(WorkerGrant(coordinator=coordinator, request_id="call-1"))
+    assert verify_worker_grant(grant).model_id is None
+    # The model the coordinator picked for its worker rides in the grant, signed.
+    picked = WorkerGrant(
+        coordinator=coordinator, request_id="call-1", model_id="openai:gpt-6.2-sol", effort="high"
+    )
+    verified = verify_worker_grant(sign_worker_grant(picked))
+    assert (verified.model_id, verified.effort) == ("openai:gpt-6.2-sol", "high")
     with pytest.raises(RuntimeTokenError):
         verify_runtime_token(grant)
     with pytest.raises(RuntimeTokenError):
@@ -1771,6 +1778,38 @@ async def test_only_a_body_unlike_its_request_is_refused_and_a_failure_inside_is
     assert "Agent API call failed" in caplog.text
 
 
+async def test_a_launch_grants_the_worker_the_model_its_coordinator_picked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from runtime_api.workers import Launch
+
+    from openswe.agent_api import async_workers
+    from openswe.tasks.service import Delegation
+
+    coordinator = RemoteRun(thread_id="coordinator", assistant_id="agent", configurable={})
+    authorize = AsyncMock(
+        return_value=Delegation(MagicMock(), MagicMock(), "openai:gpt-6.2-sol", "high")
+    )
+    monkeypatch.setattr(async_workers.service, "authorize_async_worker", authorize)
+    monkeypatch.setattr(async_workers.service.Actor, "resolve", AsyncMock(return_value="actor"))
+
+    reply = await async_workers.launch(
+        coordinator,
+        Launch(tool_call_id="call-1", instructions="Review", model_id="openai:gpt-6.2-sol"),
+    )
+
+    authorize.assert_awaited_once_with(
+        "actor", "call-1", "Review", model="openai:gpt-6.2-sol", effort=None
+    )
+    # The model as resolved, effort included, in the reply and the signed grant alike.
+    assert (reply.model_id, reply.effort) == ("openai:gpt-6.2-sol", "high")
+    assert reply.grant is not None
+    grant = verify_worker_grant(reply.grant)
+    assert (grant.model_id, grant.effort) == ("openai:gpt-6.2-sol", "high")
+
+
 async def test_an_adopted_worker_acts_as_its_own_thread_never_its_coordinator(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1789,7 +1828,12 @@ async def test_an_adopted_worker_acts_as_its_own_thread_never_its_coordinator(
         configurable={"github_login": "owner", "source": "slack", "origin": "github"},
         metadata={"origin": "github"},
     )
-    grant = WorkerGrant(coordinator=coordinator, request_id="call-1")
+    grant = WorkerGrant(
+        coordinator=coordinator,
+        request_id="call-1",
+        model_id="google_genai:gemini-4-carbon",
+        effort="high",
+    )
     register = AsyncMock(return_value={"success": True})
     monkeypatch.setattr(async_workers.service, "register_async_worker", register)
     monkeypatch.setattr(
@@ -1821,7 +1865,10 @@ async def test_an_adopted_worker_acts_as_its_own_thread_never_its_coordinator(
     assert starting.await_args.args[1].thread_id == "worker"
     # The settings the worker's run starts with ride in its token.
     assert adopted.settings == RunSettings(draft_prs=True)
-    register.assert_awaited_once_with("actor", "call-1", "worker", "Fix it")
+    # Registered on the model its coordinator picked, whichever side registers it first.
+    register.assert_awaited_once_with(
+        "actor", "call-1", "worker", "Fix it", model="google_genai:gemini-4-carbon", effort="high"
+    )
 
     # Re-adopting after a drain preserves invocation_id and allows empty instructions.
     resumed = await async_workers.adopt(

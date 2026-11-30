@@ -40,6 +40,7 @@ _TTL_SECONDS: Final = 48 * 60 * 60
 _LEEWAY_SECONDS: Final = 60
 _REQUIRED_CLAIMS: Final = ("exp", "iat", "iss", "aud", "sub")
 _text = TypeAdapter(str)
+_optional_text = TypeAdapter(str | None)
 
 
 class RuntimeTokenError(Exception):
@@ -262,10 +263,18 @@ class WorkerGrant(BaseModel):
     coordinator: RemoteRun
     # The coordinator's tool call that launched the worker: one grant, one worker.
     request_id: str
+    # The model and effort the coordinator picked for the worker; None inherits its own.
+    model_id: str | None = None
+    effort: str | None = None
 
 
 def sign_worker_grant(grant: WorkerGrant, *, now: int | None = None) -> str:
-    return _sign(_GRANT_AUDIENCE, grant.coordinator, {"rid": grant.request_id}, now)
+    claims: dict[str, JsonValue] = {"rid": grant.request_id}
+    if grant.model_id is not None:
+        claims["mid"] = grant.model_id
+    if grant.effort is not None:
+        claims["eff"] = grant.effort
+    return _sign(_GRANT_AUDIENCE, grant.coordinator, claims, now)
 
 
 def verify_worker_grant(token: str) -> WorkerGrant:
@@ -274,6 +283,8 @@ def verify_worker_grant(token: str) -> WorkerGrant:
         return WorkerGrant(
             coordinator=_run(claims),
             request_id=_text.validate_python(claims.get("rid")),
+            model_id=_optional_text.validate_python(claims.get("mid")),
+            effort=_optional_text.validate_python(claims.get("eff")),
         )
     except ValidationError as exc:
         raise RuntimeTokenError("malformed claims") from exc

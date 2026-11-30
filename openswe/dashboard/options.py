@@ -5,6 +5,7 @@ deployment and global settings choose from it is the backend's.
 """
 
 from runtime_api.models import (
+    FABLE_MODEL_IDS,
     SUPPORTED_MODEL_IDS,
     SUPPORTED_MODELS,
     ModelOption,
@@ -35,9 +36,6 @@ __all__ = [
 ]
 
 
-FABLE_MODEL_IDS: frozenset[str] = frozenset(
-    m["id"] for m in SUPPORTED_MODELS if m["id"].startswith("anthropic:claude-fable")
-)
 NON_DEFAULT_MODEL_IDS: frozenset[str] = frozenset(
     m["id"] for m in SUPPORTED_MODELS if not m.get("can_be_default", True)
 )

@@ -160,6 +160,10 @@ SUPPORTED_MODELS: list[ModelOption] = [
 ]
 
 SUPPORTED_MODEL_IDS: frozenset[str] = frozenset(m["id"] for m in SUPPORTED_MODELS)
+# Models the deployment's Fable switch (ZDR) gates.
+FABLE_MODEL_IDS: frozenset[str] = frozenset(
+    m["id"] for m in SUPPORTED_MODELS if m["id"].startswith("anthropic:claude-fable")
+)
 
 
 def _option(model_id: str) -> ModelOption | None:

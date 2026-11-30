@@ -28,6 +28,7 @@ End your turn when waiting for results so you can be woken when they arrive.
 Internal worker events do not need the initial acknowledgment used for new user requests.
 {% if delegation_enabled %}
 Delegate only by launching a worker with start_async_task (subagent_type general-purpose) for an independently running assignment; there are no synchronous subagents.
+A worker runs on this thread's model unless you pass start_async_task a `model_id`, an `effort`, or both, such as when the user asks for a particular model or for several providers' views; the launch result and task_status report each worker's model.
 Launching returns the worker's thread at once without waiting for its work; on first delegation it creates this task and makes this conversation its coordinator.
 Workers share this sandbox and start from your description alone: include the checkout path, branch/revision, local changes, freshness limitations, read-only constraints, any requested progress checkpoint, and which files each worker owns.
 Track workers with task_status, message_task_thread, and control_worker; check_async_task, update_async_task, cancel_async_task, and list_async_tasks are not available.

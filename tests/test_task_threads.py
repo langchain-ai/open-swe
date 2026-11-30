@@ -1,6 +1,7 @@
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
+from typing import Protocol
 from unittest.mock import AsyncMock, MagicMock
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
@@ -30,7 +31,18 @@ MODEL = "openai:gpt-6.2-astra"
 COORDINATOR = str(uuid4())
 OWNER = "owner"
 WORKSPACE_MODEL = "anthropic:claude-sonnet-5-5"
-Launch = Callable[[service.Actor, str, str], Awaitable[dict[str, object]]]
+
+
+class Launch(Protocol):
+    async def __call__(
+        self,
+        actor: service.Actor,
+        request_id: str,
+        instructions: str,
+        *,
+        model: str | None = None,
+        effort: str | None = None,
+    ) -> dict[str, object]: ...
 
 
 @pytest.mark.parametrize(
@@ -85,6 +97,8 @@ async def test_worker_model_overrides_and_defaults(monkeypatch: pytest.MonkeyPat
     metadata: dict[str, object] = {"model": MODEL, "effort": "high"}
 
     assert await service.model_choice(metadata, None, "max") == (MODEL, "max")
+    # Naming the coordinator's own model keeps its effort, as omitting the model does.
+    assert await service.model_choice(metadata, MODEL, None) == (MODEL, "high")
     assert await service.model_choice(metadata, WORKSPACE_MODEL, None) == (
         WORKSPACE_MODEL,
         "low",
@@ -284,14 +298,23 @@ def launch(monkeypatch: pytest.MonkeyPatch) -> Launch:
     runtimes.mda.get = AsyncMock(side_effect=mda_thread)
     monkeypatch.setattr(service, "RUNTIMES", runtimes)
 
-    async def launch(actor: service.Actor, request_id: str, instructions: str) -> dict[str, object]:
-        launched = await service.authorize_async_worker(actor, request_id, instructions)
-        if launched is not None:
-            return launched
+    async def launch(
+        actor: service.Actor,
+        request_id: str,
+        instructions: str,
+        *,
+        model: str | None = None,
+        effort: str | None = None,
+    ) -> dict[str, object]:
+        authorized = await service.authorize_async_worker(
+            actor, request_id, instructions, model=model, effort=effort
+        )
+        if isinstance(authorized, dict):
+            return authorized
         worker_thread_id = str(uuid5(NAMESPACE_URL, f"{actor.thread_id}:{request_id}"))
         parents[worker_thread_id] = actor.thread_id
         return await service.register_async_worker(
-            actor, request_id, worker_thread_id, instructions
+            actor, request_id, worker_thread_id, instructions, model=model, effort=effort
         )
 
     return launch
@@ -562,6 +585,51 @@ async def test_a_threads_own_task_shows_as_one_only_once_it_delegates(
     delegating = await store.TaskMembership.delegation_for_thread(COORDINATOR)
     assert delegating is not None
     assert (await store.sidebar_memberships([COORDINATOR]))[COORDINATOR].role == "coordinator"
+
+
+@pytest.mark.usefixtures("registry_db")
+async def test_a_coordinator_picks_each_workers_model_and_an_unavailable_one_is_refused(
+    client: MagicMock, monkeypatch: pytest.MonkeyPatch, launch: Launch
+) -> None:
+    settings = Settings(
+        {"default_agent_model": WORKSPACE_MODEL, "default_agent_reasoning_effort": "low"}
+    )
+    monkeypatch.setattr(service, "get_settings", AsyncMock(return_value=settings))
+    actor = service.Actor(COORDINATOR, OWNER)
+
+    picked = await launch(
+        actor, "gemini", "Review", model="google_genai:gemini-4-carbon", effort="high"
+    )
+    inherited = await launch(actor, "inherited", "Review")
+
+    # The worker's runs start on the model its coordinator picked, as an explicit choice.
+    worker = client.metadata[str(picked["worker_thread_id"])]
+    assert (worker["model"], worker["effort"], worker["model_selection"]) == (
+        "google_genai:gemini-4-carbon",
+        "high",
+        "explicit",
+    )
+    status = await service.task_status(actor)
+    workers = status["workers"]
+    assert isinstance(workers, list)
+    assert {(w["worker_thread_id"], w["model"], w["effort"]) for w in workers} == {
+        (picked["worker_thread_id"], "google_genai:gemini-4-carbon", "high"),
+        (inherited["worker_thread_id"], MODEL, "low"),
+    }
+
+    assert (picked["model"], picked["effort"]) == ("google_genai:gemini-4-carbon", "high")
+    # A model picked alone runs at its own default effort, not the coordinator's.
+    alone = await launch(actor, "alone", "Review", model="anthropic:claude-opus-5-5")
+    assert (alone["model"], alone["effort"]) == ("anthropic:claude-opus-5-5", "high")
+
+    # Refused before any worker starts.
+    with pytest.raises(ValueError, match="not available"):
+        await launch(actor, "unknown", "Review", model="openai:not-a-model")
+    with pytest.raises(ValueError, match="choose one of low, medium, high"):
+        await launch(actor, "max", "Review", model="google_genai:gemini-4-carbon", effort="max")
+    assert len(await store.TaskDelegation.for_task(UUID(str(picked["task_id"])))) == 3
+    # A replayed launch finds its worker before judging the pick, which may no longer stand.
+    assert await launch(actor, "gemini", "Review", model="openai:not-a-model") == picked
 
 
 @pytest.mark.usefixtures("registry_db")
@@ -913,7 +981,10 @@ async def test_async_subagent_becomes_one_ordinary_worker_of_its_coordinators_ta
 
     with pytest.raises(ValueError, match="instructions"):
         await service.authorize_async_worker(actor, "blank", "  ")
-    assert await service.authorize_async_worker(actor, "launch", "Implement login fix") is None
+    assert isinstance(
+        await service.authorize_async_worker(actor, "launch", "Implement login fix"),
+        service.Delegation,
+    )
     first = await service.register_async_worker(actor, "launch", worker, "Implement login fix")
     # The coordinator's registration and the worker's own adoption race; both land once.
     again = await service.register_async_worker(actor, "launch", worker, "Implement login fix")

@@ -1,6 +1,6 @@
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -197,15 +197,16 @@ async def model_choice(
         )
     chosen_effort = effort or (
         inherited_effort
-        if model is None
-        and chosen_model == inherited_model
-        and inherited_effort in option["efforts"]
+        if chosen_model == inherited_model and inherited_effort in option["efforts"]
         else default_effort
         if chosen_model == default_model
         else option["default_effort"]
     )
     if chosen_effort not in option["efforts"]:
-        raise ValueError("The requested effort is not supported by the selected model")
+        raise ValueError(
+            "The requested effort is not supported by the selected model; choose one of "
+            + ", ".join(option["efforts"])
+        )
     return chosen_model, chosen_effort
 
 
@@ -484,6 +485,8 @@ def worker_reply(task: store.Task, delegation: store.TaskDelegation) -> dict[str
         "worker_thread_id": delegation.worker_thread_id,
         "task_id": str(task.id),
         "thread_url": dashboard_thread_url(delegation.worker_thread_id),
+        "model": delegation.model,
+        "effort": delegation.effort,
     }
 
 
@@ -497,9 +500,7 @@ class Delegation:
     effort: str
 
     @classmethod
-    async def authorize(
-        cls, actor: Actor, *, model: str | None = None, effort: str | None = None
-    ) -> Delegation:
+    async def authorize(cls, actor: Actor) -> Delegation:
         if not COMPLETION_WEBHOOK_URL:
             raise ValueError("Worker delegation requires a configured completion webhook")
         metadata = await authorized_metadata(actor)
@@ -512,8 +513,17 @@ class Delegation:
             )
         if not metadata.sandbox_id:
             raise ValueError("The coordinator needs an attached sandbox before delegation")
-        chosen_model, chosen_effort = await model_choice(metadata.json_metadata(), model, effort)
+        chosen_model, chosen_effort = await model_choice(metadata.json_metadata(), None, None)
         return cls(actor, metadata, chosen_model, chosen_effort)
+
+    async def picking(self, model: str | None, effort: str | None) -> Delegation:
+        """This delegation with the model and effort its coordinator picked for the worker."""
+        if model is None and effort is None:
+            return self
+        chosen_model, chosen_effort = await model_choice(
+            self.metadata.json_metadata(), model, effort
+        )
+        return replace(self, model=chosen_model, effort=chosen_effort)
 
     async def reserve(
         self, worker_thread_id: str, instructions: str, request_id: str
@@ -541,17 +551,32 @@ class Delegation:
 
 
 async def authorize_async_worker(
-    actor: Actor, request_id: str, instructions: str
-) -> dict[str, object] | None:
-    """Check the coordinator may launch an async worker; the worker this launch already made, if any."""
+    actor: Actor,
+    request_id: str,
+    instructions: str,
+    *,
+    model: str | None = None,
+    effort: str | None = None,
+) -> Delegation | dict[str, object]:
+    """The coordinator cleared to launch an async worker on the model it picked, if any,
+    or the worker this launch already made."""
     if not request_id or not instructions.strip():
         raise ValueError("Assignment instructions and a stable tool-call identity are required")
-    launched = await (await Delegation.authorize(actor)).launched_by(request_id)
-    return worker_reply(*launched) if launched is not None else None
+    delegation = await Delegation.authorize(actor)
+    launched = await delegation.launched_by(request_id)
+    if launched is not None:
+        return worker_reply(*launched)
+    return await delegation.picking(model, effort)
 
 
 async def register_async_worker(
-    actor: Actor, request_id: str, worker_thread_id: str, instructions: str
+    actor: Actor,
+    request_id: str,
+    worker_thread_id: str,
+    instructions: str,
+    *,
+    model: str | None = None,
+    effort: str | None = None,
 ) -> dict[str, object]:
     """Make the async subagent a coordinator's tool call launched a task worker.
 
@@ -562,14 +587,15 @@ async def register_async_worker(
     """
     if not request_id:
         raise ValueError("Assignment instructions and a stable tool-call identity are required")
+    existing = await store.TaskDelegation.get(worker_thread_id)
+    registered = (
+        existing is not None
+        and existing.coordinator_thread_id == actor.thread_id
+        and existing.launch_request_id == request_id
+    )
     resolved_instructions = instructions.strip()
     if not resolved_instructions:
-        existing = await store.TaskDelegation.get(worker_thread_id)
-        if (
-            existing is None
-            or existing.coordinator_thread_id != actor.thread_id
-            or existing.launch_request_id != request_id
-        ):
+        if existing is None or not registered:
             raise ValueError("Assignment instructions and a stable tool-call identity are required")
         resolved_instructions = existing.instructions
     child = await RUNTIMES.mda.get(worker_thread_id)
@@ -580,6 +606,9 @@ async def register_async_worker(
     ):
         raise PermissionError("The thread is not an async worker this coordinator launched")
     delegation = await Delegation.authorize(actor)
+    if not registered:
+        # A registered worker keeps the model it was reserved on.
+        delegation = await delegation.picking(model, effort)
     task, reserved = await delegation.reserve(worker_thread_id, resolved_instructions, request_id)
     await index_worker(
         task, reserved, delegation.metadata, {MDA_GRAPH_METADATA_KEY: MDA_WORKER_GRAPH_ID}

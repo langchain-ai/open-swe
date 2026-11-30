@@ -17,6 +17,9 @@ class Launch(BaseModel):
     # The coordinator's ``start_async_task`` call, which a launch is idempotent per.
     tool_call_id: str
     instructions: str
+    # The model and effort the coordinator picked for the worker; None inherits its own.
+    model_id: str | None = None
+    effort: str | None = None
 
 
 class LaunchReply(BaseModel):
@@ -25,6 +28,9 @@ class LaunchReply(BaseModel):
     worker: dict[str, JsonValue] | None = None
     grant: str | None = None
     assignment: str | None = None
+    # The model and effort the worker will run on.
+    model_id: str | None = None
+    effort: str | None = None
 
 
 class Launched(Launch):
