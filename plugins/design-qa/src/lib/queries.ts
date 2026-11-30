@@ -556,7 +556,7 @@ export class DesignQa {
                 queryKey: keys.media(target, name),
                 queryFn: () => this.media(target, name),
                 staleTime: Infinity,
-                gcTime: 60_000,
+                gcTime: 5 * 60_000,
               })
             )
           )
@@ -564,7 +564,7 @@ export class DesignQa {
         }),
       enabled: enabled && Boolean(before && after),
       staleTime: Infinity,
-      gcTime: 60_000,
+      gcTime: 30 * 60_000,
     })
   }
 
@@ -1009,7 +1009,7 @@ export function useMedia(
     queryFn: () => qa.media(target, name ?? ""),
     enabled: enabled && name !== null,
     staleTime: Infinity,
-    gcTime: 60_000,
+    gcTime: 5 * 60_000,
   })
 }
 

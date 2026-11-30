@@ -52,6 +52,23 @@ Always record one with `record_app_review_outcome`:
    Look for a `design-qa-fixture-*` workspace, project, dataset, experiment or dashboard before calling a surface unreachable for lack of data.
    Never change server data or settings to reach one, and never run a seed script yourself.
    Every surface you can't reach goes in `coverage.missed` with the gate that kept it hidden.
+1. **Normalize unrelated banners.**
+   Before capturing each state, inspect both pages for environment- or account-dependent notices: deprecation countdowns, maintenance or incident announcements, promotions, and quota or billing reminders.
+   Trace each notice to its component and inputs, and check the diff and affected consumers before excluding it.
+   Keep any banner the PR adds, removes or changes, including its conditions, data, shared styles or layout; also keep banners needed to exercise the state under review, such as validation, permission or error messages.
+   For unrelated notices only, select their exact DOM roots from the inspected source and live DOM and apply browser-local `display: none !important` on both sides, collapsing their dedicated empty slot and spacing too without hiding surrounding content.
+   A notice present on only one side is still excluded there; both pages must have the same banner-free content origin before comparison.
+   Never blanket-hide `[role="banner"]`, `[role="alert"]`, every Banner component, or all text containing “deprecated”: these can include navigation, the changed UI or meaningful errors.
+   Reapply the same exclusions after navigation or rerender and verify them in both themes before screenshots and recordings; do not click dismissals that can persist to the server or alter flags, API responses or server data to suppress notices.
+   Record excluded notices and selectors in each scenario's `layout_warnings` so the capture discloses its normalization.
+   When relevance or safe removal is uncertain, keep the notice and record the mismatch in `layout_warnings`; do not turn unrelated notice content or its resulting page offset into a finding or higher risk score, and name any comparison it prevents in `coverage.missed`.
+1. **Wait for loaded content.**
+   From each chart/table's code, identify its loading indicator and positive ready state (rendered chart, rows, or a genuine empty/error state); wait for both sides to reach the same intended state before screenshots or recordings, after navigation, interactions and theme changes.
+   Pass inspected loader selectors to `shoot` (or mark exact roots `data-design-qa-loading`); generic animation classes and status badges do not prove loading, nor stable pixels readiness.
+   Never hide loaders, replace data, or compare loading against loaded content.
+   On timeout, omit the pair/theme, explain it in `coverage.missed`, and record `blocked` if no matched pair remains; preserve genuine PR-caused failures as findings when verified.
+   Only when the PR changes loading UI, capture a separate, explicitly labelled matched loading scenario with `shoot(name, '<loader-selector>', true)`, then capture the loaded state separately where reachable.
+   Its intended loader must stay visible before and after every take; if it disappears, discard the attempt rather than accepting loaded frames.
 1. **Shoot.**
    Shoot every surface on the map, the PR's targets first, then shared chrome, then the rest, up to fifteen; list any beyond that in `coverage.missed`.
    The save takes at most 72 files: four per surface shot in both themes, two per recording.
@@ -101,51 +118,38 @@ Always record one with `record_app_review_outcome`:
 Define `shoot` in each run that shoots; it waits for loading, freezes motion and shoots until two takes match:
 
 ```js
-async function shoot(name) {
-  await page.evaluate(async () => {
-    const busy = '[aria-busy="true"], [role="progressbar"]:not([aria-valuenow]), [class*="skeleton" i], [class*="spinner" i], .animate-pulse, .animate-spin'
-    const seen = (el) => { const b = el.getBoundingClientRect(); return b.width > 0 && b.bottom > 0 && b.top < innerHeight }
-    for (const v of document.querySelectorAll('video')) { v.pause(); v.currentTime = 0 }
-    for (let w = 0; w < 40; w++) {
-      await document.fonts.ready
-      if (![...document.querySelectorAll(busy), ...[...document.images].filter((img) => !img.complete)].some(seen)) break
-      await new Promise((done) => setTimeout(done, 250))
-    }
-  })
+async function shoot(name, loaders = '[data-design-qa-loading]', loading = false) {
   const o = { path: `design-qa/${name}.png`, animations: 'disabled', style: '[data-design-qa-moving] { opacity: 0 !important }' }
-  let last = await page.screenshot(o)
-  for (let t = 0; t < 8; t++) {
-    await page.evaluate(() => new Promise((done) => setTimeout(done, 500 + Math.random() * 500)))
+  const ready = (wait = true) => page.evaluate(async ({ loaders, loading, wait }) => {
+    const seen = (el) => { const b = el.getBoundingClientRect(); return el.checkVisibility() && b.width > 0 && b.height > 0 && b.right > 0 && b.left < innerWidth && b.bottom > 0 && b.top < innerHeight }
+    for (const v of document.querySelectorAll('video')) { v.pause(); v.currentTime = 0 }
+    const end = Date.now() + (wait ? 30_000 : 0)
+    await document.fonts.ready
+    do {
+      const busy = [...document.querySelectorAll(loaders)].some(seen)
+      if (loading && !busy) return false
+      if (busy === loading && ![...document.images].some((img) => !img.complete && seen(img))) return true
+      if (Date.now() >= end) return false
+      await new Promise((done) => setTimeout(done, 250))
+    } while (true)
+  }, { loaders, loading, wait })
+  let last
+  for (let t = 0; t < 9; t++) {
+    if (!await ready()) return { name, ready: false, steady: false }
     const next = await page.screenshot(o)
-    if (next.length === last.length && next.every((b, i) => b === last[i])) return { name, steady: true }
+    if (!await ready(false)) return { name, ready: false, steady: false }
+    if (last && next.length === last.length && next.every((b, i) => b === last[i])) return { name, ready: true, steady: true }
     last = next
+    await page.waitForTimeout(500)
   }
-  return { name, steady: false }
+  return { name, ready: true, steady: false }
 }
 ```
 
-On `steady: false`, mark what moves on both sides with this and shoot again; `shoot` hides it:
-
-```js
-return await page.evaluate(async () => {
-  const running = document.getAnimations().filter((a) => a.playState === 'running')
-  for (const a of running) a.pause()
-  const all = [...document.body.querySelectorAll('*')]
-  const look = (el) => { try { const b = el.getBoundingClientRect(); return [b.x, b.y, b.width, b.height, getComputedStyle(el).transform, el.toDataURL?.(), [...el.childNodes].map((n) => n.nodeType === Node.TEXT_NODE ? n.data : '').join('')].join() } catch { return '' } }
-  const first = all.map(look)
-  const moving = new Set()
-  for (let i = 0; i < 6; i++) {
-    await new Promise((done) => setTimeout(done, 250 + Math.random() * 250))
-    all.forEach((el, j) => look(el) !== first[j] && moving.add(el))
-  }
-  for (const a of running) a.play()
-  for (const el of moving) el.setAttribute('data-design-qa-moving', '')
-  return { marked: moving.size }
-})
-```
-
-If the marks hide what the diff changed, clear them and keep the last take.
-Reload and shoot again before noting a difference timing could explain.
+Only attach a screenshot when `ready` and `steady` are both true; discard unstable attempts, including files a previous take wrote.
+For unrelated motion only, inspect and mark exact elements on both sides `data-design-qa-moving`, record them in `layout_warnings`, then shoot again.
+Never mark loaders, changed content or their ancestors to manufacture stability.
+If the pair still cannot settle, list it in `coverage.missed`; reload and verify before attributing a persistent failure to the PR.
 
 After saving, check `success` and keep the returned authenticated app `url`; never construct a screenshot bearer link for GitHub.
 Record `complete`, then call `publish_review` once, even with no findings, so the existing review publication includes the verified Design QA result link.
