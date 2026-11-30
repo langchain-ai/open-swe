@@ -5,6 +5,7 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@langchain/macaw-components/DropdownMenu"
+import { GroupedTabs } from "@langchain/macaw-components/GroupedTabs"
 import { CaretDownIcon } from "@langchain/macaw-components/icons"
 import { IconButton } from "@langchain/macaw-components/IconButton"
 import { useNavigate, useSearch } from "@tanstack/react-router"
@@ -90,30 +91,23 @@ export function ReviewTabs(props: ReviewTabsProps) {
   }
 
   return (
-    <div className="flex items-center gap-space-1">
-      {tabs.map(([value, label]) => (
-        <Button
-          key={value}
-          color="secondary"
-          variant={tab === value ? "normal" : "plain"}
-          aria-pressed={tab === value}
-          onClick={() => {
-            void navigate({
-              search: (previous) => ({
-                ...previous,
-                tab: value,
-                page: undefined,
-                pr: undefined,
-                queue: undefined,
-                files: undefined,
-                at: undefined,
-              }),
-            })
-          }}
-        >
-          {label}
-        </Button>
-      ))}
-    </div>
+    <GroupedTabs
+      className="shrink-0"
+      value={tab}
+      onChange={(value) => {
+        void navigate({
+          search: (previous) => ({
+            ...previous,
+            tab: value,
+            page: undefined,
+            pr: undefined,
+            queue: undefined,
+            files: undefined,
+            at: undefined,
+          }),
+        })
+      }}
+      options={tabs.map(([value, display]) => ({ value, display }))}
+    />
   )
 }

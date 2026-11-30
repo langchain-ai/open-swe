@@ -1010,7 +1010,7 @@ test.describe("automation run history", () => {
     await expect(weekly).toContainText("Running");
     await expect(automations).not.toContainText(TITLES.attention);
 
-    await automations.getByRole("button", { name: "Automations" }).click();
+    await automations.getByRole("tab", { name: "Automations" }).click();
     const scheduleLink = automations.getByRole("link", {
       name: /E2E Daily Health/,
     });

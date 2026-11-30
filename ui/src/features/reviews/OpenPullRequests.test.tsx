@@ -257,6 +257,15 @@ const searchRepos = (text: string) =>
     { target: { value: text } }
   )
 
+const chooseSort = async (choice: string) => {
+  fireEvent.keyDown(screen.getByRole("button", { name: /^Sort by/ }), {
+    key: "Enter",
+  })
+  fireEvent.click(await screen.findByRole("menuitemradio", { name: choice }))
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" })
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull())
+}
+
 describe("My PRs", () => {
   it("does not offer a fix while the associated thread is running", async () => {
     vi.mocked(api.pullRequestThreadStatus).mockResolvedValue({ running: true })
@@ -1117,7 +1126,7 @@ describe("My PRs", () => {
     for (const name of ["PR", "Pull request", "Diffstat"]) {
       expect(screen.queryByRole("button", { name })).toBeNull()
     }
-    fireEvent.click(screen.getByRole("button", { name: /Created/ }))
+    await chooseSort("Oldest first")
     await waitFor(() =>
       expect(api.openPullRequests).toHaveBeenCalledWith(
         "",
@@ -1127,7 +1136,7 @@ describe("My PRs", () => {
         "mine"
       )
     )
-    fireEvent.click(screen.getByRole("button", { name: /Created/ }))
+    await chooseSort("Newest first")
     await waitFor(() =>
       expect(api.openPullRequests).toHaveBeenCalledWith(
         "",
@@ -1137,12 +1146,12 @@ describe("My PRs", () => {
         "mine"
       )
     )
-    fireEvent.click(screen.getByRole("button", { name: /Last updated/ }))
+    await chooseSort("Last updated")
     await waitFor(() =>
       expect(api.openPullRequests).toHaveBeenCalledWith(
         "",
         "updatedAt",
-        "asc",
+        "desc",
         1,
         "mine"
       )
@@ -1152,7 +1161,8 @@ describe("My PRs", () => {
   it("restores the user's last sort when returning without URL filters", async () => {
     const first = mount()
     await screen.findByText("Change 1")
-    fireEvent.click(screen.getByRole("button", { name: /Last updated/ }))
+    await chooseSort("Last updated")
+    await chooseSort("Oldest first")
     await waitFor(() =>
       expect(api.openPullRequests).toHaveBeenLastCalledWith(
         "",

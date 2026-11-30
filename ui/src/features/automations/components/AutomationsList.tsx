@@ -11,6 +11,13 @@ import { GroupedTabs } from "@langchain/macaw-components/GroupedTabs"
 import type { IconComponent } from "@langchain/macaw-components/Icon"
 import { IconButton } from "@langchain/macaw-components/IconButton"
 import { StatusBadge } from "@langchain/macaw-components/StatusBadge"
+import {
+  TabGroup,
+  TabLabel,
+  TabList,
+  TabPanel,
+  TabPanels,
+} from "@langchain/macaw-components/Tabs"
 import { Skeleton } from "@/components/Skeleton"
 import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/ssr/ArrowSquareOut"
 import { ClockIcon } from "@phosphor-icons/react/dist/ssr/Clock"
@@ -41,10 +48,10 @@ import { cn, formatRelativeTime } from "@/lib/utils"
 
 export type AutomationsTab = "automations" | "runs"
 
-const TAB_OPTIONS = [
-  { value: "automations", display: "Automations" },
-  { value: "runs", display: "Runs" },
-] as const
+const TABS = [
+  ["automations", "Automations"],
+  ["runs", "Runs"],
+] as const satisfies ReadonlyArray<readonly [AutomationsTab, string]>
 
 export type AutomationsFilter = "mine" | "system" | "all"
 
@@ -144,128 +151,131 @@ export function AutomationsList({
           )}
         </header>
 
-        <div className="mt-space-5">
-          <GroupedTabs
-            value={tab}
-            onChange={onTabChange}
-            options={TAB_OPTIONS}
-          />
-        </div>
+        <TabGroup
+          className="mt-space-5"
+          selectedIndex={TABS.findIndex(([value]) => value === tab)}
+          onChange={(index: number) => onTabChange(TABS[index]?.[0] ?? tab)}
+        >
+          <TabList>
+            {TABS.map(([value, label]) => (
+              <TabLabel key={value} label={label} />
+            ))}
+          </TabList>
 
-        {isAdmin && (
-          <div className="mt-space-4 flex flex-wrap items-center gap-space-2">
-            {tab === "runs" ? (
-              <GroupedTabs
-                value={filter === "mine" ? "mine" : "all"}
-                onChange={onFilterChange}
-                options={RUNS_FILTER_OPTIONS}
-              />
-            ) : (
-              <GroupedTabs
-                value={filter}
-                onChange={onFilterChange}
-                options={FILTER_OPTIONS}
-              />
-            )}
-            {tab === "automations" && filter === "all" && (
-              <Select
-                aria-label="Filter by user"
-                value={ownerId ?? "all"}
-                onChange={(value) =>
-                  onOwnerChange(value === "all" ? undefined : value)
-                }
-                options={ownerOptions}
-                hideSearch={false}
-                searchPlaceholder="Search users…"
-                emptyText="No users found"
-                placeholder="Select user"
-                loading={schedulesQuery.isLoading}
-                size="sm"
-                triggerClassName="w-44"
-              />
-            )}
-          </div>
-        )}
-
-        {tab === "runs" && (
-          <div className="mt-space-6">
-            <AutomationRuns
-              key={filter === "mine" ? "mine" : "all"}
-              owned={filter === "mine"}
-            />
-          </div>
-        )}
-
-        {tab === "automations" && (
-          <>
-            <div className="mt-space-4">
-              {loading ? (
-                <div role="status" aria-label="Loading automations">
-                  <AutomationRowSkeleton />
-                  <AutomationRowSkeleton />
-                  <AutomationRowSkeleton />
-                </div>
-              ) : failed ? (
-                <Banner
-                  intent="error"
-                  action={
-                    <Button
-                      color="secondary"
-                      variant="outlined"
-                      onClick={() => void schedulesQuery.refetch()}
-                      disabled={schedulesQuery.isFetching}
-                    >
-                      {schedulesQuery.isFetching ? "Retrying…" : "Retry"}
-                    </Button>
-                  }
-                >
-                  Automations could not be loaded.
-                </Banner>
-              ) : isEmpty ? (
-                <EmptyState
-                  className="py-space-6"
-                  icon={ClockIcon}
-                  title={
-                    filter === "all" && ownerId
-                      ? "No automations for this user"
-                      : EMPTY_TITLES[filter]
-                  }
-                  description={
-                    filter === "all" && ownerId
-                      ? "Choose another user or All users to see more automations."
-                      : "Get a daily briefing, a weekly review, or a heads-up when something changes, without asking each time."
-                  }
+          {isAdmin && (
+            <div className="mt-space-4 flex flex-wrap items-center gap-space-2">
+              {tab === "runs" ? (
+                <GroupedTabs
+                  value={filter === "mine" ? "mine" : "all"}
+                  onChange={onFilterChange}
+                  options={RUNS_FILTER_OPTIONS}
                 />
               ) : (
-                <ul aria-label="Automations" className="flex flex-col">
-                  {schedules.map((schedule) => (
-                    <AutomationRow
-                      key={schedule.id}
-                      schedule={schedule}
-                      showOwner={filter !== "mine"}
-                      canManage={
-                        isAdmin ||
-                        (!schedule.system &&
-                          !!session?.user_id &&
-                          schedule.ownerId === session.user_id)
-                      }
-                    />
-                  ))}
-                </ul>
+                <GroupedTabs
+                  value={filter}
+                  onChange={onFilterChange}
+                  options={FILTER_OPTIONS}
+                />
+              )}
+              {tab === "automations" && filter === "all" && (
+                <Select
+                  aria-label="Filter by user"
+                  value={ownerId ?? "all"}
+                  onChange={(value) =>
+                    onOwnerChange(value === "all" ? undefined : value)
+                  }
+                  options={ownerOptions}
+                  hideSearch={false}
+                  searchPlaceholder="Search users…"
+                  emptyText="No users found"
+                  placeholder="Select user"
+                  loading={schedulesQuery.isLoading}
+                  size="sm"
+                  triggerClassName="w-44"
+                />
               )}
             </div>
+          )}
 
-            {offerTemplates && (
-              <>
-                <Divider className="my-space-7" />
-                <Text as="h2" variant="sm" weight="medium" color="secondary">
-                  Start from a template
-                </Text>
-                <AutomationTemplates className="mt-space-3" />
-              </>
-            )}
-          </>
-        )}
+          <TabPanels>
+            <TabPanel>
+              <div className="mt-space-4">
+                {loading ? (
+                  <div role="status" aria-label="Loading automations">
+                    <AutomationRowSkeleton />
+                    <AutomationRowSkeleton />
+                    <AutomationRowSkeleton />
+                  </div>
+                ) : failed ? (
+                  <Banner
+                    intent="error"
+                    action={
+                      <Button
+                        color="secondary"
+                        variant="outlined"
+                        onClick={() => void schedulesQuery.refetch()}
+                        disabled={schedulesQuery.isFetching}
+                      >
+                        {schedulesQuery.isFetching ? "Retrying…" : "Retry"}
+                      </Button>
+                    }
+                  >
+                    Automations could not be loaded.
+                  </Banner>
+                ) : isEmpty ? (
+                  <EmptyState
+                    className="py-space-6"
+                    icon={ClockIcon}
+                    title={
+                      filter === "all" && ownerId
+                        ? "No automations for this user"
+                        : EMPTY_TITLES[filter]
+                    }
+                    description={
+                      filter === "all" && ownerId
+                        ? "Choose another user or All users to see more automations."
+                        : "Get a daily briefing, a weekly review, or a heads-up when something changes, without asking each time."
+                    }
+                  />
+                ) : (
+                  <ul aria-label="Automations" className="flex flex-col">
+                    {schedules.map((schedule) => (
+                      <AutomationRow
+                        key={schedule.id}
+                        schedule={schedule}
+                        showOwner={filter !== "mine"}
+                        canManage={
+                          isAdmin ||
+                          (!schedule.system &&
+                            !!session?.user_id &&
+                            schedule.ownerId === session.user_id)
+                        }
+                      />
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              {offerTemplates && (
+                <>
+                  <Divider className="my-space-7" />
+                  <Text as="h2" variant="sm" weight="medium" color="secondary">
+                    Start from a template
+                  </Text>
+                  <AutomationTemplates className="mt-space-3" />
+                </>
+              )}
+            </TabPanel>
+            <TabPanel>
+              <div className="mt-space-6">
+                <AutomationRuns
+                  key={filter === "mine" ? "mine" : "all"}
+                  owned={filter === "mine"}
+                />
+              </div>
+            </TabPanel>
+          </TabPanels>
+        </TabGroup>
       </div>
     </div>
   )

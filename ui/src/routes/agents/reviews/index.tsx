@@ -131,16 +131,20 @@ function ReviewsPage() {
       <OpenPullRequestInput className="min-w-24 shrink" />
     </div>
   ) : (
-    <div className="flex flex-wrap items-center gap-space-3">
-      {back}
-      {heading}
+    <header className="flex flex-col gap-space-4">
+      <div className="flex flex-wrap items-center justify-between gap-space-4">
+        <div className="flex items-center gap-space-3">
+          {back}
+          <span aria-hidden className="h-5 border-l border-muted" />
+          {heading}
+        </div>
+        <div className="flex items-center gap-space-2">
+          <OpenPullRequestInput />
+          <ReviewBookmarklet />
+        </div>
+      </div>
       <ReviewTabs />
-      <OpenPullRequestInput />
-      <ReviewBookmarklet />
-      <span className="hidden text-xs text-secondary lg:inline">
-        Drag to your bookmarks bar
-      </span>
-    </div>
+    </header>
   )
 
   return (
@@ -154,7 +158,7 @@ function ReviewsPage() {
       >
         <div
           className={cn(
-            "mx-auto flex min-h-0 w-full flex-1 flex-col",
+            "mx-auto flex min-h-0 w-full flex-1 flex-col gap-space-6",
             !selection && "max-w-6xl"
           )}
         >

@@ -1,6 +1,8 @@
 import { Button } from "@langchain/macaw-components/Button"
+import { IconButton } from "@langchain/macaw-components/IconButton"
 import { LinearProgress } from "@langchain/macaw-components/LinearProgress"
 import { Skeleton } from "@/components/Skeleton"
+import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/ssr/ArrowClockwise"
 import { GitPullRequestIcon } from "@phosphor-icons/react/dist/ssr/GitPullRequest"
 import {
   keepPreviousData,
@@ -60,16 +62,16 @@ export function ReviewedPullRequests({
   const items = reviews.data?.reviews ?? []
   return (
     <>
-      <div className="mt-space-4 flex justify-end">
-        <Button
-          size="xs"
+      <div className="flex justify-end">
+        <IconButton
+          size="sm"
           color="secondary"
           variant="outlined"
+          icon={ArrowClockwiseIcon}
+          label="Refresh"
           disabled={reviews.isFetching}
           onClick={() => void reviews.refetch()}
-        >
-          Refresh
-        </Button>
+        />
       </div>
       <div
         aria-busy={reviews.isFetching}

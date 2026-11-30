@@ -1,19 +1,15 @@
 import { FuzzySearch } from "@/lib/fuzzySearch"
-import {
-  ArrowDownIcon,
-  ArrowUpIcon,
-  MagnifyingGlassRegularIcon,
-} from "@langchain/macaw-components/icons"
+import { MagnifyingGlassRegularIcon } from "@langchain/macaw-components/icons"
 import { EmptyState } from "@langchain/macaw-components/EmptyState"
 import { Button } from "@langchain/macaw-components/Button"
 import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/ssr/ArrowClockwise"
 import { Input } from "@langchain/macaw-components/Input"
 import { Icon } from "@langchain/macaw-components/Icon"
+import { IconButton } from "@langchain/macaw-components/IconButton"
 import { Text } from "@langchain/macaw-components/Text"
 import { Typeahead } from "@langchain/macaw-components/Typeahead"
 import { cn } from "@/lib/utils"
 import { CheckIcon } from "@phosphor-icons/react/dist/ssr/Check"
-import { ArrowsDownUpIcon } from "@phosphor-icons/react/dist/ssr/ArrowsDownUp"
 import { useQueries, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
 
@@ -31,6 +27,7 @@ import {
   PullRequestListSkeleton,
 } from "./components/PullRequestList"
 import { PullRequestReview } from "./components/PullRequestReview"
+import { PullRequestSort } from "./components/PullRequestSort"
 import {
   leftOpenList,
   PULL_REQUEST_PREVIEW,
@@ -50,7 +47,6 @@ import {
   REVIEW_QUEUE_LIMIT,
   reviewStatuses,
   type ReviewsSearch,
-  type ReviewSort,
 } from "./search"
 
 const chunkSize = 10
@@ -62,11 +58,6 @@ function selectionSummary(values: string[]) {
     </span>
   ) : null
 }
-
-const sortOptions = [
-  ["Last updated", "updatedAt"],
-  ["Created", "createdAt"],
-] as const
 
 function chunked(refs: { repo: string; number: number }[]) {
   return Array.from(
@@ -103,11 +94,6 @@ export function OpenPullRequests({
   useEffect(() => {
     writePreference(preferenceKey, `${sort}:${direction}`)
   }, [preferenceKey, sort, direction])
-  const toggleSort = (next: ReviewSort) =>
-    onFiltersChange({
-      sort: next,
-      direction: sort === next && direction === "asc" ? "desc" : "asc",
-    })
   const queryClient = useQueryClient()
   const query = useOpenPullRequests(login, repo, sort, direction, scope)
   const knownRepos = useRepos()
@@ -312,7 +298,20 @@ export function OpenPullRequests({
         </div>
       )}
       <div className="flex flex-wrap items-center gap-space-2">
-        <div className={cn("max-w-full shrink-0", railed ? "w-full" : "w-96")}>
+        <Input
+          size="sm"
+          className={cn(
+            "min-w-48 flex-1 [&_input:placeholder-shown]:text-ellipsis",
+            railed && "basis-full"
+          )}
+          leftIcon={MagnifyingGlassRegularIcon}
+          aria-label="Search pull requests"
+          title="Search title, description, or PR number"
+          placeholder="Search title, description, or PR number…"
+          value={search}
+          onChange={(next) => onFiltersChange({ q: next || undefined }, true)}
+        />
+        <div className={cn("shrink-0", railed ? "min-w-0 flex-1" : "w-48")}>
           <Typeahead
             multiple
             disableCloseOnSelect
@@ -373,20 +372,7 @@ export function OpenPullRequests({
             }
           />
         </div>
-        <Input
-          size="sm"
-          className={cn(
-            "min-w-40 flex-1 [&_input:placeholder-shown]:text-ellipsis",
-            railed && "basis-full"
-          )}
-          leftIcon={MagnifyingGlassRegularIcon}
-          aria-label="Search pull requests"
-          title="Search title, description, or PR number"
-          placeholder="Search title, description, or PR number…"
-          value={search}
-          onChange={(next) => onFiltersChange({ q: next || undefined }, true)}
-        />
-        <div className={cn("shrink-0", railed ? "min-w-0 flex-1" : "w-48")}>
+        <div className={cn("shrink-0", railed ? "min-w-0 flex-1" : "w-40")}>
           <Typeahead
             multiple
             disableCloseOnSelect
@@ -408,48 +394,20 @@ export function OpenPullRequests({
           />
         </div>
         {!railed && (
-          <span className="flex items-center gap-space-1 text-xs text-secondary">
-            Sort
-            {sortOptions.map(([label, key]) => (
-              <Button
-                key={key}
-                size="xs"
-                color="secondary"
-                variant={sort === key ? "outlined" : "plain"}
-                aria-pressed={sort === key}
-                rightDecorator={
-                  sort !== key
-                    ? ArrowsDownUpIcon
-                    : direction === "asc"
-                      ? ArrowUpIcon
-                      : ArrowDownIcon
-                }
-                onClick={() => toggleSort(key)}
-              >
-                {label}
-              </Button>
-            ))}
-          </span>
+          <PullRequestSort
+            sort={sort}
+            direction={direction}
+            onChange={(next, nextDirection) =>
+              onFiltersChange({ sort: next, direction: nextDirection })
+            }
+          />
         )}
-        {!railed && (
-          <span
-            aria-live="polite"
-            className="text-xs whitespace-nowrap text-secondary"
-          >
-            {refreshing
-              ? "Refreshing from GitHub…"
-              : latest
-                ? `Refreshed ${dateLabel(latest.updatedAt)}`
-                : scope === "review-assigned"
-                  ? "Robin review assignments"
-                  : "Live open pull requests from GitHub"}
-          </span>
-        )}
-        <Button
-          size="xs"
+        <IconButton
+          size="sm"
           color="secondary"
           variant="outlined"
-          leftDecorator={ArrowClockwiseIcon}
+          icon={ArrowClockwiseIcon}
+          label="Refresh"
           disabled={query.isFetching}
           loading={query.isFetching}
           onClick={() => {
@@ -487,9 +445,7 @@ export function OpenPullRequests({
               ])
                 void queryClient.invalidateQueries({ queryKey })
           }}
-        >
-          Refresh
-        </Button>
+        />
       </div>
       {query.error && (
         <p role="alert" className="text-sm text-error-secondary">
@@ -558,7 +514,7 @@ export function OpenPullRequests({
                 {card}
               </PullRequestList>
             )}
-            <div className="flex items-center gap-space-3 text-xs text-secondary">
+            <div className="flex flex-wrap items-center gap-x-space-3 gap-y-space-1 text-xs text-secondary">
               <span>
                 {visible.length} of {filtered.length}
                 {query.hasNextPage ? "+" : ""} PRs
@@ -570,6 +526,11 @@ export function OpenPullRequests({
               ) : (
                 detailsLoading && <span role="status">Loading PR details…</span>
               )}
+              <span aria-live="polite" className="ml-auto whitespace-nowrap">
+                {refreshing
+                  ? "Refreshing from GitHub…"
+                  : `Refreshed ${dateLabel(latest.updatedAt)}`}
+              </span>
             </div>
           </>
         )

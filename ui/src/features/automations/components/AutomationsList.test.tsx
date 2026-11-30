@@ -2,7 +2,13 @@
 
 import { useState } from "react"
 import { TooltipProvider } from "@langchain/macaw-components/Tooltip"
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { AutomationsList, type AutomationsFilter } from "./AutomationsList"
@@ -89,7 +95,13 @@ describe("AutomationsList", () => {
     render(<TestAutomations />, {
       wrapper: TooltipProvider,
     })
-    expect(screen.getByText("My automation")).toBeTruthy()
+    const panel = screen.getByRole("tabpanel")
+    expect(
+      screen
+        .getByRole("tab", { name: "Automations", selected: true })
+        .getAttribute("aria-controls")
+    ).toBe(panel.id)
+    expect(within(panel).getByText("My automation")).toBeTruthy()
     expect(screen.queryByText("Their automation")).toBeNull()
     expect(screen.queryByText("System automation")).toBeNull()
 

@@ -1,4 +1,5 @@
 /** @vitest-environment jsdom */
+import { TooltipProvider } from "@langchain/macaw-components/Tooltip"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import {
   cleanup,
@@ -67,7 +68,9 @@ it.each([
           new QueryClient({ defaultOptions: { queries: { retry: false } } })
         }
       >
-        <RouterProvider router={router} />
+        <TooltipProvider>
+          <RouterProvider router={router} />
+        </TooltipProvider>
       </QueryClientProvider>
     )
     expect(
@@ -127,7 +130,9 @@ it("shows immediate progress and prevents double pagination during a slow reques
         new QueryClient({ defaultOptions: { queries: { retry: false } } })
       }
     >
-      <RouterProvider router={router} />
+      <TooltipProvider>
+        <RouterProvider router={router} />
+      </TooltipProvider>
     </QueryClientProvider>
   )
   await screen.findByText("Page 1")
