@@ -231,10 +231,16 @@ class TestRecoveryDelivery:
             await service.bound()
 
     @pytest.mark.parametrize(
-        "mapped_author,status", [(False, "applied"), (True, "applied"), (False, "superseded")]
+        "mapped_author,status,action",
+        [
+            (False, "applied", "defer"),
+            (True, "applied", "defer"),
+            (False, "superseded", "defer"),
+            (False, "applied", "retry"),
+        ],
     )
-    async def test_notice_waits_for_removal_and_uses_verified_identity(
-        self, monkeypatch, mapped_author, status
+    async def test_notice_waits_for_decision_and_uses_verified_identity(
+        self, monkeypatch, mapped_author, status, action
     ):
         service, state, _ = await self.setup(monkeypatch)
         service.config.repository = "acme/widgets"
@@ -244,12 +250,16 @@ class TestRecoveryDelivery:
             batch_id=uuid7(),
             attempt_id=uuid7(),
             candidate_sha="a" * 40,
-            action="defer",
+            action=action,
             reason="Assertion introduced by this PR. <@UNTRUSTED>",
             suggested_fix="Restore the prior expected behavior.",
             evidence="test_total failed: 1500 != 1549.",
-            member=RecoveryMember(entry_id="entry-7", number=7, head_sha="b" * 40),
-            additional_members=(RecoveryMember(entry_id="entry-8", number=8, head_sha="c" * 40),),
+            member=RecoveryMember(entry_id="entry-7", number=7, head_sha="b" * 40)
+            if action == "defer"
+            else None,
+            additional_members=(RecoveryMember(entry_id="entry-8", number=8, head_sha="c" * 40),)
+            if action == "defer"
+            else (),
         )
         decision = RecoveryDecision(
             proposal=proposal,
@@ -278,6 +288,14 @@ class TestRecoveryDelivery:
         assert await service.notices(history, state) == {}
         assert (await service.context(history, state))["remaining_decisions"] == 0
         row.plan = decision.model_copy(update={"status": status}).model_dump(mode="json")
+        if action == "retry":
+            key = f"decision:{row.id}:applied"
+            message = (await service.notices(history, state))[key]
+            assert "approved a full validation retry" in message and proposal.evidence in message
+            assert "<@UNTRUSTED>" not in message
+            state = state.model_copy(update={"notices": {key: "123.456"}})
+            assert await service.notices(history, state) == {}
+            return
         if status == "superseded":
             context = await service.context(history, state)
             assert context["remaining_decisions"] == 1

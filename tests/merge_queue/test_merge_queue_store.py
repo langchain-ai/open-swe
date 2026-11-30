@@ -1743,6 +1743,7 @@ async def test_native_partial_batches_obey_collection_without_expiring_backlog(
         "batch_deadline",
         "rewound_main",
         "deferred",
+        "reordered",
     ],
 )
 async def test_native_success_cannot_authorize_stale_or_paused_work(queue, fault):
@@ -1754,7 +1755,7 @@ async def test_native_success_cannot_authorize_stale_or_paused_work(queue, fault
         lease,
         policy=policy,
         trust="trusted-policy",
-        allow_main_advance=fault in {"rewound_main", "deferred"},
+        allow_main_advance=fault in {"review", "reordered", "rewound_main", "deferred"},
     )
     assert work is not None
     await queue.bind_validation_run(work.attempt.id, 42, lease)
@@ -1788,6 +1789,8 @@ async def test_native_success_cannot_authorize_stale_or_paused_work(queue, fault
                 )
             }
         )
+    elif fault == "reordered":
+        snapshot = native_snapshot((2, 1, 3))
     elif fault == "base":
         snapshot = native_snapshot(main="f" * 40)
     elif fault == "pause":
@@ -1820,6 +1823,18 @@ async def test_native_success_cannot_authorize_stale_or_paused_work(queue, fault
     assert not await queue.authorize_native_result(
         work, snapshot, lease, main_advance_from="a" * 40 if fault == "deferred" else None
     )
+    if fault in {"review", "reordered"}:
+        await queue.prepare_native_validation(
+            snapshot,
+            600,
+            lease,
+            policy=policy,
+            trust="trusted-policy",
+            allow_main_advance=True,
+            main_advance_from=work.batch.base_sha,
+            recovery_enabled=True,
+        )
+        assert (await queue.history(work.batch.id)).batch.state == "invalidated"
 
 
 @pytest.mark.parametrize(
@@ -2774,8 +2789,26 @@ class TestNativeRecovery:
             work, advanced, lease, main_advance_from=work.batch.base_sha
         )
 
-    async def test_retry_is_fresh_idempotent_and_keeps_budgets(self, queue):
-        policy, lease, _, snapshot, work, proposal = await self.failed(queue)
+    @pytest.mark.parametrize("main_advanced", [False, True])
+    async def test_retry_is_fresh_idempotent_and_keeps_budgets(self, queue, main_advanced):
+        policy, lease, _, snapshot, work, proposal = await self.failed(
+            queue, allow_main_advance=main_advanced
+        )
+        if main_advanced:
+            snapshot = native_snapshot((1, 2, 3, 4, 5, 6), main="d" * 40)
+        assert (
+            await queue.prepare_native_validation(
+                snapshot,
+                600,
+                lease,
+                policy=policy,
+                trust="trusted-policy",
+                allow_main_advance=main_advanced,
+                recovery_enabled=True,
+                main_advance_from=work.batch.base_sha if main_advanced else None,
+            )
+            is None
+        )
         saved = await queue.decide_native_recovery(
             proposal, "recovery-thread", snapshot, lease, trust="trusted-policy"
         )
@@ -2784,13 +2817,20 @@ class TestNativeRecovery:
         restarted = await MergeQueue.load(queue.id, queue.bound_routing_id)
         assert restarted is not None
         retry = await restarted.prepare_native_validation(
-            snapshot, 600, lease, policy=policy, trust="trusted-policy"
+            snapshot,
+            600,
+            lease,
+            policy=policy,
+            trust="trusted-policy",
+            allow_main_advance=main_advanced,
+            recovery_enabled=True,
+            main_advance_from=work.batch.base_sha if main_advanced else None,
         )
         assert retry is not None and retry.dispatch
         assert retry.request.attempt_id != work.request.attempt_id
-        assert retry.request.candidate_sha == work.request.candidate_sha
+        assert retry.request.candidate_sha == list(snapshot.candidates)[2]
         assert retry.request.expected_jobs == work.request.expected_jobs
-        assert retry.request.workflow_sha == work.request.workflow_sha
+        assert retry.request.workflow_sha == snapshot.main_sha
         assert retry.attempt.number == 2 and retry.batch.deadline == work.batch.deadline
         assert retry.batch.max_attempts == work.batch.max_attempts
         assert retry.batch.max_plans == work.batch.max_plans
@@ -3055,6 +3095,7 @@ class TestNativeRecovery:
                 trust="trusted-policy",
                 allow_main_advance=True,
                 main_advance_from=snapshot.main_sha,
+                recovery_enabled=True,
             )
             assert replacement is not None and replacement.request.workflow_sha == after.main_sha
             assert replacement.batch.id == work.batch.id

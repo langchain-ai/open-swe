@@ -140,6 +140,7 @@ class NativeQueueRuntime:
             trust=trust,
             allow_main_advance=config.allow_main_advance,
             main_advance_from=main_advance,
+            recovery_enabled=config.recovery is not None,
         )
         if work is None:
             return

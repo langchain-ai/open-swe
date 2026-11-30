@@ -272,7 +272,6 @@ class QueueRecovery:
             if d.plan.get("kind") == "native-recovery"
             and (saved := RecoveryDecision.model_validate(d.plan)).status
             in {"applied", "escalated", "superseded"}
-            and saved.proposal.action != "retry"
             and (
                 saved.proposal.action != "except_tests"
                 or history.batch.state != "active"
@@ -403,8 +402,6 @@ class QueueRecovery:
             if decision.status not in {"applied", "escalated", "superseded"}:
                 continue
             proposal = decision.proposal
-            if proposal.action == "retry":
-                continue
             key = f"decision:{row.id}:{decision.status}"
             if key not in keys:
                 continue
@@ -415,7 +412,7 @@ class QueueRecovery:
                 numbers = ", ".join(f"#{member.number}" for member in await proposal.targets())
                 text = (
                     f"{prefix}cancelled planned removals of {numbers} because main advanced. "
-                    "Robin did not dequeue them; validating the current candidate first."
+                    "Robin did not dequeue them; replacement validation is required."
                 )
             elif decision.status == "escalated" or proposal.action == "escalate":
                 next_step = (
@@ -428,6 +425,8 @@ class QueueRecovery:
                     f"{prefix}<@{operator.slack_user_id}> human action required.\n"
                     f"{reason}\n{escape(decision.detail)}\nNext step: {next_step or reason}"
                 )
+            elif proposal.action == "retry":
+                text = f"{prefix}Robin approved a full validation retry.\nIssue: {reason}"
             elif proposal.action == "except_tests":
                 published = any(
                     e.attempt_id == proposal.attempt_id and e.key == "test-exception-published"

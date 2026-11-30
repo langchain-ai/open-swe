@@ -498,6 +498,7 @@ class MergeQueue(Record):
         trust: str,
         allow_main_advance: bool = False,
         main_advance_from: str | None = None,
+        recovery_enabled: bool = False,
     ) -> NativeWork | None:
         configured = policy
         async with self._locked(lease) as (session, queue, now):
@@ -646,6 +647,13 @@ class MergeQueue(Record):
                     )
                 }
                 work = await NativeWork.restore(batch, attempt, references)
+                if (
+                    recovery_enabled
+                    and attempt.state in {"failed", "timed_out"}
+                    and members
+                    and work.members == members
+                ):
+                    return None
                 reusable = (
                     attempt.state in {"running", "succeeded"}
                     and await work.replacement(snapshot, main_advance_from=main_advance_from)
@@ -1824,8 +1832,8 @@ class MergeQueue(Record):
                 Evidence.attempt_id == proposal.attempt_id, Evidence.key == "native-members"
             )
         )
-        advisory = (
-            proposal.action in {"pause", "escalate"}
+        compatible_advance = (
+            proposal.action in {"retry", "pause", "escalate"}
             and batch.policy.get("allow_main_advance") is True
             and batch.policy.get("observed_main_sha") == snapshot.main_sha
             and members is not None
@@ -1842,7 +1850,7 @@ class MergeQueue(Record):
             batch.state != "active"
             or batch.deadline <= now
             or snapshot.branch != self.target_branch
-            or (snapshot.main_sha != batch.base_sha and not advisory)
+            or (snapshot.main_sha != batch.base_sha and not compatible_advance)
             or latest is None
             or latest.id != proposal.attempt_id
             or latest.state not in {"failed", "timed_out"}
@@ -1852,7 +1860,7 @@ class MergeQueue(Record):
             or reference.reference.get("repository") != snapshot.repository
             or reference.reference.get("candidate_sha") != proposal.candidate_sha
             or candidate is None
-            or (candidate.head_sha != proposal.candidate_sha and not advisory)
+            or (candidate.head_sha != proposal.candidate_sha and not compatible_advance)
         ):
             raise ValueError("Recovery does not match the current failed candidate")
         if proposal.action in {"retry", "defer"} and latest.number >= batch.max_attempts:
@@ -2030,6 +2038,10 @@ class MergeQueue(Record):
                     }
                 )
                 row.plan = result.model_dump(mode="json")
+                attempt = await self._attempt(session, saved.proposal.attempt_id)
+                superseded = batch.policy.get("superseded_attempts", 0)
+                if type(superseded) is int and attempt.number > superseded:
+                    batch.policy = {**batch.policy, "superseded_attempts": attempt.number}
                 return result
             if saved.status not in {"pending", "applying"}:
                 return saved
