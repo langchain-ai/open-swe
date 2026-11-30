@@ -175,30 +175,51 @@ describe("WorkflowApprovalCard", () => {
     })
   })
 
-  it.each(["approved", "rejected"] as const)(
-    "shows %s without restoring stale pending actions",
-    (status) => {
-      mocks.useWorkflowApprovals.mockReturnValue({
-        data: {
-          approvals: [
-            { ...approval, requestedAt: "2026-11-08T16:00:00Z" },
-            {
-              ...approval,
-              fingerprint: "fingerprint-2",
-              requestedAt: "2026-11-08T16:02:00Z",
-              status,
-            },
-          ],
-        },
-      })
-      renderCard({ threadId: "thread-1" })
-      expect(screen.getByText(`Protected file changes ${status}`)).toBeTruthy()
-      expect(
-        screen.queryByRole("button", { name: "Approve & continue push" })
-      ).toBeNull()
-      expect(screen.queryByText("Approval ID: fingerprint-1")).toBeNull()
-    }
-  )
+  it("hides completed rows without restoring stale pending actions", () => {
+    const { rerender } = renderCard({ threadId: "thread-1" })
+    const approvals = [
+      { ...approval, requestedAt: "2026-11-08T16:00:00Z" },
+      {
+        ...approval,
+        fingerprint: "fingerprint-2",
+        requestedAt: "2026-11-08T16:02:00Z",
+        status: "approved",
+      },
+      { ...approval, fingerprint: "stale-rejected", branch: "rejected-fix" },
+      {
+        ...approval,
+        fingerprint: "rejected",
+        branch: "rejected-fix",
+        requestedAt: "2026-11-08T16:02:00Z",
+        status: "rejected",
+      },
+    ]
+    mocks.useWorkflowApprovals.mockReturnValue({ data: { approvals } })
+    rerender(<WorkflowApprovalCard threadId="thread-1" />)
+
+    expect(screen.queryByText("Protected file changes approved")).toBeNull()
+    expect(screen.queryByTestId("workflow-approval-group")).toBeNull()
+    expect(
+      screen.queryByRole("button", { name: "Approve & continue push" })
+    ).toBeNull()
+    expect(screen.queryByText("Approval ID: fingerprint-1")).toBeNull()
+
+    mocks.useWorkflowApprovals.mockReturnValue({
+      data: {
+        approvals: [
+          ...approvals,
+          { ...approval, fingerprint: "pending", branch: "pending-fix" },
+        ],
+      },
+    })
+    rerender(<WorkflowApprovalCard threadId="thread-1" />)
+
+    expect(screen.queryByText("Protected file changes approved")).toBeNull()
+    expect(screen.queryByText("Protected file changes rejected")).toBeNull()
+    expect(screen.queryByText("Approval ID: stale-rejected")).toBeNull()
+    expect(screen.getByText("Approval ID: pending")).toBeTruthy()
+    expect(screen.queryByText("Approval ID: fingerprint-1")).toBeNull()
+  })
 
   it("keeps worker approval actionable when the parent has approved", () => {
     mocks.useWorkflowApprovals.mockReturnValue({

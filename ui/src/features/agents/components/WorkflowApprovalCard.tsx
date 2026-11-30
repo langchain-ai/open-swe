@@ -7,7 +7,7 @@ import { ShieldCheckIcon } from "@phosphor-icons/react/dist/ssr/ShieldCheck"
 import { IconButton } from "@langchain/macaw-components/IconButton"
 import { CaretDownIcon } from "@phosphor-icons/react/dist/ssr/CaretDown"
 import { CaretUpIcon } from "@phosphor-icons/react/dist/ssr/CaretUp"
-import { useMemo, useState } from "react"
+import { useState } from "react"
 
 import type { WorkflowPushApproval } from "@/features/agents/lib/types"
 import {
@@ -61,9 +61,8 @@ export function WorkflowApprovalCard({
   const pendingDecisions = usePendingVariables<{ fingerprint: string }>(
     agentMutationKeys.workflowDecision(threadId)
   )
-  const approvals = useMemo(
-    () => latestApprovals(query.data?.approvals),
-    [query.data?.approvals]
+  const approvals = latestApprovals(query.data?.approvals).filter(
+    (approval) => approval.status === "pending"
   )
 
   if (approvals.length === 0) return null
@@ -84,28 +83,6 @@ export function WorkflowApprovalCard({
       className="mt-space-4 flex w-full flex-col gap-space-3"
     >
       {approvals.map((approval) => {
-        if (approval.status !== "pending") {
-          return (
-            <section
-              key={approval.fingerprint}
-              data-testid="workflow-approval-card"
-              className="flex items-center gap-space-2 rounded-xl bg-surface-level-1 p-space-3"
-            >
-              <ShieldCheckIcon
-                size={16}
-                weight="regular"
-                className="text-icon-brand"
-              />
-              <Text as="span" variant="sm" color="secondary">
-                Protected file changes{" "}
-                {approval.status === "approved" ? "approved" : "rejected"}
-              </Text>
-              <span className="truncate text-xs text-secondary">
-                {approval.branch}
-              </span>
-            </section>
-          )
-        }
         const busy = pendingDecisions.some(
           (vars) => vars.fingerprint === approval.fingerprint
         )
