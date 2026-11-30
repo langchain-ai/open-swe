@@ -1,0 +1,272 @@
+/**
+ * useTranscript: a prototype of a React hook for the Agent Server's Transcript
+ * API, meant to become an open-source hook in a LangChain library.
+ *
+ * The original lives on the langchainplus branch `rich/use-transcript`, in
+ * `ui/app/lib/use-transcript/`, where it's tested against a real server. Apps
+ * trying it, such as Robin, hold copies of its `.ts` files: change the original
+ * and copy them over again rather than editing a copy.
+ */
+import {
+  Client,
+  type ClientConfig,
+  type Config,
+  type Metadata,
+  type RunsInvokePayload,
+} from "@langchain/langgraph-sdk"
+import { useEffect, useEffectEvent, useReducer, useRef } from "react"
+
+import { follow, type Following } from "./follow"
+import {
+  currentRequest,
+  initialState,
+  threadKeyOf,
+  reducer,
+  type Action,
+  type TranscriptStatus,
+} from "./reducer"
+import type { Turn } from "./types"
+import { apiUrlOf, readPage, toError, type TranscriptError } from "./requests"
+
+export interface UseTranscriptOptions {
+  /** An existing thread. Creating it is the app's job. */
+  threadId: string
+  /** Sent as `assistant_id` by `submit` and `respond`. Reading works without it. */
+  assistantId?: string
+  /**
+   * The SDK's `ClientConfig`, used for every request. Only an `apiUrl` change
+   * resets and reloads; other fields apply from the next request.
+   */
+  clientOptions?: ClientConfig
+  /** Turns per page, sent as `limit` on every read. Defaults to 20. */
+  pageSize?: number
+  /**
+   * Called for each `custom` stream event, with the turn it belongs to. The
+   * hook doesn't store them: they aren't in `/transcript`, so they don't
+   * replay after a reload or a reset.
+   */
+  onCustomEvent?: (data: unknown, meta: { turnId: string }) => void
+}
+
+export interface SubmitOptions {
+  config?: Config
+  metadata?: Metadata
+  /** Defaults to `"enqueue"`: a new message queues behind a running turn. */
+  multitaskStrategy?: RunsInvokePayload["multitaskStrategy"]
+}
+
+/** The page before the oldest turn held, and loading it. */
+export interface PreviousPage {
+  /** Whether the request for this page is in flight. One sent for an earlier list or cursor doesn't count. */
+  isLoading: boolean
+  /** Why the last `load` failed. The next call clears it. */
+  error: TranscriptError | undefined
+  /**
+   * Load the page and add it before the oldest turn held. Safe to call in
+   * bursts: calls made before the next render send one request. Never
+   * rejects; failures go to `error`.
+   */
+  load(): Promise<void>
+}
+
+export type UseTranscriptResult = TranscriptStatus & {
+  /** Oldest first. */
+  turns: Turn[]
+  /**
+   * The page before the oldest turn held, or `null` when there's none: the
+   * oldest turn held is the thread's first, or the first page hasn't arrived.
+   */
+  previousPage: PreviousPage | null
+  /**
+   * Start a run on the thread with `input`. Resolves once the server accepts
+   * it; the turn itself arrives on the stream.
+   */
+  submit(input: unknown, options?: SubmitOptions): Promise<{ runId: string }>
+  /**
+   * Answer the pending interrupt with `value`, or the one with `interruptId`
+   * (an `interrupt` item's `id`). The paused turn resumes in place.
+   */
+  respond(
+    value: unknown,
+    options?: { interruptId?: string }
+  ): Promise<{ runId: string }>
+  /**
+   * Cancel the newest run of a turn: by default the running turn, or else the
+   * oldest queued one. Does nothing for a turn that's paused or finished. The
+   * change arrives on the stream.
+   */
+  cancel(turnId?: string): Promise<void>
+}
+
+/** A turn whose newest run hasn't finished. A paused turn's run ended at its interrupt. */
+function isActive(turn: Turn) {
+  return turn.status === "queued" || turn.status === "running"
+}
+
+/** What `cancel()` stops: the running turn, or else the oldest queued one. */
+function stopTarget(turns: Turn[]) {
+  return (
+    turns.find((t) => t.status === "running") ??
+    turns.find((t) => t.status === "queued")
+  )
+}
+
+/** What a run must stream for the transcript to show it. */
+const RUN_STREAM_MODES = ["messages-tuple", "updates", "custom"] as const
+
+export function useTranscript({
+  threadId,
+  assistantId,
+  clientOptions,
+  pageSize = 20,
+  onCustomEvent,
+}: UseTranscriptOptions): UseTranscriptResult {
+  const apiUrl = apiUrlOf(clientOptions)
+  const threadKey = threadKeyOf(apiUrl, threadId)
+  const [state, dispatch] = useReducer(reducer, threadKey, initialState)
+  if (state.threadKey !== threadKey) {
+    // A new thread or server: drop the old one's state before anything renders.
+    dispatch({ threadKey, type: "threadChanged" })
+  }
+
+  const readOptions = { ...clientOptions, apiUrl }
+  const settings = useEffectEvent(() => ({
+    clientOptions: readOptions,
+    pageSize,
+  }))
+  const emitCustomEvent = useEffectEvent(
+    (data: unknown, meta: { turnId: string }) => onCustomEvent?.(data, meta)
+  )
+  /** The current connection, for `loadPreviousPage`'s signal and its 410. */
+  const following = useRef<Following | null>(null)
+  /** The previous-page request in flight, so a burst sends one request. */
+  const previousPageInFlight = useRef<string | null>(null)
+
+  // The connection: the first read, the stream, reconnects and resets. Only
+  // the thread and the server restart it.
+  useEffect(() => {
+    const connection = follow({
+      threadId,
+      dispatch: (action) => dispatch({ ...action, threadKey } as Action),
+      settings: () => {
+        const latest = settings()
+        // The connection stays on the server it was opened for.
+        return {
+          ...latest,
+          clientOptions: { ...latest.clientOptions, apiUrl },
+        }
+      },
+      onCustomEvent: (data, meta) => emitCustomEvent(data, meta),
+    })
+    following.current = connection
+    return () => {
+      connection.stop()
+      if (following.current === connection) following.current = null
+    }
+    // `threadKey` changes exactly when `threadId` or `apiUrl` does.
+  }, [threadId, apiUrl, threadKey])
+
+  /** `previousPage.load`. */
+  async function loadPreviousPage() {
+    const request = currentRequest(state)
+    const connection = following.current
+    if (!request || !connection) return
+    // Keyed by list and cursor, so a reset never leaves it stuck.
+    const id = `${request.generation} ${request.cursor}`
+    if (previousPageInFlight.current === id) return
+    previousPageInFlight.current = id
+    dispatch({ threadKey, type: "previousPageRequested", request })
+    try {
+      const page = await readPage(readOptions, threadId, {
+        limit: pageSize,
+        cursor: request.cursor,
+        signal: connection.signal,
+      })
+      dispatch({ threadKey, type: "previousPageLoaded", request, page })
+    } catch (cause) {
+      if (connection.signal.aborted) return
+      const error = toError(cause)
+      if (error.status === 410) {
+        // The cursor's turn left the branch: start over, as after a reset.
+        connection.reread()
+        dispatch({ threadKey, type: "previousPageAbandoned", request })
+      } else {
+        dispatch({ threadKey, type: "previousPageFailed", request, error })
+      }
+    } finally {
+      if (previousPageInFlight.current === id)
+        previousPageInFlight.current = null
+    }
+  }
+
+  function client() {
+    return new Client(clientOptions)
+  }
+
+  /** Start a run as the transcript needs it: with its stream modes, resumable. */
+  async function startRun(
+    verb: string,
+    payload: Pick<
+      RunsInvokePayload,
+      "input" | "command" | "config" | "metadata" | "multitaskStrategy"
+    >
+  ) {
+    if (!assistantId)
+      throw new Error(`useTranscript: pass \`assistantId\` to ${verb}.`)
+    const run = await client().runs.create(threadId, assistantId, {
+      ...payload,
+      streamMode: [...RUN_STREAM_MODES],
+      streamResumable: true,
+    })
+    return { runId: run.run_id }
+  }
+
+  function submit(input: unknown, options: SubmitOptions = {}) {
+    return startRun("submit", {
+      input: input as RunsInvokePayload["input"],
+      config: options.config,
+      metadata: options.metadata,
+      multitaskStrategy: options.multitaskStrategy ?? "enqueue",
+    })
+  }
+
+  function respond(
+    value: unknown,
+    { interruptId }: { interruptId?: string } = {}
+  ) {
+    return startRun("respond", {
+      command: {
+        resume: interruptId === undefined ? value : { [interruptId]: value },
+      },
+      multitaskStrategy: "enqueue",
+    })
+  }
+
+  async function cancel(turnId?: string) {
+    const turn =
+      turnId === undefined
+        ? stopTarget(state.turns)
+        : state.turns.find((t) => t.id === turnId)
+    // A turn spans a run per resume, and only its newest can be active. The
+    // turn's own id is its first run's, so it isn't the one to cancel.
+    const runId = turn && isActive(turn) ? turn.run_ids.at(-1) : undefined
+    if (runId) await client().runs.cancel(threadId, runId)
+  }
+
+  const status: TranscriptStatus =
+    state.status === "error"
+      ? { status: "error", error: state.error }
+      : { status: state.status, error: undefined }
+  return {
+    ...status,
+    turns: state.turns,
+    previousPage: state.previousPage && {
+      isLoading: state.previousPage.isLoading,
+      error: state.previousPage.error,
+      load: loadPreviousPage,
+    },
+    submit,
+    respond,
+    cancel,
+  }
+}

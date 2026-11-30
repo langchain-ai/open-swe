@@ -175,7 +175,7 @@ it("shows an earlier run's failed subagent, timed as recorded, on a page that op
   const router = createRouter({
     routeTree: createRootRoute({
       component: () => (
-        <ThreadSourceProvider threadId={THREAD.id} transcript={false}>
+        <ThreadSourceProvider threadId={THREAD.id}>
           <SubagentThreadView thread={THREAD} subagentId="call-layout" />
         </ThreadSourceProvider>
       ),

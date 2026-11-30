@@ -9,8 +9,9 @@
  * frame after the transcript rendered. A full page load starts the span at the
  * document's time origin so it includes bundle boot.
  *
- * Under the SDK useStream setting the state fetch starts with the summary, so
- * `hydrate` and `paint` can come first and the span can end without `detail`.
+ * Under the `useStream` and `useTranscript` thread sources the first read
+ * starts with the summary, so `hydrate` and `paint` can come first and the span
+ * can end without `detail`.
  *
  * A paint of the source's own rows before its read answered came from a cache
  * (`thread_cache_hit`). A stream open's run lookups often answer after its

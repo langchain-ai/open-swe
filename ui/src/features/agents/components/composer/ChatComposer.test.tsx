@@ -78,7 +78,7 @@ function renderComposer(
   render(
     <QueryClientProvider client={client}>
       <AgentThreadStreamBoundary>
-        <ThreadSourceProvider threadId="thread-1" transcript={false}>
+        <ThreadSourceProvider threadId="thread-1">
           <section aria-label="Chat" data-chat-drop-zone>
             <ChatComposer
               activeRun={{ threadId: "thread-1", running }}

@@ -393,14 +393,29 @@ class ThreadOnRuntime:
         principal.assert_can_read(thread.metadata)
         return cls(thread)
 
+    async def get(
+        self, path: str, params: httpx2.QueryParams | str | None = None
+    ) -> httpx2.Response:
+        """A read on the thread's runtime, answered whole; an unreachable runtime is a 502."""
+        async with self._client(held=False) as client:
+            try:
+                return await client.get(path, params=params)
+            except httpx2.TransportError as exc:
+                raise HTTPException(502, _UNREACHABLE) from exc
+
+    async def read_as_sent(self, path: str, request: Request) -> Response:
+        """A read with ``request``'s query as sent, answered as the runtime answers it."""
+        response = await self.get(path, request.url.query)
+        return Response(
+            response.content,
+            status_code=response.status_code,
+            headers=self.client_headers(response),
+        )
+
     async def runs(self, path: str, params: httpx2.QueryParams | None = None) -> Response:
         """One of the thread's runs, or a page of them, each as a client may see it
         (:meth:`MdaRun.client_view`)."""
-        async with self._client(held=False) as client:
-            try:
-                response = await client.get(path, params=params)
-            except httpx2.TransportError as exc:
-                raise HTTPException(502, _UNREACHABLE) from exc
+        response = await self.get(path, params)
         if response.is_error:
             return Response(
                 response.content,

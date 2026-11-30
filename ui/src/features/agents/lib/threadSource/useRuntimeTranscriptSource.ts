@@ -1,0 +1,258 @@
+import { useCallback, useEffect, useMemo, useState } from "react"
+import { AIMessage, HumanMessage, ToolMessage } from "@langchain/core/messages"
+import type { BaseMessage } from "@langchain/core/messages"
+import type { ClientConfig } from "@langchain/langgraph-sdk"
+
+import { agentsLangGraphApiUrl } from "@/features/agents/lib/api"
+import { messageArrivalTimestamp } from "@/features/agents/lib/messageTimestamps"
+import {
+  isViewerSender,
+  type QueueViewer,
+} from "@/features/agents/lib/queuedMessages"
+import { useTranscript } from "@/features/agents/lib/runtimeTranscript/useTranscript"
+import type {
+  Item,
+  MessageItem,
+  TextBlock,
+  ToolCallItem,
+  Turn,
+} from "@/features/agents/lib/runtimeTranscript/useTranscript"
+import { streamMessagesToUi } from "@/features/agents/lib/streamMessagesToUi"
+import type { QueuedTurn } from "@/features/agents/lib/transcript/reducer"
+import type { Message } from "@/features/agents/lib/types"
+import {
+  runStartCommand,
+  startRun as postRunStart,
+} from "@/features/agents/lib/transcript/api"
+import { absoluteApiUrl, dashboardFetch } from "@/lib/langgraph-client"
+import { useSession } from "@/lib/session"
+import { useCancelRun } from "./useCancelRun"
+import type { RuntimeTranscriptThreadSource, ThreadRunInput } from "./types"
+
+/** The Agent Server's Transcript API on the thread's runtime, through `useTranscript`. */
+export function useRuntimeTranscriptSource(
+  threadId: string
+): RuntimeTranscriptThreadSource {
+  // Only `apiUrl` is part of the hook's identity; the rest is read per request.
+  const clientOptions: ClientConfig = {
+    apiUrl: absoluteApiUrl(agentsLangGraphApiUrl),
+    apiKey: null,
+    callerOptions: { fetch: runtimeFetch },
+  }
+  const transcript = useTranscript({ threadId, clientOptions })
+  const stop = useCancelRun(threadId)
+  const viewer = useSession().data ?? undefined
+
+  // One per thread: a new thread gets a fresh promise before it renders.
+  const [hydration, setHydration] = useState(() => hydrationOf(threadId))
+  if (hydration.threadId !== threadId) setHydration(hydrationOf(threadId))
+  useEffect(() => {
+    if (transcript.status === "live" || transcript.status === "reconnecting")
+      hydration.resolve()
+    else if (transcript.status === "error") hydration.reject(transcript.error)
+  }, [hydration, transcript.status, transcript.error])
+
+  const startRun = useCallback(
+    async ({ message, configurable, enqueue, onAccepted }: ThreadRunInput) => {
+      await postRunStart(
+        threadId,
+        runStartCommand({ threadId, message, configurable, enqueue })
+      )
+      onAccepted?.()
+    },
+    [threadId]
+  )
+
+  const { turns } = transcript
+  const messages = useMemo(() => toMessages(turns), [turns])
+  const queued = useMemo(() => toQueued(turns, viewer), [turns, viewer])
+
+  return {
+    kind: "use_transcript",
+    threadId,
+    messages,
+    shownFrom: 0,
+    queued,
+    isRunning: turns.some((turn) => turn.status === "running"),
+    isHydrating: transcript.status === "loading",
+    hydration: hydration.promise,
+    error: transcript.error,
+    isOffloading: false,
+    routed: null,
+    connection:
+      transcript.status === "reconnecting"
+        ? // The hook doesn't say when it retries, so no countdown.
+          { status: "reconnecting", attempt: 0, retryAt: 0 }
+        : { status: "live" },
+    contextUsage: null,
+    startRun,
+    stop,
+    hasOlder: transcript.previousPage !== null,
+    isLoadingOlder: transcript.previousPage?.isLoading ?? false,
+    loadOlder: () => void transcript.previousPage?.load(),
+  }
+}
+
+/**
+ * `useTranscript` reads `/threads/{id}/transcript`, but there the dashboard
+ * serves Robin's own transcript; the runtime's is `/threads/{id}/runtime/transcript`.
+ * The stream needs no rewrite: `/threads/{id}/stream` already reaches the runtime.
+ */
+const runtimeFetch: typeof fetch = (input, init) => {
+  const url =
+    typeof input === "string"
+      ? input
+      : input instanceof URL
+        ? input.href
+        : input.url
+  return dashboardFetch(
+    url.replace(
+      /(\/threads\/[^/?#]+)\/transcript(?=[?#]|$)/,
+      "$1/runtime/transcript"
+    ),
+    init
+  )
+}
+
+/** A thread's first load as a promise, which `ThreadSource.hydration` asks for. */
+function hydrationOf(threadId: string) {
+  let resolve!: () => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise<void>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  // Readers await it; an unread rejection is not an error.
+  promise.catch(() => {})
+  return { threadId, promise, resolve, reject }
+}
+
+/*
+ * The runtime's transcript (`useTranscript`'s turns) as the rows the message
+ * renderers understand.
+ *
+ * Each item goes back to the LangChain message it was stored as, and
+ * `streamMessagesToUi` does the rest, exactly as it does for `useStream`:
+ * unwrapping `<input-message>` envelopes, dropping `<dynamic-context>` entities
+ * and silent senders, tool cards, and merging an agent's output into one row
+ * until the next human message.
+ */
+
+function text(blocks: ReadonlyArray<TextBlock> | null): string {
+  return (blocks ?? [])
+    .filter((block) => block.type === "text")
+    .map((block) => block.text)
+    .join("")
+}
+
+function human(item: MessageItem, id: string): HumanMessage {
+  return new HumanMessage({ id, content: text(item.content) })
+}
+
+function assistant(item: MessageItem, id: string): AIMessage {
+  return new AIMessage({
+    id,
+    content: item.content.map((block) =>
+      block.type === "reasoning"
+        ? { type: "reasoning", reasoning: block.text }
+        : { type: "text", text: block.text }
+    ),
+  })
+}
+
+/** A tool call as the AI message that made it, then its result once it has one. */
+function toolCall(item: ToolCallItem, id: string): Array<BaseMessage> {
+  const args =
+    item.args && typeof item.args === "object" && !Array.isArray(item.args)
+      ? (item.args as Record<string, unknown>)
+      : {}
+  const call = new AIMessage({
+    id: `${id}:call`,
+    content: "",
+    tool_calls: [{ id, name: item.name ?? "tool", args, type: "tool_call" }],
+  })
+  const settled = item.status === "completed" || item.status === "error"
+  if (!settled) return [call]
+  return [
+    call,
+    new ToolMessage({
+      id: `${id}:result`,
+      tool_call_id: id,
+      content: text(item.output),
+      status: item.status === "error" ? "error" : "success",
+    }),
+  ]
+}
+
+function itemMessages(item: Item, fallbackId: string): Array<BaseMessage> {
+  const id = item.id ?? fallbackId
+  if (item.type === "tool_call") return toolCall(item, id)
+  if (item.type !== "message") return []
+  if (item.role === "user") return [human(item, id)]
+  if (item.role === "assistant") return [assistant(item, id)]
+  return []
+}
+
+/** Per turn, so a turn that didn't change isn't rebuilt. */
+const converted = new WeakMap<Turn, Array<BaseMessage>>()
+
+function turnMessages(turn: Turn): Array<BaseMessage> {
+  const cached = converted.get(turn)
+  if (cached) return cached
+  const messages = [
+    ...turn.inputs.map((input, index) =>
+      human(input, input.id ?? `${turn.id}:input:${index}`)
+    ),
+    ...turn.items.flatMap((item, index) =>
+      itemMessages(item, `${turn.id}:item:${index}`)
+    ),
+  ]
+  converted.set(turn, messages)
+  return messages
+}
+
+/** Every turn but the queued ones, which show in the queue until they run. */
+function toMessages(turns: ReadonlyArray<Turn>): Array<Message> {
+  return streamMessagesToUi(
+    turns.filter((turn) => turn.status !== "queued").flatMap(turnMessages),
+    [],
+    messageArrivalTimestamp
+  )
+}
+
+/**
+ * Queued turns as the queue's rows, oldest first.
+ *
+ * The transcript has every queued turn on the thread, teammates' too, so a row
+ * is the viewer's only when its envelope names them as its sender. Only those
+ * get a `senderLogin`: Stop and withdraw act on the viewer's own, as the
+ * server does (`queued_by`).
+ */
+function toQueued(
+  turns: ReadonlyArray<Turn>,
+  viewer: QueueViewer | undefined
+): Array<QueuedTurn> {
+  return turns.flatMap((turn): Array<QueuedTurn> => {
+    if (turn.status !== "queued") return []
+    const message = streamMessagesToUi(
+      turnMessages(turn),
+      [],
+      messageArrivalTimestamp
+    ).find((row) => row.author === "user")
+    if (!message) return []
+    const requestedAt = messageArrivalTimestamp(turn.id)
+    return [
+      {
+        turnId: turn.id,
+        runId: turn.run_ids.at(-1) ?? null,
+        message,
+        senderLogin:
+          message.structuredSenderId !== undefined &&
+          isViewerSender(message.structuredSenderId, viewer)
+            ? (viewer?.login ?? null)
+            : null,
+        requestedAt,
+      },
+    ]
+  })
+}

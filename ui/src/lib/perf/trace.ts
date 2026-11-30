@@ -19,7 +19,7 @@ export type PerfSpanName =
   | "agent_run"
 export type PerfSpanStatus = "open" | "ended" | "abandoned"
 /** The backend that served a thread (`ThreadSource.kind`), as the `thread_source` span attribute. */
-export type PerfThreadSource = "transcript" | "stream"
+export type PerfThreadSource = "transcript" | "stream" | "use_transcript"
 
 export interface PerfStep {
   name: string

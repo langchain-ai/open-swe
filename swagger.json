@@ -27148,6 +27148,48 @@
         ]
       }
     },
+    "/dashboard/api/threads/{thread_id}/runtime/transcript": {
+      "get": {
+        "description": "A page of the Transcript API from the thread's runtime, its query as sent.\n\nNot Robin's own transcript (``/threads/{thread_id}/transcript``): this is the Agent\nServer's, which ``/threads/{thread_id}/stream?stream_modes=transcript`` follows.",
+        "operationId": "api_runtime_transcript_dashboard_api_threads__thread_id__runtime_transcript_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "title": "Thread Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Api Runtime Transcript",
+        "tags": [
+          "dashboard",
+          "threads"
+        ]
+      }
+    },
     "/dashboard/api/threads/{thread_id}/share": {
       "post": {
         "operationId": "api_share_thread_dashboard_api_threads__thread_id__share_post",

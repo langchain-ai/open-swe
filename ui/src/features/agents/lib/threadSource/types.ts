@@ -116,4 +116,15 @@ export interface TranscriptThreadSource extends ThreadSourceShared {
   subagentTask: (toolCallId: string) => TranscriptToolCallState | null
 }
 
-export type ThreadSource = StreamThreadSource | TranscriptThreadSource
+/**
+ * The thread is served by the Agent Server's Transcript API on its runtime
+ * (MDA), through `useTranscript`. No subagent views yet.
+ */
+export interface RuntimeTranscriptThreadSource extends ThreadSourceShared {
+  kind: "use_transcript"
+}
+
+export type ThreadSource =
+  | StreamThreadSource
+  | TranscriptThreadSource
+  | RuntimeTranscriptThreadSource

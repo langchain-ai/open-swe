@@ -8,13 +8,14 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { api } from "@/lib/api"
 import { clearPerfSpans, getPerfSpans } from "@/lib/perf/trace"
 import {
-  STREAM_PREFERENCE_STORAGE_KEY,
-  readPreference,
-} from "@/lib/streamPreference"
+  LEGACY_USE_STREAM_STORAGE_KEY,
+  THREAD_SOURCE_STORAGE_KEY,
+} from "@/lib/threadSourcePreference"
 import { agentsApi } from "./api"
 import { apiWarmupScript } from "./apiWarmup"
 import { SIDEBAR_PAGE_SIZE, sidebarRecentsParams } from "./queries"
 import { useAgentThreadStream } from "./stream/useAgentThreadStream"
+import { useRuntimeTranscriptSource } from "./threadSource/useRuntimeTranscriptSource"
 import { fetchTranscript } from "./transcript/api"
 import type { ChatSort } from "./sidebarPrefs"
 import type { ReactNode } from "react"
@@ -24,6 +25,7 @@ const SUMMARY_PATH = `/dashboard/api/threads/${THREAD_ID}`
 const STATE_PATH = `${SUMMARY_PATH}/state`
 const TRANSCRIPT_PATH = `${SUMMARY_PATH}/transcript`
 const RUNS_PATH = `${SUMMARY_PATH}/runs`
+const RUNTIME_TRANSCRIPT_PATH = `${SUMMARY_PATH}/runtime/transcript`
 const SIDEBAR_PATH = "/dashboard/api/threads/page"
 const SESSION_PATH = "/dashboard/api/me"
 const DESKTOP_ORIGIN = "robin://app"
@@ -164,10 +166,35 @@ function stubPrefs(prefs: unknown) {
   })
 }
 
-function stubStreamPreference(stored: "true" | "false" = "true") {
+function stubStored(stored: Record<string, string>) {
   vi.stubGlobal("localStorage", {
-    getItem: (key: string) =>
-      key === STREAM_PREFERENCE_STORAGE_KEY ? stored : null,
+    getItem: (key: string) => stored[key] ?? null,
+  })
+}
+
+/** Answers `useTranscript`'s first page, and holds its stream open. */
+function stubRuntime() {
+  const runtime = vi.fn((input: RequestInfo | URL, _init?: RequestInit) => {
+    if (new URL(requestUrl(input)).pathname.endsWith("/stream"))
+      return new Promise<Response>(() => {})
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({ turns: [], next_cursor: null, position: "0" }),
+        { headers: { "content-type": "application/json" } }
+      )
+    )
+  })
+  vi.stubGlobal("fetch", runtime)
+  return runtime
+}
+
+/** Mounts the thread page's real `useTranscript` source, which reads the first page on open. */
+function mountRuntimeTranscript() {
+  const queryClient = new QueryClient()
+  queryClient.setQueryData(["session"], null)
+  return renderHook(() => useRuntimeTranscriptSource(THREAD_ID), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children),
   })
 }
 
@@ -236,7 +263,7 @@ describe("apiWarmupScript", () => {
   })
 
   it("warms the transcript, the summary and the sidebar on a thread route, and hands each over once", async () => {
-    stubStreamPreference("false")
+    stubStored({ [THREAD_SOURCE_STORAGE_KEY]: "transcript" })
     setReadyState("loading")
     const original = stubFetch()
 
@@ -334,7 +361,7 @@ describe("apiWarmupScript", () => {
   })
 
   it("warms the transcript as the transcript view requests it, and hands it to that request", async () => {
-    stubStreamPreference("false")
+    stubStored({ [THREAD_SOURCE_STORAGE_KEY]: "transcript" })
     const own = stubFetch()
     await fetchTranscript(THREAD_ID)
 
@@ -352,7 +379,7 @@ describe("apiWarmupScript", () => {
   // The state URL comes from the SDK (its `select` list follows `stateKeys`), so
   // only the real stream can say what the page will ask for.
   it("sends the app's own request once a warmed one has failed", async () => {
-    stubStreamPreference("false")
+    stubStored({ [THREAD_SOURCE_STORAGE_KEY]: "transcript" })
     setReadyState("loading")
     let status = 404
     const original = vi.fn(() =>
@@ -368,26 +395,64 @@ describe("apiWarmupScript", () => {
     expect(window.fetch).toBe(original)
   })
 
-  it.each([null, "false"])(
-    "warms the view the app reads when the stored setting is %s",
-    (stored) => {
-      vi.stubGlobal("localStorage", {
-        getItem: (key: string) =>
-          key === STREAM_PREFERENCE_STORAGE_KEY ? stored : null,
-      })
-      setReadyState("loading")
-      const original = stubFetch()
-      run(`/agents/${THREAD_ID}`)
+  it.each<[string, Record<string, string>, string]>([
+    ["nothing", {}, STATE_PATH],
+    [
+      "transcript",
+      { [THREAD_SOURCE_STORAGE_KEY]: "transcript" },
+      TRANSCRIPT_PATH,
+    ],
+    ["stream", { [THREAD_SOURCE_STORAGE_KEY]: "stream" }, STATE_PATH],
+    [
+      "use_transcript",
+      { [THREAD_SOURCE_STORAGE_KEY]: "use_transcript" },
+      RUNTIME_TRANSCRIPT_PATH,
+    ],
+    ["an unknown value", { [THREAD_SOURCE_STORAGE_KEY]: "sdk" }, STATE_PATH],
+    [
+      "only the old switch on",
+      { [LEGACY_USE_STREAM_STORAGE_KEY]: "true" },
+      STATE_PATH,
+    ],
+    [
+      "only the old switch off",
+      { [LEGACY_USE_STREAM_STORAGE_KEY]: "false" },
+      TRANSCRIPT_PATH,
+    ],
+  ])("with %s stored, warms only that source's read", (_, stored, warmed) => {
+    stubStored(stored)
+    setReadyState("loading")
+    const original = stubFetch()
+    run(`/agents/${THREAD_ID}`)
 
-      const warmed = readPreference() ? STATE_PATH : TRANSCRIPT_PATH
-      const skipped = readPreference() ? TRANSCRIPT_PATH : STATE_PATH
-      expect(requestsTo(original, warmed)).toHaveLength(1)
-      expect(requestsTo(original, skipped)).toHaveLength(0)
-    }
-  )
+    const sources = [TRANSCRIPT_PATH, STATE_PATH, RUNTIME_TRANSCRIPT_PATH]
+    expect(
+      sources.filter((path) => requestsTo(original, path).length > 0)
+    ).toEqual([warmed])
+    expect(requestsTo(original, SUMMARY_PATH)).toHaveLength(1)
+  })
 
-  it("hands the warmed state and running-run lookup to the thread page's stream under the SDK useStream setting", async () => {
-    stubStreamPreference()
+  it("hands the warmed first page to the thread page's useTranscript under the useTranscript setting", async () => {
+    stubStored({ [THREAD_SOURCE_STORAGE_KEY]: "use_transcript" })
+    setReadyState("loading")
+    const network = stubRuntime()
+    run(`/agents/${THREAD_ID}`)
+    expect(requestsTo(network, RUNTIME_TRANSCRIPT_PATH)).toHaveLength(1)
+    network.mockClear()
+    const asked = vi.fn(window.fetch)
+    window.fetch = asked
+
+    mountRuntimeTranscript()
+    await waitFor(() =>
+      expect(requestsTo(asked, `${SUMMARY_PATH}/stream`)).toHaveLength(1)
+    )
+
+    expect(requestsTo(asked, RUNTIME_TRANSCRIPT_PATH)).toHaveLength(1)
+    expect(requestsTo(network, RUNTIME_TRANSCRIPT_PATH)).toHaveLength(0)
+  })
+
+  it("hands the warmed state and running-run lookup to the thread page's stream under the useStream setting", async () => {
+    stubStored({ [THREAD_SOURCE_STORAGE_KEY]: "stream" })
     setReadyState("loading")
     const network = stubAgentServer()
     run(`/agents/${THREAD_ID}`)
@@ -410,7 +475,7 @@ describe("apiWarmupScript", () => {
   })
 
   it("warms the running-run lookup as the thread stream sends it with its state read", async () => {
-    stubStreamPreference()
+    stubStored({ [THREAD_SOURCE_STORAGE_KEY]: "stream" })
     const own = stubAgentServer()
     mountThreadStream()
     await waitFor(() => expect(runLookups(own, "pending")).toHaveLength(1))

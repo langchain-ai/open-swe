@@ -92,7 +92,7 @@ test("a subagent's page shows the subagent's own conversation in the stream view
   await waitForThreadIdle(page, threadId);
 
   await page.addInitScript(() =>
-    window.localStorage.setItem("open-swe.streaming.use-stream", "true"),
+    window.localStorage.setItem("open-swe.thread-source", "stream"),
   );
   await page.goto(`/agents/${threadId}?subagent=call-subagent-layout`);
   const main = page.getByRole("main");

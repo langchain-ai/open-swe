@@ -145,6 +145,26 @@ function queuedEntryChunks(entry: SubmissionQueueEntry): {
   return { id: raw.id, chunks, replies, sender }
 }
 
+/** Who is looking at a thread, as the session has them. */
+export type QueueViewer = Pick<
+  SessionUser,
+  "login" | "github_login" | "user_id"
+>
+
+/** Whether an `<input-message sender="…">` names the viewer, as `user:<id>` or `github:<login>`. */
+export function isViewerSender(
+  sender: string,
+  viewer: QueueViewer | undefined
+): boolean {
+  const viewerSenders = [
+    viewer?.user_id && `user:${viewer.user_id}`,
+    viewer && `github:${viewer.github_login ?? viewer.login}`,
+  ]
+  return viewerSenders.some(
+    (candidate) => candidate && candidate.toLowerCase() === sender.toLowerCase()
+  )
+}
+
 /**
  * Reconstructs a `QueuedTurn` from the SDK's own submission-queue entry
  * (for "stream"-kind threads, which have no transcript). The SDK carries no
@@ -155,21 +175,12 @@ function queuedEntryChunks(entry: SubmissionQueueEntry): {
  */
 export function queueEntryToTurn(
   entry: SubmissionQueueEntry,
-  viewer: Pick<SessionUser, "login" | "github_login" | "user_id"> | undefined
+  viewer: QueueViewer | undefined
 ): QueuedTurn | null {
   const found = queuedEntryChunks(entry)
   if (!found) return null
   const { id, chunks, replies, sender } = found
-  const viewerSenders = [
-    viewer?.user_id && `user:${viewer.user_id}`,
-    viewer && `github:${viewer.github_login ?? viewer.login}`,
-  ]
-  const own =
-    sender === undefined ||
-    viewerSenders.some(
-      (candidate) =>
-        candidate && candidate.toLowerCase() === sender.toLowerCase()
-    )
+  const own = sender === undefined || isViewerSender(sender, viewer)
 
   return {
     turnId: entry.id,

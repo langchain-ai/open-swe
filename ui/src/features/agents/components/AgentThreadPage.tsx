@@ -26,7 +26,10 @@ import {
 } from "@/lib/perf/threadLoad"
 import { pageTitle } from "@/lib/pageTitle"
 import { useSession } from "@/lib/session"
-import { readPreference, useStreamPreference } from "@/lib/streamPreference"
+import {
+  readThreadSourcePreference,
+  useThreadSourcePreference,
+} from "@/lib/threadSourcePreference"
 import {
   pendingThreadStarts,
   usePendingThreadStarts,
@@ -122,10 +125,10 @@ function AgentThreadContent({
 }) {
   const queryClient = useQueryClient()
   const threadQuery = useAgentThread(threadId, active)
-  // The stream reads a thread by its id alone, so under the SDK setting it
-  // starts with the summary instead of after it. Otherwise the summary picks
-  // the source.
-  const streamFirst = useStreamPreference()
+  // `useStream` and `useTranscript` read a thread by its id alone, so either
+  // starts with the summary instead of after it. Under Robin transcript the
+  // summary picks the source.
+  const sourceFirst = useThreadSourcePreference() !== "transcript"
   const retryDetail = () => {
     void queryClient.resetQueries({
       queryKey: agentThreadKeys.detail(threadId),
@@ -133,7 +136,6 @@ function AgentThreadContent({
     })
     retry()
   }
-  const transcript = threadQuery.data?.transcript === "v2"
   const timedOut = useLoadTimedOut(threadQuery.isPending)
   const title = threadQuery.data?.title
   const hasDetail = threadQuery.data !== undefined
@@ -147,10 +149,14 @@ function AgentThreadContent({
   // Most threads turn out to be transcript threads, so their read leaves with
   // the summary instead of after it. A thread older than the transcript log
   // wastes a 404, beside the head script's own on a page load. The stored
-  // setting, not `streamFirst`, which reads off while a page hydrates.
+  // setting, not `sourceFirst`, which reads the default while a page hydrates.
   const summaryPending = threadQuery.isPending
   useEffect(() => {
-    if (active && summaryPending && !readPreference())
+    if (
+      active &&
+      summaryPending &&
+      readThreadSourcePreference() === "transcript"
+    )
       transcriptSnapshots.preload(threadId)
   }, [active, summaryPending, threadId])
 
@@ -173,7 +179,7 @@ function AgentThreadContent({
 
   const awaitingSummary = threadQuery.isPending && !timedOut
   const skeleton = <AgentThreadLoading threadId={threadId} />
-  if (awaitingSummary && !streamFirst) return skeleton
+  if (awaitingSummary && !sourceFirst) return skeleton
 
   if (!awaitingSummary && !threadQuery.data) {
     return (
@@ -191,7 +197,10 @@ function AgentThreadContent({
 
   return (
     <AgentThreadStreamBoundary active={active}>
-      <ThreadSourceProvider threadId={threadId} transcript={transcript}>
+      <ThreadSourceProvider
+        threadId={threadId}
+        transcript={threadQuery.data?.transcript}
+      >
         {!threadQuery.data ? (
           // A subagent's view finds its task through the summary.
           subagentId ? (
@@ -239,7 +248,7 @@ function AgentThreadLoading({ threadId }: { threadId: string }) {
 }
 
 /**
- * The thread's transcript, read by the stream while the summary the rest of the
+ * The thread's transcript, read by its source while the summary the rest of the
  * page needs is still on its way. It shows only a thread with messages: a
  * missing, forbidden, empty or failed read waits for the summary to say which.
  */

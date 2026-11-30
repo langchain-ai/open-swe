@@ -64,15 +64,11 @@ export async function optIntoQueue(page: Page) {
   await setFollowUpBehavior(page, "queue");
 }
 
-// The "SDK useStream" setting, under the dashboard's STREAM_PREFERENCE_STORAGE_KEY.
+// The "Thread source" setting, under the dashboard's THREAD_SOURCE_STORAGE_KEY.
 export async function setThreadView(page: Page, view: "stream" | "transcript") {
   await page.addInitScript(
-    (useStream) =>
-      window.localStorage.setItem(
-        "open-swe.streaming.use-stream.v2",
-        String(useStream),
-      ),
-    view === "stream",
+    (source) => window.localStorage.setItem("open-swe.thread-source", source),
+    view,
   );
 }
 

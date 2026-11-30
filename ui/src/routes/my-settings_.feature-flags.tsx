@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router"
 
 import { SettingsPage, SettingsSection } from "@/components/AppShell"
-import { StreamPreference } from "@/features/settings/components/StreamPreference"
+import { ThreadSourcePreference } from "@/features/settings/components/ThreadSourcePreference"
 import { ProfileSwitchRow } from "@/features/settings/components/ProfileSwitchRow"
 import { pageTitle } from "@/lib/pageTitle"
 
@@ -17,7 +17,7 @@ function FeatureFlagsPage() {
       description="Features under test. They may change or go away."
     >
       <SettingsSection title="Interface">
-        <StreamPreference />
+        <ThreadSourcePreference />
       </SettingsSection>
       <SettingsSection title="Slack">
         <ProfileSwitchRow

@@ -20,6 +20,8 @@ export function SubagentActivity({ namespace }: { namespace: Array<string> }) {
   if (source.kind === "stream") {
     return <StreamActivity stream={source.stream} namespace={namespace} />
   }
+  // TODO: The runtime's transcript has no subagent namespaces yet.
+  if (source.kind === "use_transcript") return null
   const calls = source.subagentToolCalls(namespace)
   const current = calls[calls.length - 1]
   if (!current) return null

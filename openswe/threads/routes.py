@@ -753,6 +753,19 @@ async def api_watch_thread(thread_id: str, request: Request, principal: Principa
     return await thread.stream_as_sent(f"/threads/{thread_id}/stream", request)
 
 
+@router.get("/threads/{thread_id}/runtime/transcript")
+async def api_runtime_transcript(
+    thread_id: str, request: Request, principal: PrincipalDep
+) -> Response:
+    """A page of the Transcript API from the thread's runtime, its query as sent.
+
+    Not Robin's own transcript (``/threads/{thread_id}/transcript``): this is the Agent
+    Server's, which ``/threads/{thread_id}/stream?stream_modes=transcript`` follows.
+    """
+    thread = await ThreadOnRuntime.readable(thread_id, principal)
+    return await thread.read_as_sent(f"/threads/{thread_id}/transcript", request)
+
+
 @router.post("/threads/{thread_id}/runs/{run_id}/cancel")
 @audit_endpoint
 async def api_cancel_thread_run(

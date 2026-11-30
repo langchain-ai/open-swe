@@ -231,9 +231,9 @@ export function AgentThreadView({
   const sourceRunning =
     source.isRunning || (source.isHydrating && thread.status === "running")
   const isStreaming =
-    source.kind === "transcript"
-      ? sourceRunning
-      : thread.status === "running" || source.isRunning
+    source.kind === "stream"
+      ? thread.status === "running" || source.isRunning
+      : sourceRunning
   // Server truth: follow-ups queued behind the live run, from the transcript.
   const queued = source.queued
   // Only its sender may act on a queued follow-up; the server enforces it too.

@@ -14,7 +14,7 @@ import { LoadError } from "@/components/LoadError"
 import { agentThreadKeys, useAgentThread } from "@/features/agents/lib/queries"
 import { fetchTranscript } from "@/features/agents/lib/transcript/api"
 import type { Message } from "@/features/agents/lib/types"
-import { setUseStreamPreference } from "@/lib/streamPreference"
+import { setThreadSourcePreference } from "@/lib/threadSourcePreference"
 
 const messageLoad = vi.hoisted(() => ({ failed: false }))
 const stream = vi.hoisted(() => ({
@@ -211,44 +211,60 @@ describe("AgentThreadPage", () => {
     expect(document.title).toBe("Agents · Robin")
   })
 
-  it("reads the thread through the stream while its summary loads, under the SDK setting", () => {
-    setUseStreamPreference(false)
-    vi.mocked(useAgentThread).mockReturnValue(awaitingSummary as never)
-    stream.messages = [answer]
+  it.each(["stream", "use_transcript"] as const)(
+    "reads the thread through its source while its summary loads, under %s",
+    (kind) => {
+      setThreadSourcePreference("transcript")
+      vi.mocked(useAgentThread).mockReturnValue(awaitingSummary as never)
+      stream.messages = [answer]
 
-    const view = render(<AgentThreadPage threadId="thread-1" />, { wrapper })
-    expect(screen.queryByRole("region", { name: "Thread stream" })).toBeNull()
+      const view = render(<AgentThreadPage threadId="thread-1" />, { wrapper })
+      expect(screen.queryByRole("region", { name: "Thread stream" })).toBeNull()
 
-    act(() => setUseStreamPreference(true))
-    view.rerender(<AgentThreadPage threadId="thread-1" />)
+      act(() => setThreadSourcePreference(kind))
+      view.rerender(<AgentThreadPage threadId="thread-1" />)
 
-    expect(screen.getByText("The title now updates on rename.")).toBeTruthy()
-    expect(
-      (screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement)
-        .disabled
-    ).toBe(true)
+      expect(screen.getByText("The title now updates on rename.")).toBeTruthy()
+      expect(
+        (
+          screen.getByRole("textbox", {
+            name: "Message",
+          }) as HTMLTextAreaElement
+        ).disabled
+      ).toBe(true)
 
-    vi.mocked(useAgentThread).mockReturnValue(threadQuery as never)
-    view.rerender(<AgentThreadPage threadId="thread-1" />)
+      vi.mocked(useAgentThread).mockReturnValue(threadQuery as never)
+      view.rerender(<AgentThreadPage threadId="thread-1" />)
 
-    expect(screen.getByText("Fix web title")).toBeTruthy()
-    expect(stream.mounts).toBe(1)
-  })
+      expect(screen.getByText("Fix web title")).toBeTruthy()
+      expect(stream.mounts).toBe(1)
+    }
+  )
 
-  it("starts the transcript read while the summary loads, unless the SDK setting is on", () => {
-    setUseStreamPreference(false)
-    vi.mocked(useAgentThread).mockReturnValue(awaitingSummary as never)
-    render(<AgentThreadPage threadId="transcript-early" />, { wrapper })
-    expect(fetchTranscript).toHaveBeenCalledWith("transcript-early")
+  it.each([
+    ["transcript", true],
+    ["stream", false],
+    ["use_transcript", false],
+  ] as const)(
+    "under %s, preloads Robin transcript while the summary loads: %s",
+    (kind, preloads) => {
+      setThreadSourcePreference(kind)
+      vi.mocked(useAgentThread).mockReturnValue(awaitingSummary as never)
+      render(<AgentThreadPage threadId={`${kind}-early`} />, { wrapper })
 
-    cleanup()
-    setUseStreamPreference(true)
-    render(<AgentThreadPage threadId="stream-early" />, { wrapper })
-    expect(fetchTranscript).not.toHaveBeenCalledWith("stream-early")
-  })
+      expect(
+        vi
+          .mocked(fetchTranscript)
+          .mock.calls.filter(([threadId]) => threadId === `${kind}-early`)
+      ).toHaveLength(preloads ? 1 : 0)
+      expect(
+        screen.queryByRole("region", { name: "Thread stream" }) !== null
+      ).toBe(!preloads)
+    }
+  )
 
   it("shows only the newest turns the stream source shows while the summary loads", () => {
-    setUseStreamPreference(true)
+    setThreadSourcePreference("stream")
     vi.mocked(useAgentThread).mockReturnValue(awaitingSummary as never)
     stream.messages = [
       {
@@ -266,7 +282,7 @@ describe("AgentThreadPage", () => {
   })
 
   it("keeps reading the thread when a subagent opens before the summary arrives", () => {
-    setUseStreamPreference(true)
+    setThreadSourcePreference("stream")
     vi.mocked(useAgentThread).mockReturnValue(awaitingSummary as never)
     const view = render(<AgentThreadPage threadId="thread-1" />, { wrapper })
 
@@ -276,8 +292,8 @@ describe("AgentThreadPage", () => {
     expect(stream.mounts).toBe(1)
   })
 
-  it("shows a thread it cannot load as before, under the SDK setting", () => {
-    setUseStreamPreference(true)
+  it("shows a thread it cannot load as before, under useStream", () => {
+    setThreadSourcePreference("stream")
     vi.mocked(useAgentThread).mockReturnValue({
       ...awaitingSummary,
       isPending: false,
