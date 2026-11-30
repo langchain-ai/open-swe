@@ -31,6 +31,7 @@ export interface GithubActionInput {
   reason?: string
   /** Resolve every open conversation before merging. */
   resolveConversations?: boolean
+  autoMerge?: boolean
   bypassRules?: boolean
 }
 
@@ -49,13 +50,16 @@ export const githubActions: Record<PullRequestActionName, GithubAction> = {
           ? `Auto-merge enabled for ${subject}`
           : `Merged ${subject}`,
     failed: (subject) => `Could not merge ${subject}`,
-    run: async (pr, { method, resolveConversations = false, bypassRules }) => {
+    run: async (
+      pr,
+      { method, resolveConversations = false, autoMerge, bypassRules }
+    ) => {
       if (!method) throw new Error("Choose a merge method.")
       return api.mergePullRequest(
         pr,
         method,
         resolveConversations && !bypassRules,
-        !bypassRules && mergesLater(pr),
+        !bypassRules && (autoMerge ? "only" : (autoMerge ?? mergesLater(pr))),
         bypassRules ?? false
       )
     },

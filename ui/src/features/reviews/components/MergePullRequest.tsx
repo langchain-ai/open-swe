@@ -1,3 +1,4 @@
+import { Button } from "@langchain/macaw-components/Button"
 import { CheckIcon } from "@langchain/macaw-components/icons"
 import {
   DropdownMenuLabel,
@@ -133,7 +134,9 @@ export function MergePullRequest({
   }
   const busy = pending > 0 || (merge.isSuccess && !merge.data?.auto_merge)
   const labels =
-    autoMerge || (merge.data?.auto_merge === true && autoMergeEnabled)
+    autoMerge ||
+    merge.variables?.autoMerge ||
+    (merge.data?.auto_merge === true && autoMergeEnabled)
       ? {
           idle: "Enable auto-merge",
           pending: "Enabling auto-merge…",
@@ -141,8 +144,9 @@ export function MergePullRequest({
           retry: "Retry auto-merge",
         }
       : githubActions.merge.labels
-  const state =
-    merge.data?.auto_merge === true && !autoMergeEnabled
+  const state = merge.isPending
+    ? labels.pending
+    : merge.data?.auto_merge === true && !autoMergeEnabled
       ? labels.idle
       : actionLabel(labels, merge)
   const rulesUnknown = pr.conversationResolutionRequired == null
@@ -160,7 +164,7 @@ export function MergePullRequest({
       : "merge"
   const bypassWarning =
     "Merge immediately without waiting for required checks or approvals. Conversations will not be resolved. GitHub still requires your account to have permission to bypass the repository’s rules."
-  const conversationWarning = `${rulesUnknown ? `Could not confirm whether ${pr.repo} requires conversations to be resolved before merging.` : `${pr.repo} requires every conversation to be resolved before merging.`} Resolve ${blocking === 1 ? "it" : `all ${blocking}`} and ${action}?`
+  const conversationWarning = `${rulesUnknown ? `Could not confirm whether ${pr.repo} requires conversations to be resolved before merging.` : `${pr.repo} requires every conversation to be resolved before merging.`} Resolve ${blocking === 1 ? "it" : `all ${blocking}`} and ${action}? You can also enable auto-merge without resolving; GitHub will wait for the repository’s requirements.`
   const confirmationLabel = bypassRules
     ? "Bypass rules and merge"
     : blocking > 0
@@ -314,6 +318,21 @@ export function MergePullRequest({
               : `${confirmation === "label" ? "This PR is labeled do-not-merge." : "Could not check whether this PR is labeled do-not-merge."} ${blocking > 0 ? `${conversations}. ${conversationWarning}` : `Are you sure you want to ${action} anyway?`}`
         }
         confirmLabel={confirmationLabel}
+        additionalActions={
+          !bypassRules && blocking > 0 ? (
+            <Button
+              color="secondary"
+              variant="outlined"
+              onClick={() => {
+                setConfirmation(null)
+                if (queryClient.isMutating({ mutationKey }) === 0)
+                  merge.mutate({ autoMerge: true })
+              }}
+            >
+              Enable auto-merge without resolving
+            </Button>
+          ) : undefined
+        }
         destructive={confirmation !== "conversations"}
         onConfirm={() => {
           setConfirmation(null)

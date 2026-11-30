@@ -1108,7 +1108,7 @@ export type PullRequestActionName =
 
 export type PullRequestActionRequest =
   | {
-      action: "merge"
+      action: "merge" | "enable-auto-merge"
       sha: string | null
       merge_method: MergeMethod
       auto_merge?: boolean
@@ -1121,7 +1121,7 @@ export type PullRequestActionRequest =
   | { action: "update-branch"; sha: string | null }
 
 export interface PullRequestActionResult {
-  action: PullRequestActionName
+  action: PullRequestActionRequest["action"]
   done: boolean
   auto_merge?: boolean
   in_merge_queue?: boolean
@@ -1765,18 +1765,19 @@ export const api = {
     pr: OpenPullRequest,
     method: MergeMethod,
     resolveConversations = false,
-    autoMerge = false,
+    autoMerge: boolean | "only" = false,
     bypassRules = false
   ): Promise<PullRequestActionResult> =>
     pullRequestAction(pr, {
-      action: "merge",
+      action:
+        autoMerge === "only" && !bypassRules ? "enable-auto-merge" : "merge",
       sha: pr.headSha,
       merge_method: method,
       ...(bypassRules
         ? { bypass_rules: true }
         : pr.mergeQueueEnabled
           ? { queue_only: true }
-          : autoMerge
+          : autoMerge === true
             ? { auto_merge: true }
             : {}),
       ...(resolveConversations ? { resolve_conversations: true } : {}),

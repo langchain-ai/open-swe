@@ -1,9 +1,11 @@
 import json
+from typing import Annotated, Literal
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx2
 import pytest
 from fastapi import HTTPException
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from openswe.github import http as github_http
 from openswe.github import pull_request_actions as actions
@@ -132,6 +134,43 @@ async def test_withdrawal_reads_once_when_robin_has_nothing_to_withdraw(keep_hea
     assert requests == ["POST /graphql"]
 
 
+class _LegacyMergeAction(BaseModel):
+    action: Literal["merge"]
+    sha: str = Field(pattern=r"^[0-9a-fA-F]{40,64}$")
+    merge_method: actions.MergeMethod
+    auto_merge: bool = False
+    resolve_conversations: bool = False
+    bypass_rules: bool = False
+    queue_only: bool = False
+
+
+class TestAutoMergeCompatibility:
+    @pytest.mark.parametrize("queue_only", [False, True])
+    def test_legacy_api_rejects_explicit_auto_merge(self, queue_only: bool) -> None:
+        payload = {
+            "action": "enable-auto-merge",
+            "sha": "a" * 40,
+            "merge_method": "merge",
+            **({"queue_only": True} if queue_only else {}),
+        }
+        current = TypeAdapter(actions.PullRequestAction).validate_python(payload)
+        assert isinstance(current, actions.MergeAction)
+        assert current.action == "enable-auto-merge"
+        legacy = TypeAdapter(
+            Annotated[
+                _LegacyMergeAction
+                | actions.DisableAutoMergeAction
+                | actions.CloseAction
+                | actions.MarkReadyAction
+                | actions.UpdateBranchAction,
+                Field(discriminator="action"),
+            ]
+        )
+        with pytest.raises(ValidationError) as error:
+            legacy.validate_python(payload)
+        assert error.value.errors()[0]["type"] == "union_tag_invalid"
+
+
 @pytest.mark.parametrize("status,merged", [(200, True), (200, False), (409, False), (403, False)])
 async def test_merge_requires_github_confirmation(github, status, merged):
     request = github(
@@ -185,17 +224,18 @@ async def test_explicit_bypass_merges_immediately_or_reports_refusal(status: int
 
 
 @pytest.mark.parametrize(
-    "auto_merge,in_queue,queue_only",
+    "auto_merge,in_queue,queue_only,auto_merge_only",
     [
-        (True, False, False),
-        (True, True, False),
-        (False, True, False),
-        (False, False, True),
-        (False, True, True),
+        (True, False, False, False),
+        (True, True, False, False),
+        (False, True, False, False),
+        (False, False, True, False),
+        (False, True, True, False),
+        (False, False, False, True),
     ],
 )
 async def test_pending_merge_enables_github_auto_merge(
-    auto_merge: bool, in_queue: bool, queue_only: bool
+    auto_merge: bool, in_queue: bool, queue_only: bool, auto_merge_only: bool
 ) -> None:
     requests: list[dict[str, object]] = []
 
@@ -229,7 +269,7 @@ async def test_pending_merge_enables_github_auto_merge(
         result = await actions.act_on_pull_request(
             pull,
             actions.MergeAction(
-                action="merge",
+                action="enable-auto-merge" if auto_merge_only else "merge",
                 sha="a" * 40,
                 merge_method="merge",
                 auto_merge=auto_merge,
@@ -330,8 +370,18 @@ async def test_disable_auto_merge_requires_confirmation(
     assert requests[0]["variables"] == {"input": {"pullRequestId": "PR_1"}}
 
 
-@pytest.mark.parametrize("auto_merge", [False, True])
-async def test_merge_and_auto_merge_fall_back_to_each_other(auto_merge: bool) -> None:
+@pytest.mark.parametrize(
+    "auto_merge,auto_merge_only,status",
+    [
+        (False, False, "clean"),
+        (True, False, "clean"),
+        (True, True, "clean"),
+        (True, True, "unstable"),
+    ],
+)
+async def test_merge_and_auto_merge_fall_back_to_each_other(
+    auto_merge: bool, auto_merge_only: bool, status: str
+) -> None:
     calls: list[str] = []
 
     def github(request: httpx2.Request) -> httpx2.Response:
@@ -344,7 +394,7 @@ async def test_merge_and_auto_merge_fall_back_to_each_other(auto_merge: bool) ->
             return response({"message": "Repository rule violations found"}, 405)
         calls.append("auto-merge")
         if auto_merge:
-            return response({"errors": [{"message": "Pull request is in clean status"}]})
+            return response({"errors": [{"message": f"Pull request is in {status} status"}]})
         return response(
             {
                 "data": {
@@ -357,14 +407,21 @@ async def test_merge_and_auto_merge_fall_back_to_each_other(auto_merge: bool) ->
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(github)) as http:
         pull = GitHubClient(http).repo("acme", "app").pull_request(1)
-        result = await actions.act_on_pull_request(
-            pull,
-            actions.MergeAction(
-                action="merge", sha="a" * 40, merge_method="merge", auto_merge=auto_merge
-            ),
+        action = actions.MergeAction(
+            action="enable-auto-merge" if auto_merge_only else "merge",
+            sha="a" * 40,
+            merge_method="merge",
+            auto_merge=auto_merge,
         )
-    assert result.done and result.auto_merge is not auto_merge
-    assert calls == (["auto-merge", "merge"] if auto_merge else ["merge", "auto-merge"])
+        if auto_merge_only:
+            with pytest.raises(HTTPException, match=f"Pull request is in {status} status") as error:
+                await actions.act_on_pull_request(pull, action)
+            assert error.value.status_code == 422
+            assert calls == ["auto-merge"]
+        else:
+            result = await actions.act_on_pull_request(pull, action)
+            assert result.done and result.auto_merge is not auto_merge
+            assert calls == (["auto-merge", "merge"] if auto_merge else ["merge", "auto-merge"])
 
 
 async def test_a_refused_merge_reports_githubs_refusal_when_auto_merge_also_fails() -> None:

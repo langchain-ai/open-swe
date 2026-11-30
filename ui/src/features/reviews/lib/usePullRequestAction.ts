@@ -35,7 +35,7 @@ export function usePullRequestAction({
     mutationFn: (input: Omit<GithubActionInput, "method"> | void) =>
       run(pr, { ...input, method }),
     meta: { errorTitle: failed(pullRequestKey(pr)) },
-    onMutate: () => ({ undo: apply?.() }),
+    onMutate: (input) => ({ undo: input?.autoMerge ? undefined : apply?.() }),
     onError: (_error, _input, context) => context?.undo?.(),
     onSuccess: (result, _input, context) => {
       if (result.auto_merge || result.in_merge_queue) context?.undo?.()

@@ -4178,7 +4178,10 @@
       "MergeAction": {
         "properties": {
           "action": {
-            "const": "merge",
+            "enum": [
+              "merge",
+              "enable-auto-merge"
+            ],
             "title": "Action",
             "type": "string"
           },
@@ -5963,6 +5966,7 @@
           "action": {
             "enum": [
               "merge",
+              "enable-auto-merge",
               "disable-auto-merge",
               "close",
               "mark-ready",
@@ -19885,6 +19889,7 @@
                   "mapping": {
                     "close": "#/components/schemas/CloseAction",
                     "disable-auto-merge": "#/components/schemas/DisableAutoMergeAction",
+                    "enable-auto-merge": "#/components/schemas/MergeAction",
                     "mark-ready": "#/components/schemas/MarkReadyAction",
                     "merge": "#/components/schemas/MergeAction",
                     "update-branch": "#/components/schemas/UpdateBranchAction"

@@ -234,6 +234,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
   vi.resetAllMocks()
   // useRepos seeds its query from localStorage, so leftovers would otherwise
   // supply repository options to the next test.
@@ -550,6 +551,72 @@ describe("My PRs", () => {
       )
     }
   )
+
+  it("enables auto-merge without resolving conversations even when checks pass", async () => {
+    vi.mocked(api.openPullRequests).mockResolvedValue({
+      ...payload,
+      pullRequests: [
+        pull(1, {
+          unresolvedThreads: 2,
+          conversationResolutionRequired: true,
+        }),
+      ],
+    })
+    const actual =
+      await vi.importActual<typeof import("@/lib/api")>("@/lib/api")
+    let finish!: (result: Response) => void
+    const fetch = vi.fn<typeof globalThis.fetch>(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        })
+    )
+    vi.stubGlobal("fetch", fetch)
+    vi.mocked(api.mergePullRequest).mockImplementation(
+      actual.api.mergePullRequest
+    )
+    mount()
+    const card = (await screen.findByText("Change 1")).closest("li")!
+    await chooseMergeMethod(1, "Squash merge")
+    fireEvent.click(
+      within(card).getByRole("button", { name: "Squash and merge" })
+    )
+    const dialog = await screen.findByRole("dialog")
+    fireEvent.click(
+      within(dialog).getByRole("button", {
+        name: "Enable auto-merge without resolving",
+      })
+    )
+    await waitFor(() =>
+      expect(fetch).toHaveBeenCalledWith(
+        expect.stringContaining("/repos/acme/app/pulls/1/action"),
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({
+            action: "enable-auto-merge",
+            sha: "a".repeat(40),
+            merge_method: "squash",
+          }),
+        })
+      )
+    )
+    expect(within(card).queryByText(/^Merged ·/)).toBeNull()
+    expect(
+      within(card).getByRole("button", { name: "Enabling auto-merge…" })
+    ).toBeTruthy()
+    finish(
+      Response.json({
+        action: "enable-auto-merge",
+        done: true,
+        auto_merge: true,
+      })
+    )
+    expect(
+      await within(card).findByRole("button", { name: "Disable auto-merge" })
+    ).toBeTruthy()
+    expect(within(card).queryByText(/^Merged ·/)).toBeNull()
+    expect(within(card).getByText("2 unresolved conversations")).toBeTruthy()
+  })
 
   it.each([
     ["Squash merge", "Squash and merge", "squash", false, 0],

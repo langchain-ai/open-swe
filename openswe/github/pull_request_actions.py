@@ -28,7 +28,7 @@ from openswe.github.squash_message import GitHubUser, SquashSource
 logger = logging.getLogger(__name__)
 
 PullRequestActionName = Literal[
-    "merge", "disable-auto-merge", "close", "mark-ready", "update-branch"
+    "merge", "enable-auto-merge", "disable-auto-merge", "close", "mark-ready", "update-branch"
 ]
 _COMMENTS_PER_PAGE = 100
 
@@ -130,7 +130,7 @@ _MERGEABLE_NOW = re.compile(r"\b(clean|unstable) status\b", re.IGNORECASE)
 
 
 class MergeAction(_PullRequestActionBase):
-    action: Literal["merge"]
+    action: Literal["merge", "enable-auto-merge"]
     sha: str = Field(pattern=r"^[0-9a-fA-F]{40,64}$")
     merge_method: MergeMethod
     auto_merge: bool = False
@@ -151,6 +151,8 @@ class MergeAction(_PullRequestActionBase):
     ) -> MergeOutcome:
         if self.queue_only and self.bypass_rules:
             raise HTTPException(422, "Queue entry cannot bypass repository rules.")
+        if self.action == "enable-auto-merge" and self.bypass_rules:
+            raise HTTPException(422, "Auto-merge cannot bypass repository rules.")
         pull = GitHubClient(client).repo(owner, repo).pull_request(number)
         resolved: list[str] = []
         if self.resolve_conversations and not self.bypass_rules:
@@ -202,6 +204,8 @@ class MergeAction(_PullRequestActionBase):
             if self.merge_method == "squash"
             else None
         )
+        if self.action == "enable-auto-merge":
+            return await self._enable_auto_merge(pull, message)
         if self.bypass_rules:
             await self._merge_now(client, owner, repo, number, message)
             return "merged"

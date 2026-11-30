@@ -13,6 +13,7 @@ export function ConfirmDialog({
   pending = false,
   destructive = false,
   onConfirm,
+  additionalActions,
   children,
 }: {
   open: boolean
@@ -24,6 +25,7 @@ export function ConfirmDialog({
   pending?: boolean
   destructive?: boolean
   onConfirm: () => void
+  additionalActions?: ReactNode
   children?: ReactNode
 }) {
   return (
@@ -33,9 +35,15 @@ export function ConfirmDialog({
         if (next || !pending) onOpenChange(next)
       }}
     >
-      <DialogContent title={title} description={description} showClose={false}>
+      <DialogContent
+        title={title}
+        description={description}
+        showClose={false}
+        className="max-w-[calc(100vw-2rem)]"
+      >
         {children}
-        <div className="flex justify-end gap-space-2">
+        <div className="flex flex-wrap justify-end gap-space-2">
+          {additionalActions}
           <Button
             color="secondary"
             variant="outlined"
