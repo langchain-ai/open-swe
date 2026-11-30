@@ -35,10 +35,14 @@ it("moves a focused pin past its visible neighbor without dropping hidden pins",
       renderRow={(item) => <a href={`/agents/${item.id}`}>{item.title}</a>}
     />
   )
-  fireEvent.keyDown(screen.getByRole("link", { name: "second" }), {
-    key: "ArrowUp",
-    altKey: true,
-  })
+  const second = screen.getByRole("link", { name: "second" })
+  // ⌘/Ctrl+Alt+Arrow switches conversations, so it must neither reorder nor be swallowed.
+  for (const modifier of [{ metaKey: true }, { ctrlKey: true }])
+    expect(
+      fireEvent.keyDown(second, { key: "ArrowUp", altKey: true, ...modifier })
+    ).toBe(true)
+  expect(onReorder).not.toHaveBeenCalled()
+  fireEvent.keyDown(second, { key: "ArrowUp", altKey: true })
   expect(onReorder).toHaveBeenCalledWith(["second", "first", "hidden", "third"])
   expect(screen.getByText("second moved to position 1 of 4.")).toBeTruthy()
 })

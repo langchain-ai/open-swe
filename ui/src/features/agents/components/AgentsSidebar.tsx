@@ -113,6 +113,7 @@ import {
   pinnedThreadShortcuts,
 } from "@/features/agents/lib/sidebarThreads"
 import {
+  type AppCommand,
   useAppCommandControls,
   useRegisterAppCommands,
 } from "@/lib/appCommands"
@@ -559,6 +560,77 @@ export function AgentsSidebar({
             : recents,
         },
       ]
+
+  // Steps through the thread rows the sidebar shows. While the open conversation's row is
+  // hidden in a collapsed section, or the sidebar is closed, it keeps its place in pinned
+  // and recent order instead, and with the sidebar open still lands only on shown rows.
+  const stepThread = (delta: -1 | 1) => {
+    const viewport = scrollViewport.current
+    // Section links such as Skills also carry aria-current; only thread rows count.
+    const links = Array.from(
+      viewport?.querySelectorAll<HTMLElement>(
+        'a[data-selectable-thread], a[aria-current="page"]'
+      ) ?? []
+    ).filter((link) => link.dataset.selectableThread || !link.closest("nav"))
+    const shown = new Set(links.map((link) => link.dataset.selectableThread))
+    const activeLink = links.findIndex(
+      (link) =>
+        link.getAttribute("aria-current") === "page" ||
+        (focusedThreadId !== undefined &&
+          link.dataset.selectableThread === focusedThreadId)
+    )
+    const items = [...filteredPinnedItems, ...recents]
+    const itemIndex = items.findIndex((item) =>
+      sidebarItemContains(item, activeKey)
+    )
+    const byRows = viewport !== null && (activeLink >= 0 || itemIndex < 0)
+    const ids = byRows
+      ? links.map((link) => link.dataset.selectableThread)
+      : items.map((item) => item.id)
+    const index = byRows ? activeLink : itemIndex
+    let target: string | undefined
+    for (
+      let i = index < 0 ? (delta > 0 ? 0 : ids.length - 1) : index + delta;
+      i >= 0 && i < ids.length;
+      i += delta
+    ) {
+      const id = ids[i]
+      if (id && (viewport === null || shown.has(id))) {
+        target = id
+        break
+      }
+    }
+    if (target) openThread(target)
+    else if (
+      delta > 0 &&
+      recentsQuery.hasMore &&
+      !recentsQuery.isFetchingNextPage
+    )
+      recentsQuery.fetchNextPage()
+  }
+  const stepThreadRef = useRef(stepThread)
+  useEffect(() => {
+    stepThreadRef.current = stepThread
+  })
+  const [threadNavigationCommands] = useState<ReadonlyArray<AppCommand>>(() => [
+    {
+      id: "previous-thread",
+      label: "Previous thread",
+      shortcuts: ["mod+alt+arrowup"],
+      enableInFormFields: true,
+      group: "Navigation",
+      run: () => stepThreadRef.current(-1),
+    },
+    {
+      id: "next-thread",
+      label: "Next thread",
+      shortcuts: ["mod+alt+arrowdown"],
+      enableInFormFields: true,
+      group: "Navigation",
+      run: () => stepThreadRef.current(1),
+    },
+  ])
+  useRegisterAppCommands(threadNavigationCommands)
 
   const renderRow = (
     item: SidebarThreadItem,

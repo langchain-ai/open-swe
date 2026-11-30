@@ -131,6 +131,8 @@ export function SortableThreadList({
           onKeyDown={(event) => {
             if (
               !event.altKey ||
+              event.metaKey ||
+              event.ctrlKey ||
               disabled ||
               !threadIds.includes(item.id) ||
               !(event.target instanceof Element) ||
