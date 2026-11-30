@@ -1777,9 +1777,9 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
     logger.info("Using Robin default agent model: model=%s effort=%s", model_id, profile_effort)
 
     adaptive_model_routing = settings.model_routing_enabled if settings else False
-    # A thread a person runs on Auto is routed: half of them, by thread, run on Performance
-    # and the other half go through the classifier, or with routing v2 on run on Balanced. A model a
-    # person picks (in the composer, by a command, or by asking for it in a message) is
+    # A thread a person runs on Auto goes through the classifier, unless the Balanced/Performance
+    # split experiment is enabled. A model a person picks (in the composer, by a command,
+    # or by asking for it in a message) is
     # always run, and system automations, API clients and Slack bots keep the model they
     # would run without routing. A person's own automation runs on Auto, as their threads
     # do: it runs as them and is billed to them.
@@ -1847,9 +1847,7 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
         model_tier = RoutingArm.tier(thread_id)
         model_experiment = model_tier
     elif routed:
-        model_experiment = RoutingArm.adaptive(thread_id)
-        if model_experiment == "performance":
-            model_tier = "performance"
+        model_experiment = "router"
     routing_mode: RoutingMode | None = "auto" if routed and model_tier is None else None
     # The classifier routes from Balanced: an uncertain route never falls back outside the
     # tiers.

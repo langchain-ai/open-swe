@@ -268,12 +268,14 @@ async def test_an_auto_thread_runs_on_its_experiment_tier_not_profile_default(
     assert loop.trace_tags == ["model_routing:inactive", f"model_experiment:{tier}"]
 
 
-async def test_adaptive_routing_sends_the_router_arm_through_the_classifier(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("thread_id", ["thread-1", "thread-ctx"])
+@pytest.mark.parametrize("source", ["dashboard", "slack", "github"])
+async def test_adaptive_routing_sends_every_human_thread_through_the_classifier(
+    thread_id: str,
+    source: str,
 ) -> None:
-    monkeypatch.setattr("openswe.server.RoutingArm.adaptive", lambda _: "router")
     config = _base_config()
-    config["configurable"].update(source="dashboard", model_selection="auto")
+    config["configurable"].update(thread_id=thread_id, source=source, model_selection="auto")
     agent = await _agent_catalog(
         config,
         settings=Settings({**_MODEL_DEFAULTS, "model_routing_split": False}),
@@ -285,35 +287,9 @@ async def test_adaptive_routing_sends_the_router_arm_through_the_classifier(
     assert cast(dict[str, object], config["metadata"])["model_routing_mode"] == "auto"
 
 
-async def test_adaptive_routing_runs_its_control_arm_on_performance(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr("openswe.server.RoutingArm.adaptive", lambda _: "performance")
-    config = _base_config()
-    config["configurable"].update(source="dashboard", model_selection="auto")
-    agent = await _agent_catalog(
-        config,
-        settings=Settings(
-            {
-                **_MODEL_DEFAULTS,
-                "default_agent_routing_performance_model": "anthropic:claude-opus-5-5",
-                "default_agent_routing_performance_reasoning_effort": "high",
-                "model_routing_split": False,
-            }
-        ),
-    )
-
-    assert _main_model(agent).model_id == "anthropic:claude-opus-5-5"
-    loop = cast(ToolSurface, agent["surface"]).loop
-    assert loop.routing is not None and loop.routing.mode is None
-    assert loop.trace_tags == ["model_routing:inactive", "model_experiment:performance"]
-    assert "model_routing_mode" not in cast(dict[str, object], config["metadata"])
-
-
 async def test_a_personal_automation_runs_on_auto_without_limits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("openswe.server.RoutingArm.adaptive", lambda _: "router")
     monkeypatch.setattr(
         AutomationPolicy, "for_schedule", AsyncMock(return_value=AutomationPolicy(None))
     )
@@ -817,12 +793,11 @@ async def test_explicit_auto_selection_clears_pin_and_keeps_its_tier_on_followup
         assert prepare._requested_models is None
 
 
-@pytest.mark.parametrize("tier", ["balanced", "performance"])
+@pytest.mark.parametrize("split", [True, False])
 @pytest.mark.parametrize("concierge", [True, False])
 async def test_a_picked_model_is_run_and_recorded(
-    tier: str, concierge: bool, monkeypatch: pytest.MonkeyPatch
+    split: bool, concierge: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("openswe.server.RoutingArm.tier", lambda _: tier)
     monkeypatch.setattr("openswe.server._slack_concierge_run", lambda _cfg: concierge)
     config = _base_config()
     config["configurable"].update(
@@ -831,7 +806,9 @@ async def test_a_picked_model_is_run_and_recorded(
         agent_effort="high",
     )
     with patch("openswe.server.store_thread_settings", new_callable=AsyncMock) as store:
-        captured = await _agent_catalog(config)
+        captured = await _agent_catalog(
+            config, settings=Settings({**_MODEL_DEFAULTS, "model_routing_split": split})
+        )
 
     assert _main_model(captured).model_id == "fireworks:accounts/fireworks/models/kimi-k3"
     loop = cast(ToolSurface, captured["surface"]).loop
