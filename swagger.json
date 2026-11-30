@@ -18976,6 +18976,37 @@
         ]
       }
     },
+    "/dashboard/api/proactivity/trigger": {
+      "post": {
+        "operationId": "api_trigger_proactivity_dashboard_api_proactivity_trigger_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "title": "Response Api Trigger Proactivity Dashboard Api Proactivity Trigger Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "DashboardSession": []
+          }
+        ],
+        "summary": "Api Trigger Proactivity",
+        "tags": [
+          "dashboard",
+          "proactivity"
+        ]
+      }
+    },
     "/dashboard/api/profile": {
       "get": {
         "operationId": "get_my_profile_dashboard_api_profile_get",

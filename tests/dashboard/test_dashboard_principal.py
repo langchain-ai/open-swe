@@ -131,6 +131,7 @@ async def test_every_dashboard_session_requires_langsmith(monkeypatch, provider)
         "notifications/receipt/delivered",
         "schedules",
         "schedules/00000000-0000-0000-0000-000000000002/trigger",
+        "proactivity/trigger",
     ],
 )
 def test_langsmith_only_person_can_use_personal_routes(route):

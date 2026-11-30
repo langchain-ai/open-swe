@@ -1,8 +1,9 @@
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4, uuid7
+from uuid import UUID, uuid4, uuid7
 
 import pytest
 
+from openswe.jobs.queue import Job
 from openswe.proactivity.heartbeat import HeartbeatDecision, OneOffDecision, ProactiveHeartbeat
 from openswe.proactivity.playbooks import Playbook
 from openswe.proactivity.proactivity_engine import OfferRefused, ProactivityEngine
@@ -84,6 +85,29 @@ async def test_subject_playbooks_offer_once_per_subject(monkeypatch: pytest.Monk
     assert not watch.admits("", covered)
     with pytest.raises(OfferRefused):
         await engine.accepted("topic_watch", subject="Payments-API", details="Only incidents")
+
+
+async def test_a_manual_run_beats_only_for_someone_opted_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opted_in = User(id=uuid7(), preferences={"experimental_proactivity": True})
+    opted_out = User(id=uuid7())
+    people = {user.id: user for user in (opted_in, opted_out)}
+    beats: list[User] = []
+
+    async def get(user_id: UUID, **_: object) -> User | None:
+        return people.get(user_id)
+
+    async def beat(self: ProactiveHeartbeat) -> None:
+        beats.append(self.engine.user)
+
+    monkeypatch.setattr(User, "get", get)
+    monkeypatch.setattr(ProactiveHeartbeat, "beat", beat)
+
+    for user_id in (opted_in.id, opted_out.id, uuid7()):
+        await ProactiveHeartbeat.run_for(Job.model_construct(payload={"user_id": str(user_id)}))
+
+    assert beats == [opted_in]
 
 
 async def test_one_off_help_cools_down_per_thread(monkeypatch: pytest.MonkeyPatch) -> None:

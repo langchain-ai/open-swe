@@ -25,6 +25,7 @@ from openswe.merge_queue.routes import router as merge_queue_router
 from openswe.notifications.routes import router as notifications_router
 from openswe.page_commands.routes import router as page_commands_router
 from openswe.plugins.routes import router as plugins_router
+from openswe.proactivity.routes import router as proactivity_router
 from openswe.projects.routes import router as projects_router
 from openswe.review.conversation import router as review_conversation_router
 from openswe.review.routes import router as review_router
@@ -52,6 +53,7 @@ router.include_router(user_instructions_router)
 router.include_router(user_preferences_router)
 router.include_router(options_router)
 router.include_router(profiles_router)
+router.include_router(proactivity_router)
 router.include_router(users_router)
 router.include_router(announcements_router)
 router.include_router(slack_router)

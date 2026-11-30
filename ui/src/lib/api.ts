@@ -1414,6 +1414,8 @@ export const api = {
     request<Profile>("/profile/slack-onboarding-dismissal", { method: "POST" }),
   saveProfile: (body: ProfileUpdate) =>
     request<Profile>("/profile", { method: "PUT", body: JSON.stringify(body) }),
+  triggerProactivity: () =>
+    request<{ ok: boolean }>("/proactivity/trigger", { method: "POST" }),
   repos: (options?: { refresh?: boolean }) =>
     request<ReposPayload>(options?.refresh ? "/repos?refresh=true" : "/repos"),
   listReviewStyles: () => request<Array<ReviewStyle>>("/review-styles"),

@@ -17,6 +17,7 @@ import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import ClassVar, Final
+from uuid import UUID
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
@@ -28,6 +29,7 @@ from openswe.dashboard.settings import get_instance_settings
 from openswe.database import postgres
 from openswe.dispatch import dispatch_agent_run, follow_up_configurable
 from openswe.input_messages import InputMessageContext, SystemIdentity
+from openswe.jobs import queue
 from openswe.jobs.queue import Job
 from openswe.notifications.service import AppNotification
 from openswe.proactivity.proactivity_engine import ProactivityEngine
@@ -122,6 +124,7 @@ class OneOffDecision(BaseModel):
 @dataclass(frozen=True)
 class ProactiveHeartbeat:
     JOB: ClassVar[str] = "proactive_heartbeat"
+    MANUAL_JOB: ClassVar[str] = "proactive_heartbeat_manual"
     SCHEDULE: ClassVar[str] = "0 */3 * * 1-5"
 
     engine: ProactivityEngine
@@ -146,6 +149,24 @@ class ProactiveHeartbeat:
                     await cls(ProactivityEngine.for_user(user), now).beat()
             except Exception:
                 logger.exception("Proactive heartbeat failed", extra={"user_id": str(user_id)})
+
+    @classmethod
+    async def trigger(cls, user: User) -> None:
+        """Queue one beat for this person; triggers while one is queued or running join it."""
+        await queue.schedule(
+            cls.MANUAL_JOB,
+            {"user_id": str(user.id)},
+            key=f"{cls.MANUAL_JOB}:{user.id}",
+            by=user.id,
+            replace=False,
+        )
+
+    @classmethod
+    async def run_for(cls, job: Job) -> None:
+        """Beat once for the one person who asked for it from their settings."""
+        user = await User.get(UUID(str(job.payload["user_id"])))
+        if user is not None and user.typed_preferences.experimental_proactivity:
+            await cls(ProactivityEngine.for_user(user), datetime.now(UTC)).beat()
 
     async def beat(self) -> None:
         threads = await self._recent_threads()

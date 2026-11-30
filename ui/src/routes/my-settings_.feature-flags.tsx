@@ -1,9 +1,18 @@
+import { useMutation } from "@tanstack/react-query"
 import { createFileRoute } from "@tanstack/react-router"
+import { toast } from "sonner"
+import { Button } from "@langchain/macaw-components/Button"
 
-import { SettingsPage, SettingsSection } from "@/components/AppShell"
+import {
+  SettingsPage,
+  SettingsRow,
+  SettingsSection,
+} from "@/components/AppShell"
 import { ThreadSourcePreference } from "@/features/settings/components/ThreadSourcePreference"
 import { ProfileSwitchRow } from "@/features/settings/components/ProfileSwitchRow"
+import { api } from "@/lib/api"
 import { pageTitle } from "@/lib/pageTitle"
+import { useProfile } from "@/lib/profile"
 
 export const Route = createFileRoute("/my-settings_/feature-flags")({
   component: FeatureFlagsPage,
@@ -35,9 +44,40 @@ function FeatureFlagsPage() {
         <ProfileSwitchRow
           field="experimental_proactivity"
           label="Proactive Robin"
-          description="Each weekday Robin looks across your recent threads and, when your work shows a need, proposes recurring help such as a daily brief. At most one suggestion a day."
+          description="Every few hours on weekdays Robin looks across your recent threads and, when your work shows a need, proposes recurring help such as a daily brief."
         />
+        <RunProactivityRow />
       </SettingsSection>
     </SettingsPage>
+  )
+}
+
+function RunProactivityRow() {
+  const profile = useProfile()
+  const run = useMutation({
+    meta: { errorTitle: "Couldn't run Proactive Robin" },
+    mutationFn: api.triggerProactivity,
+    onSuccess: () =>
+      toast.success("Robin is looking at your threads", {
+        description: "You'll get a notification if it has a suggestion.",
+      }),
+  })
+  if (!profile.data?.experimental_proactivity) return null
+  return (
+    <SettingsRow
+      label="Run Proactive Robin now"
+      description="Look across your recent threads once, without waiting for the next scheduled run."
+      control={
+        <Button
+          size="xs"
+          color="secondary"
+          variant="outlined"
+          disabled={run.isPending}
+          onClick={() => run.mutate()}
+        >
+          {run.isPending ? "Starting…" : "Run now"}
+        </Button>
+      }
+    />
   )
 }
