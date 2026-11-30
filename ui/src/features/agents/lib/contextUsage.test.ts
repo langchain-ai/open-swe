@@ -55,6 +55,23 @@ describe("context usage helpers", () => {
     })
   })
 
+  it("keeps the last reported usage while a newer AI message streams", () => {
+    const messages = [
+      new AIMessage({
+        content: "done",
+        usage_metadata: {
+          input_tokens: 40,
+          output_tokens: 2,
+          total_tokens: 42,
+        },
+      }),
+      new HumanMessage("next"),
+      new AIMessage({ content: "streaming" }),
+    ]
+
+    expect(latestContextUsage(messages)?.tokens).toBe(42)
+  })
+
   it("counts each run once, on the last turn it ran in", () => {
     const turn = (id: string, invocationIds: Array<string>): Message => ({
       id,

@@ -51,15 +51,23 @@ export function contextUsageFromUsageMetadata(
   return { tokens, model: typeof name === "string" && name ? name : null }
 }
 
+/**
+ * Usage of the newest AI message that reported any. A message still streaming
+ * has none yet, so the meter keeps the last known size instead of blanking.
+ */
 export function latestContextUsage(
   messages: ReadonlyArray<BaseMessage>
 ): ContextUsage | null {
-  const message = messages.findLast((m) => AIMessage.isInstance(m))
-  if (!message) return null
-  return contextUsageFromUsageMetadata(
-    (message as unknown as { usage_metadata?: unknown }).usage_metadata,
-    message.response_metadata?.model_name
-  )
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]
+    if (!AIMessage.isInstance(message)) continue
+    const usage = contextUsageFromUsageMetadata(
+      (message as unknown as { usage_metadata?: unknown }).usage_metadata,
+      message.response_metadata?.model_name
+    )
+    if (usage) return usage
+  }
+  return null
 }
 
 export function formatCost(usd: number): string {
