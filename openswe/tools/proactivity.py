@@ -15,7 +15,11 @@ _OWN_PRIVATE_THREAD = Policy(trusted="private", actor="owner", sole=ack(), direc
 @audit_tool()
 @access(_OWN_PRIVATE_THREAD)
 async def accept_proactive_offer(
-    playbook: str, details: str = "", cron: str | None = None, timezone: str = "UTC"
+    playbook: str,
+    subject: str = "",
+    details: str = "",
+    cron: str | None = None,
+    timezone: str = "UTC",
 ) -> dict[str, object]:
     """Implement the `accept_proactive_offer` tool."""
     config = get_config()
@@ -25,7 +29,9 @@ async def accept_proactive_offer(
     if engine is None:
         return {"ok": False, "error": "Proactivity is not on for this person here"}
     try:
-        automation = await engine.accepted(playbook, details=details, cron=cron, timezone=timezone)
+        automation = await engine.accepted(
+            playbook, subject=subject, details=details, cron=cron, timezone=timezone
+        )
     except OfferRefused as exc:
         return {"ok": False, "error": str(exc)}
     except HTTPException as exc:

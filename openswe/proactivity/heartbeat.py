@@ -75,6 +75,9 @@ _RECENT_MESSAGES = text(
 
 class HeartbeatDecision(BaseModel):
     playbook: str = Field(description="The id of the one playbook to offer, or none.")
+    subject: str = Field(
+        default="", description="A short name for what the offer is about, or empty."
+    )
     thread_id: str = Field(
         default="", description="The thread that shows this work best, or empty."
     )
@@ -86,7 +89,7 @@ class HeartbeatDecision(BaseModel):
         default="", description="One sentence on what in their threads shows the need."
     )
 
-    @field_validator("details", "reason")
+    @field_validator("subject", "details", "reason")
     @classmethod
     def _no_markup(cls, value: str) -> str:
         # The proposal fences these in a tag; thread content must not be able to close it.
@@ -133,11 +136,15 @@ class ProactiveHeartbeat:
             (c for c in candidates if decision is not None and c.playbook.id == decision.playbook),
             None,
         )
-        if decision is None or candidate is None:
+        if (
+            decision is None
+            or candidate is None
+            or not candidate.playbook.admits(decision.subject, candidate.covered)
+        ):
             return
         thread_id = await self._propose(candidate, decision, threads)
-        await self.engine.offered(candidate.playbook, self.now)
-        await self._notify(candidate, thread_id)
+        await self.engine.offered(candidate.playbook, decision.subject, self.now)
+        await self._notify(candidate, decision.subject, thread_id)
         logger.info(
             "Proactive heartbeat proposed a playbook",
             extra={"playbook": candidate.playbook.id, "agent_thread_id": thread_id},
@@ -247,6 +254,7 @@ class ProactiveHeartbeat:
         proposal = prompt(
             "proactivity/proposal",
             playbook=candidate.playbook,
+            subject=candidate.playbook.subject_of(decision.subject),
             details=decision.details,
             reason=decision.reason,
         )
@@ -293,13 +301,13 @@ class ProactiveHeartbeat:
             and thread.updated_at >= self.now - QUIET_AFTER
         )
 
-    async def _notify(self, candidate: ProactiveCandidate, thread_id: str) -> None:
+    async def _notify(self, candidate: ProactiveCandidate, subject: str, thread_id: str) -> None:
         url = dashboard_thread_url(thread_id)
         if url is None:
             return
         await AppNotification.send(
             self.engine.user,
-            key=f"proactive-offer:{thread_id}:{candidate.playbook.id}",
+            key=f"proactive-offer:{thread_id}:{candidate.playbook.offer_key(subject)}",
             title="Robin has a suggestion",
             body=candidate.playbook.offer,
             url=url,

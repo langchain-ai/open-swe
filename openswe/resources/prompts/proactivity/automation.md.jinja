@@ -1,6 +1,11 @@
 {{ run_prompt }}
-{% if details %}
+{% if subject or details %}
 
 What I asked for when I set this up:
+{% if subject %}
+Subject: {{ subject }}
+{% endif %}
+{% if details %}
 {{ details }}
+{% endif %}
 {% endif %}
