@@ -732,6 +732,7 @@ _NO_RUN = {
     "interrupts": True,
     "thread_id": None,
     "branches_conversation": False,
+    "slack_thread": None,
     "declined": None,
     "prompt": None,
 }
@@ -1346,6 +1347,8 @@ async def test_a_breakout_opens_its_new_thread_and_runs_its_first_turn_there(
     cast(AsyncMock, slack_service.account_link_needed).assert_awaited_once_with("U1")
     assert prepare.await_args.args[0] is opening
     assert start["thread_id"] == side
+    # Its status, Stop and uploads belong to the new Slack thread, not this one.
+    assert start["slack_thread"] == {"channel_id": "C2", "thread_ts": "200.0"}
 
 
 async def test_a_breakout_that_opens_nothing_starts_nothing(
@@ -1662,6 +1665,7 @@ async def test_an_option_click_is_the_persons_message_and_is_acted_on_once(
         "interrupts": True,
         "thread_id": None,
         "branches_conversation": False,
+        "slack_thread": None,
         "declined": None,
         "acted": False,
         "backend": False,

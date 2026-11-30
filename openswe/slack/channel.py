@@ -31,6 +31,7 @@ from runtime_api.slack import (
     SlackMessageActed,
     SlackMessageFacts,
     SlackMessageFactsRequest,
+    SlackRunThread,
     SlackTurnDeclined,
     SlackTurnRun,
     SlackTurnStarted,
@@ -363,6 +364,7 @@ async def _start_slack_turn(call: ChannelCall, turn: StartSlackTurn) -> SlackTur
         )
     )
     read: SlackTurnRead | None = None
+    slack_thread: SlackRunThread | None = None
     match turn.kind:
         case "by_the_way":
             request = request.model_copy(update={"by_the_way": parsed.argument})
@@ -386,6 +388,10 @@ async def _start_slack_turn(call: ChannelCall, turn: StartSlackTurn) -> SlackTur
                     declined=SlackTurnDeclined(reason="breakout", message=refusal)
                 )
             request, repo = opened
+            # The run is its new Slack thread's, not the one the command was typed in.
+            slack_thread = SlackRunThread(
+                channel_id=request.channel_id, thread_ts=request.thread_ts
+            )
         case "move":
             request = request.model_copy(
                 update={"move_thread": True, "move_channel_id": turn.move_channel_id}
@@ -426,6 +432,7 @@ async def _start_slack_turn(call: ChannelCall, turn: StartSlackTurn) -> SlackTur
         start.thread_id = UUID(run_thread)
         # The channel starts the new thread with what its conversation's thread holds.
         start.branches_conversation = bool(request.held_thread_id)
+        start.slack_thread = slack_thread
     if start.run is not None and request.web_only:
         await _notify_web_breakout(request, webhook_id)
     return start

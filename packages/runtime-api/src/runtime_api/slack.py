@@ -202,6 +202,13 @@ class SlackTurnDeclined(BaseModel):
     message: str | None = Field(default=None, min_length=1, max_length=1000)
 
 
+class SlackRunThread(BaseModel):
+    """A Slack thread a run belongs to: its conversation and root message."""
+
+    channel_id: Annotated[str, Field(pattern=r"^[CDG][A-Z0-9]+$")]
+    thread_ts: Annotated[str, Field(pattern=r"^[0-9]+\.[0-9]+$")]
+
+
 class SlackTurnStart(BaseModel):
     # The run, or none: gating answered the message already, declined it
     # (``declined``), or building the run failed, which the Slack thread heard about.
@@ -216,6 +223,9 @@ class SlackTurnStart(BaseModel):
     # ``thread_id`` is a new branch of the event's conversation: the channel starts it
     # with what the conversation's thread holds, which the run's prompt leaves out.
     branches_conversation: bool = False
+    # The Slack thread a branch's run belongs to when it isn't the event's, such as a
+    # breakout's new thread: the run's status, Stop button and attachments go there.
+    slack_thread: SlackRunThread | None = None
     # Why no run starts, which the handler replies with in the Slack thread; set at
     # most once per webhook ID.
     declined: SlackTurnDeclined | None = None

@@ -31,6 +31,7 @@ from managed_deepagents import (
     ChannelRun,
     ChannelRunResult,
     SlackActivityEvent,
+    SlackChannelAddress,
     SlackChannelThread,
     SlackMessageEvent,
     reply,
@@ -804,5 +805,11 @@ def run_result(
     if start.thread_id is not None:
         # The agent answers with its own Slack tools, so the run posts nothing (no ``auto_post``).
         started["thread"] = {"mode": "persistent", "id": str(start.thread_id)}
+        if start.slack_thread is not None:
+            # Its status, Stop and file uploads go to that Slack thread.
+            started["conversation"] = SlackChannelAddress(
+                conversation_id=start.slack_thread.channel_id,
+                thread_ts=start.slack_thread.thread_ts,
+            )
     # A list carries the run's options; a dict alone would be the run's state.
     return [started]

@@ -16,6 +16,7 @@ from managed_deepagents import (
     ChannelReplyResult,
     ChannelRun,
     SlackActivityEvent,
+    SlackChannelAddress,
     SlackChannelThread,
     SlackMessageEvent,
 )
@@ -35,9 +36,11 @@ from runtime_api.slack import (
     SlackMessageFactsRequest,
     SlackMessageOrigin,
     SlackNotice,
+    SlackRunThread,
     SlackTurnDeclined,
     SlackTurnPrompt,
     SlackTurnRun,
+    SlackTurnStart,
     SlackTurnStarted,
     StartSlackTurn,
 )
@@ -433,6 +436,26 @@ def test_a_turn_redirects_the_work_in_progress_or_waits_as_the_backend_says(
         result, RunChannel(name="slack", provider="slack", conversation_thread_id=_THREAD_ID)
     )
     assert "thread" not in normalized
+
+
+def test_a_breakouts_run_belongs_to_its_new_slack_thread() -> None:
+    breakout = str(uuid.uuid4())
+    start = SlackTurnStart(
+        run=_RUN.model_copy(update={"input": {"messages": [{"role": "user", "content": "go"}]}}),
+        thread_id=uuid.UUID(breakout),
+        slack_thread=SlackRunThread(channel_id="C2", thread_ts="200.0"),
+    )
+
+    result = slack.run_result(start)
+
+    [run] = cast(list[ChannelRun], result)
+    assert run["conversation"] == SlackChannelAddress(conversation_id="C2", thread_ts="200.0")
+    # MDA binds the run, and so its uploads, status and Stop, to the new Slack thread.
+    [normalized] = normalize_run_inputs(
+        result, RunChannel(name="slack", provider="slack", conversation_thread_id=_THREAD_ID)
+    )
+    assert normalized["thread"] == {"mode": "persistent", "id": breakout}
+    assert normalized["conversation"] == {"conversation_id": "C2", "thread_id": "200.0"}
 
 
 @pytest.mark.parametrize(("concierge", "conversation_ts"), [(False, "171.1"), (True, "0")])
