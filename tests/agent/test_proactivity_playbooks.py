@@ -3,13 +3,13 @@ from uuid import uuid4, uuid7
 
 import pytest
 
-from openswe.proactivity.heartbeat import HeartbeatDecision, ProactiveHeartbeat
+from openswe.proactivity.heartbeat import HeartbeatDecision, OneOffDecision, ProactiveHeartbeat
 from openswe.proactivity.playbooks import Playbook
 from openswe.proactivity.proactivity_engine import OfferRefused, ProactivityEngine
 from openswe.prompts import prompt
 from openswe.threads.index import IndexedThread, ThreadSearch
 from openswe.threads.store import THREADS
-from openswe.users import User
+from openswe.users import User, UserPreferencesPatch
 
 NOW = datetime(2026, 11, 20, 15, tzinfo=UTC)
 
@@ -29,6 +29,7 @@ def _thread(
 
 async def test_every_playbook_loads() -> None:
     assert {playbook.id for playbook in await Playbook.catalog()} == {
+        "custom",
         "daily_brief",
         "eod_roundup",
         "stalled_follow_up",
@@ -83,6 +84,80 @@ async def test_subject_playbooks_offer_once_per_subject(monkeypatch: pytest.Monk
     assert not watch.admits("", covered)
     with pytest.raises(OfferRefused):
         await engine.accepted("topic_watch", subject="Payments-API", details="Only incidents")
+
+
+async def test_one_off_help_cools_down_per_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    saved: list[dict[str, str]] = []
+
+    async def merge(_user: User, patch: UserPreferencesPatch) -> None:
+        saved.append(patch.proactive_offered_at or {})
+
+    monkeypatch.setattr(User, "merge_preferences", merge)
+    expired = (NOW - timedelta(days=15)).isoformat()
+    engine = ProactivityEngine(
+        User(id=uuid7(), preferences={"proactive_offered_at": {"topic_watch:billing": expired}}),
+        "alice",
+    )
+    stuck, other = _thread(NOW - timedelta(days=2)), _thread(NOW - timedelta(days=2))
+    assert engine.one_off_threads([stuck, other, _thread(NOW - timedelta(hours=2))], NOW) == [
+        stuck,
+        other,
+    ]
+
+    await engine.offered(NOW, "topic_watch:search")
+    await engine.offered(NOW, engine.one_off_key(stuck.thread_id))
+
+    assert engine.one_off_threads([stuck, other], NOW) == [other]
+    assert saved[-1] == {
+        "topic_watch:search": NOW.isoformat(),
+        f"thread:{stuck.thread_id}": NOW.isoformat(),
+    }
+
+
+async def test_one_off_help_asks_once_about_a_quiet_persons_stuck_threads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    picked, passed = _thread(NOW - timedelta(days=2)), _thread(NOW - timedelta(days=2))
+    asked: list[set[str]] = []
+
+    async def recent(_self: ProactiveHeartbeat) -> list[IndexedThread]:
+        return [picked, passed]
+
+    async def excerpts(ids: list[str]) -> dict[str, list[dict[str, str]]]:
+        return {id_: [{"role": "robin", "text": "I still need to rerun the check."}] for id_ in ids}
+
+    async def decide(
+        _self: ProactiveHeartbeat,
+        _schema: type,
+        _system: str,
+        threads: list[IndexedThread],
+        _e: object,
+    ) -> OneOffDecision:
+        asked.append({thread.thread_id for thread in threads})
+        if picked in threads:
+            return OneOffDecision(thread_id=picked.thread_id, help="Rerun the check.")
+        return OneOffDecision()
+
+    async def deliver(
+        _self: ProactiveHeartbeat, _proposal: str, target: IndexedThread, **_: object
+    ) -> str:
+        return target.thread_id
+
+    async def ignore(*_: object, **__: object) -> None:
+        return None
+
+    monkeypatch.setattr(ProactiveHeartbeat, "_recent_threads", recent)
+    monkeypatch.setattr(ProactiveHeartbeat, "_excerpts", staticmethod(excerpts))
+    monkeypatch.setattr(ProactiveHeartbeat, "_decide", decide)
+    monkeypatch.setattr(ProactiveHeartbeat, "_deliver", deliver)
+    monkeypatch.setattr(ProactiveHeartbeat, "_notify", ignore)
+    monkeypatch.setattr(User, "merge_preferences", ignore)
+    engine = ProactivityEngine(User(id=uuid7(), preferences={}), "alice")
+
+    for hours in (0, 3, 6):
+        await ProactiveHeartbeat(engine, NOW + timedelta(hours=hours)).beat()
+
+    assert asked == [{picked.thread_id, passed.thread_id}, {passed.thread_id}]
 
 
 async def test_heartbeat_reads_past_a_page_of_automation_runs(

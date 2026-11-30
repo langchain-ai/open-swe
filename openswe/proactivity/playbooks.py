@@ -38,6 +38,8 @@ class Playbook(BaseModel):
     cron: str
     # What tells one of this playbook's automations from another; empty when a person has one.
     subject: str = ""
+    # Robin drafts the automation's task for the person to confirm word for word.
+    drafted: bool = False
     # The prompt every run of the automation it creates starts from.
     run_prompt: str = Field(min_length=1)
 

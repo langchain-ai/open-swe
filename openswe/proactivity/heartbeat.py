@@ -1,9 +1,15 @@
 """Robin's daily look across a person's recent threads for recurring work it could take on.
 
 Each weekday one job beats once for every opted-in person. A beat gathers the threads
-they were active in, asks a small model whether one playbook fits their work as a
-whole, and if one does, proposes it: in the thread that shows the work best when that
-thread is theirs, private and recently active, otherwise in a new private thread.
+they were active in and looks at them two ways:
+
+- As a whole, for recurring work: a small model picks the one playbook that fits, or
+  drafts a custom automation, and Robin proposes it.
+- One thread at a time, for one-off help: among unresolved threads gone quiet with Robin
+  having the last word, the model picks one Robin could help finish and Robin offers to.
+
+An offer lands in the thread it is about when that thread is the person's own private
+dashboard thread, and otherwise in a new private thread. Nothing runs until they say yes.
 """
 
 import asyncio
@@ -24,7 +30,7 @@ from openswe.dispatch import dispatch_agent_run, follow_up_configurable
 from openswe.input_messages import InputMessageContext, SystemIdentity
 from openswe.jobs.queue import Job
 from openswe.notifications.service import AppNotification
-from openswe.proactivity.proactivity_engine import ProactiveCandidate, ProactivityEngine
+from openswe.proactivity.proactivity_engine import ProactivityEngine
 from openswe.prompts import prompt
 from openswe.threads.index import IndexedThread, ThreadSearch
 from openswe.threads.runs import start_dashboard_thread
@@ -96,6 +102,23 @@ class HeartbeatDecision(BaseModel):
         return value.replace("<", "").replace(">", "")
 
 
+class OneOffDecision(BaseModel):
+    thread_id: str = Field(
+        default="", description="The one thread Robin could help finish, or empty for none."
+    )
+    help: str = Field(
+        default="", description="The one concrete thing Robin would do there, in a sentence."
+    )
+    reason: str = Field(
+        default="", description="One sentence on what in the thread shows it is stuck."
+    )
+
+    @field_validator("help", "reason")
+    @classmethod
+    def _no_markup(cls, value: str) -> str:
+        return value.replace("<", "").replace(">", "")
+
+
 @dataclass(frozen=True)
 class ProactiveHeartbeat:
     JOB: ClassVar[str] = "proactive_heartbeat"
@@ -126,12 +149,26 @@ class ProactiveHeartbeat:
 
     async def beat(self) -> None:
         threads = await self._recent_threads()
-        if not any(thread.updated_at >= self.now - QUIET_AFTER for thread in threads):
+        if not threads:
             return
+        excerpts = await self._excerpts([thread.thread_id for thread in threads])
+        if any(thread.updated_at >= self.now - QUIET_AFTER for thread in threads):
+            await self._offer_recurring(threads, excerpts)
+        await self._offer_one_off(threads, excerpts)
+
+    async def _offer_recurring(
+        self, threads: list[IndexedThread], excerpts: dict[str, list[dict[str, str]]]
+    ) -> None:
+        """Propose the one automation their threads as a whole show a need for, if any."""
         candidates = await self.engine.candidates(threads, self.now)
         if not candidates:
             return
-        decision = await self._decide(candidates, threads)
+        decision = await self._decide(
+            HeartbeatDecision,
+            prompt("proactivity/heartbeat", candidates=candidates),
+            threads,
+            excerpts,
+        )
         candidate = next(
             (c for c in candidates if decision is not None and c.playbook.id == decision.playbook),
             None,
@@ -142,12 +179,68 @@ class ProactiveHeartbeat:
             or not candidate.playbook.admits(decision.subject, candidate.covered)
         ):
             return
-        thread_id = await self._propose(candidate, decision, threads)
-        await self.engine.offered(candidate.playbook, decision.subject, self.now)
-        await self._notify(candidate, decision.subject, thread_id)
+        playbook = candidate.playbook
+        proposal = prompt(
+            "proactivity/proposal",
+            playbook=playbook,
+            subject=playbook.subject_of(decision.subject),
+            details=decision.details,
+            reason=decision.reason,
+        )
+        thread_id = await self._deliver(
+            proposal,
+            next((t for t in threads if t.thread_id == decision.thread_id), None),
+            title=f"Suggestion: {playbook.name}",
+            since=self.now - QUIET_AFTER,
+        )
+        key = playbook.offer_key(decision.subject)
+        await self.engine.offered(self.now, key)
+        await self._notify(key, playbook.offer, thread_id)
         logger.info(
             "Proactive heartbeat proposed a playbook",
-            extra={"playbook": candidate.playbook.id, "agent_thread_id": thread_id},
+            extra={"playbook": playbook.id, "agent_thread_id": thread_id},
+        )
+
+    async def _offer_one_off(
+        self, threads: list[IndexedThread], excerpts: dict[str, list[dict[str, str]]]
+    ) -> None:
+        """Offer to help finish the one stuck thread Robin could move forward, if any."""
+        stuck = [
+            thread
+            for thread in self.engine.one_off_threads(threads, self.now)
+            if (messages := excerpts.get(thread.thread_id)) and messages[-1]["role"] == "robin"
+        ]
+        if not stuck:
+            return
+        decision = await self._decide(
+            OneOffDecision, prompt("proactivity/one-off"), stuck, excerpts
+        )
+        if decision is None:
+            return
+        target = next((t for t in stuck if t.thread_id == decision.thread_id), None)
+        if target is None or not decision.help.strip():
+            # A batch the model passed on is not asked about again until its cooldown ends.
+            await self.engine.offered(
+                self.now, *(self.engine.one_off_key(t.thread_id) for t in stuck)
+            )
+            return
+        key = self.engine.one_off_key(target.thread_id)
+        await self.engine.offered(self.now, key)
+        title = self._title(target).replace("<", "").replace(">", "")
+        proposal = prompt(
+            "proactivity/one-off-proposal",
+            title=title,
+            url=dashboard_thread_url(target.thread_id) or "",
+            help=decision.help,
+            reason=decision.reason,
+        )
+        thread_id = await self._deliver(
+            proposal, target, title=f"Suggestion: {title}", since=self.now - LOOKBACK
+        )
+        await self._notify(key, f"Robin can help finish {title}.", thread_id)
+        logger.info(
+            "Proactive heartbeat offered one-off help",
+            extra={"stuck_thread_id": target.thread_id, "agent_thread_id": thread_id},
         )
 
     async def _recent_threads(self) -> list[IndexedThread]:
@@ -188,24 +281,27 @@ class ProactiveHeartbeat:
         ordered = sorted(threads.values(), key=lambda thread: thread.updated_at, reverse=True)
         return ordered[:_MAX_THREADS]
 
-    async def _decide(
-        self, candidates: list[ProactiveCandidate], threads: list[IndexedThread]
-    ) -> HeartbeatDecision | None:
-        excerpts = await self._excerpts([thread.thread_id for thread in threads])
+    async def _decide[D: BaseModel](
+        self,
+        schema: type[D],
+        system: str,
+        threads: list[IndexedThread],
+        excerpts: dict[str, list[dict[str, str]]],
+    ) -> D | None:
         model_id, effort = (await get_instance_settings()).default_thread_title_model
         kwargs = provider_model_kwargs(model_id, effort, max_tokens=_DECISION_MAX_TOKENS)
         if model_id.startswith("anthropic:"):
             kwargs.pop("thinking", None)
-        model = make_model(model_id, **kwargs).with_structured_output(HeartbeatDecision)
+        model = make_model(model_id, **kwargs).with_structured_output(schema)
         messages = [
-            SystemMessage(content=prompt("proactivity/heartbeat", candidates=candidates)),
+            SystemMessage(content=system),
             HumanMessage(
                 content=prompt(
                     "proactivity/heartbeat-threads",
                     threads=[
                         {
                             "id": thread.thread_id,
-                            "title": thread.metadata.get("title") or "Untitled thread",
+                            "title": self._title(thread),
                             "updated": thread.updated_at.date().isoformat(),
                             "resolved": thread.metadata.get("resolved") is True,
                             "messages": excerpts.get(thread.thread_id, []),
@@ -227,7 +323,11 @@ class ProactiveHeartbeat:
                 exc_info=True,
             )
             return None
-        return result if isinstance(result, HeartbeatDecision) else None
+        return result if isinstance(result, schema) else None
+
+    @staticmethod
+    def _title(thread: IndexedThread) -> str:
+        return str(thread.metadata.get("title") or "Untitled thread")
 
     @staticmethod
     async def _excerpts(thread_ids: list[str]) -> dict[str, list[dict[str, str]]]:
@@ -244,29 +344,16 @@ class ProactiveHeartbeat:
             )
         return excerpts
 
-    async def _propose(
-        self,
-        candidate: ProactiveCandidate,
-        decision: HeartbeatDecision,
-        threads: list[IndexedThread],
+    async def _deliver(
+        self, proposal: str, target: IndexedThread | None, *, title: str, since: datetime
     ) -> str:
         """Start the run that makes the offer; the id of the thread it runs in."""
-        proposal = prompt(
-            "proactivity/proposal",
-            playbook=candidate.playbook,
-            subject=candidate.playbook.subject_of(decision.subject),
-            details=decision.details,
-            reason=decision.reason,
-        )
         context: InputMessageContext = {
             "sender_id": _SYSTEM["id"],
             "surface": "automation",
             "kind": "system",
         }
-        target = next(
-            (thread for thread in threads if thread.thread_id == decision.thread_id), None
-        )
-        if target is not None and self._can_host(target):
+        if target is not None and self._can_host(target, since):
             await dispatch_agent_run(
                 target.thread_id,
                 proposal,
@@ -281,7 +368,7 @@ class ProactiveHeartbeat:
         return await start_dashboard_thread(
             self.engine.login,
             self.engine.user.email or None,
-            title=f"Suggestion: {candidate.playbook.name}",
+            title=title,
             prompt=proposal,
             repos=[],
             visibility="private",
@@ -289,8 +376,8 @@ class ProactiveHeartbeat:
             systems=[_SYSTEM],
         )
 
-    def _can_host(self, thread: IndexedThread) -> bool:
-        """Only the person's own private dashboard thread, active recently and not mid-run."""
+    def _can_host(self, thread: IndexedThread, since: datetime) -> bool:
+        """Only the person's own private dashboard thread, active ``since`` and not mid-run."""
         meta = thread.metadata
         return (
             thread_source(meta) == DASHBOARD_SOURCE
@@ -298,18 +385,18 @@ class ProactiveHeartbeat:
             and thread_is_owner(meta, self.engine.login)
             and thread.status == "idle"
             and meta.get("latest_run_status") not in {"pending", "running"}
-            and thread.updated_at >= self.now - QUIET_AFTER
+            and thread.updated_at >= since
         )
 
-    async def _notify(self, candidate: ProactiveCandidate, subject: str, thread_id: str) -> None:
+    async def _notify(self, key: str, body: str, thread_id: str) -> None:
         url = dashboard_thread_url(thread_id)
         if url is None:
             return
         await AppNotification.send(
             self.engine.user,
-            key=f"proactive-offer:{thread_id}:{candidate.playbook.offer_key(subject)}",
+            key=f"proactive-offer:{thread_id}:{key}:{self.now.date().isoformat()}",
             title="Robin has a suggestion",
-            body=candidate.playbook.offer,
+            body=body,
             url=url,
-            fallback_text=f"Robin has a suggestion for you: {candidate.playbook.offer} <{url}|Open>",
+            fallback_text=f"Robin has a suggestion for you: {body} <{url}|Open>",
         )

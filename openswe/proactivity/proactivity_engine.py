@@ -3,7 +3,7 @@
 A playbook may be offered until the person has an automation of it, known by its prompt
 rather than its name, and not again within ``OFFER_COOLDOWN`` of the last time it was
 offered. A playbook with a subject, such as the topic a watch follows, counts each subject
-apart: one per subject, not per person.
+apart: one per subject, not per person. One-off help with a thread cools down per thread.
 """
 
 import logging
@@ -19,6 +19,8 @@ from openswe.users import User, UserPreferencesPatch
 logger = logging.getLogger(__name__)
 
 OFFER_COOLDOWN = timedelta(days=14)
+# A thread needs to have been quiet this long before Robin offers to help finish it.
+ONE_OFF_QUIET = timedelta(days=1)
 
 
 class OfferRefused(Exception):
@@ -51,16 +53,35 @@ class ProactivityEngine:
     def for_user(cls, user: User) -> Self:
         return cls(user, user.github_login or f"user:{user.id}")
 
+    @staticmethod
+    def one_off_key(thread_id: str) -> str:
+        return f"thread:{thread_id}"
+
+    def recent_offers(self, now: datetime) -> dict[str, str]:
+        """The offers made to this person still within their cooldown, by offer key."""
+        return {
+            key: at
+            for key, at in self.user.typed_preferences.proactive_offered_at.items()
+            if now - datetime.fromisoformat(at) < OFFER_COOLDOWN
+        }
+
+    def one_off_threads(self, threads: list[IndexedThread], now: datetime) -> list[IndexedThread]:
+        """Unresolved threads gone quiet that Robin has not offered to help with lately."""
+        recent = self.recent_offers(now)
+        return [
+            thread
+            for thread in threads
+            if thread.metadata.get("resolved") is not True
+            and thread.updated_at <= now - ONE_OFF_QUIET
+            and self.one_off_key(thread.thread_id) not in recent
+        ]
+
     async def candidates(
         self, threads: list[IndexedThread], now: datetime
     ) -> list[ProactiveCandidate]:
         """Playbooks with evidence that still have something new to offer this person."""
         automations = await self._automation_prompts()
-        recent = [
-            key
-            for key, at in self.user.typed_preferences.proactive_offered_at.items()
-            if now - datetime.fromisoformat(at) < OFFER_COOLDOWN
-        ]
+        recent = list(self.recent_offers(now))
         candidates: list[ProactiveCandidate] = []
         for playbook in await Playbook.catalog():
             covered = playbook.covered(automations, recent)
@@ -71,12 +92,12 @@ class ProactivityEngine:
                 candidates.append(ProactiveCandidate(playbook, evidence, covered))
         return candidates
 
-    async def offered(self, playbook: Playbook, subject: str, now: datetime) -> None:
-        offered_at = {
-            **self.user.typed_preferences.proactive_offered_at,
-            playbook.offer_key(subject): now.isoformat(),
-        }
+    async def offered(self, now: datetime, *keys: str) -> None:
+        """Record offers, dropping those whose cooldown has passed."""
+        offered_at = {**self.recent_offers(now), **dict.fromkeys(keys, now.isoformat())}
         await self.user.merge_preferences(UserPreferencesPatch(proactive_offered_at=offered_at))
+        # The patch replaces the whole map, so a second offer in the same beat must build on this one.
+        self.user.preferences = {**self.user.preferences, "proactive_offered_at": offered_at}
 
     async def accepted(
         self,

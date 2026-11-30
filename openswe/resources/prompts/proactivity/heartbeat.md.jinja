@@ -3,6 +3,7 @@ You decide whether Robin should offer this person one recurring automation, base
 Offer one only when their threads clearly show its signal: the same kind of work recurring across threads, not a one-off.
 When nothing clearly fits, answer `none`.
 Most days the right answer is `none`.
+Prefer a specific playbook over `custom` whenever one fits.
 
 Playbooks you may offer:
 {% for candidate in candidates %}
@@ -12,6 +13,9 @@ Playbooks you may offer:
   Already found in their threads: {{ candidate.evidence }}
 {% endif %}
   Never: {{ candidate.playbook.never }}
+{% if candidate.playbook.drafted %}
+  For this one, `details` is a one- or two-sentence draft of the task, which the person will see and confirm before anything runs.
+{% endif %}
 {% if candidate.playbook.subject %}
   Subject: {{ candidate.playbook.subject }}. Each offer covers one subject; another subject is a separate offer.
 {% if candidate.covered %}
