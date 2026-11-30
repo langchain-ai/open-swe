@@ -1,10 +1,12 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
+  chmod,
   mkdir,
   mkdtemp,
   readFile,
   rm,
+  stat,
   symlink,
   writeFile,
 } = require("node:fs/promises");
@@ -34,6 +36,7 @@ class LocalAccessHarness {
   holdThread: string | null = null;
   release: () => void = () => {};
   held = new Promise<void>((done) => (this.release = done));
+  onHold: (() => void) | null = null;
   bridge: InstanceType<typeof LocalAccessBridge>;
 
   constructor(home?: string) {
@@ -53,7 +56,10 @@ class LocalAccessHarness {
         detail: string;
         grantFolder: string | null;
       }) => {
-        if (threadId && threadId === this.holdThread) await this.held;
+        if (threadId && threadId === this.holdThread) {
+          this.onHold?.();
+          await this.held;
+        }
         // Everything the person is shown, as one string for assertions.
         this.approvals.push(
           [threadTitle, concern, detail].filter(Boolean).join("\n\n"),
@@ -285,7 +291,89 @@ test("a thread grant runs cleared actions in its checkout without asking, and no
     }
     assert.equal(harness.approvals.length, asked + 3);
     assert.match(harness.approvals.at(-3), /send data off this Mac/);
+    assert.equal(harness.offered.at(-3), null);
     assert.equal(harness.offered.at(-1), null);
+
+    // list and export run inside the thread grant without asking.
+    const listed = await harness.action("local_action", {
+      ...thread,
+      operation: "list",
+      path: "~/code/demo",
+    });
+    assert.ok(
+      listed.result.entries.some(
+        (entry) => entry.name === "notes.md" && entry.type === "file",
+      ),
+    );
+    const payload = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x00, 0xff]);
+    const exported = await harness.action("local_action", {
+      ...thread,
+      operation: "export",
+      sandbox_path: "/workspace/report.pdf",
+      path: "~/code/demo/report.pdf",
+      content_base64: payload.toString("base64"),
+    });
+    assert.equal(exported.result.exported, true);
+    assert.ok(
+      (await readFile(join(home, "code/demo/report.pdf"))).equals(payload),
+    );
+    assert.equal(harness.approvals.length, asked + 3);
+
+    // Replacing an existing file discloses replacement and preserves ordinary mode bits; read-only files are rejected.
+    await chmod(join(home, "code/demo/report.pdf"), 0o755);
+    harness.choice = "once";
+    const updated = Buffer.from("updated-pdf");
+    const replaced = await harness.action("local_action", {
+      thread_id: "t2",
+      cleared: true,
+      operation: "export",
+      path: "~/code/demo/report.pdf",
+      content_base64: updated.toString("base64"),
+    });
+    assert.equal(replaced.result.exported, true);
+    assert.match(harness.approvals.at(-1), /Replace this existing local file/);
+    assert.ok(
+      (await readFile(join(home, "code/demo/report.pdf"))).equals(updated),
+    );
+    assert.equal(
+      (await stat(join(home, "code/demo/report.pdf"))).mode & 0o777,
+      0o755,
+    );
+
+    const locked = join(home, "code/demo/locked.txt");
+    await writeFile(locked, "keep");
+    await chmod(locked, 0o444);
+    const refusedReadOnly = await harness.action("local_action", {
+      ...thread,
+      operation: "export",
+      path: "~/code/demo/locked.txt",
+      content_base64: Buffer.from("overwrite").toString("base64"),
+    });
+    assert.match(refusedReadOnly.error, /read-only|EACCES/);
+    assert.equal(await readFile(locked, "utf8"), "keep");
+    await chmod(locked, 0o644);
+
+    harness.holdThread = "race";
+    const waiting = new Promise<void>((done) => (harness.onHold = done));
+    const racing = harness.action("local_action", {
+      thread_id: "race",
+      cleared: true,
+      operation: "export",
+      path: "~/code/demo/new.bin",
+      content_base64: Buffer.from("from-sandbox").toString("base64"),
+    });
+    await waiting;
+    await writeFile(join(home, "code/demo/new.bin"), "created-meanwhile");
+    harness.release();
+    assert.match((await racing).error, /already exists/);
+    assert.equal(
+      await readFile(join(home, "code/demo/new.bin"), "utf8"),
+      "created-meanwhile",
+    );
+    harness.holdThread = null;
+    harness.onHold = null;
+    harness.choice = "deny";
+    const beforeLink = harness.approvals.length;
 
     // A link inside the checkout to a credential file still asks.
     await writeFile(join(home, "code/demo/.env"), "TOKEN=secret");
@@ -296,7 +384,7 @@ test("a thread grant runs cleared actions in its checkout without asking, and no
       path: "~/code/demo/config.txt",
     });
     assert.match(viaLink.error, /denied/);
-    assert.equal(harness.approvals.length, asked + 4);
+    assert.equal(harness.approvals.length, beforeLink + 1);
 
     // No grant is offered for a folder above home.
     const above = join(dirname(home), `robin-above-home-${Date.now()}.txt`);
@@ -319,7 +407,7 @@ test("a thread grant runs cleared actions in its checkout without asking, and no
       operation: "read",
       path: "~/code/demo/notes.md",
     });
-    assert.equal(harness.approvals.length, asked + 6);
+    assert.equal(harness.approvals.length, beforeLink + 3);
   } finally {
     await harness.bridge.close();
     await rm(home, { recursive: true });

@@ -14,6 +14,8 @@ const VERBS: Record<string, string> = {
   read: "read a file",
   write: "write a file",
   import: "copy a file into its sandbox",
+  export: "save a file from its sandbox",
+  list: "list a folder",
   execute: "run a command",
 }
 

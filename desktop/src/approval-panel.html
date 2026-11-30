@@ -193,6 +193,8 @@
         read: "read a file",
         write: "write a file",
         import: "copy a file into its sandbox",
+        export: "save a file from its sandbox",
+        list: "list a folder",
         execute: "run a command",
       }
       document.getElementById("title").textContent =
@@ -221,7 +223,7 @@
         // A thread grant is the usual answer when one is offered; Allow once steps back.
         document.getElementById("once").classList.remove("primary")
         const note = document.getElementById("grant-note")
-        note.textContent = `Allowing for this thread lets Robin read, write and copy files in ${request.grantFolder} without asking for 30 minutes, and run commands there that its reviewer finds routine. Commands can still reach the rest of your Mac; anything the reviewer flags asks you again.`
+        note.textContent = `Allowing for this thread lets Robin list and read files in ${request.grantFolder} without asking (until you revoke it or quit Robin), and run writes, copies, and commands there that its reviewer finds routine. Commands can still reach the rest of your Mac; credentials and anything flagged ask you again.`
         note.hidden = false
       }
       const decide = (choice) => {

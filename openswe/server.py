@@ -60,7 +60,9 @@ from openswe.agent_api.tokens import AGENT_TURN_KEY, AgentTurnSettings
 from openswe.analytics.usage import record_agent_invocation_usage
 from openswe.bridge.local_access import (
     local_execute,
+    local_export_file,
     local_import_file,
+    local_ls,
     local_read_file,
     local_write_file,
 )
@@ -787,10 +789,12 @@ AGENT_TOOLS: Final = (
     note_on_diff,
     add_review_comment,
     *ADMIN_TOOLS,
+    local_ls,
     local_read_file,
     local_write_file,
     local_execute,
     local_import_file,
+    local_export_file,
     read_only_sql,
     execute_database_sql,
     write_database_rows,
@@ -2013,10 +2017,12 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
             ()
             if cfg.local_access_bridge_id
             else (
+                local_ls,
                 local_read_file,
                 local_write_file,
                 local_execute,
                 local_import_file,
+                local_export_file,
                 upload_session,
             )
         ),

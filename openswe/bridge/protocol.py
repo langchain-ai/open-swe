@@ -26,9 +26,11 @@ class LocalActionParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     expires_at: float = 0
-    operation: Literal["read", "write", "execute", "import"]
+    operation: Literal["read", "write", "execute", "import", "list", "export"]
     path: str | None = Field(default=None, max_length=4096)
+    sandbox_path: str | None = Field(default=None, max_length=4096)
     content: str | None = Field(default=None, max_length=65536)
+    content_base64: str | None = Field(default=None, max_length=14_000_000)
     command: str | None = Field(default=None, max_length=65536)
     cwd: str | None = Field(default=None, max_length=4096)
     timeout: int = Field(default=120, ge=1, le=300)

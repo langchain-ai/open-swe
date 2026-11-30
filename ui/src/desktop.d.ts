@@ -80,17 +80,17 @@ declare global {
        * names as `local_access_bridge_id`.
        */
       ensureLocalAccessBridge?: () => Promise<string>
-      /** Folders (`~/…` under home) this thread may act in without asking, and until when (ms). */
+      /** Folders (`~/…` under home) this thread may act in without asking, and until when (ms, or null until revoked). */
       localAccessGrants?: (
         threadId: string
-      ) => Promise<Array<{ folder: string; until: number }>>
+      ) => Promise<Array<{ folder: string; until: number | null }>>
       revokeLocalAccessGrants?: (threadId: string) => Promise<void>
       onLocalAccessGrantsChanged?: (callback: () => void) => () => void
       /** The thread's local actions waiting on the person's OK. */
       localAccessRequests?: (threadId: string) => Promise<
         Array<{
           id: string
-          kind: "read" | "write" | "import" | "execute"
+          kind: "read" | "write" | "import" | "export" | "list" | "execute"
           concern: string | null
           createdAt: number
         }>

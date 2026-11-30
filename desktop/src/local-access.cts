@@ -1,5 +1,18 @@
+import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { open, realpath, stat } from "node:fs/promises";
+import {
+  access,
+  chmod,
+  chown,
+  link,
+  lstat,
+  open,
+  readdir,
+  realpath,
+  rename,
+  stat,
+  unlink,
+} from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import {
@@ -15,7 +28,7 @@ type Decision = "deny" | "once" | "grant";
 
 /** What a local action asks of the person; the approval panel shows it. */
 interface ApprovalRequest {
-  kind: "read" | "write" | "import" | "execute";
+  kind: "read" | "write" | "import" | "export" | "list" | "execute";
   threadId: string | null;
   threadTitle: string | null;
   /** Why the runtime's reviewer wants the person to look, when it does. */
@@ -31,16 +44,16 @@ interface LocalAccessOptions {
   env: () => Record<string, string | undefined>;
   approve: (request: ApprovalRequest, signal: AbortSignal) => Promise<Decision>;
   log: (message: string) => void;
-  /** Called when a grant starts, ends or expires. */
+  /** Called when a grant starts or ends. */
   onGrantsChanged?: () => void;
 }
 
-/** One thread's standing approval for a folder, until it expires. */
+/** One thread's standing approval for a folder, until revoked or the app quits. */
 interface Grant {
   threadId: string;
   threadTitle: string | null;
   folder: string;
-  until: number;
+  until: number | null;
 }
 
 /** What the runtime made of an action, and which thread asked for it. */
@@ -51,10 +64,7 @@ interface Scope {
   concern: string | null;
 }
 
-const GRANT_MS = 30 * 60 * 1000;
-
-// Where credentials live, as the runtime's reviewer lists them (`mda/rt/auto_review.py`),
-// with shell profiles, which often export tokens.
+// Where credentials or persistence configs live, matching `mda/rt/auto_review.py`.
 const CREDENTIAL_PARTS = new Set([
   ".git",
   ".ssh",
@@ -74,6 +84,13 @@ const CREDENTIAL_PARTS = new Set([
   ".git-credentials",
   ".zsh_history",
   ".bash_history",
+  "launchagents",
+  "launchdaemons",
+  ".envrc",
+  ".direnv",
+  ".husky",
+  ".vscode",
+  ".idea",
   ".zshrc",
   ".zshenv",
   ".zprofile",
@@ -82,16 +99,25 @@ const CREDENTIAL_PARTS = new Set([
   ".profile",
 ]);
 const CREDENTIAL_EXTENSIONS = new Set([
+  "env",
   "pem",
   "key",
   "p12",
   "pfx",
+  "crt",
+  "cer",
+  "der",
   "jks",
   "keystore",
   "kdbx",
   "tfvars",
   "tfstate",
+  "netrc",
+  "npmrc",
+  "pypirc",
+  "pgpass",
 ]);
+const SYSTEM_ROOTS = ["/etc", "/private/etc", "/library", "/system"];
 
 // What the runtime's reviewer flags an action for, as the dialog says it.
 const CONCERNS: Record<string, string> = {
@@ -106,36 +132,45 @@ const CONCERNS: Record<string, string> = {
 };
 
 /**
- * Folders a person let one thread act in without asking, for a while. Kept only in
- * this process: quitting, signing out or closing local access ends every grant.
+ * Folders a person let one thread act in without asking. Kept only in this process:
+ * revoking, quitting, signing out or closing local access ends every grant.
  */
 class ThreadGrants {
   private grants: Grant[] = [];
-  private readonly timers = new Set<NodeJS.Timeout>();
 
   constructor(private readonly changed: () => void = () => {}) {}
 
+  static isSystemPath(path: string): boolean {
+    const folded = path.toLowerCase();
+    return SYSTEM_ROOTS.some(
+      (root) => folded === root || folded.startsWith(`${root}/`),
+    );
+  }
+
   /**
-   * Whether a resolved path may hold credentials. A grant never covers one: it is
-   * checked where the file really is, so a link inside the folder can't hide it.
+   * Whether a resolved path may hold credentials or system/persistence files. A grant
+   * never covers one: checked where the file really is, so a link can't hide it.
    */
   static holdsCredentials(path: string): boolean {
+    if (ThreadGrants.isSystemPath(path)) return true;
     const parts = path.toLowerCase().split("/");
     const name = parts.at(-1) ?? "";
     const extension = name.includes(".") ? name.split(".").at(-1) : "";
     return (
       parts.some(
-        (part) =>
+        (part, index) =>
           CREDENTIAL_PARTS.has(part) ||
           part.startsWith(".env") ||
-          part.startsWith("credentials"),
-      ) || CREDENTIAL_EXTENSIONS.has(extension ?? "")
+          part.startsWith("credentials") ||
+          (part === "node_modules" && parts[index + 1] === ".bin"),
+      ) ||
+      CREDENTIAL_EXTENSIONS.has(extension ?? "") ||
+      name.includes(".tfstate.")
     );
   }
 
   /** The live grant of `threadId` whose folder holds `path`. */
   covering(threadId: string, path: string): Grant | undefined {
-    this.prune();
     return this.grants.find(
       (grant) =>
         grant.threadId === threadId &&
@@ -151,20 +186,12 @@ class ThreadGrants {
       threadId,
       threadTitle,
       folder,
-      until: Date.now() + GRANT_MS,
+      until: null,
     });
-    const timer = setTimeout(() => {
-      this.timers.delete(timer);
-      this.prune();
-      this.changed();
-    }, GRANT_MS);
-    timer.unref();
-    this.timers.add(timer);
     this.changed();
   }
 
   list(threadId?: string): Grant[] {
-    this.prune();
     return this.grants.filter(
       (grant) => !threadId || grant.threadId === threadId,
     );
@@ -181,15 +208,8 @@ class ThreadGrants {
   }
 
   clear(): void {
-    for (const timer of this.timers) clearTimeout(timer);
-    this.timers.clear();
     this.grants = [];
     this.changed();
-  }
-
-  private prune(): void {
-    const now = Date.now();
-    this.grants = this.grants.filter((grant) => grant.until > now);
   }
 }
 
@@ -197,9 +217,12 @@ class ThreadGrants {
 const PREVIEW_LIMIT = 64 * 1024;
 // A command must be reviewable in full; write longer ones to a file first.
 const COMMAND_LIMIT = 4000;
-// A read goes into the model's context; an import goes into the sandbox, as an upload does.
+// A read goes into the model's context; imports and exports move whole files with the sandbox.
 const READ_LIMIT = 64 * 1024;
 const IMPORT_LIMIT = 10 * 1024 * 1024;
+const EXPORT_BASE64_LIMIT = Math.ceil(IMPORT_LIMIT / 3) * 4 + 4;
+const LIST_LIMIT = 500;
+const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
 
 /** Text as an approval dialog shows it. */
 class DialogText {
@@ -341,9 +364,14 @@ class LocalAccessBridge {
       () => this.options.env().HOME || homedir(),
     );
     const covers = await this.checkoutOf(folder, home);
-    // No grant reaches the home folder: not home itself, nor any folder above it.
+    // No grant on flagged/credential actions, or for home, /, ancestors of home, or system dirs.
     const grantFolder =
-      scope.threadId && covers !== "/" && !`${home}/`.startsWith(`${covers}/`)
+      scope.cleared &&
+      scope.threadId &&
+      !(target && ThreadGrants.holdsCredentials(target)) &&
+      covers !== "/" &&
+      !`${home}/`.startsWith(`${covers}/`) &&
+      !ThreadGrants.isSystemPath(covers)
         ? covers
         : null;
     const decision = await this.options.approve(
@@ -446,6 +474,10 @@ class LocalAccessBridge {
       throw new Error("Local action expired");
     if (params.operation === "execute")
       return this.execute(params, expiresAt, bridge);
+    if (params.operation === "list")
+      return this.list(params, expiresAt, bridge);
+    if (params.operation === "export")
+      return this.exportFile(params, expiresAt, bridge);
     if (
       params.operation === "read" ||
       params.operation === "write" ||
@@ -564,6 +596,200 @@ class LocalAccessBridge {
     } finally {
       await handle.close();
     }
+  }
+
+  private async list(
+    params: Record<string, unknown>,
+    expiresAt: number,
+    bridge: Bridge,
+  ): Promise<JsonObject> {
+    const requested = this.text(params, "path");
+    const target = await realpath(this.local(requested));
+    if (!(await stat(target)).isDirectory())
+      throw new Error("Local path is not a directory");
+    await this.approve(
+      "list",
+      `List this exact local folder?\n\nRequested: ${DialogText.shown(requested)}\nResolved target: ${DialogText.shown(target)}`,
+      target,
+      target,
+      this.scope(params),
+      expiresAt,
+      bridge,
+    );
+    if ((await realpath(this.local(requested))) !== target)
+      throw new Error("Local path changed; request approval again");
+    const dirents = (await readdir(target, { withFileTypes: true })).sort(
+      (a, b) => a.name.localeCompare(b.name),
+    );
+    const entries = dirents.slice(0, LIST_LIMIT).map((entry) => ({
+      name: entry.name,
+      type: entry.isDirectory()
+        ? "dir"
+        : entry.isFile()
+          ? "file"
+          : entry.isSymbolicLink()
+            ? "symlink"
+            : "other",
+    }));
+    return {
+      path: target,
+      entries,
+      total: dirents.length,
+      truncated: dirents.length > LIST_LIMIT,
+    };
+  }
+
+  private async exportFile(
+    params: Record<string, unknown>,
+    expiresAt: number,
+    bridge: Bridge,
+  ): Promise<JsonObject> {
+    const requested = this.text(params, "path");
+    const raw = params.content_base64;
+    if (
+      typeof raw !== "string" ||
+      raw.length > EXPORT_BASE64_LIMIT ||
+      raw.length % 4 !== 0 ||
+      !BASE64_PATTERN.test(raw)
+    )
+      throw new Error("Invalid content_base64");
+    const bytes = Buffer.from(raw, "base64");
+    if (bytes.length > IMPORT_LIMIT)
+      throw new Error("Local exports are limited to 10 MiB");
+    const sandboxPath =
+      typeof params.sandbox_path === "string" && params.sandbox_path
+        ? this.text(params, "sandbox_path")
+        : null;
+    const target = await this.target(requested, true);
+    const existing = await lstat(target).catch(() => null);
+    if (existing) {
+      if (!existing.isFile())
+        throw new Error("Local access supports regular files only");
+      if ((existing.mode & 0o222) === 0)
+        throw new Error("Local file is read-only");
+      await access(target, constants.W_OK);
+    }
+    const source = sandboxPath
+      ? `From sandbox: ${DialogText.shown(sandboxPath)}\n`
+      : "";
+    const detail = existing
+      ? `Replace this existing local file with the copy from the cloud sandbox?\n\n${source}Requested: ${DialogText.shown(requested)}\nResolved target: ${DialogText.shown(target)}\nExisting size: ${existing.size} bytes\nNew size: ${bytes.length} bytes\n\nIts existing contents will be overwritten.`
+      : `Save this new file from the cloud sandbox onto this Mac?\n\n${source}Requested: ${DialogText.shown(requested)}\nResolved target: ${DialogText.shown(target)}\nSize: ${bytes.length} bytes`;
+    await this.approve(
+      "export",
+      detail,
+      dirname(target),
+      target,
+      this.scope(params),
+      expiresAt,
+      bridge,
+    );
+    if ((await this.target(requested, true)) !== target)
+      throw new Error("Local path changed; request approval again");
+    // Stage into a sibling temp file so watchers see complete files and failed writes preserve existing contents.
+    const tempPath = join(dirname(target), `.robin-export-${randomUUID()}.tmp`);
+    const handle = await open(
+      tempPath,
+      constants.O_NONBLOCK |
+        constants.O_NOFOLLOW |
+        constants.O_WRONLY |
+        constants.O_CREAT |
+        constants.O_EXCL,
+      0o600,
+    );
+    let tempRemoved = false;
+    const removeTemp = async (): Promise<void> => {
+      if (tempRemoved) return;
+      tempRemoved = true;
+      await unlink(tempPath).catch(() => undefined);
+    };
+    let stagedGid: number;
+    try {
+      try {
+        await handle.writeFile(bytes);
+        stagedGid = (await handle.stat()).gid;
+      } finally {
+        await handle.close();
+      }
+      if ((await this.target(requested, true)) !== target)
+        throw new Error("Local path changed; request approval again");
+      if (existing) {
+        const current = await lstat(target).catch(() => null);
+        if (current) {
+          if (!current.isFile())
+            throw new Error("Local access supports regular files only");
+          if ((current.mode & 0o222) === 0)
+            throw new Error("Local file is read-only");
+          await access(target, constants.W_OK);
+          let mode = current.mode & 0o777;
+          if (stagedGid !== current.gid) {
+            const matched = await chown(tempPath, -1, current.gid).then(
+              () => true,
+              () => false,
+            );
+            if (!matched) mode &= 0o707;
+          }
+          await chmod(tempPath, mode);
+        }
+        await rename(tempPath, target);
+        tempRemoved = true;
+      } else {
+        await this.publishNew(tempPath, target, bytes, removeTemp);
+      }
+      return { path: target, bytes: bytes.length, exported: true };
+    } finally {
+      await removeTemp();
+    }
+  }
+
+  private async publishNew(
+    tempPath: string,
+    target: string,
+    bytes: Buffer,
+    removeTemp: () => Promise<void>,
+  ): Promise<void> {
+    try {
+      await link(tempPath, target);
+      return;
+    } catch (error) {
+      const code =
+        error instanceof Error && "code" in error ? error.code : undefined;
+      if (code === "EEXIST")
+        throw new Error("Local file already exists; request approval again");
+      if (
+        code !== "EPERM" &&
+        code !== "ENOTSUP" &&
+        code !== "EOPNOTSUPP" &&
+        code !== "EXDEV"
+      )
+        throw error;
+    }
+    // Free the staged copy before writing directly on filesystems without hard links (e.g. exFAT).
+    await removeTemp();
+    let handle: Awaited<ReturnType<typeof open>>;
+    try {
+      handle = await open(
+        target,
+        constants.O_NONBLOCK |
+          constants.O_NOFOLLOW |
+          constants.O_WRONLY |
+          constants.O_CREAT |
+          constants.O_EXCL,
+        0o600,
+      );
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "EEXIST")
+        throw new Error("Local file already exists; request approval again");
+      throw error;
+    }
+    try {
+      await handle.writeFile(bytes);
+    } catch (error) {
+      await handle.close().catch(() => undefined);
+      await unlink(target).catch(() => undefined);
+      throw error;
+    }
+    await handle.close();
   }
 
   async close(): Promise<void> {

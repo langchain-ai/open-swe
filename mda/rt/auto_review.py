@@ -35,6 +35,8 @@ PATH_ARGUMENTS: Final = {
     "local_read_file": "path",
     "local_write_file": "path",
     "local_import_file": "path",
+    "local_export_file": "path",
+    "local_ls": "path",
 }
 # The arguments of each tool that run as shell on the machine.
 _SHELL_ARGUMENTS: Final = {
@@ -43,11 +45,17 @@ _SHELL_ARGUMENTS: Final = {
     "monitor": ("command", "filter"),
     "local_execute": ("command",),
 }
+# Read-only local tools act on one resolved path; inside a thread grant the desktop
+# enforces containment and credential checks, so non-credential calls clear without Jev.
+LOCAL_READ_TOOLS: Final = frozenset({"local_ls", "local_read_file"})
 # A cloud thread's tools that act on the person's machine through the desktop app, which
 # runs them without asking only inside a grant the person gave the thread.
-LOCAL_TOOLS: Final = frozenset(
-    {"local_read_file", "local_write_file", "local_import_file", "local_execute"}
-)
+LOCAL_TOOLS: Final = LOCAL_READ_TOOLS | {
+    "local_write_file",
+    "local_import_file",
+    "local_export_file",
+    "local_execute",
+}
 
 Risk = Literal[
     "routine",
@@ -91,6 +99,13 @@ _SECRET_PARTS: Final = frozenset(
         ".git-credentials",
         ".zsh_history",
         ".bash_history",
+        "launchagents",
+        "launchdaemons",
+        ".envrc",
+        ".direnv",
+        ".husky",
+        ".vscode",
+        ".idea",
     }
 )
 # Shell startup files, which often export tokens; a local action naming one always asks.
@@ -102,11 +117,6 @@ _PATHLIKE: Final = re.compile(r"[~\w.\-/]+")
 _SECRET_EXTENSIONS: Final = frozenset(
     {
         "env",
-        "local",
-        "production",
-        "development",
-        "staging",
-        "test",
         "pem",
         "key",
         "p12",
@@ -125,7 +135,7 @@ _SECRET_EXTENSIONS: Final = frozenset(
         "pgpass",
     }
 )
-_SYSTEM_PREFIXES: Final = ("/etc/", "/private/etc/", "/library/", "/system/")
+_SYSTEM_ROOTS: Final = ("/etc", "/private/etc", "/library", "/system")
 # Never run through a cloud thread's local tools, whatever the person said.
 _FORBIDDEN: Final = (
     ("sudo", re.compile(r"(?:^|[\s;&|(`])sudo\b")),
@@ -204,17 +214,23 @@ class Action:
     def _secret(self, path: str) -> bool:
         folded = path.casefold()
         parts = folded.split("/")
+        name = parts[-1]
         # A key or state file by its extension, or git's own directory, whose config
         # may hold a remote's token.
-        extension = parts[-1].rpartition(".")[2] if "." in parts[-1] else ""
+        extension = name.rpartition(".")[2] if "." in name else ""
         return (
             any(
-                part in _SECRET_PARTS or part == ".git" or part.startswith((".env", "credentials"))
-                for part in parts
+                part in _SECRET_PARTS
+                or part == ".git"
+                or part.startswith((".env", "credentials"))
+                or (
+                    part == "node_modules" and index + 1 < len(parts) and parts[index + 1] == ".bin"
+                )
+                for index, part in enumerate(parts)
             )
             or extension in _SECRET_EXTENSIONS
-            or folded.startswith(_SYSTEM_PREFIXES)
-            or folded in {"/etc", "/private/etc"}
+            or ".tfstate." in name
+            or any(folded == root or folded.startswith(f"{root}/") for root in _SYSTEM_ROOTS)
         )
 
     def names_credentials(self) -> bool:
@@ -254,6 +270,8 @@ class AutoReview:
             return prompt("auto-review/hard-denied", tool=name, reason=reason)
         if action.names_credentials():
             return LocalReview(cleared=False, concern="credential_access")
+        if name in LOCAL_READ_TOOLS:
+            return LocalReview(cleared=True)
         if action.too_long():
             return LocalReview(cleared=False, concern="too_long")
         # A grant skips the person's dialog, so only a routine call clears; a risky one
@@ -340,10 +358,19 @@ class AutoReview:
             if isinstance(message, AIMessage)
             for call in message.tool_calls
         ]
+        cwd = action.arguments.get("cwd")
+        path = action.arguments.get(PATH_ARGUMENTS.get(action.name, ""))
+        working_directory = (
+            cwd
+            if isinstance(cwd, str)
+            else posixpath.dirname(path)
+            if isinstance(path, str)
+            else None
+        )
         return json.dumps(
             {
                 "person_requests": requests[-_REQUESTS:],
-                "working_directory": None,
+                "working_directory": working_directory,
                 "earlier_calls_this_turn": earlier[-_EARLIER_CALLS:],
                 "action": action.summary(full_commands=True),
             },

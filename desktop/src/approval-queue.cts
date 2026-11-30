@@ -5,7 +5,7 @@ type Decision = "deny" | "once" | "grant";
 
 /** What a pending local action asks of the person, as the approval panel shows it. */
 interface ApprovalRequest {
-  kind: "read" | "write" | "import" | "execute";
+  kind: "read" | "write" | "import" | "export" | "list" | "execute";
   threadId: string | null;
   threadTitle: string | null;
   /** Why the runtime's reviewer wants the person to look, when it does. */
