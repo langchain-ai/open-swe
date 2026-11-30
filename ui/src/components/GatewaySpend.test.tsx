@@ -41,6 +41,24 @@ it("shows personal cap windows without treating missing spend as zero", async ()
             spend_usd: null,
             resets_at: "2026-12-01T00:00:00Z",
           },
+          {
+            policy_id: "98ee1099-328c-4a17-a136-87699e9000ff",
+            name: "98ee1099-328c-4a17-a136-87699e9000ff",
+            window: "weekly",
+            providers: [],
+            limit_usd: "2000",
+            spend_usd: "733.04",
+            resets_at: "2026-12-07T00:00:00Z",
+          },
+          {
+            policy_id: "hourly",
+            name: "Hourly",
+            window: "hourly",
+            providers: [],
+            limit_usd: "19.99",
+            spend_usd: "19.95",
+            resets_at: "2026-11-15T01:00:00Z",
+          },
         ],
       })
     )
@@ -50,11 +68,17 @@ it("shows personal cap windows without treating missing spend as zero", async ()
       <GatewaySpend userId="user" />
     </QueryClientProvider>
   )
-  expect(await screen.findByText("$12.50")).toBeTruthy()
-  expect(screen.getByText("Cap reached")).toBeTruthy()
+  expect(await screen.findByText("$13")).toBeTruthy()
+  expect(screen.getByText("Limit reached")).toBeTruthy()
   expect(screen.getByText("Spend unavailable")).toBeTruthy()
   expect(screen.getByText("monthly · openai (BYOK)")).toBeTruthy()
-  expect(screen.getAllByText(/^Resets\b/)).toHaveLength(2)
+  expect(screen.getByText("Weekly limit")).toBeTruthy()
+  expect(screen.getByText("36% used")).toBeTruthy()
+  expect(screen.getByText("$733")).toBeTruthy()
+  expect(screen.getByText("$19.95")).toBeTruthy()
+  expect(screen.queryByText(/98ee1099/)).toBeNull()
+  expect(screen.getByRole("button", { name: "Copy policy IDs" })).toBeTruthy()
+  expect(screen.getAllByText(/^Resets\b/)).toHaveLength(4)
   expect(
     screen.getByText(/^Resets\b/, {
       selector: 'span:has(time[datetime="2026-12-01T00:00:00Z"])',
@@ -73,9 +97,7 @@ it("does not describe an empty cap list as unlimited", async () => {
     </QueryClientProvider>
   )
   expect(
-    await screen.findByText(
-      /This does not mean your gateway usage is unlimited/
-    )
+    await screen.findByText(/This does not mean your model usage is unlimited/)
   ).toBeTruthy()
 })
 
@@ -92,7 +114,7 @@ it("explains missing permission instead of displaying zero spend", async () => {
     </QueryClientProvider>
   )
   expect((await screen.findByRole("status")).textContent).toContain(
-    "cannot read gateway policies"
+    "cannot read spend limits"
   )
   expect(screen.queryByText("$0.00")).toBeNull()
 })

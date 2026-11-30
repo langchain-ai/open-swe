@@ -3,16 +3,10 @@ import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 
 import {
-  currency,
   gatewaySpendQueryOptions,
+  spendLabels,
   tightestLimit,
 } from "@/lib/gatewaySpend"
-
-const dollars = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-  maximumFractionDigits: 0,
-})
 
 const resetDate = new Intl.DateTimeFormat(undefined, {
   month: "short",
@@ -39,11 +33,7 @@ export function SidebarUsageMeter({
 
   const { limit, used, cap } = tightest
   const reached = used >= cap
-  const wholeCap = Number.isInteger(cap) && cap > 0
-  const usedLabel = wholeCap
-    ? dollars.format(reached ? used : Math.floor(used))
-    : currency.format(used)
-  const capLabel = wholeCap ? dollars.format(cap) : currency.format(cap)
+  const { used: usedLabel, cap: capLabel } = spendLabels(used, cap)
   const resets = limit.resets_at ? new Date(limit.resets_at) : null
   const resetLabel = resets
     ? (SHORT_WINDOWS.has(limit.window) ? resetTime : resetDate).format(resets)
@@ -54,7 +44,7 @@ export function SidebarUsageMeter({
       to="/usage"
       search={{ period: undefined }}
       onClick={onNavigate}
-      aria-label={`${usedLabel} of ${capLabel} ${limit.window} spend cap${reached ? ", cap reached" : ""}${resetLabel ? `, resets ${resetLabel}` : ""}. Open Usage`}
+      aria-label={`${usedLabel} of ${capLabel} ${limit.window} spend limit${reached ? ", limit reached" : ""}${resetLabel ? `, resets ${resetLabel}` : ""}. Open Usage`}
       className="flex flex-col gap-space-1 rounded-md px-space-2 py-space-1 text-xxs hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"
     >
       <span className="flex items-baseline justify-between gap-space-2">
@@ -70,7 +60,7 @@ export function SidebarUsageMeter({
         </span>
         {resetLabel && (
           <span className="shrink-0 text-tertiary">
-            {reached ? "Cap reached · " : ""}Resets{" "}
+            {reached ? "Limit reached · " : ""}Resets{" "}
             <time dateTime={limit.resets_at ?? undefined}>{resetLabel}</time>
           </span>
         )}

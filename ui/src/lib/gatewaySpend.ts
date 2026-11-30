@@ -2,10 +2,27 @@ import { queryOptions } from "@tanstack/react-query"
 
 import { api, type GatewaySpendLimit } from "@/lib/api"
 
-export const currency = new Intl.NumberFormat("en-US", {
+const currency = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",
 })
+
+const dollars = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  maximumFractionDigits: 0,
+})
+
+/** Spend and cap labels: whole dollars for whole-dollar caps, cents otherwise. */
+export function spendLabels(used: number, cap: number) {
+  const whole = Number.isInteger(cap) && cap > 0
+  return {
+    used: whole
+      ? dollars.format(used >= cap ? used : Math.floor(used))
+      : currency.format(used),
+    cap: whole ? dollars.format(cap) : currency.format(cap),
+  }
+}
 
 /**
  * A person's gateway spend caps. Spend changes outside Robin, so ready data
@@ -21,6 +38,22 @@ export const gatewaySpendQueryOptions = (userId: string) =>
     refetchOnWindowFocus: true,
     retry: false,
   })
+
+const GENERATED_NAME =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** A cap's own name, or null when the gateway named it with a bare id. */
+export function capName(limit: GatewaySpendLimit) {
+  const name = limit.name.trim()
+  return name && name !== limit.policy_id && !GENERATED_NAME.test(name)
+    ? name
+    : null
+}
+
+/** "Monthly limit" for a cap window. */
+export function windowLabel(limit: GatewaySpendLimit) {
+  return `${limit.window.charAt(0).toUpperCase()}${limit.window.slice(1)} limit`
+}
 
 /** The cap window with the highest share used, which stops work first. */
 export function tightestLimit(limits: Array<GatewaySpendLimit>) {
