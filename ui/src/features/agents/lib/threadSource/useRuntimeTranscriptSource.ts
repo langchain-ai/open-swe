@@ -9,8 +9,13 @@ import {
   isViewerSender,
   type QueueViewer,
 } from "@/features/agents/lib/queuedMessages"
-import { useTranscript } from "@/features/agents/lib/runtimeTranscript/useTranscript"
+import {
+  INPUT_STATUS,
+  TURN_STATUS,
+  useTranscript,
+} from "@/features/agents/lib/runtimeTranscript/useTranscript"
 import type {
+  InputItem,
   Item,
   MessageItem,
   TextBlock,
@@ -19,7 +24,7 @@ import type {
 } from "@/features/agents/lib/runtimeTranscript/useTranscript"
 import { streamMessagesToUi } from "@/features/agents/lib/streamMessagesToUi"
 import type { QueuedTurn } from "@/features/agents/lib/transcript/reducer"
-import type { Message } from "@/features/agents/lib/types"
+import { DELIVERY_STATUS, type Message } from "@/features/agents/lib/types"
 import {
   runStartCommand,
   startRun as postRunStart,
@@ -73,7 +78,7 @@ export function useRuntimeTranscriptSource(
     messages,
     shownFrom: 0,
     queued,
-    isRunning: turns.some((turn) => turn.status === "running"),
+    isRunning: turns.some((turn) => turn.status === TURN_STATUS.running),
     isHydrating: transcript.status === "loading",
     hydration: hydration.promise,
     error: transcript.error,
@@ -145,7 +150,7 @@ function text(blocks: ReadonlyArray<TextBlock> | null): string {
     .join("")
 }
 
-function human(item: MessageItem, id: string): HumanMessage {
+function human(item: MessageItem | InputItem, id: string): HumanMessage {
   return new HumanMessage({ id, content: text(item.content) })
 }
 
@@ -211,17 +216,48 @@ function turnMessages(turn: Turn): Array<BaseMessage> {
   return messages
 }
 
-/** Every turn but the queued ones, which show in the queue until they run. */
+const INPUT_STATUSES: ReadonlySet<string> = new Set(Object.values(INPUT_STATUS))
+
+/**
+ * Whether a turn's inputs wait for their run. A queued interrupt answer leaves
+ * its turn `queued` with its inputs delivered. Runtimes before input status
+ * (langgraph-api 0.20) send `completed`, so their turns fall back to the
+ * turn's status.
+ */
+function waitsInQueue(turn: Turn): boolean {
+  return turn.inputs.some((input) => INPUT_STATUSES.has(input.status))
+    ? turn.inputs.some((input) => input.status === INPUT_STATUS.queued)
+    : turn.status === TURN_STATUS.queued
+}
+
+/** Every turn but those whose inputs wait in the queue. */
 function toMessages(turns: ReadonlyArray<Turn>): Array<Message> {
+  const sent = turns.filter((turn) => !waitsInQueue(turn))
+  const delivery = new Map(
+    sent.flatMap((turn) => {
+      const status =
+        turn.status === TURN_STATUS.error
+          ? { deliveryStatus: DELIVERY_STATUS.failed, deliveryTurnId: turn.id }
+          : { deliveryStatus: DELIVERY_STATUS.cancelled }
+      return turn.inputs.flatMap((input, index) =>
+        input.status === INPUT_STATUS.undelivered
+          ? [[turnMessages(turn)[index]?.id, status] as const]
+          : []
+      )
+    })
+  )
   return streamMessagesToUi(
-    turns.filter((turn) => turn.status !== "queued").flatMap(turnMessages),
+    sent.flatMap(turnMessages),
     [],
     messageArrivalTimestamp
-  )
+  ).map((message) => {
+    const status = delivery.get(message.id)
+    return status ? { ...message, ...status } : message
+  })
 }
 
 /**
- * Queued turns as the queue's rows, oldest first.
+ * Turns whose inputs wait for their run as the queue's rows, oldest first.
  *
  * The transcript has every queued turn on the thread, teammates' too, so a row
  * is the viewer's only when its envelope names them as its sender. Only those
@@ -233,7 +269,7 @@ function toQueued(
   viewer: QueueViewer | undefined
 ): Array<QueuedTurn> {
   return turns.flatMap((turn): Array<QueuedTurn> => {
-    if (turn.status !== "queued") return []
+    if (!waitsInQueue(turn)) return []
     const message = streamMessagesToUi(
       turnMessages(turn),
       [],

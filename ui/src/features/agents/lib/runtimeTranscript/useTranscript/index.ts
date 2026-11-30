@@ -5,4 +5,4 @@ export type {
   UseTranscriptResult,
 } from "./use-transcript"
 export type { TranscriptError } from "./requests"
-export type * from "./types"
+export * from "./types"

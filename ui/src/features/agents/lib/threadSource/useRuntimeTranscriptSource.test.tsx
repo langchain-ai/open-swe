@@ -5,18 +5,23 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { cleanup, renderHook, waitFor } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest"
 
-import type { Message } from "@/features/agents/lib/types"
+import { DELIVERY_STATUS, type Message } from "@/features/agents/lib/types"
+import { INPUT_STATUS } from "@/features/agents/lib/runtimeTranscript/useTranscript"
 import { useRuntimeTranscriptSource } from "./useRuntimeTranscriptSource"
 
 const THREAD_ID = "0a0a1da6-3079-464a-a711-b6854644f93c"
 const ME = "01a0d7f1-a51a-7322-9449-dbc1f8d1d90a"
 
 /** A sender's `<input-message>`, as Robin wraps what a person sends. */
-function envelope(sender: string, text: string) {
+function envelope(
+  sender: string,
+  text: string,
+  status: string = INPUT_STATUS.delivered
+) {
   return {
     type: "message",
     role: "user",
-    status: "completed",
+    status,
     content: [
       {
         type: "text",
@@ -123,7 +128,9 @@ function queuedTurn(id: string, sender: string, text: string) {
     id,
     status: "queued",
     run_ids: [id],
-    inputs: [{ id: `${id}:input`, ...envelope(sender, text) }],
+    inputs: [
+      { id: `${id}:input`, ...envelope(sender, text, INPUT_STATUS.queued) },
+    ],
     items: [],
   }
 }
@@ -294,6 +301,161 @@ it("lists the follow-ups queued behind a running turn, and gives only the viewer
       senderLogin: null,
     },
   ])
+})
+
+it("shows how its run ended on a follow-up the agent never read", async () => {
+  const FAILED_RUN = "01a218db-0000-7000-8000-0000000fa11d"
+  stubRuntime({
+    ...settledPage,
+    turns: [
+      {
+        id: FAILED_RUN,
+        status: "error",
+        run_ids: [FAILED_RUN],
+        inputs: [
+          {
+            id: `${FAILED_RUN}:input`,
+            ...envelope(
+              `user:${ME}`,
+              "then say FAILED",
+              INPUT_STATUS.undelivered
+            ),
+          },
+        ],
+        items: [],
+      },
+      {
+        id: FOLLOW_UP_RUN,
+        status: "cancelled",
+        run_ids: [FOLLOW_UP_RUN],
+        inputs: [
+          {
+            id: "5700d34f-3693-4afc-8500-1e3ef241150c",
+            ...envelope(
+              `user:${ME}`,
+              "then say QUEUED",
+              INPUT_STATUS.undelivered
+            ),
+          },
+        ],
+        items: [],
+      },
+      settledPage.turns[1],
+    ],
+  })
+
+  const { result } = mount()
+  await waitFor(() => expect(result.current.isHydrating).toBe(false))
+
+  expect(
+    result.current.messages.map((message) => ({
+      ...read(message),
+      deliveryStatus: message.deliveryStatus,
+      deliveryTurnId: message.deliveryTurnId,
+    }))
+  ).toEqual([
+    {
+      author: "user",
+      parts: [
+        "run sleep 20 && echo hi in your sandbox, then reply with the output",
+      ],
+      deliveryStatus: undefined,
+      deliveryTurnId: undefined,
+    },
+    {
+      author: "agent",
+      parts: [
+        "I’ll run the command in the sandbox and return its output.",
+        "tool execute",
+        "```text\nhi\n```",
+      ],
+      deliveryStatus: undefined,
+      deliveryTurnId: undefined,
+    },
+    {
+      author: "user",
+      parts: ["then say QUEUED"],
+      deliveryStatus: DELIVERY_STATUS.cancelled,
+      deliveryTurnId: undefined,
+    },
+    {
+      author: "user",
+      parts: ["then say FAILED"],
+      deliveryStatus: DELIVERY_STATUS.failed,
+      deliveryTurnId: FAILED_RUN,
+    },
+  ])
+  expect(result.current.queued).toEqual([])
+})
+
+it("queues by turn status on a runtime that sends no input status", async () => {
+  stubRuntime({
+    ...runningPage,
+    turns: runningPage.turns.map((turn) => ({
+      ...turn,
+      inputs: turn.inputs.map((input) => ({ ...input, status: "completed" })),
+    })),
+  })
+
+  const { result } = mount()
+  await waitFor(() => expect(result.current.isHydrating).toBe(false))
+
+  expect(result.current.messages.map(read)).toEqual([
+    {
+      author: "user",
+      parts: [
+        "run sleep 20 && echo hi in your sandbox, then reply with the output",
+      ],
+    },
+    {
+      author: "agent",
+      parts: [
+        "I’ll run the command in the sandbox and return its output.",
+        "tool execute",
+      ],
+    },
+  ])
+  expect(
+    result.current.queued.map((entry) => read(entry.message).parts.join(""))
+  ).toEqual(["then say QUEUED", "sent from GitHub", "a teammate's follow-up"])
+})
+
+it("keeps a turn in the conversation, not the queue, while its answer to an interrupt waits to run", async () => {
+  stubRuntime({
+    ...settledPage,
+    turns: [
+      {
+        id: FIRST_RUN,
+        status: "queued",
+        run_ids: [FIRST_RUN, "01a218db-0000-7000-8000-0000000a5e3e"],
+        inputs: [firstInput],
+        items: [
+          intro,
+          { ...execute, status: "awaiting_approval", output: null },
+        ],
+      },
+    ],
+  })
+
+  const { result } = mount()
+  await waitFor(() => expect(result.current.isHydrating).toBe(false))
+
+  expect(result.current.messages.map(read)).toEqual([
+    {
+      author: "user",
+      parts: [
+        "run sleep 20 && echo hi in your sandbox, then reply with the output",
+      ],
+    },
+    {
+      author: "agent",
+      parts: [
+        "I’ll run the command in the sandbox and return its output.",
+        "tool execute",
+      ],
+    },
+  ])
+  expect(result.current.queued).toEqual([])
 })
 
 it("fails the load, rather than waiting, when the runtime doesn't have the thread", async () => {

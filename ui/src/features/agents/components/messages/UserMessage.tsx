@@ -2,6 +2,7 @@ import {
   ChatMessage,
   ChatMessageBody,
 } from "@langchain/macaw-components/ChatMessage"
+import type { ChatMessageStatus } from "@langchain/macaw-components/ChatMessage"
 import { Button } from "@langchain/macaw-components/Button"
 import { CopyIconButton } from "@langchain/macaw-components/CopyButton"
 import { Link } from "@langchain/macaw-components/Link"
@@ -22,11 +23,21 @@ import { MessageTimestamp } from "./MessageTimestamp"
 import { Banner } from "@langchain/macaw-components/Banner"
 import { TaskEventMessage } from "./TaskEventMessage"
 import { SlackMrkdwn } from "./SlackMrkdwn"
-import type { Message } from "@/features/agents/lib/types"
+import {
+  DELIVERY_STATUS,
+  type DeliveryStatus,
+  type Message,
+} from "@/features/agents/lib/types"
 import type { PassageReply } from "@/features/agents/utils/passageReply"
 import { cn } from "@/lib/utils"
 
 const COLLAPSED_MAX_HEIGHT_PX = 250
+
+const CHAT_STATUS: Record<DeliveryStatus, ChatMessageStatus> = {
+  [DELIVERY_STATUS.sending]: "submitting",
+  [DELIVERY_STATUS.failed]: "failed",
+  [DELIVERY_STATUS.cancelled]: "stopped",
+}
 
 type UserMessageProps = { message: Message; threadId?: string }
 
@@ -143,7 +154,11 @@ function StandardUserMessage({ message, threadId }: UserMessageProps) {
             <div
               ref={textRef}
               className={cn(
-                "text-sm leading-[1.6] [overflow-wrap:anywhere] whitespace-pre-wrap text-primary",
+                "text-sm leading-[1.6] [overflow-wrap:anywhere] whitespace-pre-wrap",
+                message.deliveryStatus === DELIVERY_STATUS.failed ||
+                  message.deliveryStatus === DELIVERY_STATUS.cancelled
+                  ? "text-secondary"
+                  : "text-primary",
                 !isSystem && !expanded && "overflow-hidden"
               )}
               style={
@@ -196,12 +211,9 @@ function StandardUserMessage({ message, threadId }: UserMessageProps) {
       message={{
         id: message.id,
         role: isSystem ? "system" : "user",
-        status:
-          message.deliveryStatus === "failed"
-            ? "failed"
-            : message.deliveryStatus
-              ? "submitting"
-              : "completed",
+        status: message.deliveryStatus
+          ? CHAT_STATUS[message.deliveryStatus]
+          : "completed",
         content: [],
       }}
       className="group/turn my-space-4"
@@ -306,13 +318,18 @@ function StandardUserMessage({ message, threadId }: UserMessageProps) {
         <div
           className={cn(
             "mt-space-1 pr-space-1 text-right text-xxs leading-4",
-            message.deliveryStatus === "failed"
+            message.deliveryStatus === DELIVERY_STATUS.failed
               ? "text-error-secondary"
-              : "text-secondary"
+              : message.deliveryStatus === DELIVERY_STATUS.cancelled
+                ? "text-tertiary"
+                : "text-secondary"
           )}
         >
-          {message.deliveryStatus !== "failed" ? (
+          {/* TODO: a "Send again" button on cancelled and failed messages, so the sender can deliver one without retyping it. */}
+          {message.deliveryStatus === DELIVERY_STATUS.sending ? (
             "Sending"
+          ) : message.deliveryStatus === DELIVERY_STATUS.cancelled ? (
+            "Cancelled"
           ) : (
             <Tooltip
               title="Click to copy debug details"

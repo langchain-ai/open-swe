@@ -26,7 +26,11 @@ import { BackgroundEvent } from "@/features/agents/lib/backgroundEvent"
 import { streamMessagesToUi } from "@/features/agents/lib/streamMessagesToUi"
 import { attachmentUrl } from "@/features/agents/lib/transcript/api"
 import type { TaskEventMetadata } from "@/features/agents/lib/structuredInputMessages"
-import type { Message, ToolExecutionChunk } from "@/features/agents/lib/types"
+import {
+  DELIVERY_STATUS,
+  type Message,
+  type ToolExecutionChunk,
+} from "@/features/agents/lib/types"
 
 vi.mock("@/lib/appCommands", () => ({
   useAppCommand: () => undefined,
@@ -143,7 +147,7 @@ describe("Messages", () => {
             id: "failed-message",
             author: "user",
             timestamp: "2026-11-06T20:18:00Z",
-            deliveryStatus: "failed",
+            deliveryStatus: DELIVERY_STATUS.failed,
             deliveryError: "the message could not be started",
             deliveryTurnId: "failed-turn",
             chunks: [{ kind: "text", text: "When is the job scheduled?" }],
@@ -178,6 +182,28 @@ describe("Messages", () => {
       )
     )
     Reflect.deleteProperty(navigator, "clipboard")
+  })
+
+  it("labels a message cancelled before the agent read it", () => {
+    render(
+      <Messages
+        messages={[
+          {
+            id: "cancelled-message",
+            author: "user",
+            timestamp: "2026-11-06T20:18:00Z",
+            deliveryStatus: DELIVERY_STATUS.cancelled,
+            chunks: [{ kind: "text", text: "When is the job scheduled?" }],
+          },
+        ]}
+        isStreaming={false}
+      />,
+      { wrapper }
+    )
+    expect(screen.getByText("When is the job scheduled?")).toBeTruthy()
+    expect(screen.getByText("Cancelled")).toBeTruthy()
+    expect(screen.queryByText("Sending")).toBeNull()
+    expect(screen.queryByText("Failed to send")).toBeNull()
   })
 
   it("copies a user's full message and passage replies without metadata", async () => {

@@ -234,11 +234,24 @@ export type Chunk =
   | ImageChunk
   | RemoteImageChunk
 
+/**
+ * A user message that hasn't reached the agent: still sending, failed before
+ * its run started, or cancelled before its run started.
+ */
+export const DELIVERY_STATUS = {
+  sending: "sending",
+  failed: "failed",
+  cancelled: "cancelled",
+} as const
+
+export type DeliveryStatus =
+  (typeof DELIVERY_STATUS)[keyof typeof DELIVERY_STATUS]
+
 export interface Message {
   id: string
   author: Author
   timestamp: string
-  deliveryStatus?: "sending" | "failed"
+  deliveryStatus?: DeliveryStatus
   deliveryError?: string
   deliveryTurnId?: string
   optimistic?: boolean

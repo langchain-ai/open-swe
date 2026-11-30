@@ -56,13 +56,29 @@ export type EndReason =
   | "refusal"
   | "other"
 
-export type TurnStatus =
-  | "queued"
-  | "running"
-  | "paused"
-  | "completed"
-  | "error"
-  | "cancelled"
+/**
+ * Whether the agent got a turn's input: queued until its run starts, then
+ * delivered, or undelivered when the run ended before the input reached the
+ * thread's state.
+ */
+export const INPUT_STATUS = {
+  queued: "queued",
+  delivered: "delivered",
+  undelivered: "undelivered",
+} as const
+
+export type InputStatus = (typeof INPUT_STATUS)[keyof typeof INPUT_STATUS]
+
+export const TURN_STATUS = {
+  queued: "queued",
+  running: "running",
+  paused: "paused",
+  completed: "completed",
+  error: "error",
+  cancelled: "cancelled",
+} as const
+
+export type TurnStatus = (typeof TURN_STATUS)[keyof typeof TURN_STATUS]
 
 export interface TextBlock {
   type: "text" | "reasoning"
@@ -87,6 +103,14 @@ export interface MessageItem {
   /** Assistant messages only. */
   name?: string | null
   end_reason?: EndReason | null
+}
+
+export interface InputItem {
+  type: "message"
+  id: string | null
+  role: Role | (string & {})
+  status: InputStatus
+  content: TextBlock[]
 }
 
 export interface ToolCallItem {
@@ -118,7 +142,7 @@ export interface Turn {
   id: string
   status: TurnStatus
   run_ids: string[]
-  inputs: MessageItem[]
+  inputs: InputItem[]
   /** Oldest first. */
   items: Item[]
 }

@@ -33,11 +33,12 @@ import {
 } from "@/features/agents/lib/contextUsage"
 import { attachmentUrl, fetchToolOutput } from "./api"
 import type { StructuredEntity } from "@/features/agents/lib/structuredInputMessages"
-import type {
-  AnyImageChunk,
-  Chunk,
-  Message,
-  ToolExecutionChunk,
+import {
+  DELIVERY_STATUS,
+  type AnyImageChunk,
+  type Chunk,
+  type Message,
+  type ToolExecutionChunk,
 } from "@/features/agents/lib/types"
 import type {
   JsonObject,
@@ -1265,7 +1266,7 @@ function turnMessages(
           turn.state === "failed" && turn.startedAt === null
             ? {
                 ...message,
-                deliveryStatus: "failed",
+                deliveryStatus: DELIVERY_STATUS.failed,
                 deliveryError: turn.error ?? undefined,
                 deliveryTurnId: turn.turnId,
               }
