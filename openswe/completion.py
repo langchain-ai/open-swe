@@ -36,6 +36,7 @@ from openswe.github.app import get_github_app_installation_token
 from openswe.github.comments import post_github_comment
 from openswe.invocation import resolve_invocation_id
 from openswe.review.findings import REVIEWER_SHADOW_THREAD_KIND, REVIEWER_THREAD_KIND
+from openswe.review.model_access import BlockedReview
 from openswe.review.run_failure import ReviewRunFailure
 from openswe.review_apps.outcomes import ReviewOutcomes
 from openswe.slack.client import (
@@ -465,7 +466,10 @@ async def handle_run_completion(payload: dict[str, Any]) -> dict[str, str]:
     await _settle_transcript_turn(thread_id, run_id, status)
     from openswe.review.events import ReviewEvents
 
-    await ReviewEvents.completed(thread_id, run_id, status)
+    # A review run no model call got through for completes on the runtime's own answer;
+    # its pull request is told it failed, and the same head runs again later.
+    blocked = await BlockedReview.ended(thread_id, run_id) if status == "success" else None
+    await ReviewEvents.completed(thread_id, run_id, "error" if blocked is not None else status)
     try:
         await ReviewOutcomes.completed(thread_id, run_id, status)
     except Exception:
@@ -518,6 +522,8 @@ async def handle_run_completion(payload: dict[str, Any]) -> dict[str, str]:
     if status == "success" or status in _TERMINAL_FAILURE_STATUSES:
         await TaskMessage.deliver_to(thread_id)
         await EventSubscription.deliver_to(thread_id, "enqueue")
+    if blocked is not None:
+        return await blocked.fail()
     if status == "success":
         return await _handle_successful_run(thread_id, run_id, payload)
     if (

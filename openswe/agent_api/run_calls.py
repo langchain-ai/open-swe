@@ -157,6 +157,7 @@ from openswe.middleware.settle_review_check import settle_review_check
 from openswe.middleware.stale_execution import StaleExecutionReporter
 from openswe.middleware.task_coordination import TaskCoordinationMiddleware
 from openswe.middleware.transcript import TranscriptMiddleware, queue_run_notice, within_namespace
+from openswe.review.model_access import BlockedReview
 from openswe.review_scout.graph import finish_scout_plan
 from openswe.run_config import RunConfig
 from openswe.sandboxes.browsers import ThreadBrowser
@@ -732,6 +733,10 @@ class TokenRun:
         await self._reporting(
             request, "run_ended", ended, messages=messages_from_dict(request.replies)
         )
+        if self.kind.reviews and request.model_failure is not None:
+            await BlockedReview.record(
+                RunConfig.from_config(self.config), self.run_id, request.model_failure
+            )
         if delivery := self._automation_delivery():
             await delivery.ended()
         return Done()

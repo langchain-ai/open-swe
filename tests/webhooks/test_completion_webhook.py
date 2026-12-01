@@ -1,3 +1,4 @@
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -7,11 +8,17 @@ from unittest.mock import AsyncMock
 import pytest
 
 from openswe import completion, session_cost
+from openswe.github import webhook
+from openswe.jobs import queue
 from openswe.message_queue import QueuedMessage
-from openswe.review import run_failure
+from openswe.review import model_access, run_failure
+from openswe.review.model_access import BlockedReview
+from openswe.review_scout.launch import ReviewScoutTarget
+from openswe.run_config import RunConfig
 from openswe.slack import thinking as slack_thinking
 from openswe.tasks import events, store
-from openswe.threads import runs
+from openswe.threads import index, runs
+from openswe.webhooks import common as webhook_common
 from tests.conftest import MemoryEventClaims, serve_runs_from
 
 pytestmark = pytest.mark.usefixtures("registry_db")
@@ -243,6 +250,177 @@ async def test_interrupted_reviewer_leaves_one_status_comment(
     assert pull.edits == [(901, pull.comments[0])]
     # publish_review deletes the tracked status comment once a later run succeeds.
     assert metadata["status_comment_id"] == 901
+
+
+class _BlockedHead:
+    """The pull request a blocked review's retry reads, open at ``head_sha``."""
+
+    def __init__(self, head_sha: str) -> None:
+        self.head_sha = head_sha
+
+    @asynccontextmanager
+    async def as_app(self, owner: str, repo: str, number: int) -> AsyncIterator[_BlockedHead]:
+        yield self
+
+    async def pull(self) -> dict[str, Any]:
+        return {"state": "open", "head": {"sha": self.head_sha}}
+
+
+async def _blocked_review_thread(
+    kind: str, metadata: dict[str, object] | None = None, **cfg_fields: object
+) -> None:
+    await index.create(
+        "t1",
+        runtime="mda",
+        metadata={
+            "kind": kind,
+            "head_sha": "abc",
+            "last_reviewed_sha": "older",
+            "current_reviewer_run_id": "run-1",
+            "slack_thread": {"channel_id": "C1", "thread_ts": "123.45"},
+            "pr": {"owner": "acme", "name": "widgets", "number": 7},
+        }
+        | (metadata or {}),
+    )
+    fields: dict[str, object] = {
+        "thread_id": "t1",
+        "repo": {"owner": "acme", "name": "widgets"},
+        "pr_number": 7,
+        "pr_title": "Change",
+        "base_sha": "base",
+        "head_sha": "abc",
+        "github_login": "alice",
+        "github_user_id": "42",
+        "source": "github",
+    }
+    cfg = RunConfig.model_validate(fields | cfg_fields)
+    # What the run's end records once its last model call was a gateway 402.
+    await BlockedReview.record(cfg, "run-1", "model_access")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["reviewer", "review-scout"])
+async def test_a_review_blocked_on_model_access_is_reported_and_runs_again(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, kind: str
+) -> None:
+    await _blocked_review_thread(kind)
+    monkeypatch.setattr(completion, "langgraph_client", lambda: _FakeClient({}))
+    monkeypatch.setattr(run_failure, "set_reviewer_thread_metadata", AsyncMock())
+    pull = _FakePull()
+    monkeypatch.setattr(run_failure.PullRequestClient, "as_app", pull.as_app)
+
+    with caplog.at_level(logging.ERROR, logger=run_failure.__name__):
+        result = await completion.handle_run_completion(
+            {"thread_id": "t1", "run_id": "run-1", "status": "success"}
+        )
+
+    assert result == {"status": "ok", "reason": "review blocked on model access"}
+    [logged] = [r for r in caplog.records if r.getMessage() == "Review run failed"]
+    failure = logged.__dict__["review_run_failure"]
+    assert (failure["code"], failure["status"], failure["retrying"]) == (
+        "model_access",
+        "model_access",
+        True,
+    )
+    if kind == "reviewer":
+        [comment] = pull.comments
+        assert "spending limit was reached" in comment
+        assert "run it again by itself" in comment
+    else:
+        # The review page reads the scout's own run.
+        assert pull.comments == []
+    job = await queue.get(f"{BlockedReview.JOB}:t1")
+    assert job is not None
+
+    trigger = AsyncMock(return_value={"success": True})
+    monkeypatch.setattr(webhook, "trigger_pr_review_from_ref", trigger)
+    start = AsyncMock(return_value="run-2")
+    monkeypatch.setattr(ReviewScoutTarget, "start", start)
+    monkeypatch.setattr(model_access.PullRequestClient, "as_app", _BlockedHead("abc").as_app)
+    monkeypatch.setattr(
+        model_access, "get_github_app_installation_token", AsyncMock(return_value="token")
+    )
+    monkeypatch.setattr(webhook_common, "create_review_check_run", AsyncMock(return_value=55))
+    track = AsyncMock()
+    monkeypatch.setattr(webhook_common, "track_review_check_run", track)
+
+    # Once the gateway lets calls through again, the same head runs again on its own.
+    await BlockedReview.retry(job)
+
+    if kind == "reviewer":
+        trigger.assert_awaited_once()
+        assert trigger.await_args is not None
+        assert trigger.await_args.kwargs["github_login"] == "alice"
+        assert trigger.await_args.kwargs["github_user_id"] == 42
+        assert trigger.await_args.kwargs["slack_channel_id"] == "C1"
+        # The blocked run's check closed as neutral; the retry publishes to its own.
+        assert track.await_args is not None
+        assert track.await_args.kwargs["check_run_id"] == 55
+        start.assert_not_awaited()
+    else:
+        start.assert_awaited_once()
+        trigger.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_blocked_review_whose_head_moved_is_not_run_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _blocked_review_thread("reviewer")
+    blocked = await BlockedReview.ended("t1", "run-1")
+    assert blocked is not None
+    trigger = AsyncMock(return_value={"success": True})
+    monkeypatch.setattr(webhook, "trigger_pr_review_from_ref", trigger)
+    monkeypatch.setattr(model_access.PullRequestClient, "as_app", _BlockedHead("def").as_app)
+
+    await blocked.run_again()
+
+    trigger.assert_not_awaited()
+    assert await BlockedReview.ended("t1", "run-1") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("metadata", "cfg_fields"),
+    [
+        ({}, {"reviewer_event": "preview_ready"}),
+        ({"last_reviewed_sha": "abc", "last_reviewed_run_id": "run-1"}, {}),
+    ],
+)
+async def test_only_an_unreviewed_head_is_recorded_as_blocked(
+    metadata: dict[str, object], cfg_fields: dict[str, str]
+) -> None:
+    # A preview's app review, and a review blocked after it published, have nothing to redo.
+    await _blocked_review_thread("reviewer", metadata, **cfg_fields)
+
+    assert await BlockedReview.ended("t1", "run-1") is None
+
+
+@pytest.mark.asyncio
+async def test_a_blocked_re_review_of_a_reviewed_head_is_recorded() -> None:
+    # An earlier run reviewed this head; this one was blocked before it published.
+    await _blocked_review_thread(
+        "reviewer", {"last_reviewed_sha": "abc", "last_reviewed_run_id": "run-0"}
+    )
+
+    blocked = await BlockedReview.ended("t1", "run-1")
+    assert blocked is not None
+    assert blocked.head_sha == "abc"
+
+
+@pytest.mark.asyncio
+async def test_a_completed_review_is_not_reported_as_blocked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _blocked_review_thread("reviewer")
+    monkeypatch.setattr(completion, "langgraph_client", lambda: _FakeClient({"kind": "reviewer"}))
+
+    # A later run on the thread that the model answered completes as it always did.
+    result = await completion.handle_run_completion(
+        {"thread_id": "t1", "run_id": "run-2", "status": "success"}
+    )
+
+    assert result == {"status": "ignored", "reason": "not an agent Slack run"}
 
 
 @pytest.mark.asyncio

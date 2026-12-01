@@ -55,7 +55,7 @@ from runtime_api.loop import (
     RunEnded,
     ScoutPlanEnd,
 )
-from runtime_api.model_errors import is_model_failure_reply
+from runtime_api.model_errors import is_model_failure_reply, model_failure_kind
 from runtime_api.models import model_for
 from runtime_api.operations import RunRequest
 from runtime_api.provenance import Provenance
@@ -82,6 +82,14 @@ _json_dicts = TypeAdapter(list[dict[str, JsonValue]])
 _ROLE: Final = "task-role:"
 # Starts the id of the message holding what the backend worked out for this run.
 _RUN_CONTEXT: Final = "run-context:"
+# How a run that ended on the runtime's own answer ended, by that answer's kind.
+_END_REASONS: Final = {
+    "model_access": "model_access",
+    "outage": "model_outage",
+    "refusal": "model_refusal",
+}
+# The runtime's answers a later run may get past, once the gateway or provider lets it.
+_RETRIED_FAILURES: Final = frozenset({"model_access", "outage"})
 
 
 def content_text(content: object) -> str:
@@ -603,9 +611,13 @@ class RunLoop:
         messages = _messages(state)
         current = run_id()
         outbox = self._backend.outbox
+        failure = model_failure_kind(messages[-1]) if messages else None
         if messages and _LIMIT_MARKER in content_text(messages[-1].content):
             outbox.notify(STEP_LIMIT_REACHED, RunRequest(run_id=current))
         for work in self.rules.at_end:
+            if work == "finish_scout_plan" and failure in _RETRIED_FAILURES:
+                # Its retry plans this head once the model can be called again.
+                continue
             if work == "settle_review_check":
                 outbox.notify(SETTLE_REVIEW_CHECK, RunRequest(run_id=current))
             else:
@@ -626,10 +638,15 @@ class RunLoop:
             for message in messages
             if isinstance(message, AIMessage) and message.usage_metadata
         ]
+        if failure is not None:
+            self._backend.run.trace.update(
+                {"end_reason": _END_REASONS.get(failure, failure), "model_failure": failure}
+            )
         ended = RunEnded(
             run_id=current,
             replies=_json_dicts.validate_python(messages_to_dict(replies)),
             invocation_id=self._backend.invocation_id,
+            model_failure=failure,
         )
         outbox.notify(RUN_ENDED, ended)
 

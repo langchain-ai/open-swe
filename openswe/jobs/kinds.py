@@ -77,6 +77,7 @@ __all__ = ["WORKER"]
 from openswe.execution_images import EXECUTION_IMAGES
 from openswe.reconcile import reconcile_stale_runs
 from openswe.review.findings import get_thread_metadata
+from openswe.review.model_access import BlockedReview
 from openswe.review.publish import (
     ReviewCheckResult,
     TrackedReviewCheck,
@@ -123,6 +124,7 @@ WORKER.register(ApprovalWithdrawal.JOB)(ApprovalWithdrawal.retry)
 WORKER.register(ThreadSandbox.DELETE_JOB)(ThreadSandbox.delete_job)
 WORKER.register(ReviewSandboxes.JOB)(ReviewSandboxes.run)
 WORKER.register(ReviewScoutTarget.RETRY_JOB)(ReviewScoutTarget.retry)
+WORKER.register(BlockedReview.JOB)(BlockedReview.retry)
 WORKER.register(TASK_MESSAGE_DELIVERY)(TaskMessage.retry)
 WORKER.register(ProactiveHeartbeat.JOB)(ProactiveHeartbeat.run)
 WORKER.register(ProactiveHeartbeat.MANUAL_JOB)(ProactiveHeartbeat.run_for)

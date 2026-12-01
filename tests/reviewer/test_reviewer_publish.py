@@ -660,7 +660,7 @@ async def test_published_review_registry_failure_does_not_complete_or_invite_dup
         assert result["skipped_empty_re_review"] is True
         post.assert_awaited_once()
         metadata.assert_awaited_once_with(
-            "tid", last_reviewed_sha="a" * 40, last_reviewed_base_sha=""
+            "tid", last_reviewed_sha="a" * 40, last_reviewed_base_sha="", last_reviewed_run_id=None
         )
         settle.assert_awaited_once()
 
@@ -1585,7 +1585,9 @@ async def test_approval_publication_handles_github_rejections(
         assert saved.approved is False
         assert saved.decision == "would_approve"
         assert saved.head_sha == "a" * 40
-        metadata.assert_any_await("tid", last_reviewed_sha="a" * 40, last_reviewed_base_sha="")
+        metadata.assert_any_await(
+            "tid", last_reviewed_sha="a" * 40, last_reviewed_base_sha="", last_reviewed_run_id=None
+        )
         settle_check.assert_awaited_once()
     else:
         assert saved is None

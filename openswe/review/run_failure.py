@@ -5,6 +5,10 @@ webhook's failure reply has nowhere to go. A reviewer's audience reads the pull
 request: its check is settled and its status comment says the review couldn't
 run. A scout's audience reads the review page, which shows the failed run
 itself. Both are logged so failures can be counted and alerted on.
+
+A run the model gateway blocked completes on the runtime's own answer instead of
+failing (``openswe.review.model_access``); it is reported here all the same, saying
+that Robin runs it again by itself.
 """
 
 import logging
@@ -19,6 +23,7 @@ from openswe.github.http import GitHubError
 from openswe.github.pull_request_status import PullRequestClient
 from openswe.review.findings import REVIEWER_THREAD_KIND, set_reviewer_thread_metadata
 from openswe.review.publish import (
+    FAILED_REVIEW_FOLLOW_UP,
     ReviewCheckResult,
     render_failed_status_comment,
     settle_review_check_run,
@@ -68,7 +73,8 @@ class _TerminalError(BaseModel):
 
 
 class ReviewRunFailure(BaseModel):
-    """A reviewer or review-scout run that ended in ``error`` or ``timeout``."""
+    """A reviewer or review-scout run that ended in ``error`` or ``timeout``, or completed
+    blocked on model access (``model_access`` or ``model_outage``)."""
 
     run_kind: ReviewRunKind
     thread_id: str
@@ -78,6 +84,8 @@ class ReviewRunFailure(BaseModel):
     phase: str | None
     reason: str
     thread: _ReviewThread
+    # Whether Robin runs the review again by itself, without a push or a new request.
+    retrying: bool = False
 
     @classmethod
     def of(
@@ -90,6 +98,7 @@ class ReviewRunFailure(BaseModel):
         code: str | None,
         reason: str,
         metadata: Mapping[str, object],
+        retrying: bool = False,
     ) -> Self | None:
         """The failure, or ``None`` for a thread that is not a reviewer's or a scout's."""
         if metadata.get("kind") not in _REVIEW_RUN_KINDS:
@@ -117,6 +126,7 @@ class ReviewRunFailure(BaseModel):
             phase=terminal.phase if terminal else None,
             reason=reason,
             thread=thread,
+            retrying=retrying,
         )
 
     @property
@@ -128,6 +138,7 @@ class ReviewRunFailure(BaseModel):
                 "phase": self.phase,
                 "code": self.code,
                 "status": self.status,
+                "retrying": self.retrying,
                 "pr_repo_full_name": f"{pr.owner}/{pr.name}" if pr.owner and pr.name else None,
                 "pr_number": pr.number,
                 "thread_id": self.thread_id,
@@ -171,6 +182,12 @@ class ReviewRunFailure(BaseModel):
             return False
 
     @property
+    def _follow_up(self) -> str:
+        if self.retrying:
+            return "Robin will run it again by itself once its model calls get through."
+        return FAILED_REVIEW_FOLLOW_UP
+
+    @property
     def _unpublished(self) -> bool:
         """Whether the run died before publishing: publish settles the check and clears the comment."""
         thread = self.thread
@@ -195,7 +212,7 @@ class ReviewRunFailure(BaseModel):
             title="Review couldn't run",
             summary=(
                 f"Robin stopped before it could review this pull request: {self.reason}. "
-                "Push a commit or re-request a review from Robin to run it again."
+                f"{self._follow_up}"
             ),
         )
         await settle_review_check_run(
@@ -217,7 +234,10 @@ class ReviewRunFailure(BaseModel):
         if pr.number is None:
             return False
         body = render_failed_status_comment(
-            pr_number=pr.number, thread_id=self.thread_id, reason=self.reason
+            pr_number=pr.number,
+            thread_id=self.thread_id,
+            reason=self.reason,
+            follow_up=self._follow_up,
         )
         async with PullRequestClient.as_app(pr.owner, pr.name, pr.number) as pull:
             if (comment_id := self.thread.status_comment_id) is not None:

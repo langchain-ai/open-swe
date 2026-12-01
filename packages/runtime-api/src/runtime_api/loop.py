@@ -256,6 +256,9 @@ class RunEnded(Report):
     invocation_id: str | None = None
     # The run's replies without their content: their ids, usage and model, for usage.
     replies: list[dict[str, JsonValue]] = []
+    # The kind of the runtime's own answer the run ended on (``outage``, ``model_access``
+    # or ``refusal``), when no model call could make its last reply.
+    model_failure: str | None = None
 
 
 class ModelFailed(Report):

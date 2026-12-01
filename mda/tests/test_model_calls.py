@@ -68,7 +68,7 @@ from runtime_api.catalog import (
     SandboxCreate,
     SandboxSpec,
 )
-from runtime_api.loop import GatewayCredential
+from runtime_api.loop import RUN_ENDED, GatewayCredential
 from runtime_api.model_errors import classify_exception, is_model_failure_reply
 from runtime_api.provenance import Provenance
 
@@ -634,6 +634,7 @@ async def test_agent_recovers_from_empty_gemini_max_tokens_turn(
     RunLoop(backend).after_agent(result)
     ended = backend.outbox.notify.call_args.args[1]
     assert ended.replies[0]["data"]["usage_metadata"]["output_tokens"] == 12000
+    assert ended.model_failure is None
     if limit == 2:
         assert backend.outbox.replied.call_args.args[0].humans == []
         assert all(not isinstance(m, AIMessage) for m in seen[1])
@@ -1099,6 +1100,7 @@ async def test_a_model_the_workspace_cannot_use_says_so() -> None:
 async def test_a_gateway_spend_limit_ends_with_an_actionable_reply(
     fallback: Callable[[], BaseChatModel] | None,
     error_type: type[openai.APIStatusError] | type[anthropic.APIStatusError],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     body = {"error": {"message": "request blocked by gateway policies: Team cap"}}
     response = httpx2.Response(
@@ -1115,6 +1117,19 @@ async def test_a_gateway_spend_limit_ends_with_an_actionable_reply(
     assert "admin" in content
     assert is_model_failure_reply(answer.result[0])
     assert attempts.models == [_ANTHROPIC]
+
+    # The run completes on that reply; its end says it was blocked, for a review to retry.
+    monkeypatch.setattr("rt.loop.run_id", lambda: "run-1")
+    backend = MagicMock(invocation_id="run-1")
+    backend.run.catalog.loop = LoopRules(at_end=["finish_scout_plan"])
+    RunLoop(backend).after_agent({"messages": [HumanMessage(content="Review"), *answer.result]})
+    # A blocked scout leaves its walkthrough unplanned for its retry.
+    [(endpoint, ended)] = [c.args for c in backend.outbox.notify.call_args_list]
+    assert endpoint is RUN_ENDED
+    assert ended.model_failure == "model_access"
+    backend.run.trace.update.assert_called_once_with(
+        {"end_reason": "model_access", "model_failure": "model_access"}
+    )
 
 
 @pytest.mark.parametrize(

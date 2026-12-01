@@ -520,7 +520,12 @@ def render_status_comment(
     return "\n\n".join(parts)
 
 
-def render_failed_status_comment(*, pr_number: int, thread_id: str, reason: str) -> str:
+FAILED_REVIEW_FOLLOW_UP = "Push a commit or re-request a review from Robin to run it again."
+
+
+def render_failed_status_comment(
+    *, pr_number: int, thread_id: str, reason: str, follow_up: str = FAILED_REVIEW_FOLLOW_UP
+) -> str:
     """Compose the status comment left by a review run that died before publishing.
 
     It takes the place of the "in progress" comment, so the next review deletes
@@ -528,8 +533,7 @@ def render_failed_status_comment(*, pr_number: int, thread_id: str, reason: str)
     """
     parts = [
         "## ⚠️ Robin Review: couldn't run\n\n"
-        f"Robin stopped before it could review this PR: {reason}. "
-        "Push a commit or re-request a review from Robin to run it again."
+        f"Robin stopped before it could review this PR: {reason}. {follow_up}"
     ]
     if ui_url := dashboard_thread_url(thread_id):
         parts.append(f"[Open in Robin]({ui_url})")

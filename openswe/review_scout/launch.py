@@ -15,6 +15,7 @@ from openswe.invocation import new_invocation_id, with_invocation_id
 from openswe.jobs import queue
 from openswe.jobs.queue import Job
 from openswe.prompts import prompt
+from openswe.review.model_access import BlockedReview
 from openswe.run_config import RunConfig
 from openswe.thread_ids import review_scout_thread_id
 from openswe.threads import index, succession
@@ -257,6 +258,12 @@ class ReviewScoutTarget(BaseModel):
         if run.metadata.get(_HEAD_METADATA_KEY) != self.head_sha:
             return None
         if run.status == "success":
+            blocked = await BlockedReview.ended(thread_id, run.run_id)
+            if blocked is not None:
+                return (
+                    f"The review scout stopped because {blocked.reason}. "
+                    "Robin will run it again by itself once its model calls get through."
+                )
             return await self._failure_reply(thread_id)
         if run.status not in _FAILED_STATUSES:
             return None

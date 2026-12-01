@@ -1110,6 +1110,7 @@ async def set_reviewer_thread_metadata(
     pr: ReviewerPRMeta | None = None,
     last_reviewed_sha: str | None = None,
     last_reviewed_base_sha: str | None = None,
+    last_reviewed_run_id: str | None = None,
     head_sha: str | None = None,
     watch: bool | None = None,
     slack_thread: ReviewerSlackThread | None = None,
@@ -1124,6 +1125,8 @@ async def set_reviewer_thread_metadata(
         metadata["last_reviewed_sha"] = last_reviewed_sha
     if last_reviewed_base_sha is not None:
         metadata["last_reviewed_base_sha"] = last_reviewed_base_sha
+    if last_reviewed_run_id is not None:
+        metadata["last_reviewed_run_id"] = last_reviewed_run_id
     if head_sha is not None:
         metadata["head_sha"] = head_sha
     if watch is not None:

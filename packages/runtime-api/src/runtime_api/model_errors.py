@@ -58,8 +58,14 @@ _POLICY_BLOCK_MESSAGES: Final = (
 
 def is_model_failure_reply(message: object) -> bool:
     """Whether ``message`` is the runtime's answer for a model call it could not make."""
+    return model_failure_kind(message) is not None
+
+
+def model_failure_kind(message: object) -> str | None:
+    """The kind of the runtime's answer ``message`` is, or ``None`` for a model's own reply."""
     metadata = getattr(message, "response_metadata", None)
-    return isinstance(metadata, Mapping) and bool(metadata.get(MODEL_FAILURE_REPLY_KEY))
+    kind = metadata.get(MODEL_FAILURE_REPLY_KEY) if isinstance(metadata, Mapping) else None
+    return kind if isinstance(kind, str) and kind else None
 
 
 def code_for_error_type(error_type: str | None) -> str | None:
