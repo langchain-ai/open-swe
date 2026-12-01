@@ -1,71 +1,34 @@
-"""Resolve personal integration access and PR authorship within saved thread scope."""
+"""Resolve personal integration access and PR authorship within saved thread scope.
+
+The rules live on ``RunAuth`` (``openswe.run_auth``); these names keep their callers.
+"""
 
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from openswe.routing.store import INTEGRATIONS
+from openswe.routing.store import INTEGRATIONS as INTEGRATIONS
+from openswe.run_auth import RunAuth
 from openswe.run_config import RunConfig
-from openswe.source_context import SourceContext
-from openswe.tasks.schemas import ThreadMetadata
-from openswe.utils.json_types import thread_metadata
-from openswe.utils.thread_reads import read_thread
 
 
 async def _thread_scope(
     config: Mapping[str, Any] | None = None, *, thread_id: str | None = None
 ) -> tuple[RunConfig, dict[str, Any]]:
     cfg = RunConfig.from_config(config) if config is not None else RunConfig.from_runtime()
-    thread_id = thread_id or cfg.thread_id
-    if not thread_id:
-        raise RuntimeError("Cannot resolve credential scope without a thread_id")
-    thread = await read_thread(thread_id)
-    metadata = thread_metadata(thread)
-    visibility = metadata.get("visibility", "public")
-    if visibility not in ("public", "private"):
-        raise RuntimeError("Cannot resolve credentials for an unknown thread visibility")
-    owner_type = metadata.get("owner_type")
-    if owner_type not in (None, "user", "system"):
-        raise RuntimeError("Cannot resolve credentials for an unknown thread owner type")
-    if owner_type == "system" and visibility != "public":
-        raise RuntimeError("System threads cannot use private credentials")
-    return cfg, metadata
+    return cfg, await RunAuth.of(cfg, thread_id=thread_id).thread_scope()
 
 
 def private_owner_login(cfg: RunConfig, metadata: Mapping[str, Any]) -> str | None:
     """The run's actor when this is a private thread they own, else None."""
-    if metadata.get("visibility", "public") == "public":
-        return None
-    owner = metadata.get("owner_login")
-    login = ((cfg.sender_id or "") if not cfg.github_linked else cfg.github_login or "").strip()
-    if not isinstance(owner, str) or not login or owner.strip().lower() != login.lower():
-        return None
-    return login
-
-
-def _private_owner_login(cfg: RunConfig, metadata: Mapping[str, Any]) -> str:
-    owner = metadata.get("owner_login")
-    if not isinstance(owner, str) or not owner.strip():
-        raise RuntimeError("Private thread has no credential owner")
-    login = private_owner_login(cfg, metadata)
-    if login is None:
-        raise RuntimeError("Personal credentials require the private thread owner to start the run")
-    return login
+    return RunAuth.of(cfg).private_owner(metadata)
 
 
 async def private_credential_login(
     config: Mapping[str, Any] | None = None, *, thread_id: str | None = None
 ) -> str | None:
     """Personal integrations require the saved private owner to start the run."""
-    cfg, metadata = await _thread_scope(config, thread_id=thread_id)
-    # A public thread runs as Robin's bot whoever is in it, linked to GitHub or not.
-    if metadata.get("visibility", "public") == "public":
-        return None
-    if not cfg.github_linked:
-        if not cfg.user_id or metadata.get("owner_login") != f"user:{cfg.user_id}":
-            raise PermissionError("Personal credentials require the private thread owner")
-        return f"user:{cfg.user_id}"
-    return _private_owner_login(cfg, metadata)
+    return await RunAuth.from_config(config, thread_id=thread_id).private_credential_login()
 
 
 @dataclass(frozen=True)
@@ -81,13 +44,7 @@ class GitHubCredentialScope:
     @classmethod
     async def is_public_listening_channel(cls, config: Mapping[str, Any] | None = None) -> bool:
         _, metadata = await _thread_scope(config)
-        slack = SourceContext.from_metadata(metadata).slack_thread
-        return (
-            metadata.get("visibility", "public") == "public"
-            and slack is not None
-            and bool(slack.channel_id)
-            and await INTEGRATIONS.listens_to_channel(slack.channel_id)
-        )
+        return await RunAuth.is_public_listening_channel(metadata)
 
     @classmethod
     async def for_thread(
@@ -98,26 +55,4 @@ class GitHubCredentialScope:
 
 async def pr_author_login() -> str | None:
     """Use the authenticated requester in public listening channels, otherwise the saved owner."""
-    cfg, metadata = await _thread_scope()
-    if not cfg.github_linked:
-        raise PermissionError("GitHub is not linked for this thread")
-    if metadata.get("visibility", "public") == "private":
-        return _private_owner_login(cfg, metadata)
-    ask = await GitHubCredentialScope.is_public_listening_channel()
-    if ask:
-        login = (cfg.github_login or "").strip()
-        if not login:
-            raise RuntimeError("Ask PR creation requires an authenticated requester")
-        return login
-    owner = metadata.get("owner_login")
-    if metadata.get("owner_type") == "system" or not isinstance(owner, str) or not owner.strip():
-        if metadata.get("owner_type") == "user":
-            raise RuntimeError("User-owned thread has no GitHub owner for PR creation")
-        return None
-    login = owner.strip()
-    if metadata.get("owner_user_id") or login.startswith("user:"):
-        user = await ThreadMetadata.model_validate(metadata).owner_if_any()
-        login = user.github_login if user is not None else ""
-    if not login:
-        raise RuntimeError("The thread's owner has no linked GitHub account to open the PR as")
-    return login
+    return await RunAuth.from_config().pr_author_login()

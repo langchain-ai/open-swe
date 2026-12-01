@@ -7,7 +7,7 @@ from uuid import UUID
 
 from runtime_api.skills import RunSkills
 
-from openswe.credential_scope import private_owner_login
+from openswe.run_auth import RunAuth
 from openswe.run_config import RunConfig
 from openswe.skill_store.store import HubSkills
 from openswe.source_context import SourceContext
@@ -63,13 +63,8 @@ class RunSkillStores:
                 or (cfg.slack_thread is not None and not cfg.slack_thread.is_dm)
             ):
                 return cls(None)
-            login = (
-                private_owner_login(cfg, metadata)
-                if cfg.github_linked
-                else f"user:{cfg.user_id}"
-                if cfg.user_id and metadata.get("owner_login") == f"user:{cfg.user_id}"
-                else None
-            )
+            auth = RunAuth.of(cfg)
+            login = auth.private_owner(metadata)
             if not login:
                 return cls(None)
             user = (
@@ -77,7 +72,9 @@ class RunSkillStores:
                 if login.startswith("user:")
                 else await User.for_login("github", login)
             )
-            if user is None or (cfg.user_id is not None and str(user.id) != cfg.user_id):
+            if user is None or (
+                auth.person.user_id is not None and str(user.id) != auth.person.user_id
+            ):
                 return cls(None)
             return cls(user.id)
         except Exception:

@@ -601,10 +601,11 @@ async def test_private_followup_acts_as_github_linked_owner(
     configurable = dispatch.follow_up_configurable(metadata, "thread-1")
     assert configurable["github_login"] == "octocat"
 
-    async def read_thread(_thread_id: str) -> dict[str, Any]:
+    async def read_thread(thread_id: str) -> dict[str, dict[str, str]]:
+        assert thread_id == "thread-1"
         return {"metadata": metadata}
 
-    monkeypatch.setattr(credential_scope, "read_thread", read_thread)
+    monkeypatch.setattr("openswe.utils.thread_reads.read_thread", read_thread)
     assert (
         await credential_scope.private_credential_login({"configurable": configurable}) == "octocat"
     )

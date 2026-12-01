@@ -309,7 +309,12 @@ class RunConfig(BaseModel):
     @classmethod
     def from_runtime(cls) -> Self:
         """Parse the running graph's own ``configurable``."""
-        return cls.from_config(get_config())
+        return cls.from_config(cls.runtime_config())
+
+    @staticmethod
+    def runtime_config() -> Mapping[str, object]:
+        """The running graph's whole ``RunnableConfig``, its run metadata included."""
+        return get_config()
 
     def dump(self) -> dict[str, Any]:
         """The JSON value to store, preserving exactly the keys that were set.
