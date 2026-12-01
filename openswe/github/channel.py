@@ -174,7 +174,13 @@ class _CommentChannel:
         self.run = GitHubThreadRun(
             thread_id=UUID(thread_id),
             input=cast(dict[str, JsonValue], run_input),
-            **await _signed(self._act, thread_id, configurable, source="github"),
+            **await _signed(
+                self._act,
+                thread_id,
+                configurable,
+                source="github",
+                run_input=cast(dict[str, JsonValue], run_input),
+            ),
         )
         return True
 
@@ -374,11 +380,20 @@ async def _prepare_run(
     )
     if configurable is None:
         return None
-    return GitHubIssueRun(**await _signed(plan, thread_id, configurable, source="github_issue"))
+    return GitHubIssueRun(
+        **await _signed(
+            plan, thread_id, configurable, source="github_issue", run_input=request.input
+        )
+    )
 
 
 async def _signed(
-    act: ActOnGitHubDelivery, thread_id: str, configurable: Mapping[str, object], *, source: str
+    act: ActOnGitHubDelivery,
+    thread_id: str,
+    configurable: Mapping[str, object],
+    *,
+    source: str,
+    run_input: dict[str, JsonValue] | None,
 ) -> dict[str, Any]:
     """The run's signed context, metadata and run-complete webhook, for the channel to
     start it on ``thread_id``; the thread is busy from here on."""
@@ -396,6 +411,7 @@ async def _signed(
         thread_id,
         {
             "assistant_id": "agent",
+            "input": run_input,
             "config": cast(JsonValue, run_config),
             # So the attribution the run's hooks read rides in its run token.
             "metadata": cast(JsonValue, run_config["metadata"]),

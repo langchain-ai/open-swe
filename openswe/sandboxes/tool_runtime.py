@@ -7,7 +7,7 @@ run's tools and calls the backend to run it (``openswe.agent_api``).
 import weakref
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import cast
+from typing import Literal, cast
 from uuid import uuid4
 
 from langchain_core.messages import AIMessage, AnyMessage, ToolMessage
@@ -121,6 +121,7 @@ class ToolSurface:
     file_checks: tuple[FileCheck, ...] = ()
     # Whether the graph's core tools it seldom needs belong in a runtime's code mode.
     code_mode: bool = False
+    tool_mode: Literal["code", "traditional"] | None = None
     # How the run reads what is sent to its thread while it runs, before each model call.
     inbox: InboxSpec | None = None
     # What MDA's middleware does around each model call.

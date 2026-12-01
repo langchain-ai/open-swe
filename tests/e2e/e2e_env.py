@@ -102,6 +102,8 @@ _DEFAULTS = {
     # log renderer warns from inside its handler, so the two lock orders cross
     # and deadlock the backend's event loop for the rest of the shard.
     "DASHBOARD_JWT_SECRET": "test-dashboard-jwt-secret-for-e2e-sessions",
+    # The scripted model calls tools directly, which the code arm of the split refuses.
+    "TOOL_MODE_EXPERIMENT": "false",
 }
 
 # Named test users (the Slack sender dropdown + the dashboard login picker, and

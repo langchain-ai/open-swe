@@ -107,6 +107,7 @@ async def test_run_is_stamped_with_its_kind(
     thread_kind: str | None,
     expected: str,
 ) -> None:
+    input_kind = "context" if config_kind else "system" if run_kind else "human"
     monkeypatch.setattr(THREADS, "get", AsyncMock(return_value=None))
     start = AsyncMock(return_value={"graph": assistant_id})
     monkeypatch.setattr(runtimes, "remote_run_context", start)
@@ -114,7 +115,18 @@ async def test_run_is_stamped_with_its_kind(
         "thread",
         {
             "assistant_id": assistant_id,
-            "metadata": {"kind": run_kind} if run_kind else {},
+            "input": {
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "message",
+                        "additional_kwargs": {
+                            "open_swe_provenance": {"kind": input_kind, "sender": "user:alice"}
+                        },
+                    }
+                ]
+            },
+            "metadata": {"kind": run_kind, "human_input": input_kind != "human"},
             "config": {
                 "configurable": {"source": "slack"},
                 "metadata": {"kind": config_kind} if config_kind else {},
@@ -122,7 +134,13 @@ async def test_run_is_stamped_with_its_kind(
         },
         thread_metadata={"kind": thread_kind} if thread_kind else {},
     )
-    assert rewritten["metadata"]["kind"] == expected
+    metadata = rewritten["metadata"]
+    assert isinstance(metadata, dict)
+    assert metadata["kind"] == expected
+    assert metadata.get("human_input") == (True if input_kind == "human" else None)
+    assert start.await_args is not None
+    signed = start.await_args.kwargs["metadata"]
+    assert signed.get("human_input") == (True if input_kind == "human" else None)
     assert rewritten["config"]["metadata"]["kind"] == expected
 
 

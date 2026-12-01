@@ -816,6 +816,7 @@ async def _prepare_run(
         thread_id,
         {
             "assistant_id": "agent",
+            "input": cast(JsonValue, prepared.input),
             "config": cast(JsonValue, run_config),
             # So the attribution the run's hooks read rides in its run token.
             "metadata": cast(JsonValue, run_config["metadata"]),

@@ -12,7 +12,7 @@ snapshot, which today means a per-run model override.
 
 import logging
 from collections.abc import Mapping
-from typing import Any, TypedDict
+from typing import Any, Literal, TypedDict
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -44,6 +44,7 @@ class ThreadSettings(TypedDict, total=False):
     requested_model: str | None
     routing_models: dict[str, ThreadModel]
     repo_instructions: str | None
+    tool_mode: Literal["code", "traditional"] | None
 
 
 _THREAD_SETTINGS_ADAPTER = TypeAdapter(ThreadSettings)

@@ -48,7 +48,9 @@ from openswe.run_config import RunConfig
 from openswe.sandboxes.tool_runtime import ModelChoice, ToolSurface
 from openswe.server import (
     DEEP_AGENT_TOOL_NAMES,
+    DIRECT_IN_CODE_ARM,
     call_seconds,
+    callable_from_code,
     code_name,
     code_only,
     direct_and_from_code,
@@ -214,7 +216,7 @@ class RunCatalog:
                 parameters=described.parameters,
                 reads=(injections := Injections.of(tools[described.name])).reads,
                 reads_all=injections.reads_all,
-                code_name=code_name(described.name),
+                code_name=None if surface.tool_mode == "traditional" else code_name(described.name),
                 seconds=call_seconds(described.name),
                 connections=operation_connections(described.name, self.config),
                 runtime_runs=described.name not in clients and runtime_runs(described.name),
@@ -269,7 +271,16 @@ class RunCatalog:
         offered = tools.keys() | _FILE_TOOLS | ({SEARCH_TOOLS} if searches else set())
         # Code mode calls tools past the model's list, so what the run excludes stays out.
         from_code = offered - excluded if surface.code_mode else frozenset()
+        if surface.tool_mode == "code":
+            from_code_only = {
+                name
+                for name in from_code
+                if callable_from_code(name) and name not in DIRECT_IN_CODE_ARM
+            }
+        elif surface.tool_mode == "traditional":
+            from_code_only = set()
         return Catalog(
+            tool_mode=surface.tool_mode,
             operations=[spec for spec in self._specs if spec.name not in withheld],
             mcp_servers=list(surface.mcp_servers),
             subagents=[
@@ -306,7 +317,13 @@ class RunCatalog:
                 }
             ),
             search_tools=searches,
-            search_tools_description=prompt(f"tools/{SEARCH_TOOLS}") if searches else None,
+            search_tools_description=prompt(
+                "tools/search_tools_traditional"
+                if surface.tool_mode == "traditional"
+                else f"tools/{SEARCH_TOOLS}"
+            )
+            if searches
+            else None,
             model_call_limit=surface.model_call_limit,
         )
 
@@ -381,6 +398,11 @@ class RunCatalog:
                         fallback=self.run.configurable.get("source"),
                     ).value,
                     **agent_version_metadata(),
+                    **(
+                        {"tool_mode_experiment": "v1", "tool_mode": self.surface.tool_mode}
+                        if self.surface.tool_mode
+                        else {}
+                    ),
                     **{key: metadata[key] for key in _ROUTING_TRACE_KEYS if key in metadata},
                     **({"visibility": self.visibility} if self.visibility else {}),
                     # The tags' values again, so traces group by them too.
@@ -391,7 +413,10 @@ class RunCatalog:
                         else {}
                     ),
                 },
-                "trace_tags": catalog.loop.trace_tags,
+                "trace_tags": [
+                    *catalog.loop.trace_tags,
+                    *([f"tool_mode:{self.surface.tool_mode}"] if self.surface.tool_mode else []),
+                ],
                 "sandbox": spec,
                 "memory": RunMemoryScope.for_run(self.config),
                 "operations": [

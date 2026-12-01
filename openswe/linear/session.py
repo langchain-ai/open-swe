@@ -186,6 +186,7 @@ async def plan_linear_session(plan: PlanLinearSession) -> LinearSessionStart:
         },
         # A channel thread has no Slack thread to link.
         thread_metadata={},
+        human_input=True,
     )
     run = LinearSessionRun(
         repository=plan.repository,

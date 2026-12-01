@@ -116,6 +116,39 @@ async def test_unknown_scope_omits_mcps():
     mcps.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    ("source", "human", "stored", "schedule", "enrolled"),
+    [
+        ("dashboard", True, {}, None, True),
+        ("slack", True, {}, None, True),
+        ("github", True, {}, None, True),
+        ("dashboard", False, {}, None, False),
+        ("api", True, {}, None, False),
+        ("schedule", True, {}, "schedule-id", False),
+        ("slack", True, {"model_id": "openai:gpt-6.2-sol"}, None, False),
+        ("slack", False, {"tool_mode": "traditional"}, None, True),
+        ("slack", False, {"tool_mode": "code"}, None, True),
+    ],
+)
+async def test_tool_experiment_enrolls_only_new_human_threads(
+    source: str, human: bool, stored: dict[str, object], schedule: str | None, enrolled: bool
+) -> None:
+    config = _base_config()
+    config["configurable"].update(source=source, schedule_id=schedule)
+    config["metadata"] = {"human_input": human}
+    with patch(
+        "openswe.server.AutomationPolicy.for_schedule",
+        new_callable=AsyncMock,
+        return_value=AutomationPolicy(None),
+    ):
+        planned = await _agent_catalog(config, thread_settings=stored)
+    surface = cast(ToolSurface, planned["surface"])
+    assert (surface.tool_mode is not None) == enrolled
+    if "tool_mode" in stored:
+        assert surface.tool_mode == stored["tool_mode"]
+    assert surface.code_mode == (surface.tool_mode != "traditional")
+
+
 def _base_config() -> RunnableConfig:
     return {
         "configurable": {

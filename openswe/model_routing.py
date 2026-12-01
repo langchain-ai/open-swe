@@ -28,6 +28,12 @@ class RoutingArm:
         return "performance" if cls.on_performance(thread_id) else "balanced"
 
     @classmethod
+    def tool_mode(cls, thread_id: str) -> Literal["code", "traditional"]:
+        """Assign tool modes independently of the model-routing experiment."""
+        digest = hashlib.sha256(f"tool-mode-v1:{thread_id}".encode()).digest()
+        return "code" if digest[0] < 128 else "traditional"
+
+    @classmethod
     def automated(cls, cfg: RunConfig) -> bool:
         """Whether an automation, an API client or a Slack bot started the run."""
         return (

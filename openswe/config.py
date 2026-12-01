@@ -237,6 +237,13 @@ ENV.var(
     default="true",
 )
 ENV.var(
+    "TOOL_MODE_EXPERIMENT",
+    "Whether new human-started agent threads split 50/50 between calling tools from code "
+    "(`eval`) and calling them directly, tagged `tool_mode` on their traces. Defaults to true; "
+    "false leaves new threads on the default tool interface. Threads already split keep theirs.",
+    default="true",
+)
+ENV.var(
     "MDA_GITHUB_USER_CONNECTION",
     "Slug of the MDA deployment's user GitHub OAuth connection, e.g. open-swe-github-prod: "
     "open_pull_request opens the requester's own PR with their grant there, which MDA asks "

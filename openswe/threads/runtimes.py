@@ -35,6 +35,7 @@ from managed_deepagents._connections import (
     resolve_agent_auth_base_url,
 )
 from pydantic import BaseModel, JsonValue, TypeAdapter
+from runtime_api.provenance import Provenance
 
 from openswe import dispatch
 from openswe.agent_api.client import (
@@ -70,6 +71,7 @@ LOCAL_HEADER: Final = "x-openswe-local-runtime"
 # as, which decides whether its catalog names that person's connections, and the person
 # whose message started it, whom its model calls bill to.
 _TOKEN_METADATA_KEYS: Final = (
+    "human_input",
     "origin",
     "event_match_ids",
     "ls_attribution_identifier",
@@ -667,6 +669,7 @@ class MdaRuntime:
         *,
         thread_metadata: Mapping[str, JsonValue],
         graph_id: str = MDA_GRAPH_ID,
+        human_input: bool = False,
     ) -> dict[str, JsonValue]:
         """Rewrite a run-create body for the thread's MDA graph: configurable becomes context."""
         raw_metadata = payload.get("metadata")
@@ -699,6 +702,20 @@ class MdaRuntime:
             or (config_metadata.get("kind") if isinstance(config_metadata, dict) else None)
             or (thread_kind if isinstance(thread_kind, str) else assistant_id)
         )
+        run_input = payload.get("input")
+        messages = run_input.get("messages") if isinstance(run_input, dict) else None
+        # Whatever the caller sent, only a person's message marks the run as theirs.
+        run_metadata.pop("human_input", None)
+        if human_input or (
+            isinstance(messages, list)
+            and any(
+                isinstance(message, dict)
+                and (provenance := Provenance.of(message)) is not None
+                and provenance.human
+                for message in messages
+            )
+        ):
+            run_metadata["human_input"] = True
         run_metadata["kind"] = kind
         configurable["origin"] = origin
         run_metadata["origin"] = origin

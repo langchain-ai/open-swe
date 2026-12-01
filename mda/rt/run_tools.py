@@ -19,6 +19,7 @@ from langchain.agents.middleware import AgentMiddleware, ModelCallLimitMiddlewar
 from langchain.agents.middleware.types import AgentState, ModelRequest, ModelResponse
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
+    BaseMessage,
     SystemMessage,
     ToolMessage,
 )
@@ -33,9 +34,11 @@ from langchain_quickjs.middleware import PersistenceMode, REPLState
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.runtime import Runtime
 from langgraph.types import Command
-from runtime_api.catalog import Catalog, SubagentSpec, ToolSpec
+from pydantic import TypeAdapter, ValidationError
+from runtime_api.catalog import SEARCH_TOOLS, Catalog, SubagentSpec, ToolSpec
 from runtime_api.loop import ModelCall
 from runtime_api.provenance import Provenance
+from runtime_api.tool_search import ToolBrief, ToolMatch
 
 from rt.backend import BackendCallError, OpenSweBackend, Run, RunLocal, current_run, harness_message
 from rt.file_tools import FileToolsMiddleware
@@ -221,6 +224,26 @@ class BackendTools:
             self._tools[name] = backend_tool(name, self._backend, self.resolve)
         return self._tools[name]
 
+    async def discovered(self, messages: Sequence[BaseMessage]) -> list[BaseTool]:
+        """Bind the latest search results after resolving their authorized schemas."""
+        for message in reversed(messages):
+            if not isinstance(message, ToolMessage) or message.name != SEARCH_TOOLS:
+                continue
+            if (
+                message.status == "error"
+                or not isinstance(message.content, str)
+                or not message.content.startswith("[")
+            ):
+                return []
+            try:
+                matches = TypeAdapter(list[ToolMatch | ToolBrief]).validate_json(message.content)
+            except ValidationError:
+                logger.warning("Invalid tool search results", exc_info=True)
+                return []
+            specs = await asyncio.gather(*(self.resolve(match.name) for match in matches))
+            return [operation_tool(spec, self._backend) for spec in specs if spec is not None]
+        return []
+
     async def resolve(self, name: str) -> ToolSpec | None:
         """The tool the calling run calls as ``name``, resolved once per run."""
         run = current_run()
@@ -274,6 +297,11 @@ class RunToolsMiddleware(AgentMiddleware):
             hidden = tools.excluded
             spec = tools.subagents.get(self._subagent)
             own = [] if spec is None else tools.subagent_tools(spec)
+        if tools.catalog.tool_mode == "traditional" and self._backend_tools is not None:
+            # A search also finds operations the run already offers; list each once.
+            known = {tool.name for tool in own}
+            found = await self._backend_tools.discovered(request.messages)
+            own = [*own, *(tool for tool in found if tool.name not in known)]
         planned = request.state.get("open_swe_call")
         if isinstance(planned, dict):
             hidden |= frozenset(ModelCall.model_validate(planned).hidden_tools)
@@ -306,9 +334,18 @@ class RunToolsMiddleware(AgentMiddleware):
     ) -> ToolMessage | Command:
         name = request.tool_call["name"]
         tools = await self._toolsets.ready(request.state)
-        if name in tools.disabled:
+        # Subagents have no `eval`, so they call the run's tools directly in either mode.
+        code_arm = tools.catalog.tool_mode == "code" and self._subagent is None
+        wrong_mode = (tools.catalog.tool_mode == "traditional" and name == _EVAL_TOOL) or (
+            code_arm
+            and name not in tools.catalog.also_from_code
+            and (name in tools.catalog.code_only or name in {t.name for t in tools.from_code})
+        )
+        if name in tools.disabled or wrong_mode:
             return ToolMessage(
-                content=f"Error: `{name}` is not available in this run.",
+                content=f"Error: call `{name}` through the assigned tool interface in this run."
+                if wrong_mode
+                else f"Error: `{name}` is not available in this run.",
                 tool_call_id=request.tool_call["id"],
                 name=name,
                 status="error",
@@ -324,8 +361,15 @@ class RunToolsMiddleware(AgentMiddleware):
                 tool is None
                 and self._backend_tools is not None
                 and tools.catalog.search_tools
-                and await self._backend_tools.resolve(name) is not None
+                and (spec := await self._backend_tools.resolve(name)) is not None
             ):
+                if code_arm and spec.code_name is not None:
+                    return ToolMessage(
+                        content=f"Error: call `{name}` from `eval` in this run.",
+                        tool_call_id=request.tool_call["id"],
+                        name=name,
+                        status="error",
+                    )
                 tool = self._backend_tools.tool(name)
             if tool is not None:
                 request = request.override(tool=tool)

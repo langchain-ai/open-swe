@@ -254,7 +254,12 @@ def backend_calls(
                     code_name="withheldLookup",
                     grant="found-grant",
                 )
-                if json["name"] == "withheldLookup"
+                if json["name"] in {"withheldLookup", "withheld_lookup"}
+                # An operation the catalog offers resolves too, as the backend's does.
+                else ToolSpec(
+                    name="lookup", description="An operation.", parameters={}, grant="grant"
+                )
+                if json["name"] == "lookup"
                 else None
             )
             return httpx2.Response(200, request=request, json=resolved.model_dump(mode="json"))
@@ -263,6 +268,7 @@ def backend_calls(
             kept = KeptTools(
                 digest=str(digest),
                 tools=[
+                    ToolSpec(name="lookup", description="An operation.", parameters={}),
                     ToolSpec(
                         name="withheld_lookup",
                         description="Look up what the catalog leaves out.",
@@ -1534,16 +1540,20 @@ async def test_code_tools_list_each_runs_schema_in_a_message_not_the_system_prom
     ]
 
 
+@pytest.mark.parametrize("mode", ["code", "traditional"])
+@pytest.mark.parametrize("wrong_mode", [False, True])
 async def test_code_only_search_and_files_are_hidden_but_callable(
-    monkeypatch: pytest.MonkeyPatch, backend_calls: BackendCalls
+    monkeypatch: pytest.MonkeyPatch, backend_calls: BackendCalls, mode: str, wrong_mode: bool
 ) -> None:
     offered: list[set[str]] = []
+    listed: list[list[str]] = []
     outputs: list[str] = []
 
     def bind(
         model: GenericFakeChatModel, tools: list[BaseTool], **kwargs: object
     ) -> GenericFakeChatModel:
-        offered.append({tool.name for tool in tools})
+        listed.append([tool.name for tool in tools])
+        offered.append(set(listed[-1]))
         return model
 
     original = GenericFakeChatModel._agenerate
@@ -1552,6 +1562,17 @@ async def test_code_only_search_and_files_are_hidden_but_callable(
         model: GenericFakeChatModel, messages: list[BaseMessage], **kwargs: object
     ) -> ChatResult:
         outputs.extend(message.text for message in messages if isinstance(message, ToolMessage))
+        if mode == "traditional" and not wrong_mode and messages[-1].name == "search_tools":
+            return ChatResult(
+                generations=[
+                    ChatGeneration(
+                        message=AIMessage(
+                            content="",
+                            tool_calls=[ToolCall(name="withheld_lookup", args={}, id="found")],
+                        )
+                    )
+                ]
+            )
         return await original(model, messages)
 
     monkeypatch.setattr(GenericFakeChatModel, "bind_tools", bind)
@@ -1561,21 +1582,48 @@ async def test_code_only_search_and_files_are_hidden_but_callable(
         "_DEFAULT_MODEL",
         _calling(
             ToolCall(
+                name="ls" if mode == "code" else "eval",
+                args={"path": "/"} if mode == "code" else {"code": "1 + 1"},
+                id="wrong",
+            )
+            if wrong_mode
+            else ToolCall(
                 name="eval",
                 args={
                     "code": 'console.log(await tools.searchTools({query: "lookup"})); console.log(await tools.ls({path: "/"}));'
                 },
                 id="code",
             )
+            if mode == "code"
+            else ToolCall(name="search_tools", args={"query": "withheld_lookup"}, id="direct")
         ),
     )
     catalog = _catalog("lookup", "grant").model_copy(
-        update={"code_only": ["lookup", "search_tools", "ls"], "search_tools": True}
+        update={
+            "tool_mode": mode,
+            "tool_set": f"tool-mode-{mode}",
+            "code_only": ["lookup", "search_tools", "ls"] if mode == "code" else [],
+            "search_tools": True,
+        }
     )
     await _run(InMemoryStore(), "forced", _context("agent", "forced", catalog))
-    assert offered and all(not names & {"lookup", "search_tools", "ls"} for names in offered)
-    assert all("eval" in names for names in offered)
-    # A catalog naming no tool set finds nothing, and asks the backend nothing.
+    assert offered
+    # A search that also finds an operation the run already offers lists it once.
+    assert all(len(names) == len(set(names)) for names in listed)
+    if mode == "code":
+        assert all(not names & {"lookup", "search_tools", "ls"} for names in offered)
+    else:
+        assert all({"lookup", "search_tools", "ls"} <= names for names in offered)
+        assert "withheld_lookup" not in offered[0]
+        assert ("withheld_lookup" in offered[-1]) == (not wrong_mode)
+    assert all(("eval" in names) == (mode == "code") for names in offered)
+    if wrong_mode:
+        assert any("Error:" in output for output in outputs)
+    elif mode == "traditional":
+        assert any(
+            hook == "operation" and operation == "withheld_lookup:found-grant"
+            for hook, _, operation in backend_calls
+        )
     assert not any(hook == "search_tools" for hook, _, _ in backend_calls)
     assert outputs and not any(
         "TypeError" in output or "ReferenceError" in output for output in outputs

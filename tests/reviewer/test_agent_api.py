@@ -4,6 +4,7 @@ import logging
 import time
 import uuid
 from collections.abc import Mapping, Sequence
+from typing import Literal
 
 import jwt
 import pytest
@@ -1217,8 +1218,11 @@ async def test_an_integration_code_cannot_call_is_still_left_to_search() -> None
     assert catalog.search_tools
 
 
+@pytest.mark.parametrize("tool_mode", [None, "code", "traditional"])
 async def test_mda_catalog_leaves_integrations_and_code_mode_to_mda(
-    monkeypatch: pytest.MonkeyPatch, registry_db: None
+    monkeypatch: pytest.MonkeyPatch,
+    registry_db: None,
+    tool_mode: Literal["code", "traditional"] | None,
 ) -> None:
     """Seldom-needed tools go to MDA's code mode, not the model's schemas; the graph's own stays here.
 
@@ -1274,7 +1278,8 @@ async def test_mda_catalog_leaves_integrations_and_code_mode_to_mda(
                     "excluded_tool",
                 )
             ]
-            surface.code_mode = True
+            surface.tool_mode = tool_mode
+            surface.code_mode = tool_mode != "traditional"
             surface.excluded = frozenset({"grep", "glob", "excluded_tool"})
             surface.delegates = True
             surface.model_call_limit = 20
@@ -1308,7 +1313,15 @@ async def test_mda_catalog_leaves_integrations_and_code_mode_to_mda(
         "anthropic:claude-opus-5-5",
         "high",
     )
-    assert catalog["trace_tags"] == ["model_routing:inactive", "model_experiment:performance"]
+    assert catalog["trace_tags"] == [
+        "model_routing:inactive",
+        "model_experiment:performance",
+        *([f"tool_mode:{tool_mode}"] if tool_mode else []),
+    ]
+    if tool_mode:
+        assert (metadata["tool_mode_experiment"], metadata["tool_mode"]) == ("v1", tool_mode)
+    else:
+        assert "tool_mode_experiment" not in metadata
     assert (metadata["model_routing"], metadata["model_experiment"]) == ("inactive", "performance")
     operations = catalog["operations"]
     assert isinstance(operations, list)
@@ -1341,17 +1354,30 @@ async def test_mda_catalog_leaves_integrations_and_code_mode_to_mda(
         "search_tools",
         "write_file",
     ]
-    assert catalog["code_only"] == ["manage_thread"]
+    assert catalog["code_only"] == (
+        sorted(["manage_thread", *(name for name in direct_tools if name != "read_file")])
+        if tool_mode == "code"
+        else []
+        if tool_mode == "traditional"
+        else ["manage_thread"]
+    )
     # MDA runs the graph's cap on model calls, such as an incident policy's.
     assert catalog["model_call_limit"] == 20
     # Code mode calls the file and shell tools too, through MDA's own with their checks,
     # but never one the graph excludes.
-    assert catalog["also_from_code"] == direct_tools
+    # The code arm reads files directly too, so an image read reaches the model.
+    assert catalog["also_from_code"] == (
+        direct_tools if tool_mode is None else ["read_file"] if tool_mode == "code" else []
+    )
     assert catalog["search_tools"] is True
     # MDA's search_tools reads as the backend describes it, with how to call what it finds.
     from openswe.prompts import prompt
 
-    assert catalog["search_tools_description"] == prompt("tools/search_tools")
+    assert catalog["search_tools_description"] == (
+        prompt("tools/search_tools_traditional")
+        if tool_mode == "traditional"
+        else prompt("tools/search_tools")
+    )
     # What planning decided for the run rides in its settings, and each operation is
     # granted to the run under its grant id.
     assert started.settings.draft_prs is False
@@ -1378,7 +1404,10 @@ async def test_mda_catalog_leaves_integrations_and_code_mode_to_mda(
     index = ToolIndex(kept.tools, kept.excluded)
     # The run's search and code mode reach what its catalog leaves out.
     [match, *_] = [ToolIndex.match(tool) for tool in index.search("mcp search")]
-    assert (match.name, match.code_name) == ("mcp_search", "mcpSearch")
+    assert (match.name, match.code_name) == (
+        "mcp_search",
+        None if tool_mode == "traditional" else "mcpSearch",
+    )
     expected = {
         "connection_name": "lmt",
         "scope": "managed",
@@ -1386,7 +1415,12 @@ async def test_mda_catalog_leaves_integrations_and_code_mode_to_mda(
     }
     assert json.dumps(expected, separators=(",", ":")) in match.description
     looked_up = ResolvedTool.model_validate(
-        await TokenRun.answer(parts, started_run, "resolve_tool", {"name": "mcpSearch"})
+        await TokenRun.answer(
+            parts,
+            started_run,
+            "resolve_tool",
+            {"name": "mcp_search" if tool_mode == "traditional" else "mcpSearch"},
+        )
     )
     assert looked_up.tool is not None and looked_up.tool.name == "mcp_search"
     assert RUN.granted("mcp_search", looked_up.tool.grant)
@@ -1406,8 +1440,12 @@ async def test_mda_catalog_leaves_integrations_and_code_mode_to_mda(
     # What the graph excludes is never found, so the run cannot call it either.
     assert ResolvedTool.model_validate(unknown).tool is None
 
+    # A run with no code mode has no code names to resolve.
     resolved = index.resolve("mcpSearch")
-    assert resolved is not None and resolved.name == "mcp_search"
+    if tool_mode == "traditional":
+        assert resolved is None
+    else:
+        assert resolved is not None and resolved.name == "mcp_search"
     assert index.resolve("excluded_tool") is None
 
 

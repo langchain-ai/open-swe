@@ -311,6 +311,7 @@ from openswe.utils.startup_trace import aphase
 from openswe.utils.thread_participants import PARTICIPANT_LOGINS_KEY, participant_logins
 from openswe.utils.thread_reads import read_thread
 from openswe.utils.thread_settings import (
+    THREAD_SETTINGS_KEY,
     ThreadSettings,
     load_thread_settings,
     normalize_thread_settings,
@@ -946,6 +947,9 @@ _DIRECT_IN_CODE_MODE = SANDBOX_TOOL_NAMES | {
     "fetch_url",
     "transcribe_audio",
 }
+# Tools the code arm of the tool-mode experiment still offers directly: `eval` returns
+# text, so an image read from code never reaches the model.
+DIRECT_IN_CODE_ARM = frozenset({"read_file"})
 
 
 def callable_from_code(name: str) -> bool:
@@ -1738,6 +1742,7 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
         _timed(thread_id, "factory.thread_settings", _thread_settings(thread_id)),
     )
 
+    new_thread = not thread_settings
     # `profile_login` is whoever sent the message that started this run; it drives
     # authorization. Personal integrations require verified private ownership.
     # Everything else comes from the thread's own settings, seeded from the first
@@ -1924,6 +1929,26 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
             repo_instructions = await _resolve_repo_custom_instructions(
                 await _resolve_prompt_default_repo(cfg)
             )
+    indexed_thread = await _timed(thread_id, "factory.indexed_thread", THREADS.get(thread_id))
+    indexed_settings = (
+        indexed_thread.metadata.get(THREAD_SETTINGS_KEY) if indexed_thread is not None else None
+    )
+    tool_mode = thread_settings.get("tool_mode")
+    if isinstance(indexed_settings, dict):
+        tool_mode = normalize_thread_settings(indexed_settings)[0].get("tool_mode")
+    if (
+        indexed_settings is None
+        and new_thread
+        and ENV.TOOL_MODE_EXPERIMENT.get_bool(default=True)
+        and (config.get("metadata") or {}).get("human_input") is True
+        and cfg.source
+        in {"dashboard", "web", "slack", "github", "github_issue", "linear", "claude_code"}
+        and not RoutingArm.automated(cfg)
+        and not cfg.eval
+        and not task_coordination.is_worker
+    ):
+        tool_mode = RoutingArm.tool_mode(thread_id)
+    surface.tool_mode = tool_mode
     # Stored before the Fable gate so a deployment-wide toggle still applies on
     # every run rather than being frozen into the thread.
     resolved_settings: ThreadSettings = {
@@ -1938,6 +1963,7 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
             for route, (routed_model_id, effort) in routing_defaults.items()
         },
         "repo_instructions": repo_instructions,
+        "tool_mode": tool_mode,
     }
     if settings_changed or {**thread_settings, **resolved_settings} != thread_settings:
         async with aphase(thread_id, "factory.store_settings"):
@@ -2005,7 +2031,6 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
         slack_search,
         slack_breakout_thread,
     ]
-    indexed_thread = await _timed(thread_id, "factory.indexed_thread", THREADS.get(thread_id))
     recovery_thread = (
         indexed_thread is not None and indexed_thread.metadata.get("merge_queue_recovery") is True
     )
@@ -2246,7 +2271,7 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
         )
     ]
     surface.dynamic = dynamic_tool_middleware
-    surface.code_mode = True
+    surface.code_mode = tool_mode != "traditional"
     surface.always_offered = {
         _registered_tool_name(tool): tool
         for tool in apply_tool_descriptions(ALWAYS_OFFERED_TOOLS, _tool_description_values())

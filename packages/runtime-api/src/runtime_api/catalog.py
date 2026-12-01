@@ -409,6 +409,7 @@ class Catalog(BaseModel):
     excluded: list[str] = []
     # Tools the model calls from code mode rather than directly.
     code_only: list[str] = []
+    tool_mode: Literal["code", "traditional"] | None = None
     # Tools the model calls both directly and from code mode.
     also_from_code: list[str] = []
     # Tools offered to the model that this run refuses when called, so the tools offered

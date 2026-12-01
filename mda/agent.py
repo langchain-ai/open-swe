@@ -206,7 +206,10 @@ def _code_mode(
     return RunCodeInterpreter(
         toolsets,
         # Also for a run whose catalog leaves tools out: code mode calls those.
-        active=lambda tools: bool(tools.from_code) or tools.catalog.search_tools,
+        active=lambda tools: (
+            tools.catalog.tool_mode != "traditional"
+            and (bool(tools.from_code) or tools.catalog.search_tools)
+        ),
         subagents=False,
         mode="turn",
         backend_tools=backend_tools,
