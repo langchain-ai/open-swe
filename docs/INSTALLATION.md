@@ -613,7 +613,7 @@ curl -X POST "<URL>/dashboard/api/threads/$(uuidgen | tr 'A-Z' 'a-z')/commands" 
 
 A GitHub Actions workflow calls Robin the same way, with a Workspace Admin service key stored as a secret.
 
-A machine caller reads back only the threads it started, through `GET /dashboard/api/threads` and `GET /dashboard/api/threads/<id>`, and their transcripts, through `GET /dashboard/api/threads/<id>/transcript`, `/transcript/turns`, `/transcript/events`, `/transcript/tool-calls/<id>/output` and `/transcript/attachments/<id>`; unknown, revoked and expired credentials all answer `401`.
+A machine caller reads back only the threads it started, through `GET /dashboard/api/threads` and `GET /dashboard/api/threads/<id>`, and their conversations, through `GET /dashboard/api/threads/<id>/state` and `/attachments/<id>`; unknown, revoked and expired credentials all answer `401`.
 
 </details>
 

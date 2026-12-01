@@ -49,7 +49,6 @@ from openswe.threads.summary import (
     thread_source,
     thread_updated_ms,
 )
-from openswe.transcript.subagents import attach_subagents
 from openswe.users import User
 from openswe.users.records import UserRecords
 from openswe.utils.json_types import JsonObject, ThreadLike, as_thread_dict
@@ -536,7 +535,6 @@ async def _summarize_threads(
 
     summaries = list(await asyncio.gather(*(summarize(thread) for thread in threads)))
     await ThreadSummary.apply_stored_diff_stats(summaries)
-    await attach_subagents(summaries)
     return summaries
 
 

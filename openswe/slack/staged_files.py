@@ -99,7 +99,7 @@ class _PendingFile(BaseModel):
     async def content(self, thread_id: str) -> bytes | None:
         """The file's bytes, from the thread's attachments or Slack; ``None`` when unavailable."""
         if self.attachment_id is not None:
-            from openswe.transcript import attachments
+            from openswe.threads import attachments
 
             stored = await attachments.load(thread_id, self.attachment_id)
             return stored.data if stored is not None else None

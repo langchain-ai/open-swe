@@ -14,28 +14,32 @@ async def test_history_preserves_distinct_author_guide_feedback(
     monkeypatch: pytest.MonkeyPatch, limit: int
 ) -> None:
     monkeypatch.setattr(author_guidance, "MAX_FOLLOW_UPS", limit)
-    request = HumanTurn(thread_id="builder", message_id="request", author="alice", text="Build it")
-    feedback = HumanTurn(
-        thread_id="guide", message_id="feedback", author="alice", text="Keep caching"
+    start = datetime(2026, 11, 1, tzinfo=UTC)
+    request = HumanTurn(
+        thread_id="builder", message_id="request", author="alice", text="Build it", sent_at=start
     )
-    unlabeled = feedback.model_copy(update={"message_id": "", "text": "Keep retries too"})
+    feedback = HumanTurn(
+        thread_id="guide",
+        message_id="feedback",
+        author="alice",
+        text="Keep caching",
+        sent_at=start + timedelta(days=1),
+    )
+    unlabeled = feedback.model_copy(
+        update={"message_id": "", "text": "Keep retries too", "sent_at": start + timedelta(days=2)}
+    )
     correction = request.model_copy(
-        update={"message_id": "correction", "text": "Remove caching instead"}
+        update={
+            "message_id": "correction",
+            "text": "Remove caching instead",
+            "sent_at": start + timedelta(days=3),
+        }
     )
     button = feedback.model_copy(update={"message_id": "button", "text": "Looks good"})
     pull = SimpleNamespace(id=uuid7(), linked_threads=AsyncMock(return_value=["builder"]))
     monkeypatch.setattr(author_guidance.PullRequest, "get", AsyncMock(return_value=pull))
     session = AsyncMock()
     session.scalars.return_value = ["guide"]
-    start = datetime(2026, 11, 1, tzinfo=UTC)
-    session.execute.return_value = [
-        SimpleNamespace(
-            thread_id=turn.thread_id,
-            message_id=turn.message_id,
-            created_at=start + timedelta(days=index),
-        )
-        for index, turn in enumerate([request, feedback, unlabeled, correction])
-    ]
     context = MagicMock()
     context.__aenter__ = AsyncMock(return_value=session)
     context.__aexit__ = AsyncMock(return_value=False)

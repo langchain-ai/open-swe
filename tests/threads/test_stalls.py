@@ -7,6 +7,7 @@ from runtime_api.models import MODEL_CALL_BUDGET
 from sqlalchemy import text
 
 from openswe import completion
+from openswe.agent_api.report_receipts import ReportReceipts
 from openswe.database.postgres import transaction
 from openswe.threads import index, stalls, status
 from openswe.threads.index import Runtime, ThreadStatus
@@ -88,15 +89,17 @@ async def test_a_run_that_stopped_responding_is_failed_once(
         # Its real completion lands between the sweep finding it and failing it.
         settled={"run-finished": "success"},
     )
-    activity = {"run-working": datetime.now(UTC) - timedelta(minutes=10)}
-
-    async def last_run_activity(thread_id: str, run_id: str) -> datetime | None:
-        return activity.get(run_id)
+    # The working run reported a reply ten minutes ago.
+    await ReportReceipts("working").claim(["model_result:1"])
+    async with transaction() as conn:
+        await conn.execute(
+            text("UPDATE agent_report_receipt SET created_at = :at WHERE thread_id = 'working'"),
+            {"at": datetime.now(UTC) - timedelta(minutes=10)},
+        )
 
     runtimes = _Runtimes(mda)
     monkeypatch.setattr(stalls, "RUNTIMES", runtimes)
     monkeypatch.setattr(status, "RUNTIMES", runtimes)
-    monkeypatch.setattr(stalls, "last_run_activity", last_run_activity)
     monkeypatch.setattr(completion, "langgraph_client", _Client)
     monkeypatch.setattr(completion, "get_langsmith_error_url", AsyncMock(return_value=None))
     reply = AsyncMock(return_value=True)

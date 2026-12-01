@@ -23,7 +23,6 @@ from openswe.review.session import ReviewSession, ReviewSessionMetadata
 from openswe.sandboxes.browsers import ThreadBrowser
 from openswe.slack.client import parse_github_pr_url
 from openswe.threads.access import _authorized_thread, _readable_thread_metadata
-from openswe.threads.blobs import copy_thread_blobs, referenced_blob_digests
 from openswe.threads.creation import TITLE_LOCKED_KEY, create_thread
 from openswe.threads.identity import ThreadIdentity
 from openswe.threads.index import STOPPED_AT_KEY
@@ -56,10 +55,6 @@ from openswe.threads.summary import (
     thread_is_owner,
     thread_source,
 )
-from openswe.transcript.engine import delete_transcript
-from openswe.transcript.mirror import mirror_thread_metadata
-from openswe.transcript.subagents import attach_subagents
-from openswe.transcript.turns import settle_run_turn
 from openswe.ui_invalidations.topics import Topic
 from openswe.utils.json_types import JsonObject, as_json_object, as_thread_dict, thread_metadata
 from openswe.utils.thread_ops import (
@@ -152,10 +147,7 @@ async def get_dashboard_thread(
     with phase(record, "summary"):
         summary = await _thread_summary(thread.as_langgraph(), viewer_login=login)
     with phase(record, "subagents"):
-        await asyncio.gather(
-            attach_subagents([summary]),
-            attach_task_workers(client, [summary], login, email),
-        )
+        await attach_task_workers(client, [summary], login, email)
     return summary
 
 
@@ -214,25 +206,6 @@ def _stopped_metadata() -> dict[str, Any]:
     return {"latest_run_status": "interrupted", STOPPED_AT_KEY: now, "updated_at_ms": now}
 
 
-async def interrupt_transcript_turns(thread_id: str, run_ids: Sequence[str]) -> None:
-    """Close the transcript turn of each cancelled run.
-
-    Scoped to the runs that were actually cancelled: a queued follow-up
-    dispatched right after this must not have its own freshly opened turn
-    settled as interrupted.
-    """
-    for run_id in run_ids:
-        try:
-            await settle_run_turn(thread_id, run_id, outcome="interrupted")
-        except Exception:  # noqa: BLE001
-            # The run is already cancelled; the completion webhook closes the turn.
-            logger.warning(
-                "Could not record a cancel on the transcript",
-                exc_info=True,
-                extra={"transcript": {"thread_id": thread_id, "run_id": run_id}},
-            )
-
-
 async def cancel_dashboard_thread(
     thread_id: str,
     login: str,
@@ -270,7 +243,6 @@ async def cancel_dashboard_thread(
         raise HTTPException(502, "failed to request thread cancellation") from exc
     if on_interrupted is not None:
         await on_interrupted()
-    await interrupt_transcript_turns(thread_id, cancelled_run_ids)
 
     metadata_update: dict[str, Any] = _stopped_metadata()
     await client.threads.update(thread_id=thread_id, metadata=metadata_update)
@@ -306,7 +278,6 @@ async def cancel_machine_thread(thread_id: str, principal: Principal) -> JsonObj
             "Failed to cancel a machine thread's runs", extra={"agent_thread_id": thread_id}
         )
         raise HTTPException(502, "failed to request thread cancellation") from exc
-    await interrupt_transcript_turns(thread_id, cancelled_run_ids)
     await client.threads.update(
         thread_id=thread_id,
         metadata=_stopped_metadata(),
@@ -334,7 +305,6 @@ async def admin_cancel_dashboard_thread(
     except Exception as exc:  # noqa: BLE001
         logger.exception("Failed to cancel active runs for thread %s", thread_id)
         raise HTTPException(502, "failed to request thread cancellation") from exc
-    await interrupt_transcript_turns(thread_id, cancelled_run_ids)
 
     await client.threads.update(
         thread_id=thread_id,
@@ -362,16 +332,6 @@ async def delete_dashboard_thread(thread_id: str, login: str, *, email: str | No
             logger.debug("Could not cancel run %s for thread %s", run_id, thread_id, exc_info=True)
 
     await client.threads.delete(thread_id)
-    # The mirrored transcript outlives the LangGraph thread otherwise, and the
-    # read path authorizes against the mirror rather than against LangGraph.
-    try:
-        await delete_transcript(thread_id)
-    except Exception:  # noqa: BLE001
-        logger.warning(
-            "Could not delete the thread transcript",
-            exc_info=True,
-            extra={"transcript": {"thread_id": thread_id}},
-        )
 
 
 async def rename_dashboard_thread(
@@ -385,7 +345,6 @@ async def rename_dashboard_thread(
     except Exception as exc:  # noqa: BLE001
         logger.debug("Could not rename thread", extra={"thread_id": thread_id}, exc_info=True)
         raise HTTPException(502, "failed to update thread") from exc
-    await mirror_thread_metadata(thread_id, metadata_update)
     thread = {
         **as_thread_dict(thread),
         "metadata": {**thread_metadata(thread), **metadata_update},
@@ -452,7 +411,6 @@ async def share_thread(
         logger.warning("Could not share thread", extra={"thread_id": thread_id}, exc_info=True)
         raise HTTPException(502, "failed to share thread") from exc
     await invalidate_cached_github_token(thread_id)
-    await mirror_thread_metadata(thread_id, metadata_update)
     if browser is not None:
         await Topic.THREAD_BROWSERS.invalidate(key=thread_id)
     return await _thread_summary(
@@ -520,7 +478,6 @@ async def continue_thread_privately(
     )
     if copied:
         try:
-            await copy_thread_blobs(thread_id, new_thread_id, referenced_blob_digests(copied))
             await client.threads.update_state(new_thread_id, values={"messages": copied})
             # The copy is written as the graph's input, which leaves its first node
             # pending, and clients take a pending node for a run in flight.

@@ -19,7 +19,6 @@ from openswe.slack.breakout_links import breakout_root_blocks
 from openswe.slack.client import append_slack_web_link_footer, update_slack_message
 from openswe.slack.http import SlackRequestError
 from openswe.source_context import SourceContext
-from openswe.transcript.mirror import mirror_thread_metadata
 from openswe.users import User
 from openswe.utils.dashboard_links import dashboard_thread_url
 
@@ -178,7 +177,6 @@ async def generate_and_store_thread_title(
                 thread_id=thread_id,
                 metadata={"title": title, "title_seed": None},
             )
-            await mirror_thread_metadata(thread_id, {"title": title})
 
             latest = await client.threads.get(thread_id=thread_id)
             context = SourceContext.from_metadata(_thread_metadata(latest))

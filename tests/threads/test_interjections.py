@@ -1,6 +1,8 @@
 import asyncio
 import logging
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import NotRequired, TypedDict
 from uuid import UUID, uuid4, uuid7
 
@@ -11,6 +13,7 @@ from runtime_api.loop import ModelResult, RunStarted
 from sqlalchemy import text
 
 from openswe import dispatch
+from openswe.agent_api.report_receipts import ReportReceipts
 from openswe.agent_api.run_calls import TokenRun
 from openswe.agent_api.run_kinds import RunKind
 from openswe.agent_api.tokens import RemoteRun
@@ -21,13 +24,16 @@ from openswe.human_review.requests import HumanReviewRequest
 from openswe.input_messages import RunInput, RunMessage, Surface, build_input_messages
 from openswe.model_routing import RoutingArm
 from openswe.prompts import prompt
-from openswe.threads import index, workflow_approval_api
+from openswe.threads import index, interjections, workflow_approval_api
 from openswe.threads.index import STOPPED_AT_KEY
 from openswe.threads.interjections import RunInterjections
+from openswe.threads.runtimes import MdaRun, RunStatus
 from openswe.utils import langsmith as ls_utils
 from openswe.utils.dashboard_handoff import dashboard_input_context
 
 pytestmark = pytest.mark.usefixtures("registry_db")
+
+_RUNS: ContextVar[_Runs] = ContextVar("runs")
 
 
 class _Agent(RunKind):
@@ -128,6 +134,33 @@ async def _thread(thread_id: str, **metadata: JsonValue) -> None:
     await index.create(thread_id, runtime="local", metadata=metadata)
 
 
+_STATUS: dict[str, RunStatus] = {
+    "completed": "success",
+    "interrupted": "interrupted",
+    "running": "running",
+    "failed": "error",
+}
+
+
+class _Runs:
+    """MDA's runs of each thread, as the interjection reader lists them."""
+
+    def __init__(self) -> None:
+        self.runs: dict[str, list[MdaRun]] = {}
+
+    async def recent_runs(self, thread_id: str, *, limit: int = 10) -> list[MdaRun]:
+        runs = sorted(self.runs.get(thread_id, []), key=lambda r: r.created_at, reverse=True)
+        return runs[:limit]
+
+
+@pytest.fixture(autouse=True)
+def runs(monkeypatch: pytest.MonkeyPatch) -> _Runs:
+    listed = _Runs()
+    monkeypatch.setattr(interjections, "RUNTIMES", SimpleNamespace(mda_runtime=listed))
+    _RUNS.set(listed)
+    return listed
+
+
 async def _turn(
     thread_id: str,
     state: str,
@@ -136,40 +169,28 @@ async def _turn(
     active_ago: timedelta | None = None,
     ended_ago: timedelta = timedelta(0),
 ) -> str:
-    """A turn of the thread, which last recorded anything ``active_ago`` and, unless it
-    is still running, ended ``ended_ago``; returns its run id."""
+    """A run of the thread, which last reported anything ``active_ago`` and, unless it is
+    still running, ended ``ended_ago``; returns its run id."""
     now = datetime.now(UTC)
     run_id = str(uuid4())
-    async with postgres.session() as session:
-        await session.execute(
-            text("INSERT INTO thread (thread_id) VALUES (:thread) ON CONFLICT DO NOTHING"),
-            {"thread": thread_id},
+    _RUNS.get().runs.setdefault(thread_id, []).append(
+        MdaRun(
+            run_id=run_id,
+            status=_STATUS[state],
+            created_at=now - started_ago,
+            updated_at=None if state == "running" else now - ended_ago,
         )
-        await session.execute(
-            text(
-                "INSERT INTO thread_turn"
-                " (turn_id, thread_id, run_id, state, requested_at, started_at, completed_at)"
-                " VALUES (:turn, :thread, :run, :state, :at, :at, :ended)"
-            ),
-            {
-                "turn": uuid4(),
-                "thread": thread_id,
-                "run": run_id,
-                "state": state,
-                "at": now - started_ago,
-                "ended": None if state == "running" else now - ended_ago,
-            },
-        )
-        if active_ago is not None:
-            await session.execute(
+    )
+    if active_ago is not None:
+        key = f"{run_id}:reply"
+        await ReportReceipts(thread_id).claim([key])
+        async with postgres.transaction() as conn:
+            await conn.execute(
                 text(
-                    "INSERT INTO thread_event"
-                    " (thread_id, version, event_id, event_type, run_id, actor_kind, occurred_at,"
-                    " payload) SELECT :thread, coalesce(max(version), 0) + 1, :event,"
-                    " 'message.completed', :run, 'agent', :at, '{}' FROM thread_event"
-                    " WHERE thread_id = :thread"
+                    "UPDATE agent_report_receipt SET created_at = :at"
+                    " WHERE thread_id = :thread AND idempotency_key = :key"
                 ),
-                {"thread": thread_id, "event": uuid4(), "run": run_id, "at": now - active_ago},
+                {"at": now - active_ago, "thread": thread_id, "key": key},
             )
     return run_id
 
@@ -509,3 +530,37 @@ async def test_a_slow_feedback_write_does_not_hold_up_the_run(
 
     release.set()
     await _settled()
+
+
+async def test_a_reply_is_unread_only_for_the_person_whose_dashboard_message_asked_for_it(
+    feedback: _Feedback, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from runtime_api.loop import RunEnded
+
+    from openswe.threads.read_state import THREAD_READ_STATES
+    from openswe.users import User
+
+    monkeypatch.setenv("ALLOWED_GITHUB_USERS", "octocat")
+    await User.sign_in("github", "583231", login="octocat")
+    await _thread("thread-1")
+    run = RemoteRun(thread_id="thread-1", assistant_id="agent", configurable={})
+
+    async def ended(run_id: str, reply_id: str) -> None:
+        reply = AIMessage(
+            content="done",
+            id=reply_id,
+            usage_metadata={"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+        )
+        report = RunEnded(run_id=run_id, replies=messages_to_dict([reply]))
+        await TokenRun.answer(_Agent(), run, "run_ended", report.model_dump(mode="json"))
+
+    asked = await _start("thread-1", _typed("fix it", "web"))
+    await ended(asked, "reply-1")
+    saved = await THREAD_READ_STATES.saved("octocat", "thread-1")
+    assert saved is not None and saved["latest_response_id"] == "message:reply-1"
+
+    # A run something else started, here a message from Slack, leaves the reply as read.
+    other = await _start("thread-1", _typed("and this", "slack"))
+    await ended(other, "reply-2")
+    saved = await THREAD_READ_STATES.saved("octocat", "thread-1")
+    assert saved is not None and saved["latest_response_id"] == "message:reply-1"

@@ -22,7 +22,7 @@ from openswe.github.pull_request_checks import PullRequestState
 from openswe.github.pull_request_context import PullRequestFixScope
 from openswe.github.token_auth import bearer_github_token
 from openswe.message_queue import QueuedPreview
-from openswe.threads import browser, terminal
+from openswe.threads import attachments, browser, terminal
 from openswe.threads.background_work import (
     BackgroundOutput,
     BackgroundWork,
@@ -60,7 +60,6 @@ from openswe.threads.handlers import (
     get_dashboard_thread_pull_request_status,
     get_dashboard_thread_queued_messages,
     get_dashboard_thread_state,
-    interrupt_transcript_turns,
     rename_dashboard_thread,
     resolve_all_dashboard_threads,
     resolve_dashboard_thread,
@@ -787,8 +786,6 @@ async def api_cancel_thread_run(
         email=session.get("email"),
         pending_only=pending_only,
     )
-    if status_code < 400:
-        await interrupt_transcript_turns(thread_id, [run_id])
     return Response(content=content, status_code=status_code, media_type=media_type)
 
 
@@ -820,6 +817,32 @@ async def api_delete_thread(
 ) -> Response:
     await delete_dashboard_thread(thread_id, session["sub"], email=session.get("email"))
     return Response(status_code=204)
+
+
+@router.get("/threads/{thread_id}/attachments/{attachment_id}")
+async def api_get_thread_attachment(
+    thread_id: str, attachment_id: UUID, principal: PrincipalDep
+) -> Response:
+    """The bytes of one file attached to a message in this thread."""
+    thread = await THREADS.get(thread_id)
+    if thread is None:
+        raise HTTPException(404, "thread not found")
+    principal.assert_can_read(thread.metadata)
+    attachment = await attachments.load(thread_id, attachment_id)
+    if attachment is None:
+        raise HTTPException(404, "attachment not found")
+    return Response(
+        content=attachment.data,
+        media_type=attachment.mime_type,
+        headers={
+            "Content-Disposition": attachment.content_disposition,
+            "X-Content-Type-Options": "nosniff",
+            # An SVG opened directly would otherwise run script on this origin.
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+            # Attachment bytes never change once written, and are private to the thread.
+            "Cache-Control": "private, max-age=86400, immutable",
+        },
+    )
 
 
 @router.get("/threads/{thread_id}/state")

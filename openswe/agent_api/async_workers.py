@@ -23,7 +23,7 @@ registered is settled at registration instead. Settling is safe to repeat.
 import logging
 from dataclasses import dataclass
 from typing import Final
-from uuid import NAMESPACE_URL, uuid5, uuid7
+from uuid import NAMESPACE_URL, uuid5
 
 from langgraph.runtime import Runtime
 from langgraph_sdk.errors import NotFoundError
@@ -195,7 +195,6 @@ async def adopt(grant: WorkerGrant, body: Adopt) -> Adopted:
                 **await service.recipient_config(body.thread_id),
                 "origin": grant.coordinator.metadata.get("origin")
                 or grant.coordinator.configurable.get("origin"),
-                "transcript_turn_id": str(uuid7()),
                 **({"invocation_id": invocation_id} if invocation_id else {}),
             }
         },

@@ -35,7 +35,6 @@ from openswe.threads.summary import (
     _parse_repo,
     _thread_summary,
 )
-from openswe.transcript.mirror import mirror_thread_metadata
 from openswe.users import User
 from openswe.utils.dashboard_links import dashboard_api_base_url, dashboard_thread_url
 from openswe.utils.json_types import thread_metadata
@@ -494,7 +493,6 @@ async def upload_session(stream: UploadStream, ticket: UploadTicket) -> dict[str
         raise HTTPException(502, "failed to store the session transcript") from exc
     update = reserved.seeded_metadata(session, ticket)
     await client.threads.update(thread_id=thread_id, metadata=update)
-    await mirror_thread_metadata(thread_id, update)
     # Linked only once the thread holds the session, so an abandoned reservation stays off the PR.
     if reserved.pr_number is not None and reserved.target is not None:
         await _link_pull_request(reserved.target, reserved.pr_number, thread_id)

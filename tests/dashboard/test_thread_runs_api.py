@@ -1,7 +1,6 @@
 """The runs API ``@langchain/react`` 2.0 calls on ``/dashboard/api``, from the browser to MDA."""
 
 import json
-import uuid
 from collections.abc import AsyncIterator, Callable, Mapping
 from typing import Any
 from unittest.mock import AsyncMock
@@ -17,7 +16,6 @@ from openswe.dispatch import SERVER_STREAM, RunFormat
 from openswe.threads import index, proxy, routes, runtimes
 from openswe.threads.principals import Principal, require_principal
 from openswe.threads.start_request import SentRun
-from openswe.transcript.turns import OpenTurn
 from tests.conftest import patch_thread_module
 
 pytestmark = pytest.mark.usefixtures("registry_db")
@@ -441,7 +439,7 @@ async def test_a_reader_joining_a_run_never_gets_its_token(mda: Mda, dashboard: 
 async def test_a_message_steered_into_someone_elses_run_never_gets_its_token(
     monkeypatch: pytest.MonkeyPatch, mda: Mda, dashboard: Dashboard
 ) -> None:
-    await _thread({**SHARED, "transcript": "v2", "latest_run_id": RUN}, status="busy")
+    await _thread({**SHARED, "latest_run_id": RUN}, status="busy")
     mda.answers[("GET", f"/threads/{THREAD}/runs/{RUN}")] = lambda _: httpx2.Response(
         200,
         json={
@@ -452,13 +450,9 @@ async def test_a_message_steered_into_someone_elses_run_never_gets_its_token(
         },
     )
 
-    async def steer_target(thread_id: str) -> OpenTurn | None:
-        return OpenTurn(turn_id=uuid.uuid7(), run_id=RUN)
-
     async def steer(*args: object, **kwargs: object) -> SentRun:
         return SentRun(run_id=RUN, steered=True)
 
-    monkeypatch.setattr(proxy, "steer_target", steer_target)
     monkeypatch.setattr(proxy, "steer_running_thread", steer)
     dashboard.login = "bob"
 
@@ -666,11 +660,10 @@ async def test_a_message_starts_an_old_format_run_and_streams_it_from_its_first_
 
 
 @pytest.mark.parametrize(
-    ("strategy", "open_turn", "handled", "streamed"),
+    ("strategy", "handled", "streamed"),
     [
-        pytest.param("interrupt", True, "steered", RUN, id="steers-into-the-open-turn"),
-        pytest.param("enqueue", True, "queued", "queued-run", id="queues-when-asked"),
-        pytest.param(None, False, "queued", "queued-run", id="queues-behind-an-ending-run"),
+        pytest.param("interrupt", "steered", RUN, id="steers-into-the-live-run"),
+        pytest.param("enqueue", "queued", "queued-run", id="queues-when-asked"),
     ],
 )
 async def test_a_message_on_a_busy_thread_streams_the_run_it_joined_or_waits_for(
@@ -678,12 +671,11 @@ async def test_a_message_on_a_busy_thread_streams_the_run_it_joined_or_waits_for
     mda: Mda,
     dashboard: Dashboard,
     strategy: str | None,
-    open_turn: bool,
     handled: str,
     streamed: str,
 ) -> None:
-    """As ``/commands`` does: busy and not ``enqueue`` steers into the open turn."""
-    await _thread({**SHARED, "transcript": "v2", "latest_run_id": RUN}, status="busy")
+    """As ``/commands`` does: busy and not ``enqueue`` steers into the live run."""
+    await _thread({**SHARED, "latest_run_id": RUN}, status="busy")
     mda.answers[("GET", f"/threads/{THREAD}/runs/queued-run")] = lambda _: httpx2.Response(
         200, json={"run_id": "queued-run", "thread_id": THREAD, "status": "pending"}
     )
@@ -691,9 +683,6 @@ async def test_a_message_on_a_busy_thread_streams_the_run_it_joined_or_waits_for
         request, f"/threads/{THREAD}/runs/queued-run"
     )
     follow_ups: list[tuple[str, object]] = []
-
-    async def steer_target(thread_id: str) -> OpenTurn | None:
-        return OpenTurn(turn_id=uuid.uuid7(), run_id=RUN) if open_turn else None
 
     async def steer(*args: object, run_format: object, **kwargs: object) -> SentRun:
         follow_ups.append(("steered", run_format))
@@ -703,7 +692,6 @@ async def test_a_message_on_a_busy_thread_streams_the_run_it_joined_or_waits_for
         follow_ups.append(("queued", run_format))
         return SentRun(run_id="queued-run", queued=True)
 
-    monkeypatch.setattr(proxy, "steer_target", steer_target)
     monkeypatch.setattr(proxy, "steer_running_thread", steer)
     monkeypatch.setattr(proxy, "queue_follow_up_run", queue)
     run: dict[str, JsonValue] = {
@@ -1043,14 +1031,11 @@ async def test_a_run_created_on_a_busy_thread_queues_or_steers_as_commands_do(
     handled: str,
     answered: str,
 ) -> None:
-    await _thread({**SHARED, "transcript": "v2", "latest_run_id": RUN}, status="busy")
+    await _thread({**SHARED, "latest_run_id": RUN}, status="busy")
     mda.answers[("GET", f"/threads/{THREAD}/runs/queued-run")] = lambda _: httpx2.Response(
         200, json={"run_id": "queued-run", "thread_id": THREAD, "status": "pending"}
     )
     follow_ups: list[str] = []
-
-    async def steer_target(thread_id: str) -> OpenTurn | None:
-        return OpenTurn(turn_id=uuid.uuid7(), run_id=RUN)
 
     async def steer(*args: object, **kwargs: object) -> SentRun:
         follow_ups.append("steered")
@@ -1060,7 +1045,6 @@ async def test_a_run_created_on_a_busy_thread_queues_or_steers_as_commands_do(
         follow_ups.append("queued")
         return SentRun(run_id="queued-run", queued=True)
 
-    monkeypatch.setattr(proxy, "steer_target", steer_target)
     monkeypatch.setattr(proxy, "steer_running_thread", steer)
     monkeypatch.setattr(proxy, "queue_follow_up_run", queue)
     run: dict[str, JsonValue] = {"input": {"messages": [{"type": "human", "content": "and"}]}}
@@ -1167,7 +1151,6 @@ async def test_user_routes_cannot_forge_latest_run_id(
 
     await _thread(SHARED)
     monkeypatch.setattr(handlers, "langgraph_client", lambda: SimpleNamespace(threads=mda.copies))
-    monkeypatch.setattr(handlers, "mirror_thread_metadata", AsyncMock())
     monkeypatch.setattr(
         handlers,
         "_authorized_thread",

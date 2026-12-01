@@ -76,7 +76,7 @@ test("a thread's images reach the stream view as links and still show", async ({
   );
   expect(started.ok(), await started.text()).toBeTruthy();
 
-  const links = `/dashboard/api/threads/${threadId}/transcript/attachments/`;
+  const links = `/dashboard/api/threads/${threadId}/attachments/`;
   await expect
     .poll(
       async () =>

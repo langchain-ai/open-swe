@@ -18,6 +18,7 @@ from openswe.source_context import SourceContext
 from openswe.threads import index
 from openswe.threads.index import IndexedThread
 from openswe.threads.plan_store import get_plan_content
+from openswe.threads.state_messages import WrittenMessage
 from openswe.threads.store import THREADS
 from openswe.threads.summary import (
     DASHBOARD_SOURCE,
@@ -30,7 +31,6 @@ from openswe.threads.summary import (
     thread_is_unlisted,
     thread_source,
 )
-from openswe.transcript.snapshot import MAX_TURN_PAGE_SIZE, MessageView, load_snapshot
 from openswe.utils.dashboard_links import dashboard_thread_url
 
 INCIDENT_SOURCE = "incidents_agent"
@@ -172,20 +172,19 @@ class ThreadMessageModel(BaseModel):
     sender_id: str | None
     """Who sent a user message: a GitHub login, ``slack:…``, ``system:…`` and the like."""
     sender_name: str | None
-    timestamp: datetime
+    timestamp: datetime | None
+    """When it was sent, for a message the runtime timed."""
 
     @classmethod
-    def of(cls, view: MessageView) -> Self:
-        sender = view.sender or {}
-        login, name = sender.get("login"), sender.get("display_name")
+    def of(cls, message: WrittenMessage) -> Self:
         return cls(
-            id=view.message_id,
-            role="user" if view.role == "human" else "assistant",
-            text=view.text[:MAX_MESSAGE_CHARS],
-            truncated=len(view.text) > MAX_MESSAGE_CHARS,
-            sender_id=login if isinstance(login, str) and view.role == "human" else None,
-            sender_name=name if isinstance(name, str) and view.role == "human" else None,
-            timestamp=view.created_at,
+            id=message.id,
+            role=message.role,
+            text=message.text[:MAX_MESSAGE_CHARS],
+            truncated=len(message.text) > MAX_MESSAGE_CHARS,
+            sender_id=message.sender_id,
+            sender_name=message.sender_name,
+            timestamp=message.sent_at,
         )
 
 
@@ -196,13 +195,12 @@ class ThreadMessagesModel(BaseModel):
     """Earlier messages left out to keep within the limit."""
 
     @classmethod
-    def of(cls, views: Sequence[MessageView], *, limit: int) -> Self:
-        """The newest ``limit`` of ``views`` with text, leaving out subagents' messages."""
-        readable = [view for view in views if not view.namespace and view.text.strip()]
-        kept = readable[-limit:]
+    def of(cls, written: Sequence[WrittenMessage], *, limit: int) -> Self:
+        """The newest ``limit`` of ``written``."""
+        kept = written[-limit:]
         return cls(
-            messages=[ThreadMessageModel.of(view) for view in kept],
-            omitted=len(readable) - len(kept),
+            messages=[ThreadMessageModel.of(message) for message in kept],
+            omitted=len(written) - len(kept),
         )
 
 
@@ -298,15 +296,10 @@ class PluginThreads:
             return {}
         return {entry.key: entry.name for entry in await allowed_slack_bot_directory()}
 
-    async def messages(self, thread_id: str, *, limit: int) -> ThreadMessagesModel | None:
-        """The newest ``limit`` messages of the thread's recent turns, from its transcript.
-
-        ``None`` for a thread with no transcript: one from before the event log keeps its
-        messages only in the legacy Agent Server, which new code doesn't read.
-        """
+    async def messages(self, thread_id: str, *, limit: int) -> ThreadMessagesModel:
+        """The newest ``limit`` messages of the thread, from its state."""
         await self.get(thread_id)
-        snapshot = await load_snapshot(thread_id, limit=MAX_TURN_PAGE_SIZE)
-        return ThreadMessagesModel.of(snapshot.messages, limit=limit) if snapshot else None
+        return ThreadMessagesModel.of(await WrittenMessage.of_thread(thread_id), limit=limit)
 
     async def artifact(self, thread_id: str) -> ThreadArtifactModel | None:
         """What the thread published with ``publish_artifact`` or as its plan, if anything."""

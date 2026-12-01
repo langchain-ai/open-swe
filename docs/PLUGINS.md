@@ -480,9 +480,9 @@ const { threads, nextOffset } = await host.threads.list({ source: "incidents_age
 const more = nextOffset === null ? null : await host.threads.list({ source: "incidents_agent", offset: nextOffset })
 
 const thread = await host.threads.get(threadId) // null when the person can't read it
-// null for a thread from before the transcript log: link to it in Slack instead.
 const read = await host.threads.messages(threadId, { limit: 100 })
 // messages: [{ id, role: "user" | "assistant", text, truncated, senderId, senderName, timestamp }], oldest first
+// timestamp is null for a message the runtime didn't time
 const artifact = await host.threads.artifact(threadId) // { status, format: "html" | "markdown", content } | null
 ```
 

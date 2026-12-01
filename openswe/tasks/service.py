@@ -30,7 +30,6 @@ from openswe.tasks.presentation import TaskEventMetadata
 from openswe.tasks.schemas import LaunchedThread, Run, Thread, ThreadMetadata, user_for_login
 from openswe.threads.access import resolve_run_email
 from openswe.threads.creation import create_thread
-from openswe.threads.handlers import interrupt_transcript_turns
 from openswe.threads.identity import ThreadIdentity
 from openswe.threads.runtimes import RUNTIMES
 from openswe.threads.status import refresh_thread_status
@@ -786,7 +785,6 @@ async def cancel_worker(worker_thread_id: str, *, silently: bool = False) -> Non
     await TaskMessage.forget(worker_thread_id)
     if silently and coordinator_thread_id is not None:
         await TaskMessage.withdraw(coordinator_thread_id, sender_thread_id=worker_thread_id)
-    await interrupt_transcript_turns(worker_thread_id, run_ids)
     await cancel_thread_wakeups(worker_thread_id)
     if coordinator_thread_id is not None:
         await Topic.TASK_WORKERS.invalidate(key=coordinator_thread_id)

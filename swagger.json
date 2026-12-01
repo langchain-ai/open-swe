@@ -473,7 +473,7 @@
             "type": "integer"
           },
           "origin": {
-            "$ref": "#/components/schemas/openswe__utils__json_types__JsonObject"
+            "$ref": "#/components/schemas/JsonObject"
           },
           "preview": {
             "title": "Preview",
@@ -1098,7 +1098,7 @@
         "properties": {
           "options": {
             "items": {
-              "$ref": "#/components/schemas/openswe__utils__json_types__JsonObject"
+              "$ref": "#/components/schemas/JsonObject"
             },
             "title": "Options",
             "type": "array"
@@ -1563,7 +1563,7 @@
       "ChatCallModel": {
         "properties": {
           "arguments": {
-            "$ref": "#/components/schemas/openswe__utils__json_types__JsonObject"
+            "$ref": "#/components/schemas/JsonObject"
           },
           "call_id": {
             "title": "Call Id",
@@ -1680,7 +1680,7 @@
             "type": "string"
           },
           "parameters": {
-            "$ref": "#/components/schemas/JsonObject-Input",
+            "$ref": "#/components/schemas/JsonObject",
             "description": "A JSON Schema for the tool's arguments object."
           }
         },
@@ -1713,111 +1713,6 @@
           "tools"
         ],
         "title": "ChatToolsBody",
-        "type": "object"
-      },
-      "CheckpointFile": {
-        "additionalProperties": false,
-        "description": "One file a turn changed, as ``git diff --numstat`` counted it.",
-        "properties": {
-          "additions": {
-            "title": "Additions",
-            "type": "integer"
-          },
-          "deletions": {
-            "title": "Deletions",
-            "type": "integer"
-          },
-          "path": {
-            "title": "Path",
-            "type": "string"
-          },
-          "status": {
-            "$ref": "#/components/schemas/FileChangeKind"
-          }
-        },
-        "required": [
-          "path",
-          "additions",
-          "deletions",
-          "status"
-        ],
-        "title": "CheckpointFile",
-        "type": "object"
-      },
-      "CheckpointStatus": {
-        "enum": [
-          "ready",
-          "missing",
-          "error"
-        ],
-        "type": "string"
-      },
-      "CheckpointView": {
-        "additionalProperties": false,
-        "description": "The commit a turn left behind, as ``turn.checkpoint.completed`` recorded it.",
-        "properties": {
-          "assistant_message_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Assistant Message Id"
-          },
-          "checkpoint_ref": {
-            "title": "Checkpoint Ref",
-            "type": "string"
-          },
-          "checkpoint_turn_count": {
-            "title": "Checkpoint Turn Count",
-            "type": "integer"
-          },
-          "commit": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Commit"
-          },
-          "error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error"
-          },
-          "files": {
-            "items": {
-              "$ref": "#/components/schemas/CheckpointFile"
-            },
-            "title": "Files",
-            "type": "array"
-          },
-          "status": {
-            "$ref": "#/components/schemas/CheckpointStatus"
-          }
-        },
-        "required": [
-          "checkpoint_turn_count",
-          "checkpoint_ref",
-          "commit",
-          "status",
-          "files",
-          "assistant_message_id",
-          "error"
-        ],
-        "title": "CheckpointView",
         "type": "object"
       },
       "ClaimedRequest": {
@@ -2526,7 +2421,7 @@
       "DocumentModel": {
         "properties": {
           "document": {
-            "$ref": "#/components/schemas/openswe__utils__json_types__JsonObject"
+            "$ref": "#/components/schemas/JsonObject"
           },
           "key": {
             "title": "Key",
@@ -2628,7 +2523,7 @@
             ]
           },
           "where": {
-            "$ref": "#/components/schemas/JsonObject-Input"
+            "$ref": "#/components/schemas/JsonObject"
           }
         },
         "title": "DocumentQueryBody",
@@ -2637,7 +2532,7 @@
       "DocumentWrite": {
         "properties": {
           "document": {
-            "$ref": "#/components/schemas/JsonObject-Input"
+            "$ref": "#/components/schemas/JsonObject"
           },
           "repository": {
             "anyOf": [
@@ -3281,14 +3176,6 @@
         "title": "FeedbackSubmission",
         "type": "object"
       },
-      "FileChangeKind": {
-        "enum": [
-          "added",
-          "removed",
-          "modified"
-        ],
-        "type": "string"
-      },
       "FilePreviewBody": {
         "properties": {
           "path": {
@@ -3801,7 +3688,7 @@
         "title": "IntegrationSettings",
         "type": "object"
       },
-      "JsonObject-Input": {
+      "JsonObject": {
         "additionalProperties": true,
         "type": "object"
       },
@@ -4291,98 +4178,6 @@
           "message"
         ],
         "title": "MessageIntent",
-        "type": "object"
-      },
-      "MessageRole": {
-        "enum": [
-          "human",
-          "ai"
-        ],
-        "type": "string"
-      },
-      "MessageView": {
-        "additionalProperties": false,
-        "properties": {
-          "attachments": {
-            "anyOf": [
-              {
-                "items": {
-                  "$ref": "#/components/schemas/JsonValue-Output"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Attachments"
-          },
-          "created_at": {
-            "format": "date-time",
-            "title": "Created At",
-            "type": "string"
-          },
-          "message_id": {
-            "title": "Message Id",
-            "type": "string"
-          },
-          "namespace": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Namespace",
-            "type": "array"
-          },
-          "reasoning": {
-            "title": "Reasoning",
-            "type": "string"
-          },
-          "role": {
-            "$ref": "#/components/schemas/MessageRole"
-          },
-          "sender": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/openswe__transcript__events__JsonObject"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "text": {
-            "title": "Text",
-            "type": "string"
-          },
-          "turn_id": {
-            "format": "uuid",
-            "title": "Turn Id",
-            "type": "string"
-          },
-          "usage": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/openswe__transcript__events__JsonObject"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "message_id",
-          "turn_id",
-          "role",
-          "text",
-          "reasoning",
-          "namespace",
-          "sender",
-          "attachments",
-          "usage",
-          "created_at"
-        ],
-        "title": "MessageView",
         "type": "object"
       },
       "MonitorState": {
@@ -4923,7 +4718,7 @@
         "description": "A command waiting for the page, under the page's own name for its tool.",
         "properties": {
           "arguments": {
-            "$ref": "#/components/schemas/openswe__utils__json_types__JsonObject"
+            "$ref": "#/components/schemas/JsonObject"
           },
           "position": {
             "title": "Position",
@@ -9820,37 +9615,6 @@
         "title": "SlackUserOption",
         "type": "object"
       },
-      "SubagentTimes": {
-        "description": "When a subagent was given its task, and when each of its replies was recorded.",
-        "properties": {
-          "messages": {
-            "additionalProperties": {
-              "format": "date-time",
-              "type": "string"
-            },
-            "title": "Messages",
-            "type": "object"
-          },
-          "prompt": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Prompt"
-          }
-        },
-        "required": [
-          "prompt",
-          "messages"
-        ],
-        "title": "SubagentTimes",
-        "type": "object"
-      },
       "SubmittedReview": {
         "properties": {
           "html_url": {
@@ -10180,9 +9944,16 @@
             "type": "string"
           },
           "timestamp": {
-            "format": "date-time",
-            "title": "Timestamp",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timestamp"
           },
           "truncated": {
             "title": "Truncated",
@@ -10408,167 +10179,6 @@
         "title": "ThreadSummaryModel",
         "type": "object"
       },
-      "ToolCallView": {
-        "additionalProperties": false,
-        "properties": {
-          "attachments": {
-            "anyOf": [
-              {
-                "items": {
-                  "$ref": "#/components/schemas/JsonValue-Output"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Attachments"
-          },
-          "ended_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Ended At"
-          },
-          "has_output": {
-            "title": "Has Output",
-            "type": "boolean"
-          },
-          "input": {
-            "$ref": "#/components/schemas/openswe__transcript__events__JsonObject"
-          },
-          "message_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Message Id"
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "namespace": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Namespace",
-            "type": "array"
-          },
-          "output_preview": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Output Preview"
-          },
-          "output_truncated": {
-            "title": "Output Truncated",
-            "type": "boolean"
-          },
-          "started_at": {
-            "format": "date-time",
-            "title": "Started At",
-            "type": "string"
-          },
-          "status": {
-            "title": "Status",
-            "type": "string"
-          },
-          "tool_call_id": {
-            "title": "Tool Call Id",
-            "type": "string"
-          },
-          "turn_id": {
-            "format": "uuid",
-            "title": "Turn Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "tool_call_id",
-          "turn_id",
-          "message_id",
-          "name",
-          "input",
-          "status",
-          "output_preview",
-          "output_truncated",
-          "has_output",
-          "attachments",
-          "namespace",
-          "started_at",
-          "ended_at"
-        ],
-        "title": "ToolCallView",
-        "type": "object"
-      },
-      "TranscriptTurnPage": {
-        "additionalProperties": false,
-        "description": "One page of turns strictly older than the cursor that asked for it.\n\nNo notices and no thread row: both describe the newest turn, which an older\npage by definition does not hold.",
-        "properties": {
-          "messages": {
-            "items": {
-              "$ref": "#/components/schemas/MessageView"
-            },
-            "title": "Messages",
-            "type": "array"
-          },
-          "older_cursor": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Older Cursor"
-          },
-          "thread_id": {
-            "title": "Thread Id",
-            "type": "string"
-          },
-          "tool_calls": {
-            "items": {
-              "$ref": "#/components/schemas/ToolCallView"
-            },
-            "title": "Tool Calls",
-            "type": "array"
-          },
-          "turns": {
-            "items": {
-              "$ref": "#/components/schemas/TurnView"
-            },
-            "title": "Turns",
-            "type": "array"
-          }
-        },
-        "required": [
-          "thread_id",
-          "turns",
-          "messages",
-          "tool_calls",
-          "older_cursor"
-        ],
-        "title": "TranscriptTurnPage",
-        "type": "object"
-      },
       "TreeEntryModel": {
         "properties": {
           "path": {
@@ -10628,93 +10238,6 @@
           "entries"
         ],
         "title": "TreeResponse",
-        "type": "object"
-      },
-      "TurnView": {
-        "additionalProperties": false,
-        "properties": {
-          "checkpoint": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/CheckpointView"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "completed_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Completed At"
-          },
-          "error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error"
-          },
-          "requested_at": {
-            "format": "date-time",
-            "title": "Requested At",
-            "type": "string"
-          },
-          "run_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Run Id"
-          },
-          "started_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Started At"
-          },
-          "state": {
-            "title": "State",
-            "type": "string"
-          },
-          "turn_id": {
-            "format": "uuid",
-            "title": "Turn Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "turn_id",
-          "run_id",
-          "state",
-          "requested_at",
-          "started_at",
-          "completed_at",
-          "error",
-          "checkpoint"
-        ],
-        "title": "TurnView",
         "type": "object"
       },
       "UpdateBranchAction": {
@@ -11190,16 +10713,6 @@
             "type": "null"
           }
         ]
-      },
-      "openswe__transcript__events__JsonObject": {
-        "additionalProperties": {
-          "$ref": "#/components/schemas/JsonValue-Output"
-        },
-        "type": "object"
-      },
-      "openswe__utils__json_types__JsonObject": {
-        "additionalProperties": true,
-        "type": "object"
       },
       "pydantic__types__JsonValue": {}
     },
@@ -18837,7 +18350,7 @@
     },
     "/dashboard/api/plugins/{installation_id}/threads/{thread_id}/messages": {
       "get": {
-        "description": "The newest messages people and the agent wrote in the thread, oldest first, or\n``null`` for a thread from before the transcript log, whose messages aren't read here.",
+        "description": "The newest messages people and the agent wrote in the thread, oldest first.",
         "operationId": "api_plugin_thread_messages_dashboard_api_plugins__installation_id__threads__thread_id__messages_get",
         "parameters": [
           {
@@ -18879,15 +18392,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/ThreadMessagesModel"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ],
-                  "title": "Response Api Plugin Thread Messages Dashboard Api Plugins  Installation Id  Threads  Thread Id  Messages Get"
+                  "$ref": "#/components/schemas/ThreadMessagesModel"
                 }
               }
             },
@@ -25586,6 +25091,58 @@
         ]
       }
     },
+    "/dashboard/api/threads/{thread_id}/attachments/{attachment_id}": {
+      "get": {
+        "description": "The bytes of one file attached to a message in this thread.",
+        "operationId": "api_get_thread_attachment_dashboard_api_threads__thread_id__attachments__attachment_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "title": "Thread Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "attachment_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Attachment Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Api Get Thread Attachment",
+        "tags": [
+          "dashboard",
+          "threads"
+        ]
+      }
+    },
     "/dashboard/api/threads/{thread_id}/background-work": {
       "get": {
         "operationId": "api_get_thread_background_work_dashboard_api_threads__thread_id__background_work_get",
@@ -27470,327 +27027,6 @@
           "dashboard",
           "threads",
           "threads"
-        ]
-      }
-    },
-    "/dashboard/api/threads/{thread_id}/transcript": {
-      "get": {
-        "operationId": "api_get_thread_transcript_dashboard_api_threads__thread_id__transcript_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "thread_id",
-            "required": true,
-            "schema": {
-              "title": "Thread Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Api Get Thread Transcript",
-        "tags": [
-          "dashboard",
-          "transcript"
-        ]
-      }
-    },
-    "/dashboard/api/threads/{thread_id}/transcript/attachments/{attachment_id}": {
-      "get": {
-        "description": "The bytes of one file attached to a message or tool result in this thread.",
-        "operationId": "api_get_thread_attachment_dashboard_api_threads__thread_id__transcript_attachments__attachment_id__get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "thread_id",
-            "required": true,
-            "schema": {
-              "title": "Thread Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "attachment_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Attachment Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Api Get Thread Attachment",
-        "tags": [
-          "dashboard",
-          "transcript"
-        ]
-      }
-    },
-    "/dashboard/api/threads/{thread_id}/transcript/events": {
-      "get": {
-        "operationId": "api_stream_thread_transcript_dashboard_api_threads__thread_id__transcript_events_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "thread_id",
-            "required": true,
-            "schema": {
-              "title": "Thread Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "after",
-            "required": false,
-            "schema": {
-              "default": 0,
-              "title": "After",
-              "type": "integer"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Api Stream Thread Transcript",
-        "tags": [
-          "dashboard",
-          "transcript"
-        ]
-      }
-    },
-    "/dashboard/api/threads/{thread_id}/transcript/subagents/{tool_call_id}/times": {
-      "get": {
-        "operationId": "api_get_subagent_times_dashboard_api_threads__thread_id__transcript_subagents__tool_call_id__times_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "thread_id",
-            "required": true,
-            "schema": {
-              "title": "Thread Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "tool_call_id",
-            "required": true,
-            "schema": {
-              "title": "Tool Call Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SubagentTimes"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Api Get Subagent Times",
-        "tags": [
-          "dashboard",
-          "transcript"
-        ]
-      }
-    },
-    "/dashboard/api/threads/{thread_id}/transcript/tool-calls/{tool_call_id}/output": {
-      "get": {
-        "operationId": "api_get_thread_tool_output_dashboard_api_threads__thread_id__transcript_tool_calls__tool_call_id__output_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "thread_id",
-            "required": true,
-            "schema": {
-              "title": "Thread Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "tool_call_id",
-            "required": true,
-            "schema": {
-              "title": "Tool Call Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Api Get Thread Tool Output Dashboard Api Threads  Thread Id  Transcript Tool Calls  Tool Call Id  Output Get",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Api Get Thread Tool Output",
-        "tags": [
-          "dashboard",
-          "transcript"
-        ]
-      }
-    },
-    "/dashboard/api/threads/{thread_id}/transcript/turns": {
-      "get": {
-        "description": "The page of turns immediately older than ``before``.\n\nA cursor that does not decode, or that was minted for another thread, is a\nclient bug rather than a stale window: serving this thread's newest page\ninstead would silently duplicate history the client already has, so it is\nrejected.",
-        "operationId": "api_get_thread_transcript_turns_dashboard_api_threads__thread_id__transcript_turns_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "thread_id",
-            "required": true,
-            "schema": {
-              "title": "Thread Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "before",
-            "required": true,
-            "schema": {
-              "title": "Before",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "limit",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Limit"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TranscriptTurnPage"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Api Get Thread Transcript Turns",
-        "tags": [
-          "dashboard",
-          "transcript"
         ]
       }
     },

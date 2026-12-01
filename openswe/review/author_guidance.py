@@ -22,7 +22,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, Self
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from runtime_api.provenance import Provenance
 from sqlalchemy import text
 
@@ -49,6 +49,16 @@ class _StateMessage(BaseModel):
     id: str | None = None
     content: str | list[dict[str, Any]] = ""
     additional_kwargs: dict[str, Any] = {}
+    response_metadata: dict[str, Any] = {}
+
+    @property
+    def sent_at(self) -> datetime | None:
+        """When it was sent, as the runtime stamped it."""
+        stamped = self.response_metadata.get("created_at")
+        try:
+            return datetime.fromisoformat(stamped) if isinstance(stamped, str) else None
+        except ValueError:
+            return None
 
 
 class HumanTurn(BaseModel):
@@ -58,6 +68,8 @@ class HumanTurn(BaseModel):
     message_id: str
     author: str
     text: str
+    # When it was sent, for ordering follow-ups across threads; not part of what is shown.
+    sent_at: datetime | None = Field(default=None, exclude=True)
 
 
 class SteeringHistory(BaseModel):
@@ -104,20 +116,9 @@ class SteeringHistory(BaseModel):
                 if turn.message_id:
                     seen.add(turn.message_id)
                 turns.append(turn)
-        async with postgres.session() as session:
-            recorded = await session.execute(
-                text(
-                    "SELECT thread_id, message_id, created_at FROM thread_message "
-                    "WHERE thread_id = ANY(:thread_ids) AND role = 'human'"
-                ),
-                {"thread_ids": [*thread_ids, *guide_threads]},
-            )
-            timestamps = {(row.thread_id, row.message_id): row.created_at for row in recorded}
         follow_ups = sorted(
             turns[1:],
-            key=lambda turn: timestamps.get(
-                (turn.thread_id, turn.message_id), datetime.min.replace(tzinfo=UTC)
-            ),
+            key=lambda turn: turn.sent_at or datetime.min.replace(tzinfo=UTC),
         )
         return cls(
             request=turns[0],
@@ -168,6 +169,7 @@ class SteeringHistory(BaseModel):
                     message_id=message.id or "",
                     author=sender.split(":", 1)[-1] or "unknown",
                     text=body[:MAX_MESSAGE_CHARS],
+                    sent_at=message.sent_at,
                 )
             )
         return turns

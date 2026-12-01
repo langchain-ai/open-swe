@@ -1,7 +1,6 @@
 """The coding agent, as Managed Deep Agents runs play it."""
 
 import logging
-from typing import Final
 
 from langchain.agents.middleware.types import AgentMiddleware
 from langchain_core.runnables import RunnableConfig
@@ -15,7 +14,6 @@ from openswe.github.token import resolve_github_token
 from openswe.middleware.ask_requester_guard import AskRequesterGuardMiddleware
 from openswe.middleware.pr_creation_guard import PullRequestCreationGuardMiddleware
 from openswe.middleware.record_run_usage import record_run_usage
-from openswe.middleware.transcript import TranscriptMiddleware
 from openswe.middleware.workflow_push_guard import WorkflowPushGuardMiddleware
 from openswe.run_config import RunConfig
 from openswe.sandboxes.tool_runtime import ToolSurface
@@ -34,14 +32,12 @@ from openswe.utils.thread_settings import load_thread_settings
 
 logger = logging.getLogger(__name__)
 
-_TRANSCRIPT: Final = TranscriptMiddleware()
-
 
 class AgentKind(RunKind):
     """The coding agent's pieces."""
 
     assistant_id = "agent"
-    reporters = (_TRANSCRIPT, record_run_usage)
+    reporters = (record_run_usage,)
     shell_guards = (
         PullRequestCreationGuardMiddleware(),
         WorkflowPushGuardMiddleware(),

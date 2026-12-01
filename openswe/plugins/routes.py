@@ -1482,9 +1482,8 @@ async def api_plugin_thread_messages(
     thread_id: ThreadId,
     plugin: PluginDep,
     limit: Annotated[int, Query(ge=1, le=MAX_MESSAGES)] = 100,
-) -> ThreadMessagesModel | None:
-    """The newest messages people and the agent wrote in the thread, oldest first, or
-    ``null`` for a thread from before the transcript log, whose messages aren't read here."""
+) -> ThreadMessagesModel:
+    """The newest messages people and the agent wrote in the thread, oldest first."""
     with _as_http():
         return await plugin.threads.messages(thread_id, limit=limit)
 

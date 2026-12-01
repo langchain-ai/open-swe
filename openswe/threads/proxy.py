@@ -48,13 +48,11 @@ from openswe.threads.start_request import RunRefused, SentRun, StartRequest
 from openswe.threads.store import POSTING_COMMANDS, SANDBOX_DELETED, THREADS, CommandReply
 from openswe.threads.summary import (
     DASHBOARD_SOURCE,
-    TRANSCRIPT_VERSION,
     _assert_thread_postable,
     _now_ms,
     chats_beside_plugin,
 )
 from openswe.trace_metadata import RunOrigin
-from openswe.transcript.turns import fail_unstarted_turn, steer_target
 from openswe.users import User
 from openswe.utils.dashboard_handoff import RELAYED_FROM_KEY
 from openswe.utils.http_pool import pooled_transport
@@ -262,8 +260,8 @@ class ThreadSend:
     waits behind it as a queued run, or an answer to the thread's interrupt.
 
     ``/commands``, the runs routes and the backend's own senders start every run here, so
-    who may post, enrichment and attribution, steering and queueing, the transcript turn
-    and the run's bookkeeping can't drift apart between them. Each run is old-format, in
+    who may post, enrichment and attribution, steering and queueing and the run's
+    bookkeeping can't drift apart between them. Each run is old-format, in
     the stream ``request`` asks for (:class:`StartRequest`). A thread the client minted the id
     of is created by its first message, unless ``creates`` is off, which leaves a missing
     thread a 404.
@@ -383,7 +381,10 @@ class ThreadSend:
                     )
                     mentions.dispatch()
                     return requeued
-            await self._fail_requested_turn(built, refused)
+            logger.warning(
+                "Dashboard run start failed",
+                extra={"thread_id": self.thread_id, "status_code": refused.status_code},
+            )
             raise
         if send_trace is not None:
             send_trace.end_commands()
@@ -419,8 +420,7 @@ class ThreadSend:
     async def _answer(self, command: dict[str, JsonValue]) -> SentRun:
         """Answer the thread's interrupt with a run's ``command``.
 
-        The same people may answer as may post, and no message joins the transcript. The
-        run that resumes the thread is its sender's, made for them as a message's would be.
+        The same people may answer as may post. The run that resumes the thread is its sender's, made for them as a message's would be.
         """
         thread = await THREADS.get(self.thread_id)
         if thread is None:
@@ -474,19 +474,14 @@ class ThreadSend:
         if self.principal.machine:
             raise HTTPException(409, "thread is already running")
         # A follow-up while a run is live either waits for that run as a queued
-        # run of its own, or joins the open turn. With no open turn the run has
-        # closed it and is about to end, so the follow-up waits for it. Either
-        # reply keeps the protocol's shape so the client cannot tell them from a
-        # plain start. See docs/tla/SteerRace.tla.
-        transcribed = metadata.get("transcript") == TRANSCRIPT_VERSION
-        turn = await steer_target(self.thread_id) if transcribed and not enqueue else None
-        if not enqueue and (turn is not None or not transcribed):
+        # run of its own, or steers into it. Either reply keeps the protocol's shape
+        # so the client cannot tell them from a plain start.
+        if not enqueue:
             return await steer_running_thread(
                 self.thread_id,
                 self.login,
                 message,
                 metadata=metadata,
-                turn=turn,
                 email=self.email,
                 relayed_origin=self.relayed_origin,
                 run_format=self.request.run_format,
@@ -606,41 +601,6 @@ class ThreadSend:
             relayed_origin=self.relayed_origin,
             run_format=self.request.run_format,
         )
-
-    async def _fail_requested_turn(self, built: StartRequest, refused: RunRefused) -> None:
-        """Record a failed start and close its turn so later follow-ups cannot join it.
-
-        A thread that can never run again (410) tells the person why; any other failure
-        asks them to retry.
-        """
-        turn_id = built.configurable.get("transcript_turn_id")
-        logger.warning(
-            "Dashboard run start failed",
-            extra={
-                "thread_id": self.thread_id,
-                "turn_id": turn_id,
-                "status_code": refused.status_code,
-            },
-        )
-        if not isinstance(turn_id, str):
-            return
-        try:
-            await fail_unstarted_turn(
-                self.thread_id,
-                uuid.UUID(turn_id),
-                error=(
-                    refused.detail
-                    if refused.status_code == 410 and refused.code is None
-                    else "The message could not be started. Try sending it again. "
-                    "If it fails again, share the debug details with the Robin team."
-                ),
-            )
-        except Exception:
-            logger.warning(
-                "Could not close the turn of a refused start",
-                exc_info=True,
-                extra={"start": {"thread_id": self.thread_id, "turn_id": turn_id}},
-            )
 
 
 async def _sender_user_id(

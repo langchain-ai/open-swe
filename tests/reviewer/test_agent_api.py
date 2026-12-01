@@ -203,6 +203,7 @@ def test_a_tools_parameters_are_worked_out_once_while_it_lives() -> None:
     assert key not in tool_runtime._parameters_of
 
 
+@pytest.mark.usefixtures("registry_db")
 async def test_an_agent_turn_is_prepared_from_its_token_and_its_start_recorded_off_its_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -278,8 +279,6 @@ async def test_an_agent_turn_is_prepared_from_its_token_and_its_start_recorded_o
     updated.assert_not_awaited()
     usage.assert_not_awaited()
     assert prepared["notices"] == []
-    queued = MagicMock()
-    monkeypatch.setattr(run_calls, "queue_run_notice", queued)
 
     await TokenRun.answer(
         parts,
@@ -296,7 +295,6 @@ async def test_an_agent_turn_is_prepared_from_its_token_and_its_start_recorded_o
         },
     )
 
-    queued.assert_not_called()
     [metadata] = [call.kwargs["metadata"] for call in updated.await_args_list]
     assert metadata["model"] == "openai:gpt-6.1-sol"
     assert metadata["model_route"] == "default"
@@ -473,30 +471,15 @@ async def test_a_runs_task_context_is_worked_out_as_it_starts_and_a_cancelled_wo
 async def test_a_batch_of_reports_claims_keeps_and_writes_its_reports_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each report is recorded in order, but the batch's keys are claimed and kept, and
-    what its reports queued written, once for the batch rather than once per report."""
+    """Each report is recorded in order, but the batch's keys are claimed and kept once
+    for the batch rather than once per report."""
     from runtime_api.loop import TOOL_STARTED, ToolCallReport
     from runtime_api.reports import Reports, ReportsTaken, item
 
     from openswe.database import postgres
 
-    heard: list[str] = []
-
-    class Recorder(AgentMiddleware):
-        async def aresume_run(self, state: object, runtime: object) -> None:
-            heard.append("resumed")
-
-        async def aflush_run(self, runtime: object) -> None:
-            heard.append("written")
-
-        async def atool_started(self, tool_call: dict, message_id: str | None) -> None:
-            heard.append(f"started {tool_call['id']}")
-
-        async def atool_finished(self, result: object) -> None:
-            raise AssertionError("No result was reported")
-
     class Kind(RunKind):
-        reporters = (Recorder(),)
+        reporters = ()
 
     transactions = 0
     transaction = postgres.transaction
@@ -527,15 +510,48 @@ async def test_a_batch_of_reports_claims_keeps_and_writes_its_reports_once(
     # Delivered again, it answers from what was kept, read as its keys are claimed.
     assert transactions == 3
     assert first == again == ReportsTaken(replies=[{}, {}, {}])
-    assert heard == [
-        "resumed",
-        "started call-0",
-        "resumed",
-        "started call-1",
-        "resumed",
-        "started call-2",
-        "written",
+
+
+@pytest.mark.usefixtures("registry_db")
+async def test_a_threads_own_subagents_are_kept_for_its_sidebar_row() -> None:
+    from langchain_core.messages import ToolMessage, message_to_dict
+    from runtime_api.loop import ToolCallReport, ToolResultReport
+
+    from openswe.threads import index
+    from openswe.threads.subagents import ThreadSubagents
+
+    await index.create(RUN.thread_id, runtime="mda", metadata={"source": "dashboard"})
+    kind = AgentKind()
+    task = {"description": "Audit the login flow\nin detail", "subagent_type": "general"}
+    for name, call_id, namespace in [
+        ("task", "call-1", []),
+        ("task", "call-2", []),
+        # A subagent's own subagent, and any other tool, stay off the sidebar.
+        ("task", "call-3", ["call-1"]),
+        ("ls", "call-4", []),
+    ]:
+        report = ToolCallReport(
+            run_id="run-1", name=name, arguments=task, tool_call_id=call_id, namespace=namespace
+        )
+        await TokenRun.answer(kind, RUN, "tool_started", report.model_dump(mode="json"))
+    failed = ToolMessage(content="boom", tool_call_id="call-2", status="error")
+    finished = ToolResultReport(
+        run_id="run-1",
+        name="task",
+        arguments=task,
+        tool_call_id="call-2",
+        result=message_to_dict(failed),
+    )
+    await TokenRun.answer(kind, RUN, "tool_result", finished.model_dump(mode="json"))
+
+    thread = await index.get(RUN.thread_id)
+    assert thread is not None
+    rows = ThreadSubagents.listed(thread.metadata)
+    assert [(r["toolCallId"], r["title"], r["subagentType"], r["status"]) for r in rows] == [
+        ("call-1", "Audit the login flow", "general", "in_progress"),
+        ("call-2", "Audit the login flow", "general", "error"),
     ]
+    assert rows[0]["endedAt"] is None and rows[1]["endedAt"] is not None
 
 
 async def test_an_operation_that_joins_a_task_hands_the_run_its_context(
@@ -913,7 +929,7 @@ async def test_reviewer_tools_get_a_github_token_on_a_replica_that_did_not_prepa
 
 
 @pytest.mark.usefixtures("registry_db")
-async def test_reviewer_runs_record_transcript_model_and_usage(
+async def test_reviewer_runs_record_model_and_usage(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from unittest.mock import AsyncMock, MagicMock
@@ -925,7 +941,6 @@ async def test_reviewer_runs_record_transcript_model_and_usage(
     from openswe.agent_api.reviewer import ReviewerKind
     from openswe.database import analytics
     from openswe.sandboxes.managed import ManagedSandbox
-    from openswe.transcript.snapshot import load_snapshot
 
     monkeypatch.setattr(analytics, "_WORKSPACE_ID", None)
     await analytics.load_workspace()
@@ -941,7 +956,6 @@ async def test_reviewer_runs_record_transcript_model_and_usage(
         "update",
         AsyncMock(side_effect=lambda _id, update: metadata.update(update)),
     )
-    monkeypatch.setattr("openswe.middleware.transcript.get_client", lambda: client)
     monkeypatch.setattr(reviewer, "prepare_reviewer_run", AsyncMock(return_value={}))
     monkeypatch.setattr(ManagedSandbox, "for_thread", AsyncMock(return_value=_MANAGED))
     monkeypatch.setattr(RunSandbox, "git_identity", AsyncMock(return_value=GitIdentity()))
@@ -964,9 +978,6 @@ async def test_reviewer_runs_record_transcript_model_and_usage(
     await TokenRun.answer(parts, run, "run_ended", {"run_id": run_id})
 
     assert metadata["agent_kind"] == "reviewer" and metadata["model"]
-    snapshot = await load_snapshot(thread_id)
-    assert snapshot is not None and snapshot.turns[0].state == "completed"
-    assert snapshot.messages[-1].usage["invocation_id"] == run_id
     assert schedule.await_args.args[0]["invocation_id"] == run_id
 
 
@@ -2385,3 +2396,39 @@ async def test_an_unindexed_threads_run_names_no_visibility(
     monkeypatch.setattr(run_catalog, "read_thread", missing)
 
     assert await run_catalog.RunCatalog.thread_visibility("t") is None
+
+
+@pytest.mark.usefixtures("registry_db")
+async def test_a_tool_results_images_are_kept_once_for_the_state_read_to_link() -> None:
+    import base64
+
+    from langchain_core.messages import ToolMessage, message_to_dict
+    from runtime_api.loop import ToolResultReport
+
+    from openswe.threads import index
+    from openswe.threads.attachments import ThreadAttachments
+
+    shot = b"\x89PNG" + bytes(range(256)) * 32
+    result = ToolMessage(
+        content=[
+            {"type": "text", "text": "Screenshot of the page."},
+            {"type": "image", "base64": base64.b64encode(shot).decode(), "mime_type": "image/png"},
+        ],
+        tool_call_id="shot-1",
+    )
+    report = ToolResultReport(
+        run_id="run-1", name="screenshot", tool_call_id="shot-1", result=message_to_dict(result)
+    )
+    # A report that lands after its thread was deleted keeps nothing.
+    await TokenRun.answer(AgentKind(), RUN, "tool_result", report.model_dump(mode="json"))
+    assert (await ThreadAttachments.of(RUN.thread_id)).listed == {}
+
+    await index.create(RUN.thread_id, runtime="mda", metadata={"source": "dashboard"})
+    # A report delivered again stores nothing new.
+    for _ in range(2):
+        await TokenRun.answer(AgentKind(), RUN, "tool_result", report.model_dump(mode="json"))
+
+    stored = await ThreadAttachments.of(RUN.thread_id)
+    [(key, [copy])] = stored.listed.items()
+    assert key == ("shot-1", 0)
+    assert (copy.mime_type, copy.size) == ("image/png", len(shot))

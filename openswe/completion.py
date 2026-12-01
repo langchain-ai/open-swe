@@ -51,7 +51,6 @@ from openswe.slack.thinking import refresh_slack_background_status
 from openswe.source_context import SourceContext
 from openswe.tasks.messages import TASK_MESSAGE_KIND, TaskMessage
 from openswe.threads.status import refresh_thread_status
-from openswe.transcript.turns import TurnOutcome, settle_run_turn
 from openswe.ui_invalidations import Topic
 from openswe.utils.json_types import thread_metadata
 from openswe.utils.langsmith import LangSmithErrorLink, get_langsmith_error_url
@@ -356,37 +355,6 @@ async def _handle_successful_run(
     return {"status": "ok", "reason": "run settled"}
 
 
-async def _settle_transcript_turn(thread_id: str, run_id: str | None, status: object) -> None:
-    """Close the transcript turn of a run that ended without the middleware saying so.
-
-    The middleware emits the same event with the same command id, so whichever
-    of the two arrives second is deduplicated by its receipt.
-    """
-    if status == "success":
-        outcome: TurnOutcome = "completed"
-    elif status == "interrupted":
-        outcome = "interrupted"
-    elif status in _TERMINAL_FAILURE_STATUSES:
-        outcome = "failed"
-    else:
-        return
-    try:
-        await settle_run_turn(
-            thread_id,
-            run_id,
-            outcome=outcome,
-            error=None if outcome == "completed" else f"run ended as {status}",
-        )
-    except Exception:  # noqa: BLE001
-        # The webhook still has a reply to post; the turn is closed by the
-        # cancel path or by the next run's own events.
-        logger.warning(
-            "Could not settle the transcript turn for a completed run",
-            exc_info=True,
-            extra={"run_completion": {"thread_id": thread_id, "run_id": run_id}},
-        )
-
-
 async def _start_run_for_pending_follow_ups(thread_id: str) -> None:
     """Pick up follow-ups steered into the run after its last model call.
 
@@ -463,7 +431,6 @@ async def handle_run_completion(payload: dict[str, Any]) -> dict[str, str]:
             "Could not refresh the thread status", extra={"thread_id": thread_id}, exc_info=True
         )
     await _finalize_agent_usage_telemetry(thread_id, status, payload)
-    await _settle_transcript_turn(thread_id, run_id, status)
     from openswe.review.events import ReviewEvents
 
     # A review run no model call got through for completes on the runtime's own answer;

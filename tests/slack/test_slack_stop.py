@@ -98,7 +98,6 @@ def _patch_native_stop(monkeypatch: pytest.MonkeyPatch, client: FakeClient) -> A
     monkeypatch.setattr(slack_service.common, "account_link_reason", AsyncMock(return_value=None))
     monkeypatch.setattr(handlers, "langgraph_client", lambda: client)
     monkeypatch.setattr(handlers, "_thread_summary", AsyncMock(return_value={}))
-    monkeypatch.setattr(handlers, "settle_run_turn", AsyncMock())
     monkeypatch.setattr(slack_client, "post_slack_thread_reply", AsyncMock())
     monkeypatch.setattr(slack_http.SlackClient, "bot", lambda: AsyncMock())
     monkeypatch.setattr(slack_http, "slack_identity", AsyncMock(return_value={"team_id": "T123"}))

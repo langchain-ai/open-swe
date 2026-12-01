@@ -300,18 +300,12 @@ class EventMatch(Base):
                 .values(delivery_attempts=cls.delivery_attempts + 1)
             )
         latest = owed[-1]
-        turn_id = uuid7()
         try:
             await create_durable_run(
                 thread_id,
                 "agent",
                 input={"messages": cls.messages(owed)},
-                config={
-                    "configurable": {
-                        **latest.run_config,
-                        "transcript_turn_id": str(turn_id),
-                    }
-                },
+                config={"configurable": latest.run_config},
                 metadata={
                     "kind": EVENT_MATCH_KIND,
                     "event_match_ids": [str(match_id) for match_id in owed_ids],

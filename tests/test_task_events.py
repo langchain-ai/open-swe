@@ -227,15 +227,13 @@ async def test_worker_text_cannot_close_its_untrusted_boundary(
     assert len(enclosed) == 0
 
 
-async def test_persistence_failure_fails_webhook_after_usage_and_transcript_settlement(
+async def test_persistence_failure_fails_webhook_after_usage_telemetry(
     worker_context: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from openswe.tasks import service
 
     finalized = AsyncMock()
-    settled = AsyncMock()
     monkeypatch.setattr(completion, "_finalize_agent_usage_telemetry", finalized)
-    monkeypatch.setattr(completion, "_settle_transcript_turn", settled)
     monkeypatch.setattr(service, "notify", AsyncMock(side_effect=ConnectionError("database down")))
     with pytest.raises(ConnectionError, match="database down"):
         await completion.handle_run_completion(
@@ -247,7 +245,6 @@ async def test_persistence_failure_fails_webhook_after_usage_and_transcript_sett
             }
         )
     finalized.assert_awaited_once()
-    settled.assert_awaited_once()
 
 
 async def test_a_worker_run_paused_for_a_person_is_not_reported_as_finished(
@@ -293,7 +290,6 @@ async def test_cancelled_worker_only_reports_interruption_without_restarting_owe
     notify = AsyncMock()
     monkeypatch.setattr(service, "notify", notify)
     monkeypatch.setattr(completion, "_finalize_agent_usage_telemetry", AsyncMock())
-    monkeypatch.setattr(completion, "_settle_transcript_turn", AsyncMock())
     result = await completion.handle_run_completion(
         {"thread_id": _WORKER, "run_id": "run", "status": status, "error": "Cancelled"}
     )
@@ -326,8 +322,6 @@ async def test_duplicate_completion_delivers_one_durable_result_to_idle_or_busy_
     client.threads.get_history.return_value = []
     monkeypatch.setattr(events, "langgraph_client", lambda: client)
     dispatched: list[dict[str, object]] = []
-    attempted_turns: list[object] = []
-    inherited_turn = str(uuid4())
     fail_first_wake = not busy
 
     async def dispatch(thread_id: str, assistant_id: str, **kwargs: object) -> dict[str, str]:
@@ -338,7 +332,6 @@ async def test_duplicate_completion_delivers_one_durable_result_to_idle_or_busy_
         assert isinstance(config, dict)
         assert config["configurable"]["origin"] == "github"
         assert config["configurable"]["source"] == "slack"
-        attempted_turns.append(config["configurable"]["transcript_turn_id"])
         if fail_first_wake:
             fail_first_wake = False
             raise ConnectionError("temporary dispatch failure")
@@ -353,7 +346,6 @@ async def test_duplicate_completion_delivers_one_durable_result_to_idle_or_busy_
         "recipient_config",
         AsyncMock(
             return_value={
-                "transcript_turn_id": inherited_turn,
                 "source": "slack",
                 "origin": "slack",
             }
@@ -393,7 +385,6 @@ async def test_duplicate_completion_delivers_one_durable_result_to_idle_or_busy_
     if busy:
         client.threads.get.return_value = {"status": "idle"}
         monkeypatch.setattr(completion, "_finalize_agent_usage_telemetry", AsyncMock())
-        monkeypatch.setattr(completion, "_settle_transcript_turn", AsyncMock())
         monkeypatch.setattr(completion, "_start_run_for_pending_follow_ups", AsyncMock())
         monkeypatch.setattr(completion, "_handle_successful_run", AsyncMock())
         subscriptions = AsyncMock()
@@ -403,8 +394,6 @@ async def test_duplicate_completion_delivers_one_durable_result_to_idle_or_busy_
         )
         subscriptions.assert_awaited_once_with(_COORDINATOR, "enqueue")
     assert len(dispatched) == 1
-    assert inherited_turn not in attempted_turns
-    assert len(set(attempted_turns)) == len(attempted_turns)
     display = TaskEventMetadata.model_validate(retried.task_event)
     assert display.content == _RESULT
     assert display.status == "success"
@@ -421,7 +410,6 @@ async def test_duplicate_completion_delivers_one_durable_result_to_idle_or_busy_
     assert len(dispatched) == 1
     assert await events.worker_finished(_WORKER, "next-run", "success", payload)
     assert len(dispatched) == 2
-    assert attempted_turns[-1] != attempted_turns[-2]
 
 
 @pytest.mark.parametrize("failure", ["lookup", "dispatch"])
@@ -641,7 +629,6 @@ async def test_subscription_delivery_waiting_on_worker_cancel_cannot_launch(
     monkeypatch.setattr(service, "owned_worker", AsyncMock(return_value=(task, delegation)))
     monkeypatch.setattr(service, "live_runs", live_runs)
     monkeypatch.setattr(service, "worker_status", AsyncMock(return_value={}))
-    monkeypatch.setattr(service, "interrupt_transcript_turns", AsyncMock())
     monkeypatch.setattr(service, "cancel_thread_wakeups", AsyncMock())
 
     await service.control_worker(service.Actor(_COORDINATOR, "owner"), _WORKER, "cancel")

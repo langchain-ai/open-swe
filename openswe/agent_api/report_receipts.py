@@ -84,6 +84,18 @@ class ReportReceipts:
     def __init__(self, thread_id: str) -> None:
         self.thread_id = thread_id
 
+    async def last_reported(self, *, before: datetime | None = None) -> datetime | None:
+        """When a run on the thread last reported anything (a reply, a tool call's start or
+        result, its start or end), before ``before`` when given, within the receipts kept;
+        ``None`` when none are."""
+        statement = select(func.max(ReportReceipt.created_at)).where(
+            ReportReceipt.thread_id == self.thread_id
+        )
+        if before is not None:
+            statement = statement.where(ReportReceipt.created_at < before)
+        async with postgres.read_only_transaction() as conn:
+            return await conn.scalar(statement)
+
     async def claim(self, keys: Iterable[str]) -> dict[str, Claim]:
         """Claim every key of a batch at once, or learn who has each."""
         # In one order, so two deliveries of overlapping batches lock their rows alike.

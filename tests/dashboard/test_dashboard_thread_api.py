@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Final, Literal, cast
+from typing import Literal, cast
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid7
 
@@ -25,7 +25,6 @@ from openswe.dashboard.settings import (
     SettingsUpdate,
     upsert_instance_settings,
 )
-from openswe.database import postgres
 from openswe.dispatch import dispatch_agent_run
 from openswe.input_messages import dynamic_context_hash, person_introduction
 from openswe.message_queue import QueuedMessage
@@ -39,18 +38,14 @@ from openswe.threads import proxy as thread_proxy
 from openswe.threads import routes as thread_routes
 from openswe.threads import runs as thread_runs
 from openswe.threads import store as thread_store
+from openswe.threads.attachments import PendingAttachment
 from openswe.threads.index import Runtime
 from openswe.threads.principals import STARTED_BY_ID, Principal, require_principal
+from openswe.threads.read_state import THREAD_READ_STATES
 from openswe.threads.runtimes import RUNTIMES
 from openswe.threads.start_request import RunRefused, SentRun, StartRequest
 from openswe.threads.store import SANDBOX_DELETED
-from openswe.threads.summary import TRANSCRIPT_VERSION
 from openswe.trace_metadata import RunOrigin
-from openswe.transcript import attachments as transcript_attachments
-from openswe.transcript.attachments import PendingAttachment
-from openswe.transcript.engine import AppendResult, Command, append
-from openswe.transcript.events import ThreadCreated
-from openswe.transcript.turns import OpenTurn
 from openswe.users import User
 from openswe.users.models import UserIdentity
 from tests.conftest import LangSmithUsers, ThreadStoreOverClient, patch_thread_module
@@ -1110,65 +1105,6 @@ async def test_dashboard_context_hashes_replace_stale_metadata(
     assert injected == ({unlinked_hash} if history_available else {linked_hash, unlinked_hash})
 
 
-async def test_enrich_run_start_command_reuses_a_deduplicated_turn(monkeypatch) -> None:
-    """A retried dispatch must join the turn its first request recorded."""
-
-    class FakeThreads:
-        async def update(self, *, thread_id: str, metadata: dict[str, object]) -> None:
-            return None
-
-    class FakeClient:
-        threads = FakeThreads()
-
-    async def fake_get_profile(login: str) -> dict[str, object]:
-        return {}
-
-    async def fake_ensure_token(login: str) -> None:
-        return None
-
-    async def fake_resolve_email(login: str, profile: dict[str, object]) -> str:
-        return "octocat@example.com"
-
-    patch_thread_module(monkeypatch, "langgraph_client", lambda: FakeClient())
-    patch_thread_module(monkeypatch, "get_profile", fake_get_profile)
-    patch_thread_module(monkeypatch, "_ensure_dashboard_github_token", fake_ensure_token)
-    monkeypatch.setattr(
-        "openswe.dashboard.profiles.get_valid_access_token", AsyncMock(return_value="token")
-    )
-    patch_thread_module(monkeypatch, "resolve_run_email", fake_resolve_email)
-
-    recorded = uuid7()
-    appended: list[str] = []
-
-    async def fake_append(thread_id: str, commands) -> AppendResult:
-        appended.extend(command.command_id for command in commands)
-        # The receipt already covers this message: nothing is appended.
-        return AppendResult(versions=[1], events=[])
-
-    async def fake_recorded_turn_id(thread_id: str, command_id: str) -> UUID:
-        assert command_id == appended[-1]
-        return recorded
-
-    patch_thread_module(monkeypatch, "append", fake_append)
-    patch_thread_module(monkeypatch, "recorded_turn_id", fake_recorded_turn_id)
-
-    command = {
-        "method": "run.start",
-        "params": {
-            "input": {"messages": [{"type": "human", "content": "retry me"}]},
-            "config": {"configurable": {"agent_model_id": _VISION_MODEL}},
-        },
-    }
-    enriched = await thread_runs._enrich_run_start_command(
-        "tid",
-        "octocat",
-        command,
-        metadata={"source": "dashboard", "github_login": "octocat", "transcript": "v2"},
-    )
-
-    assert enriched["params"]["config"]["configurable"]["transcript_turn_id"] == str(recorded)
-
-
 @pytest.mark.parametrize("status_code", [403, 503])
 async def test_proxy_commands_preserves_thread_lookup_failure(
     monkeypatch, status_code: int
@@ -1191,33 +1127,18 @@ async def test_proxy_commands_preserves_thread_lookup_failure(
     assert exc_info.value is error
 
 
-_RETRY: Final = (
-    "The message could not be started. Try sending it again. "
-    "If it fails again, share the debug details with the Robin team."
-)
-
-
 @pytest.mark.parametrize(
-    ("refusal", "status_code", "refused_with", "turn_error"),
+    ("refusal", "status_code", "refused_with"),
     [
-        pytest.param(httpx.ConnectError("MDA unreachable"), 500, 500, _RETRY, id="undeliverable"),
-        pytest.param(httpx.PoolTimeout(""), 500, 500, _RETRY, id="pool-exhausted"),
-        pytest.param(
-            httpx2.ConnectError("MDA unreachable"), 500, 500, _RETRY, id="mda-undeliverable"
-        ),
-        pytest.param(httpx2.PoolTimeout(""), 500, 500, _RETRY, id="mda-pool-exhausted"),
-        pytest.param(
-            RunRefused(410, "runtime unavailable"),
-            410,
-            410,
-            "runtime unavailable",
-            id="http-refused",
-        ),
+        pytest.param(httpx.ConnectError("MDA unreachable"), 500, 500, id="undeliverable"),
+        pytest.param(httpx.PoolTimeout(""), 500, 500, id="pool-exhausted"),
+        pytest.param(httpx2.ConnectError("MDA unreachable"), 500, 500, id="mda-undeliverable"),
+        pytest.param(httpx2.PoolTimeout(""), 500, 500, id="mda-pool-exhausted"),
+        pytest.param(RunRefused(410, "runtime unavailable"), 410, 410, id="http-refused"),
         pytest.param(
             SandboxDeletedError("tid", "box", "LangSmith can't find this thread's sandbox"),
             410,
             410,
-            SANDBOX_DELETED,
             id="sandbox-deleted",
         ),
         # The runtime's own refusal is /commands' error envelope, its status only logged.
@@ -1225,20 +1146,17 @@ _RETRY: Final = (
             RunRefused(422, "failed to create run", code="unknown_error"),
             200,
             422,
-            _RETRY,
             id="runtime-refused",
         ),
     ],
 )
-async def test_proxy_commands_closes_the_turn_of_a_start_that_did_not_start(
+async def test_proxy_commands_reports_a_start_that_did_not_start(
     monkeypatch,
     caplog,
     refusal: Exception,
     status_code: int,
     refused_with: int,
-    turn_error: str,
 ) -> None:
-    turn_id = uuid7()
 
     class UndeliverableThreads(ThreadStoreOverClient):
         async def start_run(
@@ -1258,10 +1176,9 @@ async def test_proxy_commands_closes_the_turn_of_a_start_that_did_not_start(
     async def enrich(thread_id: str, login: str, command: dict[str, object], **kwargs) -> dict:
         return {
             "method": "run.start",
-            "params": {"config": {"configurable": {"transcript_turn_id": str(turn_id)}}},
+            "params": {"config": {"configurable": {}}},
         }
 
-    failed = AsyncMock()
     notify = AsyncMock()
     monkeypatch.setattr(thread_proxy.ThreadMentions, "notify", notify)
     patch_thread_module(
@@ -1269,17 +1186,14 @@ async def test_proxy_commands_closes_the_turn_of_a_start_that_did_not_start(
     )
     patch_thread_module(monkeypatch, "THREADS", UndeliverableThreads())
     monkeypatch.setattr(thread_proxy, "_enrich_run_start_command", enrich)
-    monkeypatch.setattr(thread_proxy, "fail_unstarted_turn", failed)
 
     status, body, _ = await thread_proxy.proxy_dashboard_thread_commands(
         "tid", "ada", b'{"method": "run.start", "params": {}}'
     )
 
     assert status == status_code
-    failed.assert_awaited_once_with("tid", turn_id, error=turn_error)
     record = next(r for r in caplog.records if r.message == "Dashboard run start failed")
     assert record.thread_id == "tid"
-    assert record.turn_id == str(turn_id)
     assert record.status_code == refused_with
     if isinstance(refusal, RunRefused):
         assert refusal.detail not in caplog.text
@@ -1382,11 +1296,7 @@ async def test_proxy_commands_preserves_admin_writes_and_owner_reads(monkeypatch
     ]
 
 
-@pytest.mark.parametrize("open_turn", [True, False])
-async def test_proxy_commands_steers_into_the_open_turn_or_waits_for_an_ending_run(
-    monkeypatch, open_turn: bool
-) -> None:
-    """A run that has closed its turn but not ended has nothing left to steer into."""
+async def test_proxy_commands_steers_into_the_live_run(monkeypatch) -> None:
 
     class BusyThreads:
         async def get(self, thread_id: str) -> dict[str, object]:
@@ -1396,7 +1306,6 @@ async def test_proxy_commands_steers_into_the_open_turn_or_waits_for_an_ending_r
                 "metadata": {
                     "source": "dashboard",
                     "github_login": "owner",
-                    "transcript": TRANSCRIPT_VERSION,
                     "latest_run_id": "run-0",
                 },
             }
@@ -1404,23 +1313,18 @@ async def test_proxy_commands_steers_into_the_open_turn_or_waits_for_an_ending_r
     class BusyClient:
         threads = BusyThreads()
 
-    turn = OpenTurn(turn_id=uuid7(), run_id="run-1") if open_turn else None
-    handled: list[tuple[str, OpenTurn | None]] = []
+    handled: list[str] = []
 
-    async def fake_steer_target(thread_id: str) -> OpenTurn | None:
-        return turn
-
-    async def fake_steer(*args: object, turn: OpenTurn | None, **kwargs: object) -> SentRun:
-        handled.append(("steer", turn))
+    async def fake_steer(*args: object, **kwargs: object) -> SentRun:
+        handled.append("steer")
         return SentRun(run_id="run-1", steered=True)
 
     async def fake_queue(*args: object, **kwargs: object) -> SentRun:
-        handled.append(("queue", None))
+        handled.append("queue")
         return SentRun(run_id="run-2", queued=True)
 
     mentioned_as: list[str] = []
     patch_thread_module(monkeypatch, "langgraph_client", lambda: BusyClient())
-    monkeypatch.setattr(thread_proxy, "steer_target", fake_steer_target)
     monkeypatch.setattr(thread_proxy, "steer_running_thread", fake_steer)
     monkeypatch.setattr(thread_proxy, "queue_follow_up_run", fake_queue)
     monkeypatch.setattr(
@@ -1442,7 +1346,7 @@ async def test_proxy_commands_steers_into_the_open_turn_or_waits_for_an_ending_r
     )
 
     assert status_code == 200
-    assert handled == ([("steer", turn)] if open_turn else [("queue", None)])
+    assert handled == ["steer"]
     assert mentioned_as == ["queued-1"]
 
 
@@ -1489,7 +1393,7 @@ async def _read_thread_state(
     attachments: Sequence[PendingAttachment] = (),
 ) -> httpx.Response:
     """Read a thread's state through the dashboard, from a runtime whose Agent Server is faked,
-    with ``attachments`` stored in the thread's transcript."""
+    with ``attachments`` stored for the thread."""
     if runtime == "mda":
         threads = runtimes._MdaThreads(runtimes.MdaRuntime("http://mda.test"))
         monkeypatch.setattr(
@@ -1518,13 +1422,7 @@ async def _read_thread_state(
         runtime=runtime,
         metadata=metadata or {"source": "dashboard", "github_login": "owner"},
     )
-    if attachments:
-        created = ThreadCreated(
-            title="Screenshots", source="dashboard", owner_login="owner", visibility="public"
-        )
-        await append(thread_id, [Command(command_id="created", event=created, actor_kind="user")])
-        async with postgres.transaction() as conn:
-            await transcript_attachments.write(conn, thread_id, attachments)
+    await PendingAttachment.store(thread_id, attachments)
     app = FastAPI()
     app.include_router(thread_routes.router, prefix="/dashboard/api")
     if session is None:
@@ -1602,7 +1500,7 @@ async def test_thread_state_reaches_a_client_without_provider_replay_data(
     ]
 
 
-async def test_thread_state_reaches_a_client_with_links_to_the_images_its_transcript_keeps(
+async def test_thread_state_reaches_a_client_with_links_to_the_images_it_keeps(
     monkeypatch,
 ) -> None:
     photo, shot, icon, resized, unstored = (
@@ -1644,23 +1542,25 @@ async def test_thread_state_reaches_a_client_with_links_to_the_images_its_transc
             missing,
         ],
     }
-    ids = [uuid7() for _ in range(4)]
+    ids = [uuid7() for _ in range(5)]
     stored = [
         PendingAttachment(
             attachment_id=attachment_id,
             message_id=message_id,
             position=position,
             mime_type=mime_type,
-            file_name=None,
+            file_name=file_name,
             data=data,
         )
-        for attachment_id, (message_id, position, mime_type, data) in zip(
+        for attachment_id, (message_id, position, mime_type, file_name, data) in zip(
             ids,
             [
-                ("human-1", 0, "image/jpeg", photo),
-                ("shot-1", 0, "image/png", icon),
-                ("shot-1", 1, "image/png", shot),
-                ("shot-1", 2, "image/png", resized[:-1]),
+                ("human-1", 0, "image/jpeg", None, photo),
+                ("shot-1", 0, "image/png", None, icon),
+                ("shot-1", 1, "image/png", None, shot),
+                ("shot-1", 2, "image/png", None, resized[:-1]),
+                # A file the run read from the sandbox: the message in state holds no block.
+                ("human-1", 1, "application/pdf", "report.pdf", b"%PDF-1.7"),
             ],
             strict=True,
         )
@@ -1677,7 +1577,7 @@ async def test_thread_state_reaches_a_client_with_links_to_the_images_its_transc
     )
 
     assert response.status_code == 200
-    links = "/dashboard/api/threads/00000000-0000-4000-8000-0000000000a1/transcript/attachments"
+    links = "/dashboard/api/threads/00000000-0000-4000-8000-0000000000a1/attachments"
     [human_read, tool_read] = response.json()["values"]["messages"]
     assert human_read["content"] == [
         {
@@ -1687,6 +1587,12 @@ async def test_thread_state_reaches_a_client_with_links_to_the_images_its_transc
             "file_name": "a.jpg",
         },
         {"type": "text", "text": "What's wrong here?"},
+        {
+            "type": "file",
+            "url": f"{links}/{ids[4]}",
+            "mime_type": "application/pdf",
+            "file_name": "report.pdf",
+        },
     ]
     assert tool_read["content"] == [
         {"type": "text", "text": "Screenshot of the page."},
@@ -1695,6 +1601,46 @@ async def test_thread_state_reaches_a_client_with_links_to_the_images_its_transc
         changed,
         missing,
     ]
+
+
+async def test_an_attachment_is_served_only_to_whoever_may_read_its_thread() -> None:
+    thread_id = "00000000-0000-4000-8000-0000000000a2"
+    await thread_index.create(
+        thread_id,
+        runtime="mda",
+        metadata={"source": "dashboard", "owner_login": "owner", "visibility": "private"},
+    )
+    attachment_id = uuid7()
+    await PendingAttachment.store(
+        thread_id,
+        [
+            PendingAttachment(
+                attachment_id=attachment_id,
+                message_id="human-1",
+                position=0,
+                mime_type="image/png",
+                file_name="the shot.png",
+                data=b"\x89PNG-bytes",
+            )
+        ],
+    )
+    app = FastAPI()
+    app.include_router(thread_routes.router, prefix="/dashboard/api")
+    url = f"/dashboard/api/threads/{thread_id}/attachments/{attachment_id}"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        app.dependency_overrides[require_principal] = lambda: Principal.of_login("owner")
+        owned = await client.get(url)
+        app.dependency_overrides[require_principal] = lambda: Principal.of_login("mallory")
+        refused = await client.get(url)
+
+    assert owned.status_code == 200
+    assert owned.content == b"\x89PNG-bytes"
+    assert owned.headers["content-type"] == "image/png"
+    assert owned.headers["content-disposition"] == 'inline; filename="the_shot.png"'
+    assert refused.status_code == 404
+    assert refused.content != owned.content
 
 
 async def test_thread_state_times_each_part_of_a_signed_in_read(
@@ -2317,61 +2263,6 @@ async def test_branch_diff_rejects_an_unsafe_branch_name(monkeypatch) -> None:
     build_compare.assert_not_awaited()
 
 
-async def test_cancel_settles_its_runs_before_the_queued_follow_up(
-    monkeypatch, registry_db: None
-) -> None:
-    """The replacement run's own turn must not be settled as interrupted."""
-    order: list[str] = []
-    await QueuedMessage.put("thread-1", {"text": "and also this"})
-    thread = {
-        "thread_id": "thread-1",
-        "status": "busy",
-        "metadata": {"github_login": "owner", "latest_run_status": "running"},
-    }
-
-    class FakeThreads:
-        async def get(self, thread_id: str) -> dict[str, object]:
-            return thread
-
-        async def update(self, **kwargs: object) -> None:
-            return None
-
-    class FakeRuns:
-        async def list(self, thread_id: str, **kwargs: object) -> list[dict[str, str]]:
-            return [{"run_id": "running-run"}] if kwargs["status"] == "running" else []
-
-        async def cancel_many(self, **kwargs: object) -> None:
-            order.append("cancel")
-
-    class FakeClient:
-        threads = FakeThreads()
-        runs = FakeRuns()
-
-    async def fake_settle(thread_id: str, run_id: str | None, **kwargs: object) -> None:
-        order.append(f"settle:{run_id}")
-        return None
-
-    async def fake_configurable(*args: object, **kwargs: object) -> dict[str, object]:
-        return {}
-
-    async def fake_dispatch(*args: object, **kwargs: object) -> dict[str, str]:
-        order.append("dispatch")
-        return {"run_id": "replacement-run"}
-
-    async def fake_summary(thread: dict[str, object], **kwargs: object) -> dict[str, object]:
-        return {"thread_id": "thread-1"}
-
-    patch_thread_module(monkeypatch, "langgraph_client", lambda: FakeClient())
-    patch_thread_module(monkeypatch, "settle_run_turn", fake_settle)
-    patch_thread_module(monkeypatch, "_build_dashboard_configurable", fake_configurable)
-    patch_thread_module(monkeypatch, "dispatch_agent_run", fake_dispatch)
-    patch_thread_module(monkeypatch, "_thread_summary", fake_summary)
-
-    await handlers.cancel_dashboard_thread("thread-1", "owner")
-
-    assert order == ["cancel", "settle:running-run", "dispatch"]
-
-
 async def test_cancel_dashboard_thread_rejects_non_owner(monkeypatch) -> None:
     cancelled = False
 
@@ -2451,7 +2342,6 @@ async def test_steer_running_thread_records_and_delivers_the_follow_up(
     monkeypatch, registry_db: None, relayed: bool, relayed_origin: RunOrigin | None, origin: str
 ) -> None:
     updates: list[dict[str, object]] = []
-    turn = uuid7()
     create = AsyncMock(return_value={"run_id": "pickup"})
 
     class FakeThreads:
@@ -2472,16 +2362,10 @@ async def test_steer_running_thread_records_and_delivers_the_follow_up(
         threads = FakeThreads()
         runs = FakeRuns()
 
-    appended: list[object] = []
-
-    async def fake_append(thread_id: str, commands) -> AppendResult:
-        assert thread_id == "tid"
-        appended.extend(commands)
-        return AppendResult(versions=[1], events=[])
-
     patch_thread_module(monkeypatch, "langgraph_client", lambda: FakeClient())
-    patch_thread_module(monkeypatch, "append", fake_append)
     monkeypatch.setattr("openswe.utils.thread_ops.langgraph_client", lambda: FakeClient())
+    monkeypatch.setenv("ALLOWED_GITHUB_USERS", "teammate,owner")
+    await User.sign_in("github", "4242", login="teammate")
 
     result = await thread_runs.steer_running_thread(
         "tid",
@@ -2498,12 +2382,9 @@ async def test_steer_running_thread_records_and_delivers_the_follow_up(
         },
         metadata={
             "source": "dashboard",
-            "transcript": "v2",
-            # Stale: the proxy has not yet recorded the run that owns the turn.
-            "latest_run_id": "run-0",
+            "latest_run_id": "run-1",
             "model": "openai:gpt-5",
         },
-        turn=OpenTurn(turn_id=turn, run_id="run-1"),
         email="teammate@example.com",
         relayed_origin=relayed_origin,
     )
@@ -2521,14 +2402,6 @@ async def test_steer_running_thread_records_and_delivers_the_follow_up(
     assert queued.content["text"] == "also check the tests"
     assert queued.content["sender"]["github_login"] == "teammate"
     assert "source" not in queued.content
-    # The transcript shows it on the live turn right away, under the id the
-    # middleware will record it with, so the two writes deduplicate.
-    [command] = appended
-    assert command.command_id == "human:msg-1"
-    assert command.turn_id == turn
-    assert command.event.role == "human"
-    assert command.event.sender.login == "teammate"
-    assert "also check the tests" in command.event.text
     assert updates[-1]["participant_logins"] == {"teammate": True}
     create.assert_not_awaited()
 
@@ -2540,6 +2413,9 @@ async def test_steer_running_thread_records_and_delivers_the_follow_up(
     patch_thread_module(monkeypatch, "dispatch_agent_run", dispatch)
     monkeypatch.setattr("openswe.slack.thinking.sync_slack_background_status", AsyncMock())
     await thread_runs.dispatch_pending_follow_ups("tid", "owner", {}, client=FakeClient())
+    # The pickup answers the web sender's message, so its reply is theirs to read.
+    asked = await THREAD_READ_STATES.saved("teammate", "tid")
+    assert (asked or {}).get("asked_run_id") == (None if relayed else "pickup")
     # A Slack edit queued after it is no one's own web message: the pickup acts as no one.
     await QueuedMessage.put("tid", [{"type": "text", "text": "edited in Slack"}])
     await thread_runs.dispatch_pending_follow_ups("tid", "owner", {}, client=FakeClient())

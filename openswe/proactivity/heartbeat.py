@@ -23,7 +23,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from pydantic import BaseModel, Field, field_validator
 from runtime_api.models import make_model, provider_model_kwargs
-from sqlalchemy import select, text
+from sqlalchemy import select
 
 from openswe.dashboard.settings import get_instance_settings
 from openswe.database import postgres
@@ -36,6 +36,7 @@ from openswe.proactivity.proactivity_engine import ProactivityEngine, subject_of
 from openswe.prompts import prompt
 from openswe.threads.index import IndexedThread, ThreadSearch
 from openswe.threads.runs import start_dashboard_thread
+from openswe.threads.state_messages import WrittenMessage
 from openswe.threads.store import THREADS
 from openswe.threads.summary import (
     DASHBOARD_SOURCE,
@@ -64,21 +65,6 @@ _SYSTEM: Final[SystemIdentity] = {
     "display_name": "Robin heartbeat",
     "platform": "open-swe",
 }
-
-_RECENT_MESSAGES = text(
-    """
-    SELECT thread_id, role, text FROM (
-        SELECT thread_id, role, text, created_at, message_id,
-               row_number() OVER (
-                   PARTITION BY thread_id ORDER BY created_at DESC, message_id DESC
-               ) AS position
-        FROM thread_message
-        WHERE thread_id = ANY(:thread_ids) AND namespace = '{}' AND text <> ''
-    ) recent
-    WHERE position <= :per_thread
-    ORDER BY thread_id, created_at, message_id
-    """
-)
 
 
 class HeartbeatDecision(BaseModel):
@@ -383,17 +369,28 @@ class ProactiveHeartbeat:
 
     @staticmethod
     async def _excerpts(thread_ids: list[str]) -> dict[str, list[dict[str, str]]]:
-        """The last top-level messages of each thread, oldest first and cut short."""
-        async with postgres.session() as session:
-            rows = await session.execute(
-                _RECENT_MESSAGES,
-                {"thread_ids": thread_ids, "per_thread": _MESSAGES_PER_THREAD},
-            )
+        """The last messages people and Robin wrote in each thread, oldest first and cut
+        short; a thread whose state can't be read has none."""
+        read = await asyncio.gather(
+            *(WrittenMessage.of_thread(thread_id) for thread_id in thread_ids),
+            return_exceptions=True,
+        )
         excerpts: dict[str, list[dict[str, str]]] = {}
-        for thread_id, role, body in rows:
-            excerpts.setdefault(thread_id, []).append(
-                {"role": "user" if role == "human" else "robin", "text": body[:_MESSAGE_CHARS]}
-            )
+        for thread_id, written in zip(thread_ids, read, strict=True):
+            if isinstance(written, BaseException):
+                logger.warning(
+                    "Could not read a thread for the heartbeat",
+                    exc_info=written,
+                    extra={"thread_id": thread_id},
+                )
+                continue
+            excerpts[thread_id] = [
+                {
+                    "role": "user" if message.role == "user" else "robin",
+                    "text": message.text[:_MESSAGE_CHARS],
+                }
+                for message in written[-_MESSAGES_PER_THREAD:]
+            ]
         return excerpts
 
     async def _deliver(

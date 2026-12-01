@@ -12,7 +12,6 @@ from openswe.sandboxes.browsers import LangSmithBrowser, ThreadBrowser
 from openswe.schedules import store as schedules
 from openswe.threads import (
     access,
-    blobs,
     handlers,
     listing,
     plan_api,
@@ -435,8 +434,6 @@ async def test_owner_can_publish_thread_without_retaining_admin_capabilities(
 ):
     thread, client = private_thread
     thread["metadata"].update(admin_thread=True, unlisted=True, sandbox_id="sbx")
-    mirror = AsyncMock()
-    monkeypatch.setattr(handlers, "mirror_thread_metadata", mirror)
     shared = await handlers.share_thread("private-thread", "ALICE")
     assert summary.thread_is_readable(shared, "bob")
     assert summary.thread_is_promptable(shared, "bob")
@@ -445,9 +442,6 @@ async def test_owner_can_publish_thread_without_retaining_admin_capabilities(
     assert shared["unlisted"] is False
     assert shared["owner_login"] == "alice"
     assert shared["sandbox_id"] == "sbx"
-    mirror.assert_awaited_once_with(
-        "private-thread", client.threads.update.call_args.kwargs["metadata"]
-    )
 
 
 async def test_sharing_deletes_the_threads_browser(private_thread, monkeypatch):
@@ -459,7 +453,6 @@ async def test_sharing_deletes_the_threads_browser(private_thread, monkeypatch):
         deleted.append(browser.name)
 
     monkeypatch.setattr(LangSmithBrowser, "delete", delete)
-    monkeypatch.setattr(handlers, "mirror_thread_metadata", AsyncMock())
     monkeypatch.setattr(Topic.THREAD_BROWSERS, "invalidate", AsyncMock())
 
     await handlers.share_thread("private-thread", "alice")
@@ -568,49 +561,6 @@ async def test_continue_privately_copies_transcript_and_drops_linkage(private_th
         m["additional_kwargs"]["collaborative_origin_thread_id"] == "private-thread" for m in copied
     )
     assert copied[0]["additional_kwargs"]["x"] == 1
-
-
-async def test_continue_privately_copies_referenced_blobs(private_thread, registry_db):
-    thread, client = private_thread
-    thread["metadata"]["visibility"] = "public"
-    kept, gone, unreferenced = "a" * 64, "b" * 64, "c" * 64
-    for digest in (kept, unreferenced):
-        await blobs.ThreadBlobs("private-thread").aput(
-            blobs.blob_namespace("private-thread"), f"/{digest}", {"digest": digest}
-        )
-    image = {"type": "image", "mime_type": "image/png"}
-    client.threads.get_state.return_value = {
-        "values": {
-            "messages": [
-                {"type": "human", "content": [{**image, "deepagents_blob": kept}]},
-                {"type": "tool", "content": [{**image, "deepagents_blob": gone}]},
-                {"type": "human", "content": [{**image, "deepagents_blob": "../escape"}]},
-            ]
-        }
-    }
-    await handlers.continue_thread_privately("private-thread", "bob")
-
-    new_thread_id = client.threads.create.call_args.kwargs["thread_id"]
-    copies = await blobs.ThreadBlobs(new_thread_id).asearch(blobs.blob_namespace(new_thread_id))
-    assert [(item.key, item.value) for item in copies] == [(f"/{kept}", {"digest": kept})]
-
-
-async def test_continue_privately_rolls_back_when_blob_copy_fails(private_thread, monkeypatch):
-    thread, client = private_thread
-    thread["metadata"]["visibility"] = "public"
-    image = {"type": "image", "mime_type": "image/png", "deepagents_blob": "a" * 64}
-    client.threads.get_state.return_value = {
-        "values": {"messages": [{"type": "human", "content": [image]}]}
-    }
-    client.threads.delete = AsyncMock()
-    monkeypatch.setattr(
-        handlers, "copy_thread_blobs", AsyncMock(side_effect=RuntimeError("database down"))
-    )
-    with pytest.raises(HTTPException) as exc:
-        await handlers.continue_thread_privately("private-thread", "bob")
-    assert exc.value.status_code == 502
-    client.threads.update_state.assert_not_awaited()
-    client.threads.delete.assert_awaited_once()
 
 
 async def test_continue_privately_rolls_back_when_copy_fails(private_thread):

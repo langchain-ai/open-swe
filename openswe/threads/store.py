@@ -31,12 +31,10 @@ from openswe.dispatch import channel_of
 from openswe.sandboxes.this_mac import MacSandbox
 from openswe.tasks.store import sidebar_memberships
 from openswe.threads import index
+from openswe.threads.attachments import InlineImage, ThreadAttachments
 from openswe.threads.index import IndexedThread, ThreadStatus
 from openswe.threads.runtimes import RUNTIMES, ChannelThreadError, ChannelWrite, now_ms
 from openswe.threads.start_request import RunRefused, StartRequest
-from openswe.transcript.attachments import InlineImage, ThreadAttachments
-from openswe.transcript.message_times import MessageTimes
-from openswe.transcript.mirror import mirror_thread_metadata
 from openswe.utils.startup_trace import apm_span
 from openswe.utils.thread_pr_state import agent_thread_pr_state_lock
 from openswe.utils.timing import phase
@@ -296,7 +294,6 @@ class ThreadStore:
         if updated is None:
             return
         self.copies.start(updated, metadata)
-        await mirror_thread_metadata(thread_id, metadata)
 
     async def update_if_current(
         self,
@@ -328,6 +325,7 @@ class ThreadStore:
             if sandbox is not None:
                 await sandbox.schedule_delete(conn=conn)
         await TaskMessage.forget(thread.thread_id)
+        await ThreadAttachments.forget(thread.thread_id)
 
     async def state(
         self, thread_id: str, *, select: list[str] | None = None
@@ -378,10 +376,9 @@ class ThreadStore:
     ) -> dict[str, JsonValue]:
         """:meth:`state_of` as a client reads it. What a provider has the model's next call
         send back verbatim (:data:`_REPLAY_ONLY`) is left out, since no client reads it, and
-        an image the transcript keeps a copy of is a link to that copy, which a client loads
-        when it shows the image. On a long thread each is megabytes gzip can't shrink; the
-        thread's own state keeps both. Each message the transcript recorded carries when it
-        was sent (:class:`MessageTimes`), which the state itself doesn't."""
+        an image a copy is kept of is a link to that copy, which a client loads when it
+        shows the image. On a long thread each is megabytes gzip can't shrink; the thread's
+        own state keeps both."""
         state = await self.state_of(thread, select=select, timings=timings)
         values = state.get("values")
         messages = values.get("messages") if isinstance(values, dict) else None
@@ -395,16 +392,13 @@ class ThreadStore:
                     block.pop(key, None)
                     if isinstance(extras, dict):
                         extras.pop(key, None)
-        if isinstance(messages, list) and (images := InlineImage.all_in(messages)):
+        if isinstance(messages, list) and any(
+            isinstance(message, dict) and message.get("type") == "human" for message in messages
+        ):
             with phase(timings if timings is not None else {}, "media_links"):
                 stored = await ThreadAttachments.of(thread.thread_id)
-                stored.link(images)
-        dicts = [m for m in messages if isinstance(m, dict)] if isinstance(messages, list) else []
-        ids = [message_id for m in dicts if isinstance(message_id := m.get("id"), str)]
-        if ids:
-            with phase(timings if timings is not None else {}, "message_times"):
-                times = await MessageTimes.of(thread.thread_id, ids)
-                times.stamp(dicts)
+                stored.link(InlineImage.all_in(messages))
+                stored.show_files(messages)
         return state
 
     async def with_latest_run(self, thread: IndexedThread) -> IndexedThread:

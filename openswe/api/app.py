@@ -70,7 +70,6 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     from openswe.sandboxes.providers.registry import validate_sandbox_startup_config
     from openswe.slack.http import validate_slack_startup_config
     from openswe.threads.local_writes import LOCAL_WRITES
-    from openswe.transcript import listener as transcript_listener
     from openswe.ui_invalidations.hub import HUB
     from openswe.users import User
     from openswe.utils.datadog_spans import DatadogSpans
@@ -99,12 +98,6 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await start_worker()
     except Exception:  # noqa: BLE001
         logger.warning("Analytics startup failed", exc_info=True)
-    try:
-        await transcript_listener.start()
-    except Exception:  # noqa: BLE001
-        # Transcript readers fall back to in-process notifications; a thread
-        # driven from another process is what goes quiet until this recovers.
-        logger.warning("Transcript listener startup failed", exc_info=True)
     try:
         await bridge_listener.start()
     except Exception:  # noqa: BLE001
@@ -150,7 +143,6 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await HUB.stop()
         await bridge_listener.stop()
         await PLUGIN_ROOMS.stop()
-        await transcript_listener.stop()
         await LISTENER.stop()
         await stop_worker()
         await close_http_pool()

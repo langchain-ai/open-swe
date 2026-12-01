@@ -13,9 +13,9 @@ from openswe.bridge.local_access_policy import LocalAccess, LocalReviews
 from openswe.bridge.protocol import JsonObject, LocalActionParams, LocalActionRefused
 from openswe.run_config import RunConfig
 from openswe.sandboxes.state import get_or_create_sandbox_backend_proxy
+from openswe.threads.attachments import MAX_ATTACHMENT_BYTES
 from openswe.threads.store import THREADS
 from openswe.tools.access import Policy, access
-from openswe.transcript.attachments import MAX_ATTACHMENT_BYTES
 
 # Where an import lands when the agent names no sandbox path.
 IMPORT_DIR = "/workspace/local-files"

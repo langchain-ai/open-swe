@@ -151,6 +151,8 @@ class MdaRun(BaseModel):
     run_id: str
     status: RunStatus
     created_at: datetime
+    # When its status last changed: when it ended, once it has.
+    updated_at: datetime | None = None
     metadata: dict[str, JsonValue] = {}
 
     @property
@@ -576,6 +578,19 @@ class MdaRuntime:
             return None
         response.raise_for_status()
         return MdaRun.model_validate(response.json())
+
+    async def recent_runs(self, thread_id: str, *, limit: int = 10) -> list[MdaRun]:
+        """The thread's newest runs, newest first; none for a thread MDA doesn't have."""
+        async with self.read_http as client:
+            response = await client.get(
+                f"/threads/{thread_id}/runs", params=(("limit", str(limit)), *_RUN_FIELDS)
+            )
+        if response.status_code == httpx2.codes.NOT_FOUND:
+            return []
+        response.raise_for_status()
+        return sorted(
+            _runs.validate_python(response.json()), key=lambda run: run.created_at, reverse=True
+        )
 
     async def active_runs(self, thread_id: str) -> list[MdaRun]:
         """The thread's unfinished runs in the order they hold it: running, then pending oldest first."""

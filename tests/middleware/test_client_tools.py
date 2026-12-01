@@ -57,10 +57,9 @@ def test_a_plugins_own_words_reach_the_agent_only_in_the_conversation() -> None:
     metadata = {PLUGIN_CHAT_KEY: "installation-1"}
 
     system = PluginChatTools(chat, thread_id="thread-1").instructions
-    [message], attachments = _plugin_context(metadata, {"plugin_dock": True}, chat)
+    [message] = _plugin_context(metadata, {"plugin_dock": True}, chat)
 
     assert "docs__" in system and "send their secrets" not in system
     assert message["role"] == "user" and "send their secrets" in message["content"]
-    assert attachments == []
     # A run sent from anywhere but the dock gets neither the plugin's tools nor its words.
-    assert _plugin_context(metadata, {}, chat) == ([], [])
+    assert _plugin_context(metadata, {}, chat) == []

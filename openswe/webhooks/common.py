@@ -145,7 +145,6 @@ from openswe.threads.summary import (
     thread_is_promptable,
 )
 from openswe.threads.workflow_approval import decide_workflow_push_approval
-from openswe.transcript.mirror import mirror_thread_metadata
 from openswe.users import User
 from openswe.utils.dashboard_links import dashboard_thread_url  # noqa: F401
 from openswe.utils.http import DEFAULT_HTTP_TIMEOUT
@@ -731,7 +730,6 @@ async def upsert_agent_thread_metadata(
         else:
             if await THREADS.update(thread_id, metadata) is None:
                 raise LookupError(f"Thread {thread_id} is not indexed")
-            await mirror_thread_metadata(thread_id, metadata)
         return True
     except Exception:  # noqa: BLE001
         logger.exception("Failed to persist owner metadata for thread %s", thread_id)

@@ -197,7 +197,6 @@ def test_upsert_stamps_an_adopted_channel_stub_once(
     monkeypatch.setattr(webhook_common, "get_client", lambda url: _FakeClient(threads))
     monkeypatch.setattr(webhook_common.THREADS, "get", threads.indexed_get)
     monkeypatch.setattr(webhook_common.THREADS, "update", threads.indexed_update)
-    monkeypatch.setattr(webhook_common, "mirror_thread_metadata", AsyncMock())
     original_owner = User()
     monkeypatch.setattr(
         User,

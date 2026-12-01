@@ -8,7 +8,7 @@ them; the backend answers the typed API both sides import (``runtime_api``):
   says starting the run decided (``RunSettings``), without reaching the sandbox MDA keeps.
   It binds the thread to the sandbox MDA opened before it, or leaves that to ``bind_sandbox``
   where MDA opens the sandbox behind the preparation and the run's first model call.
-  What the turn's start records (its transcript turn, the thread's model and usage) is
+  What the turn's start records (the thread's model and usage) is
   the ``run_started`` report, off the run's path
 - the inbox and skills, and the named calls MDA's middleware makes around a model call
   (``model_choice``, ``reply_on_behalf``), to move its Slack conversation (``slack_move``, ``slack_moved``),
@@ -26,10 +26,9 @@ calls, so its tool calls and replies land under the subagent.
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from contextvars import ContextVar
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from functools import partial
-from typing import Final, Protocol, cast, runtime_checkable
+from typing import Final, cast
 from uuid import UUID, uuid4
 
 from langchain.agents.middleware.types import (
@@ -42,7 +41,6 @@ from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import (
     AIMessage,
     BaseMessage,
-    ToolCall,
     ToolMessage,
     messages_from_dict,
 )
@@ -82,7 +80,6 @@ from runtime_api.loop import (
     Prepare,
     Prepared,
     ReplyOnBehalf,
-    Report,
     RunEnded,
     RunStarted,
     SandboxBound,
@@ -101,6 +98,7 @@ from runtime_api.operations import (
     ShellCheck,
     ShellVerdict,
 )
+from runtime_api.provenance import Provenance
 from runtime_api.reports import REPORTED, REPORTS, Reports, ReportsTaken
 from runtime_api.skills import SKILLS, RunSkills, SkillsRequest
 from runtime_api.slack import (
@@ -156,7 +154,6 @@ from openswe.middleware.record_run_usage import RecordRunUsageMiddleware
 from openswe.middleware.settle_review_check import settle_review_check
 from openswe.middleware.stale_execution import StaleExecutionReporter
 from openswe.middleware.task_coordination import TaskCoordinationMiddleware
-from openswe.middleware.transcript import TranscriptMiddleware, queue_run_notice, within_namespace
 from openswe.review.model_access import BlockedReview
 from openswe.review_scout.graph import finish_scout_plan
 from openswe.run_config import RunConfig
@@ -167,22 +164,21 @@ from openswe.schedules.delivery_outcomes import AutomationRunDelivery
 from openswe.slack.channel_moves import prepare_channel_move, record_channel_move
 from openswe.slack.run_timing import REPLY_TOOL, SlackRunTimeline
 from openswe.slack.tools.reply import send_slack_reply
+from openswe.threads.attachments import InlineImage, PendingAttachment
+from openswe.threads.identity import ThreadIdentity
 from openswe.threads.inbox import ThreadInbox
 from openswe.threads.interjections import RunInterjections
+from openswe.threads.read_state import THREAD_READ_STATES
 from openswe.threads.store import THREADS
+from openswe.threads.subagents import ThreadSubagents
 from openswe.utils.model_usage_metrics import ModelUsageMetrics
 from openswe.utils.thread_reads import shared_thread_reads
 
 logger = logging.getLogger(__name__)
 
-_MODEL_OBSERVERS: Final = (TranscriptMiddleware, RecordRunUsageMiddleware)
+_MODEL_OBSERVERS: Final = (RecordRunUsageMiddleware,)
 _json_object = TypeAdapter(dict[str, JsonValue])
 _json_list = TypeAdapter(list[JsonValue])
-# The runs a batch of reports writes what its reporters queued for, once it recorded
-# them all, by run; None writes it as each report is recorded.
-_batch_flushes: ContextVar[dict[str | None, RunnableConfig] | None] = ContextVar(
-    "batch_flushes", default=None
-)
 # Operations that can make the run's thread a task's coordinator mid-run, after its catalog
 # was planned without the task: their answer hands the run the task's context.
 _JOINS_TASK: Final = frozenset({"manage_baby_sit"})
@@ -199,28 +195,6 @@ def _carried_events(config: RunnableConfig) -> list[UUID]:
     except ValidationError:
         logger.warning("Ignoring a run's malformed event ids", exc_info=True)
         return []
-
-
-@runtime_checkable
-class CarriedAcrossProcesses(Protocol):
-    """Middleware whose per-run state outlives the process that started the run.
-
-    An MDA run's hooks can reach any backend replica: each replica rejoins the
-    run before its first hook, and writes what a hook queued before answering it.
-    """
-
-    async def aresume_run(self, state: AgentState, runtime: Runtime) -> None: ...
-
-    async def aflush_run(self, runtime: Runtime) -> None: ...
-
-
-@runtime_checkable
-class RecordsRemoteTools(Protocol):
-    """Middleware that records the tool calls MDA runs itself, which never reach the tools node."""
-
-    async def atool_started(self, tool_call: ToolCall, message_id: str | None) -> None: ...
-
-    async def atool_finished(self, result: ToolMessage) -> None: ...
 
 
 def _observed_request(state: Mapping[str, object], runtime: Runtime) -> ModelRequest:
@@ -305,7 +279,7 @@ class TokenRun:
         config = run_config(self.run)
         configurable = dict(config.get("configurable") or {})
         if self.run_id:
-            # The transcript keys a run's turn by it; never the tracer's run id.
+            # Reports key the run by it; never the tracer's run id.
             configurable["run_id"] = self.run_id
         if invocation_id is not None and configurable.get("invocation_id") != invocation_id:
             # Usage keys an invocation by it; when that one started is not this token's.
@@ -357,41 +331,26 @@ class TokenRun:
 
     async def _reporting[T](
         self,
-        report: Report,
         name: str,
         record: Callable[[dict[str, object], Runtime], Awaitable[T]],
         *,
         messages: Sequence[BaseMessage] = (),
         **held: object,
     ) -> T:
-        """``record`` the report as the run, inside the calling subagent, with its turn rejoined.
+        """``record`` the report as the run.
 
         A report carries only what it is about: the ``messages`` it adds and the run
-        state (``held``) its recorders read. What a recorder queued is written before the
-        call answers, so the next call may reach another process: a batch of reports
-        writes it once, after the last (``reports``).
+        state (``held``) its recorders read.
         """
         state: dict[str, object] = {**held, "messages": list(messages)}
-        carried = [m for m in self.kind.reporters if isinstance(m, CarriedAcrossProcesses)]
 
         async def reported(runtime: Runtime) -> T:
-            for middleware in carried:
-                await middleware.aresume_run(cast(AgentState, dict(state)), runtime)
-            with within_namespace(report.namespace):
-                result = await record(state, runtime)
-            batch = _batch_flushes.get()
-            if batch is not None:
-                # The batch writes it with the rest of its reports, once they are recorded.
-                batch.setdefault(self.run_id, self.config)
-                return result
-            for middleware in carried:
-                await middleware.aflush_run(runtime)
-            return result
+            return await record(state, runtime)
 
         return await in_graph_context({**self.config, "run_name": name}, reported)
 
     async def model_result(self, request: ModelResult) -> Done:
-        """Let the transcript and usage see the response MDA's model gave."""
+        """Let usage see the response MDA's model gave."""
         response = messages_from_dict(request.response)
         observers = [m for m in self.kind.reporters if isinstance(m, _MODEL_OBSERVERS)]
 
@@ -404,7 +363,6 @@ class TokenRun:
 
         humans = messages_from_dict(request.humans)
         await self._reporting(
-            request,
             "model_result",
             observe,
             messages=humans,
@@ -540,7 +498,7 @@ class TokenRun:
             self.config = self._config(invocation_id)
 
     async def run_started(self, request: RunStarted) -> Done:
-        """Record the run's start: its transcript turn, and what it runs as."""
+        """Record the run's start: what it runs as."""
         # A later run sends what an earlier one left undelivered, with its own token, whose
         # sender is not the earlier invocation's: the report names that one's.
         carried = request.invocation_id not in (
@@ -548,46 +506,75 @@ class TokenRun:
             RunConfig.from_config(self.config).invocation_id,
         )
         self._as_invocation(request.invocation_id)
-        for notice in request.notices:
-            queue_run_notice(self.run.thread_id, notice.kind, notice.data)
 
         async def record(_state: dict[str, object], _runtime: Runtime) -> None:
             await self.kind.started(self.config, self.run.settings, request, carried=carried)
 
         humans = messages_from_dict(request.humans)
-        await self._reporting(request, "run_started", record, messages=humans)
+        await self._reporting("run_started", record, messages=humans)
         await self.activity.request_started(request, carried=carried)
+        if not carried and request.run_id:
+            await self._note_asker(humans, request.run_id)
         if not carried and request.run_id and self.kind.assistant_id == "agent":
             RunInterjections(self.run.thread_id, request.run_id).started(
                 humans, RunConfig.from_config(self.config)
             )
         return Done()
 
-    def _tool_recorders(self) -> list[RecordsRemoteTools]:
-        return [m for m in self.kind.reporters if isinstance(m, RecordsRemoteTools)]
+    async def _note_asker(self, humans: Sequence[BaseMessage], run_id: str) -> None:
+        """Note the person whose dashboard message started the run: its reply is theirs to
+        read (``run_ended``). An event, a wake-up or a relayed message is no one's."""
+        latest = next(
+            (m for m in reversed(humans) if (p := Provenance.of(m)) is None or p.kind != "context"),
+            None,
+        )
+        provenance = Provenance.of(latest) if latest is not None else None
+        if provenance is None or not provenance.human or provenance.surface != "web":
+            return
+        identity = ThreadIdentity.of_sender(provenance.sender)
+        person = await identity.user() if identity is not None else None
+        if person is not None:
+            await THREAD_READ_STATES.asked(self.run.thread_id, person.id, run_id)
 
     async def tool_started(self, request: ToolCallReport) -> Done:
-        tool_call = ToolCall(
-            name=request.name, args=dict(request.arguments), id=request.tool_call_id
-        )
-
-        async def record(_state: dict[str, object], _runtime: Runtime) -> None:
-            for recorder in self._tool_recorders():
-                await recorder.atool_started(tool_call, request.message_id)
-
-        await self._reporting(request, "tool_started", record)
+        if request.name == "task" and not request.namespace:
+            await ThreadSubagents(self.run.thread_id).started(
+                request.tool_call_id, request.arguments
+            )
         return Done()
 
     async def tool_result(self, request: ToolResultReport) -> Done:
         [result] = messages_from_dict([request.result])
         if not isinstance(result, ToolMessage):
             raise ValueError("A tool result must be a tool message")
-
-        async def record(_state: dict[str, object], _runtime: Runtime) -> None:
-            for recorder in self._tool_recorders():
-                await recorder.atool_finished(result)
-
-        await self._reporting(request, "tool_result", record)
+        if request.name == "task" and not request.namespace:
+            await ThreadSubagents(self.run.thread_id).finished(
+                request.tool_call_id, failed=result.status == "error"
+            )
+        if not request.namespace:
+            # The thread's state keeps the images inline; a client reads links to these copies.
+            message: JsonValue = {
+                "type": "tool",
+                "tool_call_id": result.tool_call_id,
+                "content": _json_list.validate_python(result.content)
+                if isinstance(result.content, list)
+                else result.content,
+            }
+            try:
+                await PendingAttachment.store(
+                    self.run.thread_id,
+                    [
+                        image.stored_copy(self.run.thread_id)
+                        for image in InlineImage.all_in([message])
+                    ],
+                )
+            except Exception:
+                # Only the state read's links are lost; the report itself is recorded.
+                logger.warning(
+                    "Could not keep a tool result's images",
+                    exc_info=True,
+                    extra={"thread_id": self.run.thread_id, "tool_call_id": request.tool_call_id},
+                )
         await self.activity.tool_executed(request, is_error=result.status == "error")
         return Done()
 
@@ -723,16 +710,16 @@ class TokenRun:
         return await self.in_run("slack_moved", lambda: record_channel_move(request))
 
     async def run_ended(self, request: RunEnded) -> Done:
-        """Record the run's end: its transcript turn and its usage."""
+        """Record the run's end: its usage, and its last reply as unread for whoever asked."""
         self._as_invocation(request.invocation_id)
         reporters = self.kind.reporters
 
         async def ended(state: dict[str, object], runtime: Runtime) -> None:
             await run_hooks(reporters, "after_agent", state, runtime)
 
-        await self._reporting(
-            request, "run_ended", ended, messages=messages_from_dict(request.replies)
-        )
+        replies = messages_from_dict(request.replies)
+        await self._reporting("run_ended", ended, messages=replies)
+        await self._mark_unread(request.run_id or self.run_id, replies)
         if self.kind.reviews and request.model_failure is not None:
             await BlockedReview.record(
                 RunConfig.from_config(self.config), self.run_id, request.model_failure
@@ -740,6 +727,12 @@ class TokenRun:
         if delivery := self._automation_delivery():
             await delivery.ended()
         return Done()
+
+    async def _mark_unread(self, run_id: str | None, replies: Sequence[BaseMessage]) -> None:
+        """Leave the run's last reply unread for the person who asked for it from the dashboard."""
+        reply_id = replies[-1].id if replies else None
+        if run_id and reply_id:
+            await THREAD_READ_STATES.record_reply(self.run.thread_id, run_id, reply_id)
 
     def _automation_delivery(self) -> AutomationRunDelivery | None:
         return AutomationRunDelivery.of(RunConfig.from_config(self.config), self.run_id)
@@ -792,8 +785,7 @@ class TokenRun:
 
         Stops at the first it cannot take now, so none is recorded before one made
         before it: one that failed, or one another delivery is still recording. The
-        batch's keys are claimed together, what its reports queued for the transcript
-        is written once they are all recorded, and their replies are kept together.
+        batch's keys are claimed together, and their replies are kept together.
         """
         receipts = ReportReceipts(self.run.thread_id)
         claims = await receipts.claim(
@@ -802,8 +794,6 @@ class TokenRun:
         replies: list[dict[str, JsonValue]] = []
         taken: dict[str, tuple[Claimed, dict[str, JsonValue]]] = {}
         refused: str | None = None
-        flushes: dict[str | None, RunnableConfig] = {}
-        batch = _batch_flushes.set(flushes)
         try:
             for item in request.items:
                 claim = claims.get(item.key) if REPORTED[item.endpoint] != "idempotent" else None
@@ -831,30 +821,12 @@ class TokenRun:
                 if claim is not None:
                     taken[item.key] = (claim, reply)
                 replies.append(reply)
-            await self._flush_reporters(flushes.values())
         except BaseException:
             # Cancelled: what was recorded keeps its reply, and the rest is given up.
             await asyncio.shield(self._settle(receipts, claims, taken))
             raise
-        finally:
-            _batch_flushes.reset(batch)
         await self._settle(receipts, claims, taken)
         return ReportsTaken(replies=replies, refused=refused)
-
-    async def _flush_reporters(self, configs: Iterable[RunnableConfig]) -> None:
-        """Write what a batch's reports queued, once for each run they were about."""
-        carried = [m for m in self.kind.reporters if isinstance(m, CarriedAcrossProcesses)]
-
-        async def flushed(runtime: Runtime) -> None:
-            for middleware in carried:
-                await middleware.aflush_run(runtime)
-
-        for config in configs if carried else ():
-            try:
-                await in_graph_context({**config, "run_name": "reports_flushed"}, flushed)
-            except Exception:
-                # The reports are recorded; their run's writer goes on writing them.
-                logger.exception("Writing what MDA reports queued failed")
 
     @staticmethod
     async def _settle(

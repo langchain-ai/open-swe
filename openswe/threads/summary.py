@@ -24,6 +24,7 @@ from openswe.slack.oauth import SLACK_TEAM_ID
 from openswe.source_context import SourceContext
 from openswe.threads.identity import ThreadIdentity
 from openswe.threads.read_state import THREAD_READ_STATES
+from openswe.threads.subagents import ThreadSubagents
 from openswe.threads.workflow_review import WorkflowReview
 from openswe.users import User
 from openswe.utils.json_types import (
@@ -42,8 +43,6 @@ DASHBOARD_SOURCE = "dashboard"
 CLAUDE_CODE_SOURCE = "claude_code"
 # Set on a thread the upload_session tool reserved until its transcript is posted.
 SESSION_UPLOAD_PENDING_KEY = "session_upload_pending"
-# Threads whose transcript is served from the append-only event log.
-TRANSCRIPT_VERSION = "v2"
 # Sources whose threads should surface in the Agents UI (besides "dashboard").
 SURFACED_SOURCES: tuple[str, ...] = (
     "dashboard",
@@ -661,9 +660,7 @@ async def _thread_summary(
             and slack_thread.is_concierge
         ),
         "visibility": metadata.get("visibility", "public"),
-        "transcript": (
-            TRANSCRIPT_VERSION if metadata.get("transcript") == TRANSCRIPT_VERSION else None
-        ),
+        "subagents": ThreadSubagents.listed(metadata),
         "ownerLogin": metadata.get("owner_login"),
         "ownerId": owner_id,
         "continuedFromThreadId": metadata.get("continued_from_thread_id"),

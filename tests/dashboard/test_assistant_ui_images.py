@@ -36,7 +36,7 @@ def test_native_image_blocks_reject_unsupported_sources(url: str) -> None:
         {"type": "image_url", "image_url": {"url": "data:image/png;base64,aGk="}},
     ],
 )
-async def test_mixed_attachments_stage_the_same_bytes_stored_in_the_transcript(
+async def test_mixed_attachments_stage_the_same_bytes_they_are_stored_as(
     monkeypatch: pytest.MonkeyPatch, image: dict[str, object]
 ) -> None:
     queued: list[SlackFileEntry] = []
@@ -55,7 +55,7 @@ async def test_mixed_attachments_stage_the_same_bytes_stored_in_the_transcript(
     files = [*images, *runs.DashboardImageBody.files_in(content)]
 
     paths = await runs.DashboardImageBody.stage_files("t1", files, message_id="m1")
-    _, pending = runs._transcript_attachments(files, "m1")
+    pending = runs._pending_attachments(files, "m1")
 
     assert len(queued) == len(pending) == 17
     assert len({entry.attachment_id for entry in queued}) == 17
@@ -88,7 +88,7 @@ def test_unsupported_file_types_are_stored_as_opaque_bytes() -> None:
     files = runs.DashboardImageBody.files_in(
         [{"type": "file", "base64": "aGk=", "mime_type": "text/html", "file_name": "a.html"}]
     )
-    _, pending = runs._transcript_attachments(files, "m1")
+    pending = runs._pending_attachments(files, "m1")
 
     assert pending[0].mime_type == "application/octet-stream"
     assert pending[0].data == b"hi"

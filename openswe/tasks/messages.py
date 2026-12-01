@@ -328,7 +328,7 @@ class TaskMessage(Base):
                 thread_id,
                 "agent",
                 input={"messages": cls.messages(owed)},
-                config={"configurable": {**latest.run_config, "transcript_turn_id": str(uuid7())}},
+                config={"configurable": latest.run_config},
                 metadata={
                     "kind": TASK_MESSAGE_KIND,
                     "event_match_ids": [str(message_id) for message_id in owed_ids],

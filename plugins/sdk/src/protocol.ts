@@ -317,7 +317,8 @@ export interface ThreadMessage {
   /** Who sent a `user` message: a GitHub login, `slack:…`, `system:…` and the like. */
   senderId: string | null
   senderName: string | null
-  timestamp: string
+  /** When it was sent; `null` for a message the runtime didn't time. */
+  timestamp: string | null
 }
 
 export interface ThreadMessages {
@@ -606,8 +607,7 @@ export interface HostApi extends RpcTarget {
   thread(threadId: string): Promise<ThreadSummary | null>
   /**
    * The thread's newest messages, at most `limit` (1 to 200; 100 by default);
-   * `null` when the person can't read the thread, or when it predates the
-   * transcript log and its messages aren't readable here.
+   * `null` when the person can't read the thread.
    */
   threadMessages(
     threadId: string,

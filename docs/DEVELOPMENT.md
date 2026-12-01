@@ -127,9 +127,6 @@ Docker Compose binds the container to loopback only and keeps its data in the `o
 `make postgres` starts it on its own; use `docker compose down` to stop it.
 Set `POSTGRES_URI` to skip the container and use any database you can create schemas in — see [Analytics storage](INSTALLATION.md#1-create-the-deployment) for what startup migrations create there, including the repository, user, and integration-binding tables.
 
-With a database, every thread created from then on is also recorded into the append-only transcript event log and its LangGraph metadata is stamped `transcript: v2`.
-The dashboard reads recorded threads from this log by default for everyone.
-Threads with agent turns from before recording started are never recorded and always read LangGraph state.
 
 `TEST_ANALYTICS_POSTGRES_URI` is the same thing for the test suite, and only for it: the tests that exercise those tables migrate one template database per test process, clone a throwaway database from it for each test, and drop both afterwards.
 The role therefore needs `CREATEDB`; the `postgres` superuser of a throwaway container is simplest (`docker run -d -p 5439:5432 -e POSTGRES_PASSWORD=postgres postgres:16`, then `postgresql+asyncpg://postgres:postgres@localhost:5439/postgres`), or grant it with `ALTER ROLE <user> CREATEDB`.
@@ -346,9 +343,8 @@ Compare cold and warm loads separately (`cold`, `detail_cached`), and reload a f
 With Datadog RUM configured, ended spans are sent as custom duration vitals named `thread_load`, `thread_list_load`, and `agent_run`, attributes in the vital context and `client` (`web` or `desktop`) in the global context.
 Use `@type:vital @vital.name:thread_list_load @context.client:desktop` for desktop list loading, and replace the vital name with `thread_load` for opening an individual thread.
 Filter list measurements by `@context.outcome:success` and compare each `@context.scope` separately.
-`thread_load` and `agent_run` carry `thread_source`, the backend that actually served the thread: `transcript` (the transcript event log) or `stream` (the SDK's `useStream`).
-Threads without transcript metadata always use `stream`, whatever the stored preference.
-Use `@type:vital @vital.name:thread_load @context.thread_source:stream` for useStream loads, and swap in `transcript` to compare.
+`thread_load` and `agent_run` carry `thread_source`, the backend that actually served the thread: `stream` (the SDK's `useStream` over the thread's state, the default) or `use_transcript` (the Agent Server's transcript API).
+Use `@type:vital @vital.name:thread_load @context.thread_source:stream` for useStream loads, and swap in `use_transcript` to compare.
 Spans completed before RUM finishes initializing are replayed from the bounded local buffer.
 Desktop RUM sessions use local storage because the `robin://app` origin cannot use ordinary browser session cookies; web sessions retain the SDK's cookie default.
 Abandoned spans (navigated away, hydration failed) stay local only.

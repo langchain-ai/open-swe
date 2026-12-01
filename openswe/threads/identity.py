@@ -1,6 +1,7 @@
 """Provider-independent identity carried by a person's thread operations."""
 
 from dataclasses import dataclass
+from typing import Self
 from uuid import UUID
 
 from openswe.input_messages import PersonIdentity
@@ -10,6 +11,16 @@ from openswe.users import User
 @dataclass(frozen=True)
 class ThreadIdentity:
     subject: str
+
+    @classmethod
+    def of_sender(cls, sender_id: str) -> Self | None:
+        """The person a message's recorded sender (:attr:`sender_id`) names; ``None`` for a
+        sender that is no person, such as ``system:…``."""
+        if sender_id.startswith("user:"):
+            return cls(sender_id)
+        if sender_id.startswith("github:") and (login := sender_id.removeprefix("github:")):
+            return cls(login)
+        return None
 
     @property
     def user_id(self) -> UUID | None:

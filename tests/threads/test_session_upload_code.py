@@ -57,7 +57,6 @@ def reserved(monkeypatch: pytest.MonkeyPatch, langsmith_users: LangSmithUsers) -
     monkeypatch.setattr(
         session_upload, "langgraph_client", lambda: SimpleNamespace(threads=threads)
     )
-    monkeypatch.setattr(session_upload, "mirror_thread_metadata", AsyncMock())
     return metadata
 
 

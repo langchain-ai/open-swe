@@ -1,9 +1,9 @@
 """Fail runs that stopped responding, so the person hears it instead of silence.
 
 A frozen run still reports itself running: no run-complete webhook comes, and
-the status reconcile keeps finding its thread busy. A run that has recorded
-nothing in its transcript for ``STALLED_AFTER`` is reported failed through the
-path a failed run's webhook takes, then cancelled on MDA. It is never started
+the status reconcile keeps finding its thread busy. A run whose thread has
+reported nothing (no reply, no tool call) for ``STALLED_AFTER`` is reported
+failed through the path a failed run's webhook takes, then cancelled on MDA. It is never started
 again: runs re-sent after freezing froze again.
 """
 
@@ -16,12 +16,12 @@ from pydantic import JsonValue
 from runtime_api.models import MODEL_CALL_BUDGET
 
 from openswe import event_claims
+from openswe.agent_api.report_receipts import ReportReceipts
 from openswe.completion import handle_run_completion
 from openswe.threads import index
 from openswe.threads.index import IndexedThread
 from openswe.threads.runtimes import RUNTIMES, MdaRun
 from openswe.threads.status import refresh_thread_status
-from openswe.transcript.turns import last_run_activity
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +62,8 @@ class StalledRun:
 
     @classmethod
     async def _if_quiet(cls, thread: IndexedThread, run: MdaRun, now: datetime) -> Self | None:
-        activity = await last_run_activity(thread.thread_id, run.run_id)
+        # The thread's: a report of an earlier run is older than this one's start.
+        activity = await ReportReceipts(thread.thread_id).last_reported()
         quiet_since = max(run.created_at, activity) if activity else run.created_at
         return cls(thread, run, quiet_since) if now - quiet_since >= STALLED_AFTER else None
 

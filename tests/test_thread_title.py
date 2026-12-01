@@ -128,7 +128,6 @@ async def test_title_follows_the_thread_starters_instructions(
     preferences = UserPreferences(thread_title_instructions=instructions)
     load = AsyncMock(return_value=SimpleNamespace(typed_preferences=preferences))
     monkeypatch.setattr(User, "get", load)
-    monkeypatch.setattr("openswe.thread_title.mirror_thread_metadata", AsyncMock())
     threads = _Threads({"source": "dashboard", "title": "fix it", "title_seed": "fix it"})
     recorder: dict[str, Any] = {}
 
@@ -301,8 +300,6 @@ async def test_title_extraction_retries_once_and_preserves_seed_on_failure(
     )
     completion = AsyncMock(side_effect=OutputParserException("Retry failed"))
     model = SimpleNamespace(with_structured_output=lambda schema: structured, ainvoke=completion)
-    mirror = AsyncMock()
-    monkeypatch.setattr("openswe.thread_title.mirror_thread_metadata", mirror)
 
     schedule_thread_title_generation(
         thread_id="thread-123",
@@ -320,7 +317,6 @@ async def test_title_extraction_retries_once_and_preserves_seed_on_failure(
         "title": "fix it",
         "title_seed": "fix it",
     }
-    mirror.assert_not_awaited()
     assert "Thread title generation failed" in caplog.text
 
 
@@ -350,8 +346,6 @@ async def test_haiku_empty_tool_arguments_recover_to_a_stored_title(
         return SimpleNamespace(parse=lambda: response)
 
     monkeypatch.setattr(ChatAnthropic, "_acreate", create)
-    mirror = AsyncMock()
-    monkeypatch.setattr("openswe.thread_title.mirror_thread_metadata", mirror)
     await generate_and_store_thread_title(
         thread_id="thread-123",
         conversation="fix it",
@@ -360,4 +354,3 @@ async def test_haiku_empty_tool_arguments_recover_to_a_stored_title(
     )
     assert threads.metadata["title"] == title
     assert threads.metadata["title_seed"] is None
-    mirror.assert_awaited_once_with("thread-123", {"title": title})
