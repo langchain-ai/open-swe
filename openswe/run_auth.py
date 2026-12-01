@@ -34,7 +34,10 @@ refusal raises ``RuntimeError``. A saved owner matches a GitHub login ignoring c
 and a ``user:<users.id>`` owner exactly.
 """
 
-from collections.abc import Mapping
+import logging
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Literal, Self
 from uuid import UUID
 
@@ -44,6 +47,8 @@ from openswe.agent_api.connections import ACTING_USER_KEY, SENDER_USER_KEY
 from openswe.run_config import RunConfig
 from openswe.source_context import SourceContext
 from openswe.utils.json_types import JsonObject, thread_metadata
+
+logger = logging.getLogger(__name__)
 
 
 class RunPerson(BaseModel):
@@ -68,6 +73,15 @@ class RunPerson(BaseModel):
             github_login=cfg.github_login,
             github_linked=cfg.github_linked,
             email=cfg.user_email,
+        )
+
+    def matches(self, other: RunPerson) -> bool:
+        """Whether ``other`` is this person by every name both of them carry."""
+        return (
+            self.github_linked == other.github_linked
+            and (self.github_login or "").strip().lower()
+            == (other.github_login or "").strip().lower()
+            and (self.user_id is None or other.user_id is None or self.user_id == other.user_id)
         )
 
     @property
@@ -164,6 +178,92 @@ class RunAuth(BaseModel):
             thread_id=thread_id,
         )
 
+    @classmethod
+    async def at_start(
+        cls, cfg: RunConfig, *, run_metadata: Mapping[str, object], thread_id: str
+    ) -> Self:
+        """The run's auth as its token signs it, with the person's ``users.id`` and the
+        thread's owner as the run starts.
+
+        The person's id is the run config's, else the one their GitHub login resolves to;
+        never one an email or a Slack id resolves to.
+        """
+        from openswe.users import User
+        from openswe.utils.thread_reads import read_thread
+
+        try:
+            thread: JsonObject | None = thread_metadata(await read_thread(thread_id))
+        except LookupError:
+            logger.info("The run's thread is not indexed; signing no owner", exc_info=True)
+            thread = None
+        auth = cls.of(cfg, run_metadata=run_metadata, thread=thread, thread_id=thread_id)
+        person = auth.person
+        if person.user_id is None and person.github_linked and person.github_login:
+            user = await User.for_login("github", person.github_login)
+            if user is not None:
+                person = person.model_copy(update={"user_id": str(user.id)})
+        auth = auth.model_copy(update={"person": person})
+        # How many runs the owner check by id can cover, which its comparisons alone can't say.
+        logger.info(
+            "Run auth signed",
+            extra={
+                "thread_id": thread_id,
+                "owner_type": auth.owner.type if auth.owner is not None else None,
+                "has_person_user_id": person.user_id is not None,
+                "has_owner_user_id": auth.owner is not None and auth.owner.user_id is not None,
+            },
+        )
+        return auth
+
+    @staticmethod
+    @contextmanager
+    def bind(auth: RunAuth | None) -> Generator[None]:
+        """Make ``auth``, as the run's token signed it, the one the rules compare with."""
+        token = _signed.set(auth)
+        try:
+            yield
+        finally:
+            _signed.reset(token)
+
+    @classmethod
+    def current(cls, cfg: RunConfig) -> RunAuth | None:
+        """The signed auth of the run ``cfg`` configures; None unless one is bound for the
+        same thread and person."""
+        return cls.of(cfg).signed()
+
+    def signed(self) -> RunAuth | None:
+        """The bound auth, when it was signed for this auth's thread and person."""
+        signed = _signed.get()
+        if signed is None:
+            return None
+        if signed.thread_id != self.thread_id or not signed.person.matches(self.person):
+            logger.info(
+                "Signed run auth is for another thread or person",
+                extra={"thread_id": self.thread_id, "signed_thread_id": signed.thread_id},
+            )
+            return None
+        return signed
+
+    def compare_owner_rules(self, by_login: bool) -> None:
+        """Log whether comparing the signed ids decides ownership as comparing logins does,
+        which still decides it. A run signed without both ids compares nothing; ``at_start``
+        logs which runs those are."""
+        owner_id = self.owner.user_id if self.owner is not None else None
+        if owner_id is None or self.person.user_id is None:
+            return
+        by_id = str(owner_id) == self.person.user_id
+        extra = {
+            "thread_id": self.thread_id,
+            "owner_by_id": by_id,
+            "owner_by_login": by_login,
+            "owner_user_id": str(owner_id),
+            "person_user_id": self.person.user_id,
+        }
+        if by_id == by_login:
+            logger.info("Run owner check by id agrees with the check by login", extra=extra)
+        else:
+            logger.warning("Run owner check by id disagrees with the check by login", extra=extra)
+
     async def thread_scope(self) -> JsonObject:
         """The thread's metadata, read now, once its visibility and owner type are known."""
         # The run token's module imports this one, and the thread store imports that.
@@ -187,10 +287,14 @@ class RunAuth(BaseModel):
         owner = metadata.get("owner_login")
         subject = self.person.subject
         if not isinstance(owner, str) or subject is None:
-            return False
-        if self.person.github_linked:
-            return owner.strip().lower() == subject.lower()
-        return owner == subject
+            by_login = False
+        elif self.person.github_linked:
+            by_login = owner.strip().lower() == subject.lower()
+        else:
+            by_login = owner == subject
+        if (signed := self.signed()) is not None:
+            signed.compare_owner_rules(by_login)
+        return by_login
 
     def private_owner(self, metadata: Mapping[str, object]) -> str | None:
         """The run's person when this is a private thread they own, else None."""
@@ -265,3 +369,6 @@ class RunAuth(BaseModel):
         if not login:
             raise RuntimeError("The thread's owner has no linked GitHub account to open the PR as")
         return login
+
+
+_signed: ContextVar[RunAuth | None] = ContextVar("run_auth", default=None)

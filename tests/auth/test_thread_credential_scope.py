@@ -1,4 +1,5 @@
 import importlib
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -533,3 +534,32 @@ async def test_unlinked_person_in_a_public_thread_still_loads_the_bot_kit(
 
     assert await server.integration_tools(unlinked()) == {"bot-tool": bot_tool}
     load.assert_awaited_once_with("thread-1", None, unattended=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bound_thread", ["thread-1", "thread-2"])
+async def test_signed_owner_ids_are_compared_but_the_login_rule_still_decides(
+    thread_metadata, caplog, bound_thread
+):
+    """The owner relinked GitHub, so their thread's ``owner_login`` is a login they no
+    longer use. Their signed ids still match; until runs compare ids, the run is refused
+    and the disagreement logged, and only for the thread the auth was signed for."""
+    from openswe.run_auth import RunAuth, RunOwner, RunPerson
+
+    owner_id = "01a0ac0d-35b2-74be-bf3c-94de8522386a"
+    thread_metadata.update(visibility="private", owner_login="alice-old", owner_user_id=owner_id)
+    signed = RunAuth(
+        thread_id=bound_thread,
+        person=RunPerson(user_id=owner_id, github_login="alice"),
+        owner=RunOwner(type="user", user_id=owner_id),
+    )
+    caplog.set_level(logging.INFO, logger="openswe.run_auth")
+    with RunAuth.bind(signed), pytest.raises(RuntimeError, match="private thread owner"):
+        await credential_scope.private_credential_login(config())
+
+    logged = [record.getMessage() for record in caplog.records]
+    if bound_thread == "thread-1":
+        assert "Run owner check by id disagrees with the check by login" in logged
+    else:
+        assert "Signed run auth is for another thread or person" in logged
+        assert not any(message.startswith("Run owner check by id") for message in logged)

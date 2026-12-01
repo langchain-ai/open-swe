@@ -6,6 +6,7 @@ the run starts, into that context, and the deployment calls back with the token 
 and run hooks.
 """
 
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final, Literal, NotRequired, TypedDict, get_args
@@ -16,9 +17,12 @@ from runtime_api.catalog import Catalog
 
 from openswe.agent_api.tokens import RemoteRun, runtime_tokens_configured, sign_runtime_token
 from openswe.config import ENV
+from openswe.run_auth import RunAuth
 from openswe.run_config import RunConfig
 from openswe.trace_metadata import RunOrigin
 from openswe.utils.startup_trace import apm_span
+
+logger = logging.getLogger(__name__)
 
 # The graph id `mda build` derives from the project's agent name.
 MDA_GRAPH_ID: Final = "open-swe"
@@ -165,13 +169,24 @@ async def start_remote_run(
     # The webapp must not import the agent stack at startup.
     from openswe.agent_api.hosted import run_kinds
     from openswe.agent_api.run_catalog import RunCatalog
+    from openswe.utils.thread_reads import shared_thread_reads
 
-    with apm_span("start_run.catalog.resolve", {"graph": graph}):
-        catalog = await RunCatalog.of(run_kinds()[graph], run)
-    with apm_span("start_run.catalog.start", {"graph": graph}):
+    # Before the catalog, whose credential checks compare with it, and from the same read.
+    async with shared_thread_reads():
+        with apm_span("start_run.auth", {}):
+            try:
+                auth = await RunAuth.at_start(
+                    RunConfig.parse(configurable), run_metadata=metadata, thread_id=thread_id
+                )
+            except Exception:
+                logger.warning("Could not resolve the run's auth; signing none", exc_info=True)
+                auth = None
+        with RunAuth.bind(auth), apm_span("start_run.catalog.resolve", {"graph": graph}):
+            catalog = await RunCatalog.of(run_kinds()[graph], run)
+    with RunAuth.bind(auth), apm_span("start_run.catalog.start", {"graph": graph}):
         started = await catalog.start()
     # Signed, so every later call reads the settings the run started with.
-    run = run.model_copy(update={"settings": started.settings})
+    run = run.model_copy(update={"settings": started.settings.model_copy(update={"auth": auth})})
     with apm_span("start_run.sign_token", {}):
         token = sign_runtime_token(run)
     return StartedRun(

@@ -34,6 +34,8 @@ from openswe.agent_api.tokens import (
     verify_worker_grant,
 )
 from openswe.input_messages import human_input
+from openswe.run_auth import RunAuth, RunPerson
+from openswe.run_config import RunConfig
 from openswe.sandboxes.managed import ManagedSandbox
 from openswe.sandboxes.providers.langsmith import LangSmithCreateOptions
 from openswe.sandboxes.tool_runtime import ToolSurface
@@ -1738,6 +1740,47 @@ async def test_a_worker_grant_only_adopts_a_run_token(
     # A run token never adopts: only a launched worker's grant does.
     status, _ = await _call_status(monkeypatch, sign_runtime_token(coordinator), "adopt")
     assert status == 404
+
+
+@pytest.mark.parametrize("endpoint", ["prepare", "gateway_credential"])
+async def test_a_call_answers_under_the_auth_its_run_token_signed(
+    monkeypatch: pytest.MonkeyPatch, endpoint: str
+) -> None:
+    """The owner check compares with the auth the token signed, also in ``prepare``, which
+    answers in a task of its own so a caller hanging up can cancel it."""
+    from openswe.agent_api import server
+
+    auth = RunAuth(thread_id="t", person=RunPerson(user_id="user-1", github_login="alice"))
+    run = RemoteRun(
+        thread_id="t",
+        assistant_id="agent",
+        configurable={"thread_id": "t", "github_login": "alice"},
+        settings=RunSettings(auth=auth),
+    )
+    seen: list[RunAuth | None] = []
+
+    async def graph(run: RemoteRun, called: str, body: object) -> dict[str, object]:
+        seen.append(RunAuth.current(RunConfig.parse(run.configurable)))
+        return {}
+
+    monkeypatch.setattr(server, "_graphs", lambda: {"agent": graph})
+    scope: Scope = {
+        "type": "http",
+        "method": "POST",
+        "path": f"/agent-api/{endpoint}",
+        "path_params": {"endpoint": endpoint},
+        "headers": [(b"authorization", f"Bearer {sign_runtime_token(run)}".encode())],
+    }
+    sent: list[Message] = []
+
+    async def send(message: Message) -> None:
+        sent.append(message)
+
+    await server.API(scope, _asgi_receive(b"{}"), send)
+
+    assert sent[0]["status"] == 200
+    assert seen == [auth]
+    assert RunAuth.current(RunConfig.parse(run.configurable)) is None
 
 
 async def test_only_a_body_unlike_its_request_is_refused_and_a_failure_inside_is_logged(

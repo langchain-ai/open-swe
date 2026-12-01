@@ -26,6 +26,7 @@ from pydantic import (
 )
 
 from openswe.config import ENV
+from openswe.run_auth import RunAuth
 
 _ISSUER: Final = "open-swe"
 # Kept from before the package was named the agent API: tokens of runs still
@@ -115,6 +116,9 @@ class RunSettings(BaseModel):
     slack_thread: dict[str, JsonValue] | None = None
     # Tools the run's catalog offers the model but never grants (``Catalog.disabled``).
     disabled_tools: list[str] = []
+    # Who the run acts for and who owned its thread, by id, as the run started; None in a
+    # token signed before runs carried it.
+    auth: RunAuth | None = None
 
     def configurable(self) -> dict[str, JsonValue]:
         """The run config keys these settings fill."""

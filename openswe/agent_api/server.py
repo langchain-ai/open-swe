@@ -35,6 +35,7 @@ from openswe.agent_api.tokens import (
     verify_runtime_token,
     verify_worker_grant,
 )
+from openswe.run_auth import RunAuth
 from openswe.run_config import RunConfig
 
 logger = logging.getLogger(__name__)
@@ -138,12 +139,14 @@ async def api_endpoint(scope: Scope, receive: Receive, send: Send) -> None:
         )
         return
     run = principal.coordinator if isinstance(principal, WorkerGrant) else principal
+    # A worker grant's auth is its coordinator's; the run token it adopts signs its own.
+    auth = principal.settings.auth if isinstance(principal, RemoteRun) else None
     context = {"thread_id": run.thread_id, "endpoint": endpoint}
     if isinstance(run_id := body.get("run_id"), str):
         context["run_id"] = run_id
     set_logging_context(context)
     try:
-        with traced_under(Request(scope).headers):
+        with traced_under(Request(scope).headers), RunAuth.bind(auth):
             call = _answer(principal, endpoint, body)
             result = (
                 await _unless_disconnected(receive, call)
