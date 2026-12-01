@@ -5,7 +5,7 @@
 
 ## Managed Deep Agents SDK (not vendored)
 
-The Managed Deep Agents SDK is not vendored. `mda/` and the backend install its `managed-deepagents` Python runtime from langchainplus's `sdks/managed-deepagents/packages/pypi` at the commit `[tool.uv.sources]` pins in both `pyproject.toml`s (today on its `mda/0.11` branch, until MDA 0.11 is released), and `make mda-cli` builds the `mda` CLI from that same commit (see the Makefile). Change the SDK upstream, then move both pins to the new commit and relock both projects.
+The Managed Deep Agents SDK is not vendored. `mda/` and the backend install its `managed-deepagents` Python runtime editable from this checkout of langchainplus, `../sdks/managed-deepagents/packages/pypi` (`[tool.uv.sources]` in both `pyproject.toml`s), and `make mda-cli` builds the `mda` CLI from the same tree (see the Makefile). Robin runs the SDK as it is on the commit it deploys from: change the SDK in place, and relock both projects when its dependencies change.
 
 ## `langchain-quickjs/`
 

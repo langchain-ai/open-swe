@@ -62,8 +62,8 @@ dev = [
 # Shared with mda/: the contract between the backend and its MDA runtime.
 [tool.uv.sources]
 open-swe-runtime-api = { path = "packages/runtime-api", editable = true }
-# The same commit mda/pyproject.toml pins.
-managed-deepagents = { git = "https://github.com/langchain-ai/langchainplus", rev = "941040f7fb4b6c8fde6ee81e3d5f563f5a3eb8cf", subdirectory = "sdks/managed-deepagents/packages/pypi" }
+# The SDK as it is in this checkout of langchainplus, as mda/ installs it (vendor/README.md).
+managed-deepagents = { path = "../sdks/managed-deepagents/packages/pypi", editable = true }
 
 [tool.uv]
 constraint-dependencies = [

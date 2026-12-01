@@ -244,10 +244,11 @@ The deploy workflow writes the deployed commit (`git rev-parse HEAD`) into `mda/
 Each turn's root trace carries that commit as `revision_id`, an `environment` derived from the CLI-injected `MDA_DEPLOYMENT_NAME` (`open-swe-mda-prod` reports `production`), and the backend's current `LANGCHAIN_REVISION_ID` as `LANGSMITH_AGENT_VERSION` from the run's catalog, overriding whatever metadata queued work saved.
 
 CI and manual deploys run the CLI from this project's locked environment.
-`managed-deepagents` comes from langchainplus's `sdks/managed-deepagents` at the commit `[tool.uv.sources]` pins in `pyproject.toml` (on its `mda/0.11` branch until 0.11 is released); the backend pins the same commit ([`vendor/README.md`](../vendor/README.md)).
-`make mda-cli` builds the `mda` CLI with cargo from that commit and copies it into the runtime this project installs, where the `mda` command runs it.
-Run it before `mda build`, `mda dev` or `mda deploy`: until it has, the runtime has no CLI; `mda build` and `mda deploy` bundle the installed runtime, so what deploys is exactly the pinned commit.
-To move to a newer SDK, change the `rev` in both `pyproject.toml`s, relock both projects, and run `make mda-cli`.
+`managed-deepagents` is langchainplus's own `sdks/managed-deepagents`, installed editable from the same checkout (`[tool.uv.sources]` in `pyproject.toml`); the backend installs the same tree ([`vendor/README.md`](../vendor/README.md)).
+Robin therefore runs MDA as it is on the commit it deploys from, and a change to the SDK deploys Robin's MDA runtime and backend like a change to Robin.
+`make mda-cli` builds the `mda` CLI with cargo from that tree and copies it into the runtime this project installs, where the `mda` command runs it.
+Run it before `mda build`, `mda dev` or `mda deploy`, and again after the SDK's Rust changes: until it has, the runtime has no CLI; `mda build` and `mda deploy` bundle the installed runtime, so what deploys is exactly that tree.
+A change to the SDK's own dependencies needs both projects relocked (`uv lock` here and in the parent directory); `--locked` rejects an out-of-date lockfile.
 `langchain-quickjs`, the code mode, is vendored in [`vendor/langchain-quickjs`](../vendor/README.md) and managed with `uv run scripts/vendor.py`.
 Keep `deepagents` exactly pinned and refresh `mda/uv.lock` when bumping it; `--locked` rejects an out-of-date lockfile.
 

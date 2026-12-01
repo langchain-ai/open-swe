@@ -88,5 +88,5 @@ blob-report/
 # Vendored code is tracked, even where a global gitignore excludes `/vendor`;
 # otherwise staging it needs `git add -f`, which skips the rules below.
 !/vendor/
-# The Managed Deep Agents SDK checkout and CLI builds of `make mda-cli`
+# The SDK checkout older `make mda-cli` versions kept; safe to delete.
 /.mda-sdk/

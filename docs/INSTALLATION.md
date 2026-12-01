@@ -160,16 +160,18 @@ You need the deployment's public URL before the GitHub App can be created, so cr
 Its initial revision may remain stopped until step 6, when you configure the GitHub and Slack variables plus a required login allowlist.
 
 **LangGraph Platform.**
-Connect the repository to a new deployment in LangSmith → Deployments.
+Connect the langchainplus repository to a new deployment in LangSmith → Deployments, with `langgraph.open-swe.json` at the repository root as its config path.
+That file is `open-swe/langgraph.json` rendered for the repository root (`python3 .github/scripts/render_open_swe_langgraph.py`).
+`open-swe/langgraph.json` can't build an image itself, because the Managed Deep Agents SDK it installs lives outside `open-swe/`, in `sdks/managed-deepagents`.
 The image build bundles the dashboard (the `dockerfile_lines` in `langgraph.json`), so the deployment URL serves the UI at `/` and the API beneath it; a failed UI build is logged and the backend still deploys.
 The platform injects `LANGSMITH_API_KEY`, `LANGSMITH_TRACING`, and `LANGSMITH_PROJECT`.
 You will set the environment variables in step 6.
 
 **Standalone Docker.**
-The root `Dockerfile` builds a production LangGraph API server image (not the sandbox image):
+From the root of a langchainplus checkout, the same manifest the platform builds makes a production LangGraph API server image (not the sandbox image), dashboard included:
 
 ```bash
-docker build -t open-swe .
+langgraph build -c langgraph.open-swe.json -t open-swe
 
 docker run \
   --env-file .env \
@@ -188,7 +190,7 @@ The example assumes Postgres and Redis run on the Docker host; `--add-host` is w
 If they run as containers, drop the flag and point `DATABASE_URI` / `REDIS_URI` at their service names on a shared network.
 Add the standalone Agent Server requirements: `DATABASE_URI`, `REDIS_URI`, `LANGSMITH_API_KEY`, and `LANGGRAPH_CLOUD_LICENSE_KEY`.
 Expose port `8000` through your ingress, and do not use scale-to-zero hosting: background runs rely on the Redis- and Postgres-backed workers staying up.
-Bundle the dashboard by building it (`make build-dashboard`) before `docker build`, or set `DASHBOARD_STATIC_DIR` to a directory holding the build.
+The build bundles the dashboard; to serve a different build, set `DASHBOARD_STATIC_DIR` to a directory holding it.
 
 **Authentication.**
 The three `LANGGRAPH_AUTH_TYPE` lines matter.
