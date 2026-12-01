@@ -64,7 +64,12 @@ def _run() -> SlackTurnRun:
     return SlackTurnRun(
         input={},
         context={},
-        metadata={"invocation_id": "inv-1", "owner_ls_user_id": "ls-1", "visibility": "private"},
+        metadata={
+            "invocation_id": "inv-1",
+            "owner_ls_user_id": "ls-1",
+            "visibility": "private",
+            "owner_ls_group_eng": True,
+        },
     )
 
 
@@ -118,6 +123,7 @@ async def test_a_turn_traces_each_step_and_hands_the_trace_to_its_run(
         "origin": "slack",
         "invocation_id": "inv-1",
         "owner_ls_user_id": "ls-1",
+        "owner_ls_group_eng": True,
         "visibility": "private",
     }
     assert str(root.id) not in {str(update["id"]) for update in langsmith.patched}

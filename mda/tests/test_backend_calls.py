@@ -2925,6 +2925,7 @@ async def _launch_worker(
             "origin": "github",
             "owner_ls_user_id": "original-owner",
             "visibility": "private",
+            "__owner_group_stamps": {"owner_ls_group_eng": True, "owner_ls_group_other": "true"},
         },
     )
     # Open SWE's task messages report the worker; deepagents does not poll it too.
@@ -2980,6 +2981,7 @@ async def test_a_launched_worker_carries_a_grant_never_its_coordinators_run_toke
         "origin": "github",
         "owner_ls_user_id": "original-owner",
         "visibility": "private",
+        "__owner_group_stamps": {"owner_ls_group_eng": True},
     }
     worker = Run(RunContext.model_validate(launch["context"]))
     with pytest.raises(BackendCallError, match="This run has no sandbox"):

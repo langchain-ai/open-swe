@@ -8,7 +8,8 @@ codebase reads ``os.environ`` for configuration.
 """
 
 import os
-from collections.abc import Iterator, Mapping
+import re
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
@@ -103,10 +104,13 @@ class Registry:
         secret: bool = False,
         deprecated: str | None = None,
         replaced_by: str | None = None,
+        validate: Callable[[EnvVar], bool] | None = None,
     ) -> EnvVar:
         if name in self._vars:
             raise ValueError(f"{name} declared twice")
         var = EnvVar(name, description, default, aliases, secret, deprecated, replaced_by)
+        if validate is not None and not validate(var):
+            raise ValueError(f"Invalid {name}. {description}")
         self._vars[name] = var
         return var
 
@@ -130,6 +134,19 @@ class Registry:
 
 
 ENV = Registry()
+
+TRACE_TEAM_GROUPS_VAR = ENV.var(
+    "ROBIN_TRACE_TEAM_GROUPS",
+    "Comma-separated name:group-ID pairs. Names may contain up to 49 ASCII letters or underscores.",
+    validate=lambda var: all(
+        re.fullmatch(r"[a-z_]{1,49}\s*:\s*[^:\s]+", pair, re.IGNORECASE | re.ASCII) is not None
+        for pair in var.get_list()
+    ),
+)
+TRACE_TEAM_GROUPS = tuple(
+    (f"owner_ls_group_{name.strip().lower()}", group_id.strip())
+    for name, group_id in (pair.split(":", 1) for pair in TRACE_TEAM_GROUPS_VAR.get_list())
+)
 
 # --- LangSmith and LangGraph -------------------------------------------------------
 ENV.var(

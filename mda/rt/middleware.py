@@ -1240,6 +1240,11 @@ class AsyncWorkerLaunchMiddleware(AgentMiddleware):
 def _launch_runtime(runtime: ToolRuntime, grant: str, catalog: dict[str, JsonValue]) -> ToolRuntime:
     """The tool runtime the launch sees: a worker grant for context, in place of the run's."""
     context = RunContext.model_validate(runtime.context or {})
+    group_stamps = {
+        key: value
+        for key, value in context.owner_group_stamps.items()
+        if key.startswith("owner_ls_group_") and value is True
+    }
     return dataclasses.replace(
         runtime,
         context={
@@ -1249,6 +1254,7 @@ def _launch_runtime(runtime: ToolRuntime, grant: str, catalog: dict[str, JsonVal
             "origin": context.origin or "automation",
             "owner_ls_user_id": context.owner_ls_user_id,
             "visibility": context.visibility,
+            **({"__owner_group_stamps": group_stamps} if group_stamps else {}),
         },
     )
 

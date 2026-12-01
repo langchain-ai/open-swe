@@ -364,15 +364,15 @@ class DashboardSendTrace:
             messages = values.get("messages") if isinstance(values, Mapping) else None
             error = run.get("error")
             metadata = run.get("metadata")
-            closing = (
-                {
-                    key: value
-                    for key, value in {**metadata, **self.root_metadata}.items()
-                    if key in self._CLOSE_KEYS and isinstance(value, str)
-                }
-                if isinstance(metadata, Mapping)
-                else {}
-            )
+            closing = {
+                key: value
+                for key, value in {
+                    **(metadata if isinstance(metadata, Mapping) else {}),
+                    **self.root_metadata,
+                }.items()
+                if (key in self._CLOSE_KEYS and isinstance(value, str))
+                or (key.startswith("owner_ls_group_") and value is True)
+            }
             # The sync client redacts outputs as configured and sends on its background batch.
             sync_langsmith_client(api_key, ENV.LANGSMITH_ENDPOINT.get()).update_run(
                 self.trace_id,

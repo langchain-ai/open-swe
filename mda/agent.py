@@ -141,6 +141,7 @@ class GraphInputs(BaseModel):
     # run's model and credentials; routing may still send a call to another model.
     model: ModelSpec | None = None
     subagent_model: ModelSpec | None = None
+    owner_group_stamps: tuple[str, ...] = ()
 
     @classmethod
     def of(cls, graph: Graph, catalog: Catalog) -> Self:
@@ -170,7 +171,18 @@ def _inputs(runtime: ManagedServerRuntime) -> GraphInputs:
         # A read: through the reviewer's graph, which has every graph's persisted state.
         return GraphInputs(graph="reviewer")
     context = RunContext.model_validate(execution.context or {})
-    return GraphInputs.of(context.graph, context.run().planned)
+    inputs = GraphInputs.of(context.graph, context.run().planned)
+    if context.worker_grant and context.owner_group_stamps:
+        # Worker launches carry context only. Bind the stamps before the native trace starts.
+        stamps = tuple(
+            sorted(
+                key
+                for key, value in context.owner_group_stamps.items()
+                if key.startswith("owner_ls_group_") and value is True
+            )
+        )
+        return inputs.model_copy(update={"owner_group_stamps": stamps})
+    return inputs
 
 
 @dataclass(frozen=True)
@@ -334,6 +346,7 @@ def agent(inputs: GraphInputs) -> DeepAgentDefinition:
         name="open-swe",
         model=inputs.agent_model(),
         context_schema=RunContext,
+        metadata=dict.fromkeys(inputs.owner_group_stamps, True),
         routes=parts.routes,
         # The thread's sandbox, for the file and shell tools run in it and for MDA's own use
         # of it, such as the browser's screenshots; the backend's operations work in the

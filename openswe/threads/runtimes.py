@@ -46,7 +46,7 @@ from openswe.agent_api.client import (
     remote_run_context,
 )
 from openswe.agent_api.connections import ACTING_USER_KEY, SENDER_USER_KEY
-from openswe.config import ENV
+from openswe.config import ENV, TRACE_TEAM_GROUPS
 from openswe.source_context import SourceContext
 from openswe.threads import index
 from openswe.threads.index import INDEXED_FIELDS, IndexedThread, Runtime, ThreadStatus
@@ -630,7 +630,7 @@ class MdaRuntime:
 
     @staticmethod
     async def trace_access(thread_id: str) -> dict[str, JsonValue]:
-        """The root trace metadata access policies read: the stored thread's owner and visibility.
+        """The stored thread's owner, visibility and matching groups for trace access policies.
 
         Set before the root exists, since policies read root metadata only as ingested. A
         thread that can't be read is traced as private, so a policy hiding private traces
@@ -641,6 +641,7 @@ class MdaRuntime:
 
         owner_ls_user_id: str | None = None
         visibility = TraceVisibility.PRIVATE
+        teams: dict[str, JsonValue] = {}
         try:
             thread = await THREADS.get(thread_id)
             if thread is not None:
@@ -654,13 +655,22 @@ class MdaRuntime:
                         ]
                         if len(identities) == 1:
                             owner_ls_user_id = identities[0].external_id
+                            if TRACE_TEAM_GROUPS:
+                                from openswe.dashboard.langsmith_login import LangSmithLogin
+
+                                groups = await LangSmithLogin().user_group_ids(
+                                    owner, owner_ls_user_id
+                                )
+                                for key, group_id in TRACE_TEAM_GROUPS:
+                                    if group_id in groups:
+                                        teams[key] = True
         except Exception:
             logger.warning(
                 "Could not resolve a run's trace access",
                 extra={"thread_id": thread_id},
                 exc_info=True,
             )
-        return {"owner_ls_user_id": owner_ls_user_id, "visibility": visibility.value}
+        return {"owner_ls_user_id": owner_ls_user_id, "visibility": visibility.value, **teams}
 
     async def run_payload(
         self,
@@ -762,6 +772,9 @@ class MdaRuntime:
             run_metadata.pop(SENDER_USER_KEY)
         with apm_span("start_run.trace_access", {}):
             trace_access = await self.trace_access(thread_id)
+        for key in list(run_metadata):
+            if key.startswith("owner_ls_group_"):
+                del run_metadata[key]
         run_metadata.update(trace_access)
         raw_config_metadata = config.get("metadata")
         if isinstance(raw_config_metadata, dict):
@@ -769,7 +782,9 @@ class MdaRuntime:
                 **{
                     key: value
                     for key, value in raw_config_metadata.items()
-                    if key not in _ATTRIBUTION_KEYS and key != "billed_user_id"
+                    if key not in _ATTRIBUTION_KEYS
+                    and key != "billed_user_id"
+                    and not key.startswith("owner_ls_group_")
                 },
                 **{key: run_metadata[key] for key in _ATTRIBUTION_KEYS if key in run_metadata},
                 **trace_access,
@@ -783,7 +798,13 @@ class MdaRuntime:
                 assistant_id=assistant_id,
             )
         )
+        for key in list(context):
+            if key.startswith("owner_ls_group_"):
+                del context[key]
         context.update(trace_access)
+        context["__owner_group_stamps"] = {
+            key: value for key, value in trace_access.items() if key.startswith("owner_ls_group_")
+        }
         # No trace to nest in, unless the run's start sends its own trace headers (a
         # dashboard send): otherwise the run nests in the send trace its thread kept,
         # where the cost lookup, which matches a run by its own root, never finds it.

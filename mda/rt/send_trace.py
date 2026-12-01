@@ -125,8 +125,9 @@ class SlackSendTrace:
                 # The root carries the message, so it takes the run's access before its only post.
                 **{
                     key: value
-                    for key in _TRACE_ACCESS_KEYS
-                    if isinstance(value := run.metadata.get(key), str)
+                    for key, value in run.metadata.items()
+                    if (key in _TRACE_ACCESS_KEYS and isinstance(value, str))
+                    or (key.startswith("owner_ls_group_") and value is True)
                 },
             }
         )

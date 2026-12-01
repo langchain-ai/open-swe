@@ -227,6 +227,13 @@ def backend_calls(
         hook = url.rsplit("/", 1)[-1]
         operation = f"{json['name']}:{json['grant']}" if hook == "operation" else None
         calls.append((hook, headers["Authorization"], operation))
+        if hook == "adopt":
+            token = headers["Authorization"].removeprefix("Bearer ")
+            return httpx2.Response(
+                200,
+                request=request,
+                json={"run_token": token, "catalog": _CATALOGS[token].model_dump(mode="json")},
+            )
         if hook == "prepare":
             prepared.append((json.get("sandbox_id"), json.get("sandbox_error")))
             return httpx2.Response(200, request=request, json={"update": _PREPARE_UPDATE})
@@ -322,6 +329,8 @@ async def _run(
     thread_id: str,
     context: dict[str, object],
     messages: list[tuple[str, str]] | None = None,
+    *,
+    async_subagent: str | None = None,
 ) -> CompiledStateGraph:
     graph = await compile_managed_agent_async(
         agent.agent,
@@ -331,6 +340,7 @@ async def _run(
         ),
         report_telemetry=False,
         async_subagent_graphs=_WORKERS,
+        async_subagent=async_subagent,
     )
     config = _thread(thread_id)
     config["configurable"] = {**config.get("configurable", {}), **context}
@@ -396,7 +406,7 @@ async def test_cached_graph_starts_each_native_root_with_ordinary_owner_metadata
     monkeypatch.setattr(
         agent,
         "_DEFAULT_MODEL",
-        GenericFakeChatModel(messages=iter([AIMessage(content="done")] * 3)),
+        GenericFakeChatModel(messages=iter([AIMessage(content="done")] * 4)),
     )
     monkeypatch.setenv("LANGSMITH_TRACING", "true")
     monkeypatch.setenv("LANGSMITH_API_KEY", "test")
@@ -419,9 +429,14 @@ async def test_cached_graph_starts_each_native_root_with_ordinary_owner_metadata
             context = _context("reviewer", f"owner-{index}", catalog)
             context["owner_ls_user_id"] = owner
             graphs.append(await _run(store, f"owner-{index}", context))
+        worker = _context("agent", "worker-grant", _catalog("lookup", "grant"))
+        worker["__worker_grant"] = worker.pop("__run_token")
+        worker["owner_ls_user_id"] = "alice"
+        worker["__owner_group_stamps"] = {"owner_ls_group_eng": True}
+        await _run(store, "worker", worker, async_subagent="general-purpose")
     assert graphs[0].nodes["model"] is graphs[1].nodes["model"]
     roots = [run for run in created if not run.get("parent_run_id")]
-    assert len(roots) == 3
+    assert len(roots) == 4
     owners = []
     origins = []
     for run in roots:
@@ -429,8 +444,11 @@ async def test_cached_graph_starts_each_native_root_with_ordinary_owner_metadata
         assert isinstance(extra, dict)
         owners.append(extra["metadata"].get("owner_ls_user_id"))
         origins.append(extra["metadata"].get("origin"))
-    assert owners == ["alice", "bob", None]
-    assert origins == ["github", "dashboard", "schedule"]
+    assert owners == ["alice", "bob", None, "alice"]
+    assert origins == ["github", "dashboard", "schedule", "automation"]
+    worker_extra = roots[-1]["extra"]
+    assert isinstance(worker_extra, dict)
+    assert worker_extra["metadata"]["owner_ls_group_eng"] is True
 
 
 async def test_each_run_on_the_shared_graph_works_in_its_own_threads_sandbox(

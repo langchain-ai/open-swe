@@ -385,6 +385,34 @@ class LangSmithLogin:
         )
         return await self.authorize_session(principal, user=user)
 
+    async def user_group_ids(self, user: User, ls_user_id: str) -> set[str]:
+        """Resolve the linked user's current workspace and organization group IDs."""
+        organization_id, workspace_id = await LANGSMITH_ORG_DISCOVERY.resolve()
+        token = await self.authorize_user(user)
+        async with httpx2.AsyncClient(
+            timeout=httpx2.Timeout(5.0, connect=2.0), transport=pooled_transport()
+        ) as client:
+            response = await client.get(
+                ENV.LANGSMITH_ENDPOINT.get().rstrip("/") + "/auth",
+                headers={"Authorization": f"Bearer {token}", "X-Tenant-Id": workspace_id},
+                follow_redirects=False,
+            )
+            response.raise_for_status()
+            data = response.json()
+        if (
+            not isinstance(data, dict)
+            or data.get("organization_id") != organization_id
+            or data.get("tenant_id") != workspace_id
+            or data.get("ls_user_id") != ls_user_id
+        ):
+            return set()
+        group_ids: set[str] = set()
+        for field in ("user_group_ids", "org_user_group_ids"):
+            groups = data.get(field)
+            if isinstance(groups, list):
+                group_ids.update(group for group in groups if isinstance(group, str))
+        return group_ids
+
     async def credential(self, key: str, *, session: AsyncSession | None = None) -> OAuthCredential:
         async with postgres.session(session) as session:
             credential = await load_credential("langsmith_login", key, session=session)

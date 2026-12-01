@@ -261,6 +261,8 @@ async def test_run_completion_times_the_send_from_its_replies_and_closes_its_tra
             "user_email": "ada@example.com",
             "kind": "agent",
             "event_match_ids": ["not-a-root-key"],
+            "owner_ls_group_eng": True,
+            "owner_ls_group_other": "true",
         }
     )
 
@@ -310,6 +312,7 @@ async def test_run_completion_times_the_send_from_its_replies_and_closes_its_tra
             "billed_user_email": "ada@example.com",
             "user_email": "ada@example.com",
             "kind": "agent",
+            "owner_ls_group_eng": True,
         }
     }
 
