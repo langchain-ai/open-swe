@@ -3,7 +3,9 @@ from dataclasses import dataclass
 import pytest
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, convert_to_messages
 from rt.input_messages import InputMessageContext, RunMessage, human_input, system_input
+from rt.phase_routing import PhaseRouter
 from rt.routing import Route, RouteClassifier
+from runtime_api.classifier import Jev
 
 
 @dataclass
@@ -198,6 +200,128 @@ async def test_only_open_ended_investigation_runs_on_performance(
     route = await RouteClassifier().classify([HumanMessage(content="Why are the evals slower?")])
 
     assert route == expected
+
+
+@pytest.mark.parametrize(
+    ("incumbent", "changed", "investigate", "carve_out", "expected"),
+    [
+        (
+            "balanced",
+            _Answer("yes", 0.60),
+            _Answer("yes", 0.60),
+            _Answer("none", 0.60),
+            "performance",
+        ),
+        (
+            "performance",
+            _Answer("yes", 0.60),
+            _Answer("no", 0.60),
+            _Answer("none", 0.60),
+            "balanced",
+        ),
+        (
+            "balanced",
+            _Answer("no", 0.60),
+            _Answer("yes", 0.70),
+            _Answer("none", 0.70),
+            "performance",
+        ),
+        (
+            "performance",
+            _Answer("no", 0.60),
+            _Answer("no", 0.70),
+            _Answer("none", 0.70),
+            "balanced",
+        ),
+        ("balanced", _Answer("no", 0.90), _Answer("yes", 0.699), _Answer("none", 0.90), "balanced"),
+        ("balanced", _Answer("no", 0.90), _Answer("yes", 0.90), _Answer("none", 0.699), "balanced"),
+        (
+            "performance",
+            _Answer("no", 0.90),
+            _Answer("no", 0.699),
+            _Answer("none", 0.90),
+            "performance",
+        ),
+        (
+            "performance",
+            _Answer("no", 0.90),
+            _Answer("no", 0.90),
+            _Answer("none", 0.699),
+            "performance",
+        ),
+        ("balanced", _Answer("yes", 0.599), _Answer("yes", 0.90), _Answer("none", 0.90), None),
+        ("performance", _Answer("no", 0.599), _Answer("no", 0.90), _Answer("none", 0.90), None),
+        ("balanced", _Answer("maybe", 0.90), _Answer("yes", 0.90), _Answer("none", 0.90), None),
+        (
+            "performance",
+            _Answer("yes", float("nan")),
+            _Answer("no", 0.90),
+            _Answer("none", 0.90),
+            None,
+        ),
+        ("balanced", _Answer("yes", 0.90), _Answer("yes", 0.599), _Answer("none", 0.90), None),
+        ("performance", _Answer("yes", 0.90), _Answer("no", 0.90), _Answer("none", 0.599), None),
+        (
+            "balanced",
+            _Answer("no", 0.90),
+            _Answer("yes", float("nan")),
+            _Answer("none", 0.90),
+            None,
+        ),
+        ("performance", _Answer("no", 0.90), _Answer("no", 0.90), _Answer("unknown", 0.90), None),
+        (
+            "balanced",
+            _Answer("no", 0.90),
+            _Answer("yes", 0.70),
+            _Answer("lookup_status", 0.70),
+            "performance",
+        ),
+        (
+            "performance",
+            _Answer("yes", 0.90),
+            _Answer("yes", 0.60),
+            _Answer("debug_known", 0.60),
+            "balanced",
+        ),
+        (
+            "balanced",
+            _Answer("yes", 0.90),
+            _Answer("yes", 0.90),
+            _Answer("ops_action", 0.90),
+            "balanced",
+        ),
+        (
+            "performance",
+            _Answer("no", 0.90),
+            _Answer("yes", 0.70),
+            _Answer("specified_design", 0.70),
+            "balanced",
+        ),
+    ],
+)
+async def test_followup_routing_requires_more_confidence_on_unchanged_work(
+    monkeypatch: pytest.MonkeyPatch,
+    incumbent: str,
+    changed: _Answer,
+    investigate: _Answer,
+    carve_out: _Answer,
+    expected: str | None,
+) -> None:
+    monkeypatch.setattr(
+        _Classifier,
+        "answers",
+        {
+            "task_type": _Answer("unknown", 0.0),
+            "task_changed": changed,
+            "investigate": investigate,
+            "carve_out": carve_out,
+        },
+    )
+
+    assert (
+        await PhaseRouter(Jev()).classify([HumanMessage("Check the remaining work")], incumbent)
+        == expected
+    )
 
 
 async def test_a_long_request_is_read_from_its_start_and_its_end() -> None:

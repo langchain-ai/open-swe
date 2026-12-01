@@ -59,6 +59,7 @@ from rt.model_retries import ModelRetriesMiddleware
 from rt.models import ModelSpec, build_model
 from rt.run_prompt import RunPromptMiddleware, ThreadPromptMiddleware
 from rt.run_tools import RunModelCallLimit
+from rt.tools import STATE_KEY
 from rt.tracing import TurnTrace
 from runtime_api.catalog import (
     Catalog,
@@ -784,7 +785,21 @@ async def test_the_system_prompt_is_cached_up_to_what_only_the_thread_says(
         assert await RUN_GATEWAY.route() == ("auto" if request.model is _ANTHROPIC else "default")
         if request.model is _ANTHROPIC:
             raise TimeoutError("overloaded")
-        return ModelResponse(result=[AIMessage(content="ok")])
+        return ModelResponse(
+            result=[
+                AIMessage(
+                    content="",
+                    tool_calls=[{"name": "_search", "args": {"query": "checks"}, "id": "search-1"}],
+                    response_metadata={"model_name": "gpt"},
+                    usage_metadata={
+                        "input_tokens": 1000,
+                        "output_tokens": 10,
+                        "total_tokens": 1010,
+                        "input_token_details": {"cache_read": 900},
+                    },
+                )
+            ]
+        )
 
     layers: list[AgentMiddleware] = [
         RunPromptMiddleware(),
@@ -810,7 +825,15 @@ async def test_the_system_prompt_is_cached_up_to_what_only_the_thread_says(
             tools=[_search],
             state=cast(AgentState, {"messages": messages, "open_swe_call": call.model_dump()}),
         )
-        await BackendRunMiddleware(run.backend).awrap_model_call(request, _through(layers, handler))
+        response = await BackendRunMiddleware(run.backend).awrap_model_call(
+            request, _through(layers, handler)
+        )
+        assert isinstance(response, ExtendedModelResponse) and response.command is not None
+        assert isinstance(response.command.update, dict)
+        held = response.command.update[STATE_KEY]
+        assert held["routing_cache_inflight"] is False
+        assert held["routing_cache"]["model_id"] == "openai:gpt"
+        assert held["routing_cache"]["cache_read_tokens"] == 900
 
     cached = {"type": "ephemeral", "ttl": "1h"}
     first, first_fallback, second, _ = sent

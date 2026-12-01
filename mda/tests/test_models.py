@@ -15,11 +15,12 @@ from langchain_anthropic import ChatAnthropic
 from langchain_core.messages import HumanMessage
 from langchain_openai import ChatOpenAI
 from pydantic import JsonValue
-from rt.backend import Run, RunContext
+from rt.backend import BackendCallError, Run, RunContext
 from rt.gateway import GATEWAY_BEARER, GatewaySignInRequired, RunGateway
 from rt.loop import RunLoop
 from rt.middleware import BackendRunMiddleware, RunState
 from rt.models import _SDK_RETRY_DISABLE, _build, build_model
+from rt.phase_routing import PhaseRouter
 from rt.run_tools import RunSubagentMiddleware, RunToolsets
 from runtime_api.catalog import Catalog, LoopRules, ModelSpec, RoutingRules, RunModels
 from runtime_api.gateway_auth import (
@@ -151,6 +152,29 @@ async def test_a_shared_model_calls_the_gateway_as_each_run_acts_for(
         seen.append(
             (request.headers.get("Authorization"), request.headers.get("X-Gateway-Model-Route"))
         )
+        if request.path == "/v1/systemone":
+            body = await request.json()
+            if body["model"] != "jev-1.13.0":
+                return web.json_response({"error": "No TypeSafe workspace secret"}, status=424)
+            return web.json_response(
+                {
+                    "model": "jev-1.13.0",
+                    "answers": {
+                        name: {
+                            "type": "choice",
+                            "choice": choice,
+                            "confidence": 0.95,
+                            "probabilities": {choice: 1.0},
+                        }
+                        for name, choice in {
+                            "task_type": "investigation",
+                            "investigate": "yes",
+                            "carve_out": "none",
+                            "task_changed": "yes",
+                        }.items()
+                    },
+                }
+            )
         return web.json_response({"error": {"message": "stop here"}}, status=401)
 
     monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "http://backend.invalid")
@@ -227,6 +251,8 @@ async def test_a_shared_model_calls_the_gateway_as_each_run_acts_for(
                 assert isinstance(planned_answer, anthropic.AuthenticationError), answers
             else:
                 # The run's planned call answers the person with the credential failure.
+                assert isinstance(planned_answer, tuple), answers
+                planned_answer, _ = planned_answer
                 assert isinstance(planned_answer, ModelResponse), answers
                 [reply] = planned_answer.result
                 assert is_model_failure_reply(reply), answers
@@ -237,12 +263,21 @@ async def test_a_shared_model_calls_the_gateway_as_each_run_acts_for(
             with pytest.raises(anthropic.AuthenticationError):
                 await model.ainvoke([HumanMessage("summarize after failure")])
             assert seen[-1][1] == "default"
+            assert await PhaseRouter().classify([], "balanced") == "performance"
+            token = "person-token" if run is person else "lsv2-deployment-key"
+            assert seen[-1] == (f"Bearer {token}", "default")
+        unavailable = run_for(GatewayCredential(token="person-token"))
+        monkeypatch.setattr(gateway_module, "current_run", lambda: unavailable)
+        monkeypatch.setattr(
+            unavailable.backend, "post", AsyncMock(side_effect=BackendCallError("Unavailable"))
+        )
+        assert await PhaseRouter().classify([], "balanced") is None
     finally:
         await runner.cleanup()
 
-    assert [token for token, _ in seen] == ["Bearer person-token"] * 9 + [
+    assert [token for token, _ in seen] == ["Bearer person-token"] * 12 + [
         "Bearer lsv2-deployment-key"
-    ] * 3
+    ] * 4
     assert asked == [GATEWAY_CREDENTIAL.name, GATEWAY_CREDENTIAL.name]
 
 
@@ -323,4 +358,4 @@ async def test_gateway_sign_in_required_does_not_use_the_deployment_key(
     )
     monkeypatch.setenv("LANGSMITH_GATEWAY_API_KEY", "private-deployment-key")
     with pytest.raises(GatewaySignInRequired, match="Sign in again"):
-        await gateway.token()
+        await gateway.token(strict=True)

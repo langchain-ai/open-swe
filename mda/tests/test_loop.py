@@ -2,7 +2,8 @@ import asyncio
 import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from unittest.mock import MagicMock
+from typing import Literal
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from langchain.agents import create_agent
@@ -18,7 +19,9 @@ from pydantic import BaseModel, JsonValue
 from rt.backend import BackendCallError, OpenSweBackend, Run, RunContext
 from rt.loop import RunLoop
 from rt.middleware import BackendRunMiddleware
+from rt.phase_routing import PhaseRouter
 from rt.routing import Route, RouteClassifier
+from rt.routing_cache import RoutingCache
 from rt.run_tools import RunTools
 from rt.tools import STATE_KEY
 from rt.tracing import TurnTrace
@@ -43,6 +46,7 @@ from runtime_api.loop import (
 )
 from runtime_api.model_errors import MODEL_FAILURE_REPLY_KEY
 from runtime_api.models import chosen_model
+from runtime_api.provenance import Provenance
 from runtime_api.reports import REPORTS, Reports, ReportsTaken
 
 _MAIN = ModelSpec(model_id="anthropic:claude-opus-5-5", kwargs={})
@@ -272,14 +276,16 @@ async def test_a_run_context_summarized_away_is_sent_again(
     ]
 
 
+@pytest.mark.parametrize("routing_mode", ["fast", "auto"])
 async def test_a_requested_model_is_chosen_here_as_the_backend_would(
     monkeypatch: pytest.MonkeyPatch,
+    routing_mode: Literal["fast", "auto"],
 ) -> None:
     requested = chosen_model("openai:gpt-6.1-sol", "high")
     backend, calls = _backend(
         monkeypatch,
         {},
-        LoopRules(routing=RoutingRules(mode="fast")),
+        LoopRules(routing=RoutingRules(mode=routing_mode)),
     )
     events: list[object] = []
     monkeypatch.setattr("rt.loop.get_stream_writer", lambda: events.append)
@@ -813,3 +819,90 @@ async def test_legacy_automation_rules_allow_model_overrides(
     assert result.call is not None
     assert result.call.model == requested
     assert calls == []
+
+
+@pytest.mark.parametrize("swapped_tiers", [False, True])
+@pytest.mark.parametrize(
+    ("incumbent", "route", "age", "inflight", "expected", "decision"),
+    [
+        ("balanced", "performance", 4000, False, "performance", "switched"),
+        ("balanced", "performance", 60, False, "balanced", "deferred_warm_cache"),
+        ("balanced", "performance", 4000, True, "balanced", "deferred_unknown_cache"),
+        ("performance", "balanced", 4000, False, "balanced", "switched"),
+        ("balanced", "balanced", 4000, False, "balanced", "stay"),
+    ],
+)
+async def test_phase_routing_respects_classifier_and_cache(
+    monkeypatch: pytest.MonkeyPatch,
+    incumbent: str,
+    route: str,
+    age: int,
+    inflight: bool,
+    expected: str,
+    decision: str,
+    swapped_tiers: bool,
+) -> None:
+    models = (
+        {"balanced": _MAIN, "performance": _FALLBACK}
+        if swapped_tiers
+        else {"balanced": _FALLBACK, "performance": _MAIN}
+    )
+    backend, _ = _backend(
+        monkeypatch,
+        {},
+        LoopRules(
+            routing=RoutingRules(
+                mode="auto",
+                route_model_ids={key: spec.model_id for key, spec in models.items()},
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        backend.run.catalog, "models", RunModels(model=_MAIN, subagent_model=_MAIN, routes=models)
+    )
+    monkeypatch.setattr("rt.loop.get_stream_writer", lambda: lambda _event: None)
+    monkeypatch.setattr("rt.phase_routing.time.time", lambda: 10000)
+    classify = AsyncMock(return_value=route)
+    monkeypatch.setattr(PhaseRouter, "classify", classify)
+    observed = await RoutingCache.observe(
+        [
+            AIMessage(
+                content="A settled plan with checks",
+                response_metadata={"model_name": models[incumbent].model_id},
+                usage_metadata={
+                    "input_tokens": 100000,
+                    "output_tokens": 4000,
+                    "total_tokens": 104000,
+                    "input_token_details": {"cache_read": 1500},
+                },
+            )
+        ],
+        models[incumbent],
+        10000 - age,
+    )
+    human = HumanMessage(
+        content="Implement the agreed batch",
+        id="human-next",
+        additional_kwargs=Provenance(kind="human", sender="user:owner").stamp(),
+    )
+    held: dict[str, JsonValue] = {
+        "model_route": incumbent,
+        "routing_cache": observed,
+        "routing_cache_inflight": inflight,
+    }
+    loop = RunLoop(backend)
+    state = _state(
+        human,
+        ToolMessage(content="Plan saved", name="write_todos", tool_call_id="plan-next"),
+        **held,
+    )
+    state["_summarization_event"] = {"cutoff_index": 1}
+    result = await loop.before_model(state)
+    assert result.call is not None and result.call.model == models[expected]
+    assert result.update["selected_model_id"] == models[expected].model_id
+    phase = result.update["routing_phase"]
+    assert isinstance(phase, dict) and phase["decision"] == decision
+    held.update(result.update)
+    again = await loop.before_model({**state, STATE_KEY: held})
+    assert again.call is not None and again.call.model == models[expected]
+    assert classify.await_count == 1

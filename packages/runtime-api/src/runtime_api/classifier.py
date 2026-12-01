@@ -64,6 +64,7 @@ class Jev:
     # The bearer of the run Jev works for, read on every call; the environment's key when
     # unset. Raising means the run has none to call with.
     token: Callable[[], Awaitable[str]] | None = None
+    model: str = SYSTEM_ONE_MODEL
 
     @staticmethod
     def configured() -> bool:
@@ -105,7 +106,7 @@ class Jev:
                 ) as client,
             ):
                 classifier = TypeSafeClassifier(
-                    model=SYSTEM_ONE_MODEL,
+                    model=self.model,
                     api_key=api_key,
                     base_url=gateway_base_url(),
                     async_client=client,
