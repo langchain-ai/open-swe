@@ -78,7 +78,9 @@ export function SidebarThreadSelection({
       event.preventDefault()
       return true
     }
-    if (!event.shiftKey && !event.metaKey && !event.ctrlKey) {
+    const modified = event.metaKey || event.ctrlKey
+    if (!event.shiftKey && modified && window.openSweDesktop) return true
+    if (!event.shiftKey && !modified) {
       clear()
       anchor.current = item.id
       return false
@@ -101,7 +103,7 @@ export function SidebarThreadSelection({
         start < 0 || end < 0
           ? []
           : rows.slice(Math.min(start, end), Math.max(start, end) + 1)
-      if (!event.metaKey && !event.ctrlKey) next.clear()
+      if (!modified) next.clear()
       for (const row of range) {
         const id = row.dataset.selectableThread
         const title = row.dataset.threadTitle
