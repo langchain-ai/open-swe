@@ -240,7 +240,9 @@ export function follow({
         if (item.type === "message" && item.id !== null) {
           lengths.set(
             item.id,
-            item.content.map((block) => block.text.length)
+            item.content.map((block) =>
+              "text" in block ? block.text.length : 0
+            )
           )
         }
         send({ type: "itemReceived", turnId: turn_id, item })

@@ -293,7 +293,8 @@ function applyDelta(turns: Turn[], delta: Delta): Turn[] {
     (delta.index === item.content.length
       ? { type: delta.part, text: "" }
       : undefined)
-  if (!block || delta.offset > block.text.length) return turns
+  if (!block || !("text" in block) || delta.offset > block.text.length)
+    return turns
   const text = block.text.slice(0, delta.offset) + delta.text
   if (text === block.text) return turns
   const content = replaceAt(item.content, delta.index, { ...block, text })

@@ -14,7 +14,13 @@ import { dashboardApiUrl } from "@/lib/dashboard-fetch"
 
 import type { StructuredEntity } from "./structuredInputMessages"
 import type { PassageReply } from "@/features/agents/utils/passageReply"
-import type { AnyImageChunk, Chunk, Message, ToolExecutionChunk } from "./types"
+import type {
+  AnyImageChunk,
+  Chunk,
+  ImageChunk,
+  Message,
+  ToolExecutionChunk,
+} from "./types"
 
 function senderNote(entity: StructuredEntity | undefined): string | undefined {
   if (entity?.senderType === "bot") return undefined
@@ -238,6 +244,33 @@ function imageChunk(block: Record<string, unknown>): AnyImageChunk | null {
   }
 }
 
+/**
+ * A file a person attached, shown as a named chip as the composer showed it.
+ * A tool result names its files in its output text instead.
+ */
+function fileChunk(block: Record<string, unknown>): ImageChunk | null {
+  if (block.type !== "file") return null
+  const { base64, mime_type: mimeType } = block
+  const fileName = block.filename ?? block.file_name
+  if (typeof base64 !== "string" || typeof mimeType !== "string") return null
+  return {
+    kind: "image",
+    base64,
+    mimeType,
+    ...(typeof fileName === "string" && fileName ? { fileName } : {}),
+  }
+}
+
+function attachmentChunks(content: unknown): Array<AnyImageChunk> {
+  if (!Array.isArray(content)) return []
+  return content.flatMap((item: unknown) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return []
+    const block = item as Record<string, unknown>
+    const chunk = imageChunk(block) ?? fileChunk(block)
+    return chunk ? [chunk] : []
+  })
+}
+
 function imageChunks(content: unknown): Array<AnyImageChunk> {
   if (!Array.isArray(content)) return []
 
@@ -401,7 +434,7 @@ export function streamMessagesToUi(
     if (HumanMessage.isInstance(raw)) {
       if (raw.additional_kwargs.lc_source === "summarization") return
       const content = (raw as unknown as { content?: unknown }).content
-      const chunks: Array<Chunk> = imageChunks(content)
+      const chunks: Array<Chunk> = attachmentChunks(content)
       const parsed = parseStructuredInput(raw.text, structuredEntities)
       if (parsed.type === "entity") return
       if (parsed.type === "message" && isSilentSender(parsed.sender)) return

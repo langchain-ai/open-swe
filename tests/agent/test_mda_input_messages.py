@@ -54,8 +54,9 @@ def test_the_system_introduction_matches() -> None:
     ids=["text", "text-and-image", "image-only"],
 )
 @pytest.mark.parametrize("kind", ["human", "system"])
-def test_an_input_message_matches(content: object, kind: str) -> None:
-    context = {"sender_id": "linear:user-1", "surface": "linear", "kind": kind, "data": _DATA}
+@pytest.mark.parametrize("data", [_DATA, {}], ids=["data", "no-data"])
+def test_an_input_message_matches(content: object, kind: str, data: dict) -> None:
+    context = {"sender_id": "linear:user-1", "surface": "linear", "kind": kind, "data": data}
     write = "human_input" if kind == "human" else "system_input"
     assert getattr(_MDA, write)(content, context) == getattr(input_messages, write)(
         content, context

@@ -88,6 +88,33 @@ export interface TextBlock {
   size?: number
 }
 
+/**
+ * LangChain's standard data block: a `url`, the bytes as `base64` with their
+ * `mime_type`, or a `file_id` in the model provider's file store.
+ */
+interface DataBlockSource {
+  url?: string
+  base64?: string
+  mime_type?: string
+  file_id?: string
+}
+
+export interface ImageBlock extends DataBlockSource {
+  type: "image"
+}
+
+/** A document, such as a PDF, that isn't an image, audio or video. */
+export interface FileBlock extends DataBlockSource {
+  type: "file"
+  filename?: string
+}
+
+export interface MediaBlock extends DataBlockSource {
+  type: "audio" | "video"
+}
+
+export type ContentBlock = TextBlock | ImageBlock | FileBlock | MediaBlock
+
 export interface Subagent {
   name: string | null
   status: SubagentStatus
@@ -99,7 +126,7 @@ export interface MessageItem {
   /** A `Role`, or another LangChain message type as it is. */
   role: Role | (string & {})
   status: MessageStatus
-  content: TextBlock[]
+  content: ContentBlock[]
   /** Assistant messages only. */
   name?: string | null
   end_reason?: EndReason | null
@@ -110,7 +137,7 @@ export interface InputItem {
   id: string | null
   role: Role | (string & {})
   status: InputStatus
-  content: TextBlock[]
+  content: ContentBlock[]
 }
 
 export interface ToolCallItem {
@@ -120,7 +147,7 @@ export interface ToolCallItem {
   /** `null` while the model is still writing the call. */
   args: unknown
   status: ToolCallStatus
-  output: TextBlock[] | null
+  output: ContentBlock[] | null
   /** `task` calls only. */
   subagent?: Subagent
 }

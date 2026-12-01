@@ -304,11 +304,9 @@ def _structured_content(content: Content, context: InputMessageContext) -> Conte
             blocks.append({**block, "text": _serialize_message(text, context)})
         else:
             blocks.append(block)
-    # Data elements live in the envelope, so a message without text still needs one.
-    carries_elements = any(
-        isinstance(value, Mapping | list) for value in context.get("data", {}).values()
-    )
-    if carries_elements and not any(block.get("type") == "text" for block in content):
+    # The envelope names the sender and holds data elements, so a message without
+    # text still needs one.
+    if not any(block.get("type") == "text" for block in content):
         blocks.append({"type": "text", "text": _serialize_message("", context)})
     return blocks
 

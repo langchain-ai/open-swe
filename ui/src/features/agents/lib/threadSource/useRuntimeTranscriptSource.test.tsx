@@ -169,18 +169,44 @@ const runningPage = {
   ],
 }
 
+const PNG = { type: "image", base64: "iVBORw0KGgo=", mime_type: "image/png" }
+const PDF = {
+  type: "file",
+  base64: "JVBERi0=",
+  mime_type: "application/pdf",
+  filename: "spec.pdf",
+}
+
 /**
- * Answers the runtime's transcript page and holds its stream open; anything
- * else, an unrewritten `/threads/{id}/transcript` included, is a 404.
+ * Answers the runtime's transcript page and holds its stream open after
+ * sending `events`; anything else, an unrewritten `/threads/{id}/transcript`
+ * included, is a 404.
  */
-function stubRuntime(page: object | null) {
+function stubRuntime(
+  page: object | null,
+  events: ReadonlyArray<{ event: string; data: object }> = []
+) {
   const runtime = vi.fn((input: RequestInfo | URL, _init?: RequestInit) => {
     const url = new URL(
       input instanceof Request ? input.url : String(input),
       window.location.origin
     )
-    if (url.pathname.endsWith(`/threads/${THREAD_ID}/stream`))
-      return new Promise<Response>(() => {})
+    if (url.pathname.endsWith(`/threads/${THREAD_ID}/stream`)) {
+      if (!events.length) return new Promise<Response>(() => {})
+      const sse = events
+        .map(
+          ({ event, data }, index) =>
+            `id: e${index}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`
+        )
+        .join("")
+      const body = new ReadableStream<Uint8Array>({
+        start: (controller) =>
+          controller.enqueue(new TextEncoder().encode(sse)),
+      })
+      return Promise.resolve(
+        new Response(body, { headers: { "content-type": "text/event-stream" } })
+      )
+    }
     if (
       page !== null &&
       url.pathname.endsWith(`/threads/${THREAD_ID}/runtime/transcript`)
@@ -467,4 +493,94 @@ it("fails the load, rather than waiting, when the runtime doesn't have the threa
   expect(result.current.error).toMatchObject({ status: 404 })
   expect(result.current.messages).toEqual([])
   await expect(result.current.hydration).rejects.toMatchObject({ status: 404 })
+})
+
+it("shows an input's attachments, and keeps a queued follow-up's for the composer", async () => {
+  const withImage = (input: { content: Array<object> }) => ({
+    ...input,
+    content: [...input.content, PNG, PDF],
+  })
+  // The viewer's follow-up and the running turn, without the other two.
+  stubRuntime({
+    ...runningPage,
+    turns: runningPage.turns
+      .slice(2)
+      .map((turn) => ({ ...turn, inputs: turn.inputs.map(withImage) })),
+  })
+
+  const { result } = mount()
+  await waitFor(() => expect(result.current.isHydrating).toBe(false))
+
+  expect(result.current.messages.map(read)[0]).toEqual({
+    author: "user",
+    parts: [
+      "image",
+      "image",
+      "run sleep 20 && echo hi in your sandbox, then reply with the output",
+    ],
+  })
+  expect(
+    result.current.queued.map((entry) =>
+      entry.message.chunks.filter((chunk) => chunk.kind === "image")
+    )
+  ).toEqual([
+    [
+      { kind: "image", base64: PNG.base64, mimeType: PNG.mime_type },
+      {
+        kind: "image",
+        base64: PDF.base64,
+        mimeType: PDF.mime_type,
+        fileName: PDF.filename,
+      },
+    ],
+  ])
+})
+
+it("gives the viewer their own image-only follow-up", async () => {
+  const [, , queued, running] = runningPage.turns
+  const imageOnly = {
+    ...queued!,
+    inputs: queued!.inputs.map((input) => {
+      const { content } = envelope(`user:${ME}`, "", INPUT_STATUS.queued)
+      return { ...input, content: [PNG, ...content] }
+    }),
+  }
+  stubRuntime({ ...runningPage, turns: [imageOnly, running!] })
+
+  const { result } = mount()
+  await waitFor(() => expect(result.current.isHydrating).toBe(false))
+
+  expect(
+    result.current.queued.map((entry) => ({
+      parts: read(entry.message).parts,
+      senderLogin: entry.senderLogin,
+    }))
+  ).toEqual([{ parts: ["image"], senderLogin: "richardscarrott" }])
+})
+
+it("shows an image a streamed message brings", async () => {
+  stubRuntime(runningPage, [
+    {
+      event: "item",
+      data: {
+        turn_id: FIRST_RUN,
+        item: {
+          type: "message",
+          id: "steer-1",
+          role: "user",
+          status: "completed",
+          content: [{ type: "text", text: "like this" }, PNG],
+        },
+      },
+    },
+  ])
+
+  const { result } = mount()
+
+  await waitFor(() =>
+    expect(result.current.messages.map(read).at(-1)).toEqual({
+      author: "user",
+      parts: ["image", "like this"],
+    })
+  )
 })

@@ -18,6 +18,9 @@ import type {
   InputItem,
   Item,
   MessageItem,
+  ContentBlock,
+  FileBlock,
+  ImageBlock,
   TextBlock,
   ToolCallItem,
   Turn,
@@ -143,25 +146,39 @@ function hydrationOf(threadId: string) {
  * until the next human message.
  */
 
-function text(blocks: ReadonlyArray<TextBlock> | null): string {
+function text(blocks: ReadonlyArray<ContentBlock> | null): string {
   return (blocks ?? [])
-    .filter((block) => block.type === "text")
-    .map((block) => block.text)
+    .flatMap((block) => (block.type === "text" ? [block.text] : []))
     .join("")
 }
 
+/** The text, then the attachments, which `streamMessagesToUi` shows as image and file chunks. */
+function withAttachments(blocks: ReadonlyArray<ContentBlock> | null) {
+  const attachments = (blocks ?? []).filter(
+    (block): block is ImageBlock | FileBlock =>
+      block.type === "image" || block.type === "file"
+  )
+  if (!attachments.length) return text(blocks)
+  return [
+    { type: "text" as const, text: text(blocks) },
+    ...attachments.map((block) => ({ ...block })),
+  ]
+}
+
 function human(item: MessageItem | InputItem, id: string): HumanMessage {
-  return new HumanMessage({ id, content: text(item.content) })
+  return new HumanMessage({ id, content: withAttachments(item.content) })
 }
 
 function assistant(item: MessageItem, id: string): AIMessage {
   return new AIMessage({
     id,
-    content: item.content.map((block) =>
-      block.type === "reasoning"
-        ? { type: "reasoning", reasoning: block.text }
-        : { type: "text", text: block.text }
-    ),
+    content: item.content
+      .filter((block): block is TextBlock => "text" in block)
+      .map((block) =>
+        block.type === "reasoning"
+          ? { type: "reasoning", reasoning: block.text }
+          : { type: "text", text: block.text }
+      ),
   })
 }
 
@@ -183,7 +200,7 @@ function toolCall(item: ToolCallItem, id: string): Array<BaseMessage> {
     new ToolMessage({
       id: `${id}:result`,
       tool_call_id: id,
-      content: text(item.output),
+      content: withAttachments(item.output),
       status: item.status === "error" ? "error" : "success",
     }),
   ]

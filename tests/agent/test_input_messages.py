@@ -52,6 +52,20 @@ def test_multimodal_input_preserves_non_text_blocks_and_order() -> None:
     assert (_parse(message["content"][1]["text"]).text or "").strip() == "describe <this>"
 
 
+def test_an_image_without_text_still_names_its_sender() -> None:
+    image = {"type": "image", "base64": "abc", "mime_type": "image/png"}
+
+    message = human_input(
+        [image], {"sender_id": "github:octocat", "surface": "web", "kind": "human"}
+    )
+
+    assert isinstance(message["content"], list)
+    assert message["content"][0] is image
+    root = _parse(message["content"][1]["text"])
+    assert root.attrib["sender"] == "github:octocat"
+    assert (root.text or "").strip() == ""
+
+
 def test_replies_ride_as_escaped_elements_even_without_text() -> None:
     image = {"type": "image", "base64": "abc", "mime_type": "image/png"}
     replies = [
