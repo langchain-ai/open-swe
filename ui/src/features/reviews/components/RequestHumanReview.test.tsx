@@ -252,12 +252,22 @@ it.each([
   }
 )
 
-it.each(["loading", "error", "blocked", "additional approval required"])(
+it.each([
+  "loading",
+  "error",
+  "blocked",
+  "approved",
+  "additional approval required",
+])(
   "requires a known default or selected channel when availability is %s",
   async (state) => {
     const current: OpenPullRequest =
-      state === "additional approval required"
-        ? { ...pr, reviewDecision: "approved", reviewRequired: true }
+      state === "approved" || state === "additional approval required"
+        ? {
+            ...pr,
+            reviewDecision: "approved",
+            reviewRequired: state === "additional approval required",
+          }
         : pr
     const availability = vi.spyOn(api, "humanReviewAvailability")
     if (state === "loading") availability.mockReturnValue(new Promise(() => {}))
@@ -535,10 +545,7 @@ it("can request a selected channel without recovering availability", async () =>
   await waitFor(() => expect(request).toHaveBeenCalledWith(pr, "C0123456789"))
 })
 
-it.each<Partial<OpenPullRequest>>([
-  { draft: true },
-  { reviewDecision: "approved" },
-])("does not offer a new review request for %j", async (status) => {
+it("does not offer a new review request for a draft PR", async () => {
   const availability = vi
     .spyOn(api, "humanReviewAvailability")
     .mockResolvedValue({
@@ -549,22 +556,23 @@ it.each<Partial<OpenPullRequest>>([
     })
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <RequestHumanReview pr={{ ...pr, ...status }} />
+      <RequestHumanReview pr={{ ...pr, draft: true }} />
     </QueryClientProvider>
   )
-  await waitFor(() =>
-    expect(availability).toHaveBeenCalledTimes(status.draft ? 1 : 0)
-  )
+  await waitFor(() => expect(availability).toHaveBeenCalledTimes(1))
   expect(screen.queryByRole("button")).toBeNull()
 })
 
-it("removes the channel picker when the PR becomes approved", async () => {
+it("keeps the channel picker usable when the PR becomes approved", async () => {
   vi.spyOn(api, "humanReviewAvailability").mockResolvedValue({
     available: false,
     active: false,
     permalink: "",
     blockers: [],
   })
+  const request = vi
+    .spyOn(api, "requestHumanReview")
+    .mockReturnValue(new Promise(() => {}))
   const client = new QueryClient()
   const view = render(
     <QueryClientProvider client={client}>
@@ -581,5 +589,14 @@ it("removes the channel picker when the PR becomes approved", async () => {
       </TooltipProvider>
     </QueryClientProvider>
   )
-  expect(screen.queryByRole("button")).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "Choose channel" }))
+  fireEvent.click(
+    screen.getByRole("button", { name: "Request review in Slack" })
+  )
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith(
+      { ...pr, reviewDecision: "approved" },
+      "C0123456789"
+    )
+  )
 })

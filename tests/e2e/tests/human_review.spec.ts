@@ -650,16 +650,25 @@ test.describe("Human review in Slack", () => {
     expect(await reviewRequests(request)).toHaveLength(1);
   });
 
-  test("approved pull requests do not offer Slack review requests", async ({
+  test("approved pull requests can request a missing code owner's review in Slack", async ({
     page,
     request,
   }) => {
     await setReviewChannel(request);
+    await control(request, "/control/collaborator-permission", {
+      login: DANA.login,
+      permission: "write",
+    });
+    await control(request, "/control/repo-file", {
+      repo: `${REPO.owner}/${REPO.repo}`,
+      files: { ".github/CODEOWNERS": "* @dana\n" },
+    });
     await loginAs(page, ALICE);
-    await seedOpenPullRequest(page, {
+    const seeded = await seedOpenPullRequest(page, {
       repo: `${REPO.owner}/${REPO.repo}`,
       title: "Already approved",
       author: ALICE.login,
+      files: { "greeting/hello.py": 'print("Bonjour")\n' },
       reviews: [{ author: BOB.login, state: "APPROVED" }],
       check_runs: GREEN,
     });
@@ -671,10 +680,17 @@ test.describe("Human review in Slack", () => {
     await expect(row.getByText("Approved", { exact: true })).toBeVisible();
     await expect(
       row.getByRole("button", { name: "Request review in Slack" }),
-    ).toHaveCount(0);
+    ).toBeEnabled();
+    await row.getByRole("button", { name: "Request review in Slack" }).click();
     await expect(
-      row.getByRole("combobox", { name: "Review channel" }),
-    ).toHaveCount(0);
+      row.getByRole("link", { name: "Review requested" }),
+    ).toBeVisible();
+    const posted = await latestRequest(request);
+    expect(posted.pr_number).toBe(seeded.number);
+    await click(request, posted, "I'll review", DANA.slack);
+    await expect
+      .poll(async () => (await latestRequest(request)).reviewers)
+      .toEqual([{ github_login: DANA.login, assigned_by_agent: false }]);
   });
 
   test("conflicted pull requests can request a review from the dashboard", async ({

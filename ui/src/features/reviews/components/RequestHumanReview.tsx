@@ -26,12 +26,10 @@ export function RequestHumanReview({ pr }: { pr: OpenPullRequest }) {
     pr.number,
     ...(pr.draft === true ? ["active-only"] : []),
   ]
-  const needsReview =
-    pr.draft === false &&
-    (pr.reviewDecision !== "approved" || pr.reviewRequired)
+  const canRequestReview = pr.draft === false
   const availability = useQuery({
     queryKey,
-    enabled: needsReview || pr.draft === true,
+    enabled: canRequestReview || pr.draft === true,
     queryFn: () =>
       api.humanReviewAvailability({
         repo: pr.repo,
@@ -81,7 +79,7 @@ export function RequestHumanReview({ pr }: { pr: OpenPullRequest }) {
     },
     retry: false,
   })
-  if (!needsReview && !(pr.draft === true && active)) return null
+  if (!canRequestReview && !(pr.draft === true && active)) return null
   const hint = active
     ? permalink
       ? null

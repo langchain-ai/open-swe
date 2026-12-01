@@ -802,19 +802,30 @@ def test_a_long_description_is_cut_at_a_word_with_an_ellipsis() -> None:
 
 
 @pytest.mark.parametrize(
-    ("states", "collapsed", "auto_merge", "pending"),
+    ("states", "collapsed", "auto_merge", "pending", "owner"),
     [
-        ({"grace": "APPROVED"}, True, True, False),
-        ({"grace": "APPROVED"}, True, False, False),
-        ({"grace": "APPROVED"}, False, False, True),
-        ({"grace": "APPROVED"}, True, True, True),
-        ({}, False, True, False),
-        ({"grace": "APPROVED", "linus": "CHANGES_REQUESTED"}, False, True, False),
+        ({"grace": "APPROVED"}, True, True, False, None),
+        ({"grace": "APPROVED"}, True, False, False, None),
+        ({"grace": "APPROVED"}, False, False, True, None),
+        ({"grace": "APPROVED"}, True, True, True, None),
+        ({}, False, True, False, None),
+        ({"grace": "APPROVED", "linus": "CHANGES_REQUESTED"}, False, True, False, None),
+        ({"grace": "APPROVED"}, False, True, False, "linus"),
+        ({"grace": "APPROVED"}, True, True, False, "grace"),
     ],
 )
 async def test_approved_card_collapses_without_closing_the_request(
-    states: dict[str, str], collapsed: bool, auto_merge: bool, pending: bool, github_app: AsyncMock
+    states: dict[str, str],
+    collapsed: bool,
+    auto_merge: bool,
+    pending: bool,
+    owner: str | None,
+    github_app: AsyncMock,
 ) -> None:
+    from openswe.github.codeowners import CodeOwners
+    from openswe.human_review.coverage import Coverage
+
+    coverage = await Coverage.build(CodeOwners.parse(f"* @{owner}"), ["app.py"]) if owner else None
     pr = PullRequest(owner="o", repo="r", number=1, title="Fix", author="ada")
     request = HumanReviewRequest(
         pull_request_id=pr.id, head_sha="abc", kind="standard", auto_merge=auto_merge
@@ -830,6 +841,7 @@ async def test_approved_card_collapses_without_closing_the_request(
         reviewer.user = user
         request.participants.append(reviewer)
     with (
+        patch.object(Coverage, "load", AsyncMock(return_value=coverage)),
         patch(
             "openswe.human_review.lifecycle.latest_review_states", AsyncMock(return_value=states)
         ),

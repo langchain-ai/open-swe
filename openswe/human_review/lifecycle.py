@@ -35,6 +35,7 @@ from openswe.github.pull_requests import PullRequestPayload
 from openswe.github.repo_files import RepoSettings
 from openswe.github.repositories import Repository
 from openswe.human_review import card as standard_card
+from openswe.human_review.coverage import Coverage
 from openswe.human_review.deadlines import PUBLISH_STEP, schedule
 from openswe.human_review.people import Outcome
 from openswe.human_review.requests import (
@@ -386,13 +387,16 @@ class ReviewCard:
             )
             is None
         ):
-            return await standard_card.closed_card(
-                request,
-                title=pr.title,
-                author=author,
-                outcome="approved",
-                review_states=states,
-            )
+            approvers = [login for login, state in states.items() if state == "APPROVED"]
+            coverage = await Coverage.load(request)
+            if coverage is None or not coverage.uncovered(approvers):
+                return await standard_card.closed_card(
+                    request,
+                    title=pr.title,
+                    author=author,
+                    outcome="approved",
+                    review_states=states,
+                )
         requester = request.requested_by
         return await standard_card.open_card(
             request,
