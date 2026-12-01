@@ -320,14 +320,14 @@ class RobinAgent(BaseAgent):
     options_model = RobinOptions
 
     RELEASES = "https://github.com/langchain-ai/open-swe/releases/download"
-    # The first build with `--sandbox`, which attaches an external sandbox.
-    PINNED_VERSION = "0.3.20-nightly.20261119232528"
-    # robin-SHA256SUMS of desktop-v0.3.20-nightly.20261119232528.
+    # The first build with `--metadata`, which tags each run with its Harbor job, trial, and task.
+    PINNED_VERSION = "0.3.21-nightly.20261201161749"
+    # robin-SHA256SUMS of desktop-v0.3.21-nightly.20261201161749.
     PINNED_SHA256: ClassVar[dict[str, str]] = {
-        "darwin-arm64": "9d7fd91043ff42499bfbd04095b7e67006951a4747c40f591f3d7494cba3fb31",
-        "darwin-x64": "9e97166f677f08600ed3e3fdeb29e722216872c9fcd88c71d261922b14b6ecde",
-        "linux-arm64": "2758ab564e48a9a6dd98b99e440caac5d6415dccc7ab89a3875a0728ef5d96e7",
-        "linux-x64": "1c9780d067c87b7d90b78ba23dabfffda7e41becbc98794a093bfbb2daec8943",
+        "darwin-arm64": "55edb7f5cd2172c7675c39e70cec51b1161eb620133038e484bac066d669d2f2",
+        "darwin-x64": "a7dfbc9825c5b0a228df9277310de33289fb96e79cf3372ace986ebb95372dbb",
+        "linux-arm64": "d73e3f0cd88324d436499e6fa753c16374ba9ec6e0d31c563b1657b40e62b6a2",
+        "linux-x64": "53d8faa5ecab9e8e5e950ececfdb96011d709af212187ffa3b3c8d9a6fda27f3",
     }
     ARCHES: ClassVar[dict[str, str]] = {
         "x86_64": "x64",
