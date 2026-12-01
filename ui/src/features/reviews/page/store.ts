@@ -6,7 +6,10 @@ import type { SelectedLineRange } from "@pierre/diffs"
 import type { PullRequestReviewEvent } from "@/lib/api"
 import type { DiffStyle } from "@/features/agents/utils/diffUtils"
 import type { CodeExcerpt } from "@/features/agents/utils/codeExcerpt"
-import type { PassageReply } from "@/features/agents/utils/passageReply"
+import {
+  normalizeSelection,
+  type PassageReply,
+} from "@/features/agents/utils/passageReply"
 import type { DiffSide } from "@/features/reviews/lib/chatDiffActions"
 import { rangeBounds } from "@/features/reviews/lib/lineRange"
 import {
@@ -46,6 +49,7 @@ export type LineTarget = Extract<DiffTarget, { kind: "line" }>
 export interface CommentDraftTarget {
   path: string
   range: SelectedLineRange
+  selection?: string
 }
 
 /** Things a click asks another part of the page to do once, whenever that part is next on screen. */
@@ -70,6 +74,7 @@ interface HeadState {
 interface PullRequestState {
   pr: PullRequestRef | null
   composer: CommentDraftTarget | null
+  composerPrefill: string
   /** What's typed in the composer; kept here so a half-written comment is never moved or lost. */
   composerText: string
   /** Replies being written, by thread id; a thread with an entry has its reply box open. */
@@ -165,6 +170,7 @@ interface ReviewPageActions {
   takePendingJump: () => boolean
   /** Opens a finding's note and brings its lines into view. */
   showFinding: (id: string, target: DiffTarget) => void
+  hasUnfinishedComment: () => boolean
   setComposer: (target: CommentDraftTarget | null) => void
   setComposerText: (text: string) => void
   setExpandedFinding: (id: string | null) => void
@@ -305,6 +311,7 @@ function freshPullRequest(pr: PullRequestRef | null): PullRequestState {
   return {
     pr,
     composer: null,
+    composerPrefill: "",
     composerText: "",
     replyDrafts: new Map(),
     pendingEdits: new Map(),
@@ -532,13 +539,18 @@ export const useReviewPage = create<ReviewPageState & ReviewPageActions>()((
       set({ expandedFinding: id })
       get().jumpTo(target, { reveal: true })
     },
+    hasUnfinishedComment: () => {
+      const { composer, composerText, composerPrefill } = get()
+      const text = composerText.trim()
+      return !!composer && text !== "" && text !== composerPrefill.trim()
+    },
     setComposer: (composer) => {
       const current = get().composer
       if (!composer) {
-        set({ composer: null, composerText: "" })
+        set({ composer: null, composerPrefill: "", composerText: "" })
         return
       }
-      if (current && get().composerText.trim()) {
+      if (current && get().hasUnfinishedComment()) {
         const { hi, side } = rangeBounds(current.range)
         toast("Finish or cancel the comment you started first", {
           id: "review-composer-busy",
@@ -546,7 +558,17 @@ export const useReviewPage = create<ReviewPageState & ReviewPageActions>()((
         get().jumpTo({ kind: "line", path: current.path, line: hi, side })
         return
       }
-      set({ composer, composerText: "" })
+      const selection = normalizeSelection(composer.selection ?? "")
+      const fence = "`".repeat(
+        Math.max(
+          3,
+          ...(selection.match(/`+/g) ?? []).map((run) => run.length + 1)
+        )
+      )
+      const composerPrefill = selection
+        ? `${[fence, ...selection.split("\n"), fence].map((line) => `> ${line}`).join("\n")}\n\n`
+        : ""
+      set({ composer, composerPrefill, composerText: composerPrefill })
     },
     setComposerText: (composerText) => set({ composerText }),
     setExpandedFinding: (expandedFinding) => set({ expandedFinding }),

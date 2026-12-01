@@ -129,6 +129,11 @@ describe("the review page's tools", () => {
 
   it("only drafts a comment, leaving the person to post it", async () => {
     const context = await mounted()
+    useReviewPage.getState().setComposer({
+      path: "src/loop.ts",
+      range: { start: 2, end: 2 },
+      selection: "untouched quote",
+    })
 
     await call(context, "review_draft_comment", {
       path: "src/loop.ts",

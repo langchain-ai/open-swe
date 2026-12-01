@@ -329,8 +329,7 @@ export function useReviewPageTools(pr: PullRequestRef) {
       required: ["path", "line", "body"],
     } as const,
     execute: ({ path, start_line, line, side, body }) => {
-      const started = useReviewPage.getState()
-      if (started.composer && started.composerText.trim())
+      if (useReviewPage.getState().hasUnfinishedComment())
         throw new Error(
           "The person is already writing a comment; it has to be posted or cancelled first"
         )

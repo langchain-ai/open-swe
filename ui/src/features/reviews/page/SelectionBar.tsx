@@ -12,6 +12,7 @@ import { ASK_SELECTION_SHORTCUT } from "./useDiffKeys"
 export interface TextSelection {
   path: string
   range: SelectedLineRange
+  text: string
   x: number
   y: number
   host: HTMLElement

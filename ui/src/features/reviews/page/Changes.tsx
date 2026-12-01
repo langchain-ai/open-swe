@@ -592,7 +592,15 @@ export const Changes = memo(function Changes({ pr }: { pr: PullRequestRef }) {
       const path = rendered && entryMap.get(rendered.id)?.file.path
       const range = selectedRangeFromDiff(host)
       if (!path || !range) return
-      setSelection({ path, range, x: event.clientX, y: event.clientY, host })
+      const text = readDiffSelection(host)?.toString() ?? ""
+      setSelection({
+        path,
+        range,
+        text,
+        x: event.clientX,
+        y: event.clientY,
+        host,
+      })
     },
     [entryMap]
   )
@@ -603,7 +611,10 @@ export const Changes = memo(function Changes({ pr }: { pr: PullRequestRef }) {
     })
   }, [])
   const askAboutSelection = useCallback(() => {
-    if (selection) void askAboutLines(selection.path, selection.range)
+    if (selection)
+      void askAboutLines(selection.path, selection.range, {
+        selection: selection.text,
+      })
     clearSelection()
   }, [selection, askAboutLines, clearSelection])
 
@@ -660,6 +671,7 @@ export const Changes = memo(function Changes({ pr }: { pr: PullRequestRef }) {
                     setComposer({
                       path: selection.path,
                       range: selection.range,
+                      selection: selection.text,
                     })
                     clearSelection()
                   }}

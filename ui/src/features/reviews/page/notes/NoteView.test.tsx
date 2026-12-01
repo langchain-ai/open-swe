@@ -2,6 +2,7 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -67,6 +68,50 @@ function Slots({ notes }: { notes: Array<Exclude<Note, { kind: "step" }>> }) {
     </div>
   ))
 }
+
+it("replaces an untouched quote but preserves an edited comment", () => {
+  const state = useReviewPage.getState()
+  state.open({ ...pr, number: 8 }, null)
+  state.open(pr, null)
+  state.setComposer({
+    path: "src/a.ts",
+    range: { start: 2, end: 3 },
+    selection: "one;\nconst second",
+  })
+  const client = new QueryClient()
+  client.setQueryData(["pending-review", pr.owner, pr.repo, pr.number], null)
+  render(
+    <QueryClientProvider client={client}>
+      {renderNote(pr, { kind: "composer" })}
+    </QueryClientProvider>
+  )
+
+  const body = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Comment body",
+  })
+  expect(body.value).toBe("> ```\n> one;\n> const second\n> ```\n\n")
+  act(() =>
+    state.setComposer({
+      path: "src/b.ts",
+      range: { start: 5, end: 5 },
+      selection: "<!-- literal markup -->\n```",
+    })
+  )
+  const quote = "> ````\n> <!-- literal markup -->\n> ```\n> ````\n\n"
+  expect(body.value).toBe(quote)
+  fireEvent.change(body, { target: { value: `${body.value}Why this name?` } })
+  act(() =>
+    state.setComposer({
+      path: "src/b.ts",
+      range: { start: 5, end: 5 },
+      selection: "different",
+    })
+  )
+  expect(body.value).toBe(`${quote}Why this name?`)
+
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+  expect(screen.queryByRole("textbox", { name: "Comment body" })).toBeNull()
+})
 
 it("announces a folded conversation's status and comment count", () => {
   const conversation = thread(1, "Keep the selected state")
