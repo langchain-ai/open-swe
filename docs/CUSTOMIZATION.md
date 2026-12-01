@@ -184,6 +184,7 @@ Your organization must have the gateway enabled with Provider Secrets configured
 |---|---|---|
 | `LANGSMITH_GATEWAY_API_KEY` | `LANGSMITH_API_KEY` | LangSmith key with `gateway:invoke`. Prefer a dedicated key if the platform-provided key lacks this permission. |
 | `LANGSMITH_GATEWAY_BASE_URL` | `https://gateway.smith.langchain.com` | Regional or self-hosted gateway host. |
+| `GATEWAY_SPEND_POLICY_ID` | unset | Spend-cap policy on Robin's own gateway key. The backend logs its spend every 5 minutes (needs `organization:read` on that key) so a monitor can warn before the cap blocks. Unset: nothing is sampled. |
 
 Routing is mandatory on the backend and in MDA, applied centrally in `packages/runtime-api/src/runtime_api/models.py`.
 **OpenAI, Anthropic, Baseten, Fireworks, and Google Gemini** are supported; unsupported providers or missing gateway credentials fail rather than contacting a provider directly.

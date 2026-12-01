@@ -169,6 +169,11 @@ ENV.var(
     default="https://gateway.smith.langchain.com",
 )
 ENV.var(
+    "GATEWAY_SPEND_POLICY_ID",
+    "Gateway spend-cap policy on Robin's own gateway key, sampled every few minutes so a "
+    "monitor can warn before it blocks. Unset: nothing is sampled.",
+)
+ENV.var(
     "REVIEWER_OUTCOMES_DATASET",
     "LangSmith dataset for reviewer finding outcomes.",
     default="openswe-reviewer-outcomes",
