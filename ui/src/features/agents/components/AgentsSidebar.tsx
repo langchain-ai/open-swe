@@ -15,9 +15,8 @@ import {
 } from "@langchain/macaw-components/DropdownMenu"
 import { IconButton } from "@langchain/macaw-components/IconButton"
 import { Skeleton } from "@/components/Skeleton"
-import { Spinner, SpinnerIcon } from "@langchain/macaw-components/Spinner"
+import { Spinner } from "@langchain/macaw-components/Spinner"
 import { TooltipProvider } from "@langchain/macaw-components/Tooltip"
-import { DownloadSimpleIcon } from "@phosphor-icons/react/dist/ssr/DownloadSimple"
 import { FolderIcon } from "@phosphor-icons/react/dist/ssr/Folder"
 import { FolderOpenIcon } from "@phosphor-icons/react/dist/ssr/FolderOpen"
 import { PushPinSlashIcon } from "@phosphor-icons/react/dist/ssr/PushPinSlash"
@@ -29,7 +28,6 @@ import {
 } from "@tanstack/react-query"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
-import type { DesktopUpdateState } from "@/desktop"
 import type { SessionUser } from "@/lib/api"
 import { useProfile } from "@/lib/profile"
 import type {
@@ -239,24 +237,6 @@ export function AgentsSidebar({
   const newThreadShortcut = useShortcutLabel(
     isDesktop ? "mod+n" : "mod+shift+o"
   )
-  const [updateState, setUpdateState] = useState<DesktopUpdateState>({
-    status: "idle",
-  })
-  useEffect(() => {
-    if (!desktop) return
-    void desktop.getUpdateState().then(setUpdateState)
-    return desktop.onUpdateState(setUpdateState)
-  }, [desktop])
-  const installUpdate = useCallback(async () => {
-    if (!desktop || updateState.status !== "ready") return
-    const readyState = updateState
-    setUpdateState({ ...readyState, status: "installing" })
-    if (await desktop.installUpdate().catch(() => false)) return
-    setUpdateState((current) =>
-      current.status === "installing" ? readyState : current
-    )
-  }, [desktop, updateState])
-  const updateInstalling = updateState.status === "installing"
   const repoMode = prefs.organize === "repo"
   const includeAutomations =
     prefs.filters.includeAutomations ||
@@ -1045,28 +1025,6 @@ export function AgentsSidebar({
               className="w-full"
             >
               Sign in for cloud mode
-            </Button>
-          )
-        }
-        action={
-          (updateState.status === "ready" || updateInstalling) && (
-            <Button
-              color="primary"
-              size="md"
-              title={
-                updateInstalling ? "Installing update…" : "Restart to update"
-              }
-              aria-label={
-                updateInstalling ? "Installing update" : "Restart to update"
-              }
-              disabled={updateInstalling}
-              onClick={() => void installUpdate()}
-              leftDecorator={
-                updateInstalling ? SpinnerIcon : DownloadSimpleIcon
-              }
-              className="shrink-0 rounded-full"
-            >
-              {updateInstalling ? "Installing…" : "Restart to update"}
             </Button>
           )
         }

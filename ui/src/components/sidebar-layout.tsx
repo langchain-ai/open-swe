@@ -409,7 +409,7 @@ export function SidebarFrame({
               onPointerEnter={(event) => peek.enterEdge(event)}
               onPointerLeave={() => peek.leaveEdge()}
               onPointerDown={() => peek.leaveEdge()}
-              className="group fixed top-11 bottom-0 left-0 z-sidebar w-4 [.version-mismatch_&]:top-21"
+              className="group fixed top-11 bottom-0 left-0 z-sidebar w-4"
             >
               <div className="pointer-events-none absolute inset-y-0 left-0 border-l-2 border-transparent transition-colors duration-normal group-hover:border-default" />
             </div>
@@ -453,7 +453,7 @@ export function SidebarFrame({
         "flex h-svh flex-col select-none",
         overlaid
           ? [
-              "fixed top-0 left-0 z-pane shadow-lg [.version-mismatch_&]:top-10",
+              "fixed top-0 left-0 z-pane shadow-lg",
               "motion-safe:duration-normal motion-safe:ease-out motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-left-4",
             ]
           : [
@@ -548,7 +548,7 @@ function WindowControls({
     <div
       data-no-drag=""
       className={cn(
-        "fixed top-2 left-[90px] flex items-center gap-0.5 [.desktop-fullscreen_&]:left-[12px] [.version-mismatch_&]:left-[12px]",
+        "fixed top-2 left-[90px] flex items-center gap-0.5 [.desktop-fullscreen_&]:left-[12px]",
         raised ? "z-pane" : collapsed ? "z-sidebar" : "z-sidebar max-md:z-pane"
       )}
     >

@@ -124,7 +124,7 @@ export function Header({
       className={cn(
         "flex h-11 shrink-0 items-center gap-space-2 overflow-hidden border-b border-muted bg-surface-level-1 pr-space-2",
         titleBar
-          ? "pl-20 in-[.desktop-fullscreen]:pl-space-3 in-[.version-mismatch]:pl-space-3"
+          ? "pl-20 in-[.desktop-fullscreen]:pl-space-3"
           : "pl-space-3 max-sm:h-auto max-sm:min-h-11 max-sm:flex-wrap max-sm:gap-y-space-1 max-sm:py-space-1"
       )}
     >

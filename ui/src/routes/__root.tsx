@@ -21,7 +21,6 @@ import { TooltipProvider } from "@langchain/macaw-components/Tooltip"
 import { Text } from "@langchain/macaw-components/Text"
 import { Toaster } from "@/components/Toaster"
 import { AppNotifications } from "@/components/AppNotifications"
-import { VersionMismatchBanner } from "@/components/VersionMismatchBanner"
 import { ThemeSync } from "@/lib/ThemeSync"
 import { Favicon } from "@/components/Branding"
 import { AnalyticsIdentity } from "@/lib/AnalyticsIdentity"
@@ -92,7 +91,6 @@ function AppProviders({ children }: { children: React.ReactNode }) {
       <InvalidationStream />
       <PageCommandRunner />
       <AppNotifications />
-      <VersionMismatchBanner />
       <AppCommandProvider>{children}</AppCommandProvider>
     </>
   )

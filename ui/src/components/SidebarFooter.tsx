@@ -1,5 +1,6 @@
 import type { ReactNode } from "react"
 
+import { SidebarUpdateControl } from "@/components/SidebarUpdateControl"
 import { SidebarUsageMeter } from "@/components/SidebarUsageMeter"
 import type { SessionUser } from "@/lib/api"
 
@@ -10,12 +11,10 @@ import type { SessionUser } from "@/lib/api"
 export function SidebarFooter({
   user,
   account,
-  action,
   onNavigate,
 }: {
   user: SessionUser | null
   account: ReactNode
-  action?: ReactNode
   onNavigate?: () => void
 }) {
   return (
@@ -28,7 +27,7 @@ export function SidebarFooter({
       )}
       <div className="flex items-center gap-space-2">
         <div className="flex min-w-0 flex-1">{account}</div>
-        {action}
+        <SidebarUpdateControl />
       </div>
     </div>
   )

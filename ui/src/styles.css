@@ -135,17 +135,6 @@
     top: auto;
 }
 
-/* A class, not `body:has(.version-mismatch-banner)`: Chrome restyles the whole
-   document for a `:has()` on `body` after every DOM change. */
-body.version-mismatch {
-    .h-svh { height: calc(100svh - 2.5rem); }
-    .min-h-svh { min-height: calc(100svh - 2.5rem); }
-    .fixed.top-2 { top: 3rem; }
-    @media (width < 48rem) {
-        [data-sidebar-frame] { top: 2.5rem; }
-    }
-}
-
 /* Macaw's stack plus `system-ui`. On Linux without any named family, generic
    `sans-serif` can resolve to nothing, leaving Noto Color Emoji as the first
    installed font, which then draws every space and digit. */

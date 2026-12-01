@@ -137,7 +137,7 @@ function InstalledPluginPage({
           "flex h-11 shrink-0 items-center gap-space-2 border-b border-muted px-space-4 text-xs",
           sidebarCollapsed
             ? isDesktop
-              ? "pl-32 [.desktop-fullscreen_&]:pl-space-8 [.version-mismatch_&]:pl-space-8"
+              ? "pl-32 [.desktop-fullscreen_&]:pl-space-8"
               : "pl-space-8"
             : "max-md:pl-space-8"
         )}

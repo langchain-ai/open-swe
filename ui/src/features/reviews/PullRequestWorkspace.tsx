@@ -4,6 +4,7 @@ import { ArrowLeftIcon } from "@langchain/macaw-components/icons"
 import { SidebarSimpleIcon } from "@phosphor-icons/react/dist/ssr/SidebarSimple"
 import { useRouter } from "@tanstack/react-router"
 import { Skeleton } from "@/components/Skeleton"
+import { SidebarUpdateControl } from "@/components/SidebarUpdateControl"
 import { lazy, Suspense, useLayoutEffect, useRef, type ReactNode } from "react"
 
 import { useContextReturn } from "@/lib/contextNavigation"
@@ -102,23 +103,26 @@ export function PullRequestWorkspace({
               />
             }
             trailing={
-              <IconButton
-                icon={SidebarSimpleIcon}
-                label={
-                  railShown
-                    ? "Close chat and discussion"
-                    : "Open chat and discussion"
-                }
-                aria-expanded={railShown}
-                size="md"
-                color="secondary"
-                className="[&_svg]:rotate-180"
-                variant="plain"
-                onClick={() => {
-                  if (!pullRequestShown) setNavigatorOpen(false)
-                  setRailOpen(!railShown)
-                }}
-              />
+              <>
+                <SidebarUpdateControl compact />
+                <IconButton
+                  icon={SidebarSimpleIcon}
+                  label={
+                    railShown
+                      ? "Close chat and discussion"
+                      : "Open chat and discussion"
+                  }
+                  aria-expanded={railShown}
+                  size="md"
+                  color="secondary"
+                  className="[&_svg]:rotate-180"
+                  variant="plain"
+                  onClick={() => {
+                    if (!pullRequestShown) setNavigatorOpen(false)
+                    setRailOpen(!railShown)
+                  }}
+                />
+              </>
             }
           />
         </Suspense>
