@@ -15,6 +15,7 @@ from openswe.database import postgres
 from openswe.github.pull_requests import PullRequest
 from openswe.slack import thinking as slack_thinking
 from openswe.threads import runtimes
+from openswe.trace_metadata import MODEL_KEY_FIELD, ROBIN_MODEL_KEY
 from openswe.ui_invalidations import Topic, outbox
 from openswe.users import User
 from openswe.users.models import UserIdentity
@@ -496,6 +497,8 @@ async def test_review_billing_uses_pr_author_not_requester(
     assert "ls_attribution_identifier" not in metadata
     assert prepared["configurable"]["user_id"] == str(requester_id)
     assert metadata[ACTING_USER_KEY] == str(requester_id)
+    # Reviews count as shared spend: attributed to the author, paid with Robin's key.
+    assert metadata[MODEL_KEY_FIELD] == ROBIN_MODEL_KEY
 
     monkeypatch.setattr(PullRequest, "get", AsyncMock(return_value=None))
     unresolved = await dispatch.prepare_durable_run(
@@ -507,6 +510,7 @@ async def test_review_billing_uses_pr_author_not_requester(
     assert unresolved["configurable"]["user_id"] == str(requester_id)
     assert "billed_robin_user_id" not in unresolved["metadata"]
     assert "ls_attribution_identifier" not in unresolved["metadata"]
+    assert unresolved["metadata"][MODEL_KEY_FIELD] == ROBIN_MODEL_KEY
 
 
 @pytest.mark.parametrize("status", ["success", "error", "timeout", "interrupted"])

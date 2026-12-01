@@ -37,6 +37,7 @@ from openswe.notifications.service import AppNotification
 from openswe.review.routes import router as review_router
 from openswe.threads.pins import THREAD_PINS
 from openswe.threads.principals import Principal
+from openswe.trace_metadata import MODEL_KEY_FIELD, ROBIN_MODEL_KEY
 from openswe.users import AccountConflict, UnauthorizedUser, User
 from openswe.users.models import UserIdentity
 
@@ -1137,6 +1138,15 @@ async def test_a_run_calls_models_as_the_person_who_started_it(
     channel: RunnableConfig = {
         "metadata": {"billing_bucket": "channel", "billed_robin_user_id": user_id}
     }
+    # A review of the author's own PR, even one they requested, spends Robin's key.
+    review: RunnableConfig = {
+        "metadata": {
+            "billing_bucket": "user",
+            "billed_robin_user_id": user_id,
+            SENDER_USER_KEY: user_id,
+            MODEL_KEY_FIELD: ROBIN_MODEL_KEY,
+        }
+    }
 
     credential = await langsmith_oauth.LangSmithModelAccess.for_run(person).credential()
 
@@ -1157,6 +1167,9 @@ async def test_a_run_calls_models_as_the_person_who_started_it(
         GatewayCredential()
     )
     assert await langsmith_oauth.LangSmithModelAccess.for_run(channel).credential() == (
+        GatewayCredential()
+    )
+    assert await langsmith_oauth.LangSmithModelAccess.for_run(review).credential() == (
         GatewayCredential()
     )
 

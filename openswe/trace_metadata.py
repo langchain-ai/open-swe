@@ -65,5 +65,10 @@ class TraceVisibility(StrEnum):
 
 
 BILLING_USER_FIELDS: Final = frozenset({"user_id", "billed_robin_user_id", "billed_user_email"})
-BILLING_FIELDS: Final = BILLING_USER_FIELDS | {"billing_bucket"}
+#: Run metadata naming whose gateway key pays for a run's model calls when that isn't the
+#: person it's billed to: ``ROBIN_MODEL_KEY`` for pull request reviews and walkthroughs,
+#: which are attributed to the PR author but count as Robin's shared spend.
+MODEL_KEY_FIELD: Final = "model_key"
+ROBIN_MODEL_KEY: Final = "robin"
+BILLING_FIELDS: Final = BILLING_USER_FIELDS | {"billing_bucket", MODEL_KEY_FIELD}
 ATTRIBUTION_FIELD: Final = "ls_attribution_identifier"

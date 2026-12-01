@@ -16,6 +16,7 @@ from runtime_api.models import gateway_api_key
 from openswe.agent_api.connections import SENDER_USER_KEY
 from openswe.config import ENV
 from openswe.dashboard.login_lost import login_lost
+from openswe.trace_metadata import MODEL_KEY_FIELD, ROBIN_MODEL_KEY
 from openswe.users.models import User
 
 if TYPE_CHECKING:
@@ -79,9 +80,9 @@ class LangSmithModelAccess:
     limits; once that login is gone, it asks them to sign in again.
 
     A run billed to a person it didn't hear from (``billed_robin_user_id`` with the
-    ``user`` bucket: a review of their pull request, their automation, a wakeup or worker
-    of work they started) calls models on their login too, so its spend lands on the same
-    budget the trace already charges it to. A login that has lapsed doesn't fall back to
+    ``user`` bucket: their automation, a wakeup or worker of work they started) calls
+    models on their login too, so its spend lands on the same budget the trace already
+    charges it to. A login that has lapsed doesn't fall back to
     the deployment's key: the run stops and asks that person to sign in again. The backend
     works the billed person out for every run and never takes it from a caller
     (``TURN_ATTRIBUTION_FIELDS``), and the run's token signs it.
@@ -89,8 +90,10 @@ class LangSmithModelAccess:
     LangSmith failing to hand over a login's token stops the run too, after a couple of
     tries, rather than spending the deployment's key in that person's place.
 
-    Any other run (a system thread, a channel's own run, a pull request whose author isn't
-    a Robin user or never signed in with LangSmith) uses the deployment's own key.
+    Pull request reviews and walkthroughs are billed to the PR author for attribution but
+    count as shared spend (``MODEL_KEY_FIELD``), so they use the deployment's own key even
+    when the author requested one themselves, as does any other run (a system thread, a channel's own run, a billed person who never
+    signed in with LangSmith).
     """
 
     SIGN_IN_AGAIN = (
@@ -117,6 +120,8 @@ class LangSmithModelAccess:
     def for_run(cls, config: RunnableConfig) -> Self:
         metadata = config.get("metadata") or {}
         if not langsmith_oauth_configured():
+            return cls(None)
+        if metadata.get(MODEL_KEY_FIELD) == ROBIN_MODEL_KEY:
             return cls(None)
         sender = metadata.get(SENDER_USER_KEY)
         if isinstance(sender, str) and sender:
