@@ -38,15 +38,18 @@ import logging
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Literal, Self
+from typing import TYPE_CHECKING, Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, JsonValue
 
 from openswe.agent_api.connections import ACTING_USER_KEY, SENDER_USER_KEY
 from openswe.run_config import RunConfig
 from openswe.source_context import SourceContext
 from openswe.utils.json_types import JsonObject, thread_metadata
+
+if TYPE_CHECKING:
+    from openswe.users import User
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +70,17 @@ class RunPerson(BaseModel):
     email: str | None = None
 
     @classmethod
+    def of(cls, user: User, *, github_linked: bool | None = None) -> Self:
+        """The person ``user`` is; ``github_linked=False`` when the run may not use their
+        GitHub account, such as one with no token Robin can use."""
+        linked = bool(user.github_login) if github_linked is None else github_linked
+        return cls(
+            user_id=str(user.id),
+            github_login=user.github_login if linked else None,
+            github_linked=linked,
+        )
+
+    @classmethod
     def of_config(cls, cfg: RunConfig) -> Self:
         return cls(
             user_id=cfg.user_id,
@@ -74,6 +88,20 @@ class RunPerson(BaseModel):
             github_linked=cfg.github_linked,
             email=cfg.user_email,
         )
+
+    def configure(self, configurable: dict[str, JsonValue]) -> None:
+        """Write this person into a run config: their GitHub login, or, with none linked,
+        their ``users.id`` and a run with no GitHub access or repository."""
+        if not self.github_linked:
+            configurable.pop("github_login", None)
+            configurable.update(
+                user_id=self.user_id,
+                github_linked=False,
+                auth_provider="langsmith",
+                repo_explicitly_none=True,
+            )
+        elif self.github_login:
+            configurable["github_login"] = self.github_login
 
     def matches(self, other: RunPerson) -> bool:
         """Whether ``other`` is this person by every name both of them carry."""

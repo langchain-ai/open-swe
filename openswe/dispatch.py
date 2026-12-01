@@ -45,6 +45,7 @@ from openswe.input_messages import (
     build_run_input,
 )
 from openswe.invocation import new_invocation_id, resolve_invocation_id, with_invocation_id
+from openswe.run_auth import RunPerson
 from openswe.run_config import RunConfig
 from openswe.source_context import SourceContext
 from openswe.threads.creation import ensure_titled_thread
@@ -356,13 +357,7 @@ def follow_up_configurable(metadata: Mapping[str, Any], thread_id: str) -> dict[
             configurable["user_email" if key == "triggering_user_email" else key] = value
     owner = metadata.get("owner_login")
     if isinstance(owner, str) and owner.startswith("user:"):
-        configurable.update(
-            user_id=owner.removeprefix("user:"),
-            github_linked=False,
-            auth_provider="langsmith",
-            repo_explicitly_none=True,
-        )
-        configurable.pop("github_login", None)
+        RunPerson(user_id=owner.removeprefix("user:"), github_linked=False).configure(configurable)
         configurable.pop("repo", None)
     elif isinstance(owner, str) and owner and metadata.get("visibility") == "private":
         # Dashboard threads save no github_login, and a private thread's credentials

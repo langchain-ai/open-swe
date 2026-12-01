@@ -61,6 +61,7 @@ from openswe.input_messages import InputMessageContext, SystemIdentity, build_ru
 from openswe.invocation import new_invocation_id, with_invocation_id
 from openswe.jobs import queue
 from openswe.prompts import prompt
+from openswe.run_auth import RunPerson
 from openswe.run_config import AutomationSlackReply, RunConfig
 from openswe.schedules.policy import AutomationPolicy
 from openswe.slack.channels import SlackChannel
@@ -1231,14 +1232,9 @@ async def _agent_run_config(
         await ThreadIdentity(login).authorize()
         if repo:
             await repo_config_for_user(login, f"{repo['owner']}/{repo['name']}")
-        if creator.github_login:
-            if not await get_valid_access_token(login):
-                raise HTTPException(401, "The personal automation owner must reconnect GitHub")
-            configurable["github_login"] = login
-        else:
-            configurable.update(
-                user_id=str(creator.id), github_linked=False, auth_provider="langsmith"
-            )
+        if creator.github_login and not await get_valid_access_token(login):
+            raise HTTPException(401, "The personal automation owner must reconnect GitHub")
+        RunPerson.of(creator).configure(configurable)
         configurable["user_email"] = await resolve_run_email(login, await get_profile(login) or {})
     if repo:
         configurable["repo"] = repo

@@ -21,6 +21,7 @@ from openswe.database import postgres
 from openswe.dispatch import CHANNEL_METADATA_KEY, COMPLETION_WEBHOOK_URL
 from openswe.github.token_scope import GITHUB_TOKEN_REPOSITORIES_KEY
 from openswe.prompts import prompt
+from openswe.run_auth import RunPerson
 from openswe.run_config import RunConfig
 from openswe.sandboxes.tool_access import SANDBOX_PROXY_CONFIG_METADATA_KEY
 from openswe.source_context import SourceContext
@@ -243,14 +244,7 @@ async def recipient_config(thread_id: str) -> dict[str, JsonValue]:
                 thread_id, metadata={"owner_user_id": str(owner.id)}
             )
         config |= {"user_email": email}
-        if identity.user_id is not None:
-            config |= {
-                "user_id": str(owner.id),
-                "github_linked": False,
-                "auth_provider": "langsmith",
-            }
-        else:
-            config["github_login"] = login
+        RunPerson.of(owner, github_linked=identity.user_id is None).configure(config)
     config.update(_JSON_OBJECT.validate_python(SourceContext.from_metadata(values).dump()))
     if metadata.repo_owner and metadata.repo_name:
         config["repo"] = {"owner": metadata.repo_owner, "name": metadata.repo_name}

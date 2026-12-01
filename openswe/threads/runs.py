@@ -60,6 +60,7 @@ from openswe.page_commands.offers import PageSession
 from openswe.plugins.records import PluginChat
 from openswe.projects.store import PROJECT_ID_KEY, PROJECTS, ProjectError
 from openswe.prompts import prompt
+from openswe.run_auth import RunPerson
 from openswe.run_config import PluginChatConfig
 from openswe.sandboxes.external import ExternalSandbox
 from openswe.slack.client import (
@@ -410,22 +411,19 @@ async def _build_dashboard_configurable(
     """
     profile = profile if profile is not None else await get_profile(login) or {}
     source = thread_source(metadata)
+    identity = ThreadIdentity(login)
     configurable: dict[str, Any] = {
         "thread_id": thread_id,
         "source": source,
-        **(
-            {"github_login": login}
-            if ThreadIdentity(login).github_login
-            else {
-                "user_id": str(ThreadIdentity(login).user_id),
-                "github_linked": False,
-                "auth_provider": "langsmith",
-            }
-        ),
         "user_email": await resolve_run_email(login, profile),
         "background_task_completion": False,
     }
-    if ThreadIdentity(login).github_login:
+    person = (
+        RunPerson(github_login=login)
+        if identity.github_login
+        else RunPerson(user_id=str(identity.user_id), github_linked=False)
+    )
+    if identity.github_login:
         from openswe.dashboard.profiles import get_valid_access_token
 
         try:
@@ -436,20 +434,18 @@ async def _build_dashboard_configurable(
             )
             github_token = None
         if not github_token:
-            user = await ThreadIdentity(login).user()
+            user = await identity.user()
             if user is None:
                 raise HTTPException(401, "Sign in with LangSmith to use Robin")
-            configurable.pop("github_login", None)
-            configurable.update(user_id=str(user.id), github_linked=False)
+            person = RunPerson.of(user, github_linked=False)
+    person.configure(configurable)
     schedule_id = metadata.get("schedule_id")
     if source == "schedule" and isinstance(schedule_id, str) and schedule_id:
         configurable["schedule_id"] = schedule_id
     repo_config = repo_config_from_metadata(metadata)
-    if configurable.get("github_linked") is False:
-        configurable["repo_explicitly_none"] = True
-    elif repo_config:
+    if person.github_linked and repo_config:
         configurable["repo"] = repo_config
-    elif metadata.get("repo_explicitly_none") is True:
+    elif person.github_linked and metadata.get("repo_explicitly_none") is True:
         configurable["repo_explicitly_none"] = True
     for key, value in SourceContext.from_metadata(metadata).dump().items():
         configurable.setdefault(key, value)

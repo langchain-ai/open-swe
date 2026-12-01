@@ -42,6 +42,7 @@ from openswe.input_messages import (
 )
 from openswe.prompts import prompt
 from openswe.routing.store import INTEGRATIONS
+from openswe.run_auth import RunPerson
 from openswe.run_config import Repo
 from openswe.slack import client as slack_utils
 from openswe.slack.allowed_bots import AllowedSlackBot, resolve_allowed_slack_bot
@@ -730,16 +731,9 @@ class SlackAuthorization:
         if self.user is None or self.identity is None:
             raise HTTPException(401, "LangSmith sign-in required")
         configurable["user_id"] = str(self.user.id)
-        if self.github_login:
-            configurable["github_login"] = self.github_login
-        else:
-            configurable.pop("github_login", None)
-            configurable.update(
-                github_linked=False,
-                auth_provider="langsmith",
-                repo=None,
-                repo_explicitly_none=True,
-            )
+        RunPerson.of(self.user, github_linked=self.github_login is not None).configure(configurable)
+        if self.github_login is None:
+            configurable["repo"] = None
 
 
 async def account_link_needed(user_id: str) -> AccountLinkNeeded | None:
