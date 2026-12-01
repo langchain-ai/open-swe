@@ -1,11 +1,11 @@
 from dataclasses import dataclass
+from unittest.mock import AsyncMock
 
 import pytest
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, convert_to_messages
 from rt.input_messages import InputMessageContext, RunMessage, human_input, system_input
 from rt.phase_routing import PhaseRouter
 from rt.routing import Route, RouteClassifier
-from runtime_api.classifier import Jev
 
 
 @dataclass
@@ -30,9 +30,12 @@ class _Classifier:
     def __init__(self, *, model: str, api_key: str, base_url: str, async_client: object) -> None:
         self.api_key = api_key
         self.base_url = base_url
+        self.model = model
 
     async def ainvoke(self, request: dict[str, object], config: dict[str, object]) -> _Response:
-        _Classifier.asked.append({**request, "config": config, "base_url": self.base_url})
+        _Classifier.asked.append(
+            {**request, "config": config, "base_url": self.base_url, "model": self.model}
+        )
         if isinstance(_Classifier.answer, Exception):
             raise _Classifier.answer
         questions = request["questions"]
@@ -318,10 +321,15 @@ async def test_followup_routing_requires_more_confidence_on_unchanged_work(
         },
     )
 
+    token = AsyncMock(return_value="run-token")
+    monkeypatch.setattr("rt.phase_routing.RUN_GATEWAY.token", token)
+
     assert (
-        await PhaseRouter(Jev()).classify([HumanMessage("Check the remaining work")], incumbent)
+        await PhaseRouter().classify([HumanMessage("Check the remaining work")], incumbent)
         == expected
     )
+    assert _Classifier.asked[0]["model"] == "typesafe/jev-1.13.0"
+    token.assert_awaited_once_with(strict=True)
 
 
 async def test_a_long_request_is_read_from_its_start_and_its_end() -> None:

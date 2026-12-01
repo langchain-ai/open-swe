@@ -167,7 +167,7 @@ async def test_a_shared_model_calls_the_gateway_as_each_run_acts_for(
         )
         if request.path == "/v1/systemone":
             body = await request.json()
-            if body["model"] != "jev-1.13.0":
+            if body["model"] != "typesafe/jev-1.13.0":
                 return web.json_response({"error": "No TypeSafe workspace secret"}, status=424)
             return web.json_response(
                 {

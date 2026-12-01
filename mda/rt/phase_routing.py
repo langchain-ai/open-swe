@@ -37,7 +37,7 @@ class PhaseRouter:
     """Reconsiders an adaptive route without sacrificing a warm conversation prefix."""
 
     def __init__(self, jev: Jev | None = None) -> None:
-        self._jev = jev or Jev(token=partial(RUN_GATEWAY.token, strict=True), model="jev-1.13.0")
+        self._jev = jev or Jev(token=partial(RUN_GATEWAY.token, strict=True))
 
     @staticmethod
     async def human_key(messages: Sequence[BaseMessage]) -> str | None:
