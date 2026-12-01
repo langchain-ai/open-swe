@@ -58,6 +58,7 @@ from runtime_api.provenance import Provenance
 from rt.backend import harness_message
 from rt.gateway import RUN_GATEWAY
 from rt.input_messages import Fields
+from rt.message_times import MessageTimesMiddleware
 from rt.model_retries import ModelOutput, ModelRetriesMiddleware
 from rt.prompts import prompt
 from rt.tracing import MIDDLEWARE_TRACE_POLICY, TurnTrace
@@ -449,11 +450,13 @@ async def call_with_fallback(
 def _failure_reply(text: str, kind: str) -> ModelResponse:
     """The answer for a call that could not be made, marked so the loop posts it as it is.
 
-    It has its id before it reaches state, as a model's own reply does, for the transcript.
+    It has its id before it reaches state, as a model's own reply does, and its send time,
+    since no model call it answers for passes the call that times a reply.
     """
     reply = AIMessage(
         content=text, id=str(uuid.uuid4()), response_metadata={MODEL_FAILURE_REPLY_KEY: kind}
     )
+    MessageTimesMiddleware.stamp([reply])
     return ModelResponse(result=[reply])
 
 

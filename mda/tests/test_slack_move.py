@@ -208,6 +208,8 @@ def test_a_bare_breakout_moves_the_thread_before_any_model_call(
     assert update["jump_to"] == "end"
     [answer] = cast(list[AIMessage], update["messages"])
     assert "Moved" in cast(str, answer.content)
+    # No model call times it, so it carries its own send time.
+    assert isinstance(answer.response_metadata.get("created_at"), str)
     [(_prepared, plan), (_recorded, moved)] = backend.calls
     # No message: the backend writes the root, as its own move does.
     assert cast(SlackMoveRequest, plan).message is None

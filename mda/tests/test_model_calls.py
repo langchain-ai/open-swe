@@ -985,6 +985,8 @@ async def test_a_lasting_outage_ends_with_a_message_instead_of_failing_the_run()
 
     assert response.result[0].content == MODEL_OUTAGE_MESSAGE
     assert is_model_failure_reply(response.result[0])
+    # Answered outside the model call that times replies, so it carries its own time.
+    assert isinstance(response.result[0].response_metadata.get("created_at"), str)
     assert attempts.models == [_ANTHROPIC, _OPENAI, _ANTHROPIC, _OPENAI]
 
 

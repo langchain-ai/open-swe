@@ -41,6 +41,7 @@ from runtime_api.slack import (
 )
 
 from rt.backend import OpenSweBackend
+from rt.message_times import MessageTimesMiddleware
 from rt.tools import run_id
 from rt.tracing import MIDDLEWARE_TRACE_POLICY
 
@@ -142,7 +143,10 @@ class SlackMoveMiddleware(AgentMiddleware):
             text = f"Could not move this thread: {result.get('error') or 'try again'}."
         if result is None or result.get("success") is not True:
             await post({"type": "content", "content": text})
-        return {"messages": [AIMessage(content=text)], "jump_to": "end"}
+        # The run ends here, before any model call that would time the reply.
+        reply = AIMessage(content=text)
+        MessageTimesMiddleware.stamp([reply])
+        return {"messages": [reply], "jump_to": "end"}
 
     async def _move(
         self,

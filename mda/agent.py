@@ -55,6 +55,7 @@ from rt.managed_sandbox import (
     declared_sandbox,
     opened_sandbox,
 )
+from rt.message_times import MessageTimesMiddleware
 from rt.middleware import (
     AsyncWorkerLaunchMiddleware,
     BackendRunMiddleware,
@@ -236,8 +237,10 @@ def _parts(graph: Graph) -> _Parts:
     )
     skills = RunSkillsMiddleware(skill_files)
     managed_sandbox = ManagedSandboxMiddleware()
-    # The backend's transcript and usage see every reply and every tool call.
+    # Every message carries when it was sent, and the backend's usage sees every reply
+    # and every tool call.
     reports: list[AgentMiddleware] = [
+        MessageTimesMiddleware(),
         ReportRepliesMiddleware(backend),
         RuntimeToolsMiddleware(backend, FILE_TOOLS),
     ]
