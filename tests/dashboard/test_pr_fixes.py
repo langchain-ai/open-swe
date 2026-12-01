@@ -4,9 +4,11 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
+import httpx
 import httpx2
 import pytest
 from fastapi import HTTPException
+from langgraph_sdk.errors import APIStatusError
 from runtime_api.provenance import Provenance
 
 from openswe import dispatch
@@ -14,6 +16,7 @@ from openswe.dashboard import profiles
 from openswe.github.http import GitHubError
 from openswe.github.pull_request_status import PullRequestClient
 from openswe.threads import pr_fixes, proxy
+from openswe.threads.store import SANDBOX_DELETED
 from tests.conftest import ThreadStoreOverClient
 
 pytestmark = pytest.mark.usefixtures("no_local_threads")
@@ -320,6 +323,23 @@ async def test_a_busy_thread_is_reported_instead_of_being_sent_another_run(setup
     pr_fixes.dispatch_agent_run.assert_not_awaited()
     pr_fixes.create_dashboard_thread_record.assert_not_awaited()
     setup.client.threads.update.assert_not_awaited()
+
+
+async def test_a_thread_whose_sandbox_was_deleted_refuses_the_run_with_its_reason(setup):
+    response = httpx.Response(
+        410,
+        json={"detail": SANDBOX_DELETED},
+        request=httpx.Request("POST", "http://runtime/threads/existing/runs"),
+    )
+    pr_fixes.dispatch_agent_run.side_effect = APIStatusError(
+        SANDBOX_DELETED, response=response, body={"detail": SANDBOX_DELETED}
+    )
+
+    with pytest.raises(HTTPException) as refused:
+        await pr_fixes.start_pull_request_thread("acme", "app", 12, "alice", intent=FIX)
+
+    assert refused.value.status_code == 410
+    assert refused.value.detail == SANDBOX_DELETED
 
 
 async def test_fix_up_is_announced_as_a_button_click_with_open_findings(

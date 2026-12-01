@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 from typing import Annotated, ClassVar, Literal
 
 from fastapi import HTTPException
+from langgraph_sdk.errors import APIStatusError
 from pydantic import AliasGenerator, BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
@@ -478,22 +479,29 @@ async def start_pull_request_thread(
             overrides={"repo": {"owner": owner, "name": repo}, "pr_number": number},
         )
         system = intent.system
-        await dispatch_agent_run(
-            thread_id,
-            None if system else prompt,
-            configurable,
-            input=build_run_input(
-                prompt,
-                {"sender_id": system["id"], "surface": "web", "kind": "system"},
-                systems=[system],
+        try:
+            await dispatch_agent_run(
+                thread_id,
+                None if system else prompt,
+                configurable,
+                input=build_run_input(
+                    prompt,
+                    {"sender_id": system["id"], "surface": "web", "kind": "system"},
+                    systems=[system],
+                )
+                if system
+                else None,
+                source="dashboard",
+                thread_title=None,
+                client=client,
+                multitask_strategy="enqueue",
             )
-            if system
-            else None,
-            source="dashboard",
-            thread_title=None,
-            client=client,
-            multitask_strategy="enqueue",
-        )
+        except APIStatusError as exc:
+            # The thread can never run again, as when its sandbox was deleted: say why
+            # instead of failing as a server error the button invites retrying.
+            if exc.status_code != 410:
+                raise
+            raise HTTPException(410, exc.message) from exc
         return PullRequestThreadRun(thread_id=thread_id, already_running=busy)
 
 
