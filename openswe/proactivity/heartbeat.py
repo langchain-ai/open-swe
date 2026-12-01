@@ -57,8 +57,8 @@ _SEARCH_PAGE: Final = 50
 _SEARCH_SCAN_CAP: Final = 500
 _MESSAGES_PER_THREAD: Final = 6
 _MESSAGE_CHARS: Final = 600
-_DECISION_TIMEOUT_SECONDS: Final = 60
-_DECISION_MAX_TOKENS: Final = 1024
+_DECISION_TIMEOUT_SECONDS: Final = 180
+_DECISION_MAX_TOKENS: Final = 16000
 _SYSTEM: Final[SystemIdentity] = {
     "id": "system:proactive-heartbeat",
     "display_name": "Robin heartbeat",
@@ -278,10 +278,8 @@ class ProactiveHeartbeat:
             return "decision_failed"
         target = next((t for t in stuck if t.thread_id == decision.thread_id), None)
         if target is None or not decision.help.strip():
-            # A batch the model passed on is not asked about again until its cooldown ends.
-            await self.engine.offered(
-                self.now, *(self.engine.one_off_key(t.thread_id) for t in stuck)
-            )
+            # A batch the model passed on is not asked about again until the next day.
+            await self.engine.offered(self.now, *(self.engine.pass_key(t.thread_id) for t in stuck))
             return "model_none"
         key = self.engine.one_off_key(target.thread_id)
         await self.engine.offered(self.now, key)
@@ -348,11 +346,15 @@ class ProactiveHeartbeat:
         threads: list[IndexedThread],
         excerpts: dict[str, list[dict[str, str]]],
     ) -> D | None:
-        model_id, effort = (await get_instance_settings()).default_thread_title_model
+        model_id, effort = (await get_instance_settings()).default_model("agent")
         kwargs = provider_model_kwargs(model_id, effort, max_tokens=_DECISION_MAX_TOKENS)
-        if model_id.startswith("anthropic:"):
-            kwargs.pop("thinking", None)
-        model = make_model(model_id, **kwargs).with_structured_output(schema)
+        # Anthropic can't force a tool call while thinking, but its native schema output can.
+        chat = make_model(model_id, **kwargs)
+        model = (
+            chat.with_structured_output(schema, method="json_schema")
+            if model_id.startswith("anthropic:")
+            else chat.with_structured_output(schema)
+        )
         messages = [
             SystemMessage(content=system),
             HumanMessage(

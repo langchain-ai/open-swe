@@ -3,7 +3,8 @@
 A playbook may be offered until the person has an automation of it, known by its prompt
 rather than its name, and not again within ``OFFER_COOLDOWN`` of the last time it was
 offered. A playbook with a subject, such as the topic a watch follows, counts each subject
-apart: one per subject, not per person. One-off help with a thread cools down per thread.
+apart: one per subject, not per person. One-off help with a thread cools down per thread,
+and a thread the heartbeat looked at and passed on only for ``PASS_COOLDOWN``.
 """
 
 import logging
@@ -19,6 +20,7 @@ from openswe.users import User, UserPreferencesPatch
 logger = logging.getLogger(__name__)
 
 OFFER_COOLDOWN = timedelta(days=14)
+PASS_COOLDOWN = timedelta(days=1)
 # A thread needs to have been quiet this long before Robin offers to help finish it.
 ONE_OFF_QUIET = timedelta(days=1)
 
@@ -57,12 +59,17 @@ class ProactivityEngine:
     def one_off_key(thread_id: str) -> str:
         return f"thread:{thread_id}"
 
+    @staticmethod
+    def pass_key(thread_id: str) -> str:
+        return f"passed:thread:{thread_id}"
+
     def recent_offers(self, now: datetime) -> dict[str, str]:
         """The offers made to this person still within their cooldown, by offer key."""
         return {
             key: at
             for key, at in self.user.typed_preferences.proactive_offered_at.items()
-            if now - datetime.fromisoformat(at) < OFFER_COOLDOWN
+            if now - datetime.fromisoformat(at)
+            < (PASS_COOLDOWN if key.startswith("passed:") else OFFER_COOLDOWN)
         }
 
     def one_off_threads(self, threads: list[IndexedThread], now: datetime) -> list[IndexedThread]:
@@ -74,6 +81,7 @@ class ProactivityEngine:
             if thread.metadata.get("resolved") is not True
             and thread.updated_at <= now - ONE_OFF_QUIET
             and self.one_off_key(thread.thread_id) not in recent
+            and self.pass_key(thread.thread_id) not in recent
         ]
 
     async def candidates(
