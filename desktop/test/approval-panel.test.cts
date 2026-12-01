@@ -43,6 +43,7 @@ class PanelWindow extends EventEmitter {
   url = "open-swe://app/agents/one";
   views = new Set<PanelView>();
   zoom = 1;
+  top = 0;
   height = 700;
   webContents = { getURL: () => this.url, getZoomFactor: () => this.zoom };
   contentView = {
@@ -53,7 +54,7 @@ class PanelWindow extends EventEmitter {
     return false;
   }
   getContentBounds() {
-    return { width: 1000, height: this.height };
+    return { x: 0, y: this.top, width: 1000, height: this.height };
   }
   focus() {
     throw new Error("Approval must not steal focus");
@@ -187,6 +188,9 @@ test("cached dashboards retain route-local approvals until scope registration", 
   harness.window.height = 900;
   harness.window.emit("resize");
   assert.equal(harness.window.current().webContents.shown?.id, request.id);
+  harness.window.top = 40;
+  harness.window.emit("resize");
+  assert.equal(harness.window.current().bounds?.y, 40 + 44 * 3);
   harness.panel.setThread("one", null);
   harness.panel.review(request.id);
   assert.equal(harness.window.views.size, 0);

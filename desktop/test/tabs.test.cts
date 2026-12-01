@@ -109,6 +109,7 @@ function harness() {
         return strip;
       },
       onActivate: (tab: unknown) => events.activated.push(tab),
+      onLaidOut: () => {},
       onNewTab: () => events.newTabs++,
       onTabsChanged: () => events.added++,
       showMenu: (items: (typeof events.menus)[number]) =>

@@ -24,6 +24,8 @@ interface Options {
   createTab: () => Tab;
   createStrip: () => Tab;
   onActivate: (tab: Tab | null) => void;
+  /** After a tab moves or is raised, for views laid over the front page. */
+  onLaidOut: () => void;
   onNewTab: () => void;
   onTabsChanged: () => void;
   showMenu: (items: MenuItem[]) => void;
@@ -138,6 +140,7 @@ class AppTabs {
     await AppTabs.drawn(tab);
     if (this.active !== tab || this.window.isDestroyed()) return;
     this.window.contentView.addChildView(tab);
+    this.options.onLaidOut();
     // Hidden pages stop drawing; the one still loading keeps going.
     for (const other of this.tabs)
       if (other !== tab && other !== this.opening) other.setVisible(false);
@@ -294,6 +297,7 @@ class AppTabs {
     // macOS takes a visible view's drag region even under the page, so the
     // covered strip would catch clicks on the page's title-bar buttons.
     if (top === 0) this.strip?.setVisible(false);
+    this.options.onLaidOut();
   }
 
   private sendTabbed(tab: Tab, force = false): void {

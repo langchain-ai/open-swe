@@ -28,7 +28,8 @@ interface PanelHost {
     removeChildView(view: View): void;
   };
   isDestroyed(): boolean;
-  getContentBounds(): { width: number; height: number };
+  /** Where the page sits in `contentView`, which the panel is laid over. */
+  getContentBounds(): { x: number; y: number; width: number; height: number };
   once(event: "closed", listener: () => void): unknown;
 }
 
@@ -165,7 +166,9 @@ class ApprovalPanel {
       Math.floor((bounds.y + bounds.height) * zoom) - y,
       content.height - y,
     );
-    return width >= 480 && height >= 480 ? { x, y, width, height } : null;
+    return width >= 480 && height >= 480
+      ? { x: content.x + x, y: content.y + y, width, height }
+      : null;
   }
 
   private matches(request: PendingApproval): boolean {
@@ -201,7 +204,11 @@ class ApprovalPanel {
   }
 
   private attach(window: PanelHost): WebContentsView {
-    if (this.view && this.window === window) return this.view;
+    if (this.view && this.window === window) {
+      // Back on top of a tab raised since.
+      window.contentView.addChildView(this.view);
+      return this.view;
+    }
     this.hide();
     const view = new WebContentsView({
       webPreferences: {

@@ -180,14 +180,16 @@ function onTabActivated(tab: Tab | null) {
 const panelHosts = new WeakMap<Tab, object>();
 function approvalPanelHost() {
   const tab = activeTab;
-  if (!tab || tab.webContents.isDestroyed()) return null;
+  const window = mainWindow;
+  if (!tab || tab.webContents.isDestroyed() || !window) return null;
   let host = panelHosts.get(tab);
   if (!host) {
     const contents = tab.webContents;
     host = {
       webContents: contents,
-      contentView: tab,
-      isDestroyed: () => contents.isDestroyed(),
+      // A view added to a WebContentsView draws beneath its page (electron#47990).
+      contentView: window.contentView,
+      isDestroyed: () => contents.isDestroyed() || window.isDestroyed(),
       getContentBounds: () => tab.getBounds(),
       once: (_event: "closed", listener: () => void) =>
         contents.once("destroyed", listener),
@@ -1604,6 +1606,7 @@ function createWindow(initialUrl = APP_URL) {
         },
       }),
     onActivate: onTabActivated,
+    onLaidOut: () => approvalPanel.sync(),
     onNewTab: () => openTab(APP_URL),
     onTabsChanged: () => createMenu(),
     showMenu: (items) => Menu.buildFromTemplate(items).popup(),
