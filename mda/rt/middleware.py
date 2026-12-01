@@ -469,11 +469,11 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
             trace.update({"thread_start": True})
         trace.tag(self._backend.run.catalog.trace_tags)
         # A run whose catalog names no sandbox ends here, on its trace, before it does anything.
-        binds_later = self._binds_later
         if self._backend.awaiting_adoption:
             # A worker never acts on its grant: it has no identity until it adopts one.
             await self._ensure_adopted(state)
             trace.update(self._trace_metadata())
+        binds_later = self._binds_later
         for read in self._read_ahead:
             read()
         # What an earlier run left unsent goes out before anything this one does.
@@ -1162,8 +1162,13 @@ class AsyncWorkerLaunchMiddleware(AgentMiddleware):
 
     def _launch_catalog(self, launch: Launch, reply: LaunchReply) -> Catalog:
         """The catalog the worker's graph is built from until it adopts its own: its
-        coordinator's, with the model picked for the worker, which deepagents summarizes with."""
-        catalog = self._backend.run.catalog.names_only()
+        coordinator's, with the model picked for the worker, which deepagents summarizes with.
+
+        It names no sandbox: the coordinator's catalog was planned as its run started, maybe
+        before its thread had one, so only the worker's adopted catalog names the sandbox
+        they share.
+        """
+        catalog = self._backend.run.catalog.names_only().model_copy(update={"sandbox": None})
         models = catalog.models
         picked = launch.model_id is not None or launch.effort is not None
         # The graph keeps its model for the whole run, past the backend's Fable switch,

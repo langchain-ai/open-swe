@@ -138,8 +138,9 @@ def definition(
 
     ``sandbox_id`` is the sandbox the backend recorded for the thread, or for a task worker
     its coordinator's: MDA opens only that one and never creates it, so one that is gone
-    ends the run. Without one MDA opens, or creates, its own sandbox for the thread; a task
-    worker's run is an async subagent of its coordinator's, so that is the coordinator's.
+    ends the run. Without one MDA opens, or creates, a sandbox for the run's own thread; a
+    task worker runs on a thread of its own, so only its adopted catalog's ID shares its
+    coordinator's.
     MDA creates it with ``proxy_config`` and writes that before each command; without one,
     which only an external sandbox has, MDA leaves that existing sandbox's proxy config
     alone. The catalog's ``proxy_config`` carries the workspace's, federated cloud rules

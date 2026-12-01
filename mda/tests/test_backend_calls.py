@@ -79,6 +79,7 @@ from rt.gateway import RUN_GATEWAY
 from rt.git_evidence import TurnGit, turn_git
 from rt.kinds import KINDS
 from rt.loop import RunLoop
+from rt.managed_sandbox import OpenedSandbox
 from rt.middleware import BackendRunMiddleware, RunState, RuntimeToolsMiddleware
 from rt.model_calls import MODEL_OUTAGE_MESSAGE, model_call_guards
 from rt.routing import Route, RouteClassifier
@@ -2934,16 +2935,26 @@ async def _launch_worker(
     return messages, calls, held
 
 
+@pytest.mark.parametrize("planned_sandbox_id", [None, "coordinator-sandbox"])
 async def test_a_launched_worker_carries_a_grant_never_its_coordinators_run_token(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, planned_sandbox_id: str | None
 ) -> None:
+    monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
     client = MagicMock()
     client.threads.create = AsyncMock(return_value={"thread_id": "worker-thread"})
     client.runs.create = AsyncMock(return_value={"run_id": "worker-run"})
 
+    coordinator_catalog = COORDINATOR_CATALOG.model_copy(
+        update={
+            "sandbox": _IN_SANDBOX.model_copy(
+                update={"sandbox_id": planned_sandbox_id, "bind_after_prepare": True}
+            )
+        }
+    )
     results, calls, _ = await _launch_worker(
         monkeypatch,
         client,
+        backend=_run_backend("coordinator-token", catalog=coordinator_catalog),
         also=[
             {"name": "check_async_task", "args": {"task_id": "worker-thread"}, "id": "check-1"},
             # An update would interrupt the worker; Open SWE queues messages instead.
@@ -2957,15 +2968,22 @@ async def test_a_launched_worker_carries_a_grant_never_its_coordinators_run_toke
 
     assert client.runs.create.await_args is not None
     launch = client.runs.create.await_args.kwargs
-    # The coordinator's catalog, which the worker's graph is built from until it adopts its own.
+    # The coordinator's catalog, which the worker's graph is built from until it adopts its
+    # own, without the sandbox the coordinator's run was planned with.
     assert launch["context"] == {
         "graph": "agent",
         "__worker_grant": "worker-grant",
-        "__catalog": KINDS["agent"].applied(COORDINATOR_CATALOG).model_dump(mode="json"),
+        "__catalog": KINDS["agent"]
+        .applied(coordinator_catalog)
+        .model_copy(update={"sandbox": None})
+        .model_dump(mode="json"),
         "origin": "github",
         "owner_ls_user_id": "original-owner",
         "visibility": "private",
     }
+    worker = Run(RunContext.model_validate(launch["context"]))
+    with pytest.raises(BackendCallError, match="This run has no sandbox"):
+        _ = worker.sandbox
     assert launch["input"] == {
         "messages": [{"role": "user", "content": "Your assignment: Fix login"}]
     }
@@ -3152,8 +3170,19 @@ async def test_a_worker_launch_mda_failed_to_start_is_made_again_while_it_may_pa
         assert "worker_launched" not in [hook for hook, _ in calls]
 
 
+@pytest.mark.parametrize(
+    "planned_sandbox",
+    [
+        None,
+        _IN_SANDBOX.model_copy(update={"bind_after_prepare": True}),
+        _IN_SANDBOX.model_copy(
+            update={"sandbox_id": "coordinator-sandbox", "bind_after_prepare": True}
+        ),
+    ],
+    ids=["omitted", "unbound", "bound"],
+)
 async def test_a_launched_worker_adopts_its_own_run_token_before_anything_runs(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, planned_sandbox: SandboxSpec | None
 ) -> None:
     monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
     monkeypatch.setattr("rt.middleware.run_id", lambda: "worker-run")
@@ -3174,10 +3203,18 @@ async def test_a_launched_worker_adopts_its_own_run_token_before_anything_runs(
             }
             adopted = {
                 "run_token": "worker-token",
-                "catalog": {"excluded": ["slack_reply"]},
+                "catalog": {
+                    "excluded": ["slack_reply"],
+                    "sandbox": _IN_SANDBOX.model_copy(
+                        update={"sandbox_id": "coordinator-sandbox", "thread_id": "coordinator"}
+                    ).model_dump(mode="json"),
+                },
                 "invocation_id": "worker-invocation",
             }
             return httpx2.Response(200, request=request, json=adopted)
+        if hook == "prepare":
+            assert json["sandbox_id"] == "coordinator-sandbox"
+            assert json["bind_later"] is False
         if hook == REPORTS.name:
             taken = ReportsTaken(replies=[{} for _ in Reports.model_validate(json).items])
             return httpx2.Response(200, request=request, json=taken.model_dump(mode="json"))
@@ -3186,10 +3223,22 @@ async def test_a_launched_worker_adopts_its_own_run_token_before_anything_runs(
     client = MagicMock(is_closed=False)
     client.post = AsyncMock(side_effect=post)
     monkeypatch.setattr("rt.backend.httpx2.AsyncClient", lambda **kwargs: client)
-    backend = _run_backend(None, worker_grant="worker-grant")
+    backend = Run(
+        RunContext.model_validate(
+            {
+                "__worker_grant": "worker-grant",
+                "__catalog": Catalog(sandbox=planned_sandbox).model_dump(mode="json"),
+            }
+        )
+    ).backend
+
+    async def open_sandbox(runtime: object) -> OpenedSandbox:
+        assert backend.run.sandbox.sandbox_id == "coordinator-sandbox"
+        return OpenedSandbox(sandbox_id=backend.run.sandbox.sandbox_id)
+
     graph = create_agent(
         model=FakeListChatModel(responses=["done"]),
-        middleware=[BackendRunMiddleware(backend)],
+        middleware=[BackendRunMiddleware(backend, open_sandbox=open_sandbox)],
     )
 
     await graph.ainvoke(

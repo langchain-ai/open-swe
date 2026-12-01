@@ -344,7 +344,7 @@ class Run:
 
     @property
     def planned(self) -> Catalog:
-        """The catalog the run started with: its coordinator's, for a launched worker."""
+        """The catalog the run started with: its coordinator's, without a sandbox, for a launched worker."""
         if self._planned is None:
             if self._carried is not None:
                 self._planned = self._kind.applied(Catalog.model_validate(self._carried))
@@ -363,7 +363,7 @@ class Run:
     @property
     def sandbox(self) -> SandboxSpec:
         """The thread's sandbox the run works in, as its catalog names it; every run has one."""
-        sandbox = self.planned.sandbox
+        sandbox = self.catalog.sandbox
         if sandbox is None:
             raise BackendCallError("This run has no sandbox")
         return sandbox
