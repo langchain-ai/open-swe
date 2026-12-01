@@ -14,7 +14,7 @@ import shlex
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Final
+from typing import Any
 
 from deepagents.backends.protocol import SandboxBackendProtocol
 from langgraph_sdk import get_client
@@ -45,7 +45,6 @@ from openswe.sandboxes.providers.langsmith import (
 )
 from openswe.sandboxes.providers.registry import SandboxGoneError, connect_existing_sandbox
 from openswe.sandboxes.state import (
-    SANDBOX_BACKENDS,
     SANDBOX_CONNECTIONS,
     SandboxBackendProxy,
     get_or_create_sandbox_backend_proxy,
@@ -55,10 +54,10 @@ from openswe.sandboxes.state import (
     thread_token_repositories,
     unwrap_sandbox_backend,
 )
+from openswe.sandboxes.thread_sandbox import ThreadSandbox
 from openswe.sandboxes.tool_access import SANDBOX_PROXY_CONFIG_METADATA_KEY
 from openswe.tasks.schemas import ThreadMetadata
 from openswe.tasks.store import TaskMembership
-from openswe.threads.index import ThreadSearch
 from openswe.threads.store import THREADS
 from openswe.utils.json_types import JsonObject
 from openswe.utils.startup_trace import aphase
@@ -675,16 +674,9 @@ async def _bind_mda_sandbox(
     config.record_boot(thread_id)
 
 
-# More threads than this bound to one sandbox count as sharing it, without reading them all.
-_SHARED_SANDBOX_SCAN: Final = 200
-
-
 @dataclass(frozen=True, slots=True)
-class BackendSandbox:
+class BackendSandbox(ThreadSandbox):
     """A sandbox the backend made for a thread before Managed Deep Agents owned them."""
-
-    thread_id: str
-    sandbox_id: str
 
     async def hand_to_mda(self) -> str | None:
         """Make MDA the owner of the thread's sandbox; the name MDA adopts it by, or None when
@@ -697,7 +689,7 @@ class BackendSandbox:
         """
         from openswe.sandboxes.providers.langsmith import sandbox_exists
 
-        if await self._shared():
+        if await self.shared():
             logger.info(
                 "Another thread is bound to this thread's sandbox, so Managed Deep Agents "
                 "starts it in a fresh one",
@@ -720,16 +712,6 @@ class BackendSandbox:
         await self.adopt()
         return self.sandbox_id
 
-    async def _shared(self) -> bool:
-        """Whether another thread, not a task worker sharing it, is bound to the sandbox."""
-        bound = await THREADS.search(
-            ThreadSearch(metadata={"sandbox_id": self.sandbox_id}, limit=_SHARED_SANDBOX_SCAN)
-        )
-        return len(bound) >= _SHARED_SANDBOX_SCAN or any(
-            thread.thread_id != self.thread_id and thread.metadata.get("task_id") is None
-            for thread in bound
-        )
-
     async def adopt(self) -> None:
         """Bind the thread to the sandbox as MDA's, under the name it has.
 
@@ -745,21 +727,11 @@ class BackendSandbox:
 
     async def release(self) -> None:
         """Unbind the thread from the sandbox, so its next run starts in a fresh one of MDA's."""
-        self._forget()
-        await THREADS.update(
-            thread_id=self.thread_id,
-            metadata={"sandbox_id": None, SANDBOX_PROXY_CONFIG_METADATA_KEY: None},
-        )
+        await self.unbind()
         logger.info(
             "Handed a thread to Managed Deep Agents",
             extra={"thread_id": self.thread_id, "sandbox_id": self.sandbox_id},
         )
-
-    def _forget(self) -> None:
-        """Drop this process's connection to the sandbox, made while the backend owned it."""
-        SANDBOX_CONNECTIONS.pop(self.sandbox_id, None)
-        if (cached := SANDBOX_BACKENDS.get(self.thread_id)) is not None:
-            cached.detach()
 
 
 def get_cached_sandbox_backend(

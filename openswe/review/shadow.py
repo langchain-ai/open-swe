@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import TypedDict
 from uuid import UUID, uuid7
 
-from sqlalchemy import ForeignKey, select
+from sqlalchemy import ForeignKey, select, update
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -35,6 +35,7 @@ from openswe.review.findings import (
 from openswe.review.publish import PublishSelection, ReviewAssessment
 from openswe.run_config import RunConfig
 from openswe.thread_ids import review_shadow_thread_id
+from openswe.threads import succession
 from openswe.threads.creation import ensure_titled_thread
 from openswe.users.models import User
 from openswe.utils.time import now_iso
@@ -145,6 +146,7 @@ class ReviewShadow(Base):
     async def start(
         self, control: RunConfig, pull: PullRequest, *, kickoff: str, pr_title: str
     ) -> None:
+        await self._follow_successor()
         client = dispatch_client()
         await ensure_titled_thread(
             client,
@@ -195,6 +197,20 @@ class ReviewShadow(Base):
                 "re_review": bool(configurable.get("re_review")),
             },
         )
+
+    async def _follow_successor(self) -> None:
+        """Move the shadow to its thread's successor, made once LangSmith deleted its sandbox,
+        so the findings its runs record there still find this row."""
+        thread_id = await succession.succeed(self.reviewer_thread_id, restart_deleted=True)
+        if thread_id == self.reviewer_thread_id:
+            return
+        async with postgres.session() as session:
+            await session.execute(
+                update(ReviewShadow)
+                .where(ReviewShadow.id == self.id)
+                .values(reviewer_thread_id=thread_id)
+            )
+        self.reviewer_thread_id = thread_id
 
     @classmethod
     async def findings_of(cls, thread_id: str) -> list[Finding] | None:

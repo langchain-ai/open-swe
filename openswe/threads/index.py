@@ -543,22 +543,24 @@ async def set_status(thread_id: str, status: ThreadStatus) -> None:
             await Topic.PULL_REQUESTS.invalidate(conn, key=key)
 
 
-async def delete(thread_id: str) -> bool:
-    async with transaction() as conn:
-        row = (
-            (
-                await conn.execute(
-                    text(
-                        f"DELETE FROM thread_index WHERE thread_id = :thread_id RETURNING {_COLUMNS}"
-                    ),
-                    {"thread_id": thread_id},
-                )
+async def delete(thread_id: str, *, conn: AsyncConnection | None = None) -> bool:
+    """Remove the thread from the index; a supplied ``conn`` keeps it in the caller's
+    transaction."""
+    if conn is None:
+        async with transaction() as connection:
+            return await delete(thread_id, conn=connection)
+    row = (
+        (
+            await conn.execute(
+                text(f"DELETE FROM thread_index WHERE thread_id = :thread_id RETURNING {_COLUMNS}"),
+                {"thread_id": thread_id},
             )
-            .mappings()
-            .first()
         )
-        if row is not None:
-            await Topic.THREADS.activity(conn, IndexedThread.from_row(row).metadata)
+        .mappings()
+        .first()
+    )
+    if row is not None:
+        await Topic.THREADS.activity(conn, IndexedThread.from_row(row).metadata)
     return row is not None
 
 

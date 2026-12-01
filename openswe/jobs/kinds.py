@@ -67,9 +67,11 @@ from openswe.plugins.records import (
 )
 from openswe.proactivity.heartbeat import ProactiveHeartbeat
 from openswe.review.approval_withdrawal import ApprovalWithdrawal
+from openswe.review.sandboxes import ReviewSandboxes
 from openswe.routing.channel_rules import JOIN_JOB as CHANNEL_RULE_JOIN
 from openswe.routing.channel_rules import KICKOFF_JOB as CHANNEL_RULE_KICKOFF
 from openswe.routing.channel_rules import RuleChannel
+from openswe.sandboxes.thread_sandbox import ThreadSandbox
 
 __all__ = ["WORKER"]
 from openswe.execution_images import EXECUTION_IMAGES
@@ -118,6 +120,8 @@ WORKER.register(GITHUB_QUOTA_SAMPLE)(InstallationQuota.sample)
 WORKER.register(SANDBOX_GITHUB_CALL_PURGE)(SandboxGitHubCalls.purge)
 WORKER.register("event_subscription_timeout")(EventSubscription.wake_on_timeout)
 WORKER.register(ApprovalWithdrawal.JOB)(ApprovalWithdrawal.retry)
+WORKER.register(ThreadSandbox.DELETE_JOB)(ThreadSandbox.delete_job)
+WORKER.register(ReviewSandboxes.JOB)(ReviewSandboxes.run)
 WORKER.register(ReviewScoutTarget.RETRY_JOB)(ReviewScoutTarget.retry)
 WORKER.register(TASK_MESSAGE_DELIVERY)(TaskMessage.retry)
 WORKER.register(ProactiveHeartbeat.JOB)(ProactiveHeartbeat.run)

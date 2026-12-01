@@ -26,6 +26,7 @@ from openswe.agent_api.client import (
     RUNTIME_METADATA_KEY,
     mda_graph_for,
 )
+from openswe.database.postgres import transaction
 from openswe.dispatch import channel_of
 from openswe.sandboxes.this_mac import MacSandbox
 from openswe.tasks.store import sidebar_memberships
@@ -311,6 +312,8 @@ class ThreadStore:
         return updated
 
     async def delete(self, thread: IndexedThread) -> None:
+        """Delete the thread, and with it the sandbox it owns, which LangSmith keeps until then."""
+        from openswe.sandboxes.thread_sandbox import ThreadSandbox
         from openswe.tasks.messages import TaskMessage
 
         await self.copies.settled(thread.thread_id)
@@ -318,7 +321,12 @@ class ThreadStore:
         if thread.runtime == "mda":
             # MDA threads made before the Agent Server was sealed kept a copy here too.
             await RUNTIMES.local.delete(thread.thread_id)
-        await index.delete(thread.thread_id)
+        sandbox = ThreadSandbox.owned_by(thread.thread_id, thread.metadata)
+        # Nothing else deletes the sandbox, so its deletion commits with the index row's.
+        async with transaction() as conn:
+            await index.delete(thread.thread_id, conn=conn)
+            if sandbox is not None:
+                await sandbox.schedule_delete(conn=conn)
         await TaskMessage.forget(thread.thread_id)
 
     async def state(

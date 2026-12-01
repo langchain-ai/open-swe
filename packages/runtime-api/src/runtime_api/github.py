@@ -104,6 +104,9 @@ type GitHubWorkName = Literal[
     "stop_preview_runs_on_close",
     # A pull request closed: what reviews saved to apps for it is deleted.
     "delete_app_documents_on_close",
+    # A pull request closed: its review threads' sandboxes are deleted an hour later; reopened
+    # within that hour, it keeps them.
+    "delete_review_sandboxes_on_close",
     "settle_human_reviews",
     "update_reviewer_watch",
     # The walkthrough plans an open pull request, drafts included, past the public-repo gate.

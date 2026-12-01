@@ -19,7 +19,7 @@ SUCCEEDED_BY_KEY: Final = "succeeded_by"
 # Point at runs on another thread, which a successor or a copy has none of.
 RUN_KEYS: Final = frozenset({"latest_run_id", "latest_run_status", "current_reviewer_run_id"})
 # Pull request work that starts over on a successor once its sandbox is deleted.
-RESTARTABLE_KINDS: Final = frozenset({"reviewer", "review-scout"})
+RESTARTABLE_KINDS: Final = frozenset({"reviewer", "review-scout", "reviewer-shadow"})
 
 
 async def succeed(thread_id: str, *, restart_deleted: bool = False) -> str:

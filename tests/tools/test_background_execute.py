@@ -881,7 +881,8 @@ async def test_reattach_reconciles_tracked_tasks() -> None:
     """A reconnect, to the sandbox the thread kept or to the one MDA opened after, finds lost tasks."""
     import asyncio
 
-    from openswe.sandboxes.lifecycle import SANDBOX_BACKENDS, ensure_sandbox_for_thread
+    from openswe.sandboxes.lifecycle import ensure_sandbox_for_thread
+    from openswe.sandboxes.state import SANDBOX_BACKENDS
 
     SANDBOX_BACKENDS.clear()
     sandbox = MagicMock()

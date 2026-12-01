@@ -153,6 +153,17 @@ class TestDeletedReviewerRecovery:
             assert await succession.succeed(THREAD, restart_deleted=True) == THREAD
         assert len(self.store.rows) == 1
 
+    @pytest.mark.parametrize("kind", ["review-scout", "reviewer-shadow"])
+    async def test_every_review_kind_restarts(self, kind: str) -> None:
+        self.store.rows[THREAD].metadata["kind"] = kind
+        with patch(
+            "openswe.sandboxes.providers.langsmith.sandbox_exists",
+            new=AsyncMock(return_value=False),
+        ):
+            assert await succession.succeed(THREAD, restart_deleted=True) == (
+                mda_successor_thread_id(THREAD)
+            )
+
     @pytest.mark.parametrize("kind,restart", [("agent", True), ("reviewer", False)])
     async def test_ordinary_threads_and_non_restart_calls_are_unchanged(
         self, kind: str, restart: bool

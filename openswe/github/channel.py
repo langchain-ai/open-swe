@@ -57,6 +57,7 @@ from openswe.github.work import delivery_work
 from openswe.human_review.completed_reviews import CompletedReview
 from openswe.mda_channels.api import ChannelCall
 from openswe.merge_queue.controller import wake_native_queue
+from openswe.review.sandboxes import ReviewSandboxes
 from openswe.review_apps.cleanup import ReviewAppData
 from openswe.schedules import store as schedules
 from openswe.threads.router import (
@@ -242,6 +243,7 @@ def _tasks(
         # screenshots; they're kept only while it's open.
         "stop_preview_runs_on_close": lambda: service.PreviewReady.stop_on_close(payload),
         "delete_app_documents_on_close": lambda: ReviewAppData.delete_on_close(payload),
+        "delete_review_sandboxes_on_close": lambda: ReviewSandboxes.on_close(payload),
         "settle_human_reviews": lambda: service.settle_human_reviews(payload),
         "update_reviewer_watch": lambda: service.process_github_pr_close(payload),
         "review_pull_request": lambda: _review_pull_request(payload),
