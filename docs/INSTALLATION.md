@@ -14,13 +14,14 @@ Install `Robin.app` from a `Robin-*` release download in the [releases](https://
 Release downloads retain legacy `Open-SWE-*` aliases for existing installers.
 The app bundles the `robin` CLI, with `oswe` retained as a compatibility alias; existing profiles, credentials, and the `com.langchain.openswe` bundle ID stay unchanged.
 
-The Homebrew cask identifier remains `langchain-ai/tap/open-swe-desktop` until the external tap is updated:
+On Apple Silicon Macs, install it with Homebrew:
 
 ```sh
-brew install --cask langchain-ai/tap/open-swe-desktop
+brew install --cask langchain-ai/tap/robin
 ```
 
-The tap needs its app path and CLI links updated before it can install Robin-branded releases; see the rollout checklist.
+The cask was renamed from `open-swe-desktop`, and Homebrew's tap trust doesn't follow a rename.
+If you installed it under the old name, run `brew trust --cask langchain-ai/tap/robin`, `brew update` and `brew migrate --cask langchain-ai/tap/open-swe-desktop` once, in that order.
 For current platform requirements and installation details, see [Robin Desktop](../desktop/README.md#install-on-macos).
 
 ## Repository trust model

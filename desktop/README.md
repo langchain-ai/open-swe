@@ -65,12 +65,14 @@ Set `ALLOWED_GITHUB_ORGS` or `ALLOWED_GITHUB_USERS` on that backend to control w
 On Apple Silicon Macs running macOS Ventura or later, you can install with Homebrew:
 
 ```sh
-brew install --cask langchain-ai/tap/open-swe-desktop
+brew install --cask langchain-ai/tap/robin
 ```
 
 This installs Robin and links the `robin` and `oswe` commands onto your `PATH`; both share configuration and credentials.
 The CLI updates with the app.
-If you installed the cask before 0.3.13, run `brew reinstall --cask open-swe-desktop` once to switch to `Robin.app` and get the `robin` link (a plain `brew upgrade` skips auto-updating casks).
+The cask was renamed from `open-swe-desktop`, and Homebrew's tap trust doesn't follow a rename.
+If you installed it under the old name, run `brew trust --cask langchain-ai/tap/robin`, `brew update` and `brew migrate --cask langchain-ai/tap/open-swe-desktop` once, in that order.
+If you installed before 0.3.13, also run `brew reinstall --cask robin` once to switch to `Robin.app` and get the `robin` link (a plain `brew upgrade` skips auto-updating casks).
 
 To build and install from source, install Git, Node.js 26, and [Bun](https://bun.com/docs/installation), clone this repository, then run this from its root:
 
@@ -143,7 +145,7 @@ Build outputs are written to `desktop/dist/`; the bundle is `Robin.app`.
 The source installer replaces a verified `Open SWE.app` in the same Applications directory after installing Robin; it does not remove profile or CLI data.
 If an older copy remains in a different Applications directory, remove that app bundle manually after quitting it.
 Release assets use `Robin-*` names, with `Open-SWE-*` aliases for compatibility.
-The `desktop-v*` tags, original stable update feed, and `open-swe-desktop` Homebrew cask stay unchanged.
+The `desktop-v*` tags and original stable update feed stay unchanged; the Homebrew cask is `robin`, with `open-swe-desktop` kept as its former name.
 There is one desktop product and version, not separate coding and general-purpose distributions.
 An update from an installed Open SWE app and a Homebrew reinstall still need macOS smoke tests to verify bundle replacement, preserved sessions, and the CLI link.
 

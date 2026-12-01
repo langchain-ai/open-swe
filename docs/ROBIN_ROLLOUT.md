@@ -34,7 +34,7 @@ Existing deployments still need these administrator and release checks before ro
 ## Desktop release and IT
 
 - [ ] Publish signed, notarized `Robin-*` downloads with legacy `Open-SWE-*` aliases; confirm both download names install `Robin.app`
-- [ ] Have the external Homebrew tap maintainer update the `open-swe-desktop` cask's app path to `Robin.app` and expose `robin` alongside `oswe`; keep the existing cask identifier until that migration is coordinated
+- [x] Have the external Homebrew tap maintainer update the cask's app path to `Robin.app`, expose `robin` alongside `oswe`, and rename the cask from `open-swe-desktop` to `robin`; users who trusted only the old cask run `brew trust --cask langchain-ai/tap/robin` once
 - [ ] Pilot a **signed native macOS upgrade** from the current app: confirm replacement of `Open SWE.app`, existing login and Keychain decryption, backend configuration, projects, local tasks, window state, single-instance behavior, Universal Links, downloaded UI updates, and both CLI commands
 - [ ] Have IT update managed-install paths, allowlists, inventory display names, and support documentation; retain the `com.langchain.openswe` bundle ID, legacy Electron profiles, Keychain identity, and `~/.open-swe` configuration so users keep their data
 - [ ] Publish the native desktop release as well as backend/UI changes; Linux or unsigned development checks do not establish signed macOS upgrade behavior
