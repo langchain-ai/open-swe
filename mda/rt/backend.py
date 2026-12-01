@@ -475,6 +475,13 @@ class RunContext(BaseModel):
     visibility: str | None = None
     # JSON, not Catalog: the gRPC runtime serializes only the context's top level.
     catalog: dict[str, JsonValue] | None = Field(default=None, alias="__catalog")
+    # The trace a run nests in. Named so the backend's empty values reach configurable:
+    # a run that left them out would nest in whatever trace its thread last kept.
+    # The trace headers a dashboard send starts its run with replace them there.
+    nest_trace: str = Field(default="", alias="langsmith-trace")
+    nest_trace_metadata: dict[str, JsonValue] = Field(
+        default_factory=dict, alias="langsmith-metadata"
+    )
     _run: Run | None = PrivateAttr(default=None)
 
     def run(self) -> Run:

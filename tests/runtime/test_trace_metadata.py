@@ -78,6 +78,9 @@ async def test_run_starts_with_stored_owners_langsmith_identity(
     assert rewritten["metadata"]["visibility"] == visibility
     assert rewritten["config"]["metadata"]["visibility"] == visibility
     assert rewritten["context"]["visibility"] == visibility
+    # Never nests in a trace the thread kept from an earlier dashboard send.
+    assert rewritten["context"]["langsmith-trace"] == ""
+    assert rewritten["context"]["langsmith-metadata"] == {}
     handle_holder.assert_not_awaited()
     if state in {"linked", "unlinked", "ambiguous"}:
         get_owner.assert_awaited_once_with(owner_id)

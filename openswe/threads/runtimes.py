@@ -767,6 +767,11 @@ class MdaRuntime:
             )
         )
         context.update(trace_access)
+        # No trace to nest in, unless the run's start sends its own trace headers (a
+        # dashboard send): otherwise the run nests in the send trace its thread kept,
+        # where the cost lookup, which matches a run by its own root, never finds it.
+        context["langsmith-trace"] = ""
+        context["langsmith-metadata"] = {}
         if isinstance(streaming, bool):
             # Context replaces configurable on the server, so the stream marker rides in
             # it; ``False`` too, or the run inherits the ``True`` its thread kept.
