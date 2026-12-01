@@ -50,6 +50,7 @@ from openswe.slack.orphan import (
 from openswe.slack.records import SlackRun, SlackThread, store_slack_message_run_mapping
 from openswe.slack.review_links import preserve_github_links as github_link_delivery
 from openswe.slack.routed_work import RoutedWork
+from openswe.slack.run_feedback import RunFeedbackValue
 from openswe.slack.thinking import restore_slack_thinking_status, settle_slack_thread_status
 from openswe.slack.tools.read_thread_messages import fetch_and_format_thread
 from openswe.threads.store import THREADS
@@ -217,13 +218,18 @@ async def send_slack_reply(
         )
         if has_options and len(message) > _NATIVE_MARKDOWN_MAX_CHARS:
             return _oversized_options_error(message)
-        reserve = _WEB_LINK_BLOCKS + int(automation)
+        feedback = (
+            RunFeedbackValue.block(run_id)
+            if response_type == "final" and run_id and triggering_user_id and not automation
+            else None
+        )
+        reserve = _WEB_LINK_BLOCKS + int(automation) + int(feedback is not None)
         if blocks is not None and len(blocks) + reserve > MESSAGE_MAX_BLOCKS:
             return {
                 "success": False,
                 "error": "Message exceeds Slack's block budget",
                 "retry": True,
-                "hint": "Retry with fewer blocks, leaving room for the dashboard link.",
+                "hint": "Retry with fewer blocks, leaving room for the dashboard link and reply controls.",
             }
         slack_blocks = blocks
         if blocks is None:
@@ -232,6 +238,8 @@ async def send_slack_reply(
             )
             if len(message) > _NATIVE_MARKDOWN_MAX_CHARS:
                 message = markdown_to_mrkdwn(message)
+        if feedback is not None and slack_blocks:
+            slack_blocks = [*slack_blocks, *block_payload([feedback])]
         usage = _usage_with_effort(summarize_run_usage(state), state, cfg)
         agent_thread_id = None if (str(thread_ts) == "0") else str(thread_id or "") or None
         if automation:

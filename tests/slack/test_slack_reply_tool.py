@@ -349,7 +349,7 @@ async def test_slack_reply_hints_not_to_retry_channel_errors(
 
 @pytest.mark.parametrize("response_type", ["progress", "final"])
 @pytest.mark.parametrize("options", [None, ["Yes", "No"]])
-async def test_replies_have_no_feedback_buttons(
+async def test_final_replies_offer_feedback_on_their_run(
     monkeypatch: pytest.MonkeyPatch,
     response_type: Literal["progress", "final"],
     options: list[str] | None,
@@ -369,13 +369,20 @@ async def test_replies_have_no_feedback_buttons(
     assert post.await_args is not None
     blocks = post.await_args.kwargs["blocks"]
     feedback = [block for block in blocks if block["type"] == "context_actions"]
-    assert feedback == []
+    if response_type == "final":
+        [widget] = feedback[0]["elements"]
+        assert widget["type"] == "feedback_buttons"
+        assert widget["action_id"] == "open_swe_run_feedback"
+        for button, rating in (("positive_button", "up"), ("negative_button", "down")):
+            assert json.loads(widget[button]["value"]) == {"run_id": "run-1", "rating": rating}
+    else:
+        assert feedback == []
     assert blocks[0] == {"type": "markdown", "text": "Answer"}
     if options:
         assert blocks[1]["type"] == "actions"
 
 
-async def test_long_reply_retains_all_text_without_feedback(
+async def test_long_reply_retains_all_text_with_feedback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config = _config()
@@ -392,8 +399,9 @@ async def test_long_reply_retains_all_text_without_feedback(
     }
     assert post.await_args is not None
     blocks = post.await_args.kwargs["blocks"]
-    assert "".join(block["text"]["text"] for block in blocks) == "x" * 12001
-    assert all(len(block["text"]["text"]) <= 3000 for block in blocks)
+    assert blocks[-1]["type"] == "context_actions"
+    assert "".join(block["text"]["text"] for block in blocks[:-1]) == "x" * 12001
+    assert all(len(block["text"]["text"]) <= 3000 for block in blocks[:-1])
 
 
 async def test_slack_reply_keeps_code_highlighted_over_native_limit(
@@ -444,9 +452,11 @@ async def test_slack_reply_rejects_oversized_message_with_options(
     post.assert_not_awaited()
 
 
-@pytest.mark.parametrize("response_type", ["progress", "final"])
-@pytest.mark.parametrize("count,accepted", [(49, True), (50, False)])
-async def test_custom_blocks_reserve_room_for_the_dashboard_link(
+@pytest.mark.parametrize(
+    "response_type,count,accepted",
+    [("progress", 49, True), ("progress", 50, False), ("final", 48, True), ("final", 49, False)],
+)
+async def test_custom_blocks_reserve_room_for_the_dashboard_link_and_feedback(
     monkeypatch: pytest.MonkeyPatch,
     count: int,
     accepted: bool,
@@ -466,6 +476,11 @@ async def test_custom_blocks_reserve_room_for_the_dashboard_link(
     if not accepted:
         assert result["retry"] is True
         post.assert_not_awaited()
+    elif response_type == "final":
+        assert post.await_args is not None
+        posted_blocks = post.await_args.kwargs["blocks"]
+        assert len(posted_blocks) == 49
+        assert posted_blocks[-1]["type"] == "context_actions"
 
 
 async def test_reply_moves_the_thread_to_the_dashboard_when_its_slack_thread_is_gone(

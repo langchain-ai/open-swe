@@ -66,6 +66,23 @@ class ContextBlock(TypedDict):
     elements: list[TextObject]
 
 
+class FeedbackButton(TypedDict):
+    text: PlainText
+    value: str
+
+
+class FeedbackButtons(TypedDict):
+    type: Literal["feedback_buttons"]
+    action_id: str
+    positive_button: FeedbackButton
+    negative_button: FeedbackButton
+
+
+class ContextActionsBlock(TypedDict):
+    type: Literal["context_actions"]
+    elements: list[FeedbackButtons]
+
+
 class DividerBlock(TypedDict):
     type: Literal["divider"]
 
@@ -164,6 +181,7 @@ type Block = (
     | ContainerBlock
     | MarkdownBlock
     | ContextBlock
+    | ContextActionsBlock
     | DividerBlock
     | ImageBlock
     | RichTextBlock
