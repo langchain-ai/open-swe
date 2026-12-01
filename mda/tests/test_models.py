@@ -112,6 +112,19 @@ def test_an_anthropic_model_streams() -> None:
     assert model.max_retries == 0
 
 
+@pytest.mark.parametrize(
+    "model_id",
+    [
+        "openai:gpt-6.1-sol",
+        "google_genai:gemini-4-carbon",
+        "fireworks:accounts/fireworks/models/kimi-k3",
+        "baseten:moonshot/kimi",
+    ],
+)
+def test_every_gateway_model_streams(model_id: str) -> None:
+    assert getattr(build_model(_spec(model_id, "high")), "streaming", None) is True
+
+
 def test_an_anthropic_model_builds_with_an_anthropic_proxy_set(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

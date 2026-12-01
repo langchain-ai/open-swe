@@ -526,9 +526,11 @@ def model_init_kwargs(
     if model_id.startswith(_TIMEOUT_PROVIDER_PREFIXES):
         model_kwargs.setdefault("timeout", DEFAULT_REQUEST_TIMEOUT_SECONDS)
 
-    if model_id.startswith("anthropic:"):
-        # Runs aren't streamed, and without a stream LangSmith has no time to first
-        # token and a long answer is cut off by the non-streaming request timeout.
+    if model_id.startswith(_TIMEOUT_PROVIDER_PREFIXES):
+        # Stream every call, not only those a person watches: Slack and GitHub runs
+        # aren't streamed. Without a stream LangSmith has no time to first token, a
+        # call that never answers can't be told from a slow one before the request
+        # timeout, and a long answer is cut off by that timeout.
         model_kwargs.setdefault("streaming", True)
     timeout = model_kwargs.get("timeout")
     overrides = gateway_overrides(

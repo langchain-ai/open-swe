@@ -1388,6 +1388,8 @@ async def test_provider_http_retries_are_owned_by_model_middleware(
             update={
                 "use_responses_api": False,
                 "include": None,
+                # The mock answers with whole Chat Completions, not a stream.
+                "streaming": False,
                 "async_client": openai.AsyncOpenAI(
                     api_key="test", max_retries=model.max_retries, http_client=client
                 ).chat.completions,
