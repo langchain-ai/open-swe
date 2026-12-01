@@ -6,6 +6,8 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { AutomationEditor } from "./AutomationEditor"
+import type { ModelSelection } from "@/features/agents/lib/provider/useModelOptions"
+import type { ModelOption } from "@/lib/api"
 import { localTimeZone } from "@/features/automations/lib/cron"
 import { useSession } from "@/lib/session"
 
@@ -15,6 +17,8 @@ const mocks = vi.hoisted(() => ({
   triggerMutate: vi.fn(),
   navigate: vi.fn(),
   triggerPending: false,
+  models: [] as ModelOption[],
+  defaultSelection: null as ModelSelection | null,
   repositories: [] as Array<{
     full_name: string
     private: boolean
@@ -61,7 +65,10 @@ vi.mock("@/features/agents/lib/queries", () => ({
   }),
 }))
 vi.mock("@/features/agents/lib/provider/useModelOptions", () => ({
-  useModelOptions: () => ({ models: [], defaultSelection: null }),
+  useModelOptions: () => ({
+    models: mocks.models,
+    defaultSelection: mocks.defaultSelection,
+  }),
 }))
 vi.mock("@/features/automations/lib/useUnsavedChangesWarning", () => ({
   useUnsavedChangesWarning: () => vi.fn(),
@@ -136,6 +143,8 @@ afterEach(() => {
   vi.clearAllMocks()
   mocks.triggerPending = false
   mocks.repositories = []
+  mocks.models = []
+  mocks.defaultSelection = null
 })
 
 const TEMPLATE = {
@@ -166,12 +175,34 @@ const SCHEDULE = {
 }
 
 describe("AutomationEditor", () => {
-  it("keeps legacy schedules in UTC when another field is edited", () => {
+  it("keeps legacy schedules in UTC and their hidden model when another field is edited", () => {
     viewInTimeZone("Europe/London")
     signInAsAdmin()
-    render(<AutomationEditor mode="edit" schedule={SCHEDULE} />, {
-      wrapper: TooltipProvider,
-    })
+    mocks.models = [
+      {
+        id: "google_genai:gemini-4-neon",
+        label: "Gemini 4 Neon",
+        efforts: ["high"],
+        default_effort: "high",
+        supports_images: true,
+        hidden: true,
+      },
+    ]
+    mocks.defaultSelection = { modelId: "openai:gpt-6.1-sol", effort: "low" }
+    render(
+      <AutomationEditor
+        mode="edit"
+        schedule={{
+          ...SCHEDULE,
+          model: "google_genai:gemini-4-neon",
+          effort: "high",
+          system: true,
+        }}
+      />,
+      {
+        wrapper: TooltipProvider,
+      }
+    )
 
     expect(
       screen.getByRole("combobox", { name: "Time zone" }).textContent
@@ -181,9 +212,11 @@ describe("AutomationEditor", () => {
     })
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }))
 
-    expect(mocks.updateMutate.mock.calls[0]?.[0].body.triggers).toEqual([
-      { kind: "schedule", cron: "0 9 * * *", timezone: "UTC" },
-    ])
+    expect(mocks.updateMutate.mock.calls[0]?.[0].body).toMatchObject({
+      triggers: [{ kind: "schedule", cron: "0 9 * * *", timezone: "UTC" }],
+      model_id: "google_genai:gemini-4-neon",
+      effort: "high",
+    })
   })
 
   it("edits one schedule's time zone without changing another trigger's zone or cron", () => {

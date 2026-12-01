@@ -14583,7 +14583,7 @@
     },
     "/dashboard/api/options": {
       "get": {
-        "description": "The selectable models and effective global defaults.",
+        "description": "The supported models and effective global defaults.",
         "operationId": "options_dashboard_api_options_get",
         "responses": {
           "200": {

@@ -353,6 +353,7 @@ export interface ModelOption {
   default_effort: string
   supports_images: boolean
   can_be_default?: boolean
+  hidden?: boolean
   context_window?: number | null
 }
 

@@ -186,14 +186,17 @@ async def model_choice(
     effort: str | None,
 ) -> tuple[str, str]:
     settings = await get_settings()
-    choices = available_requested_models(fable_enabled=settings.fable_enabled)
+    choices = available_requested_models(fable_enabled=settings.fable_enabled, include_hidden=True)
     default_model, default_effort = settings.default_model("agent")
     inherited_model, inherited_effort = thread_model_choice(metadata)
     chosen_model = model or (inherited_model if inherited_model in choices else default_model)
     option = choices.get(chosen_model)
     if option is None:
         raise ValueError(
-            f"The requested model is not available; choose one of {', '.join(choices)}"
+            "The requested model is not available; choose one of "
+            + ", ".join(
+                model_id for model_id, choice in choices.items() if not choice.get("hidden")
+            )
         )
     chosen_effort = effort or (
         inherited_effort

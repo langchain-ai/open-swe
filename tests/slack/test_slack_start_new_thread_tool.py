@@ -358,6 +358,7 @@ async def test_a_breakout_mda_cant_open_starts_no_run(
     [
         ("unknown:model", None),
         ("anthropic:claude-fable-5-2", None),
+        ("google_genai:gemini-4-neon", None),
         ("anthropic:claude-opus-5-5", "none"),
     ],
 )
@@ -386,11 +387,23 @@ async def test_breakout_rejects_invalid_model_settings_without_creating_thread(
     post.assert_not_awaited()
 
 
-@pytest.mark.parametrize("model", [None, "anthropic:claude-opus-5-5"])
+@pytest.mark.parametrize(
+    ("model", "effort", "inherited_model"),
+    [
+        (None, None, None),
+        ("anthropic:claude-opus-5-5", None, None),
+        (None, "high", "google_genai:gemini-4-neon"),
+    ],
+)
 async def test_web_breakout_does_not_post_or_bind_slack(
-    monkeypatch: pytest.MonkeyPatch, model: str | None
+    monkeypatch: pytest.MonkeyPatch,
+    model: str | None,
+    effort: str | None,
+    inherited_model: str | None,
 ) -> None:
-    monkeypatch.setattr("openswe.run_config.get_config", _config)
+    config = _config()
+    config["configurable"]["resolved_agent_model_id"] = inherited_model
+    monkeypatch.setattr("openswe.run_config.get_config", lambda: config)
     dispatch = AsyncMock(return_value=True)
     post = AsyncMock()
     bind = AsyncMock()
@@ -398,14 +411,16 @@ async def test_web_breakout_does_not_post_or_bind_slack(
     monkeypatch.setattr(slack_breakout_tool, "post_slack_top_level_message_with_ts", post)
     monkeypatch.setattr(slack_breakout_tool, "bind_slack_thread_id", bind)
     result = await slack_breakout_tool.slack_breakout_thread(
-        "Side question", "Explain this", destination="web", model=model
+        "Side question", "Explain this", destination="web", model=model, effort=effort
     )
     assert result["success"] is True
     assert "slack_url" not in result
     request = dispatch.await_args.args[0]
     assert request.context_thread_ts == _config()["configurable"]["slack_thread"]["thread_ts"]
     assert request.text == "Explain this"
-    assert dispatch.await_args.kwargs["model_choice"] == ((model, "high") if model else None)
+    assert dispatch.await_args.kwargs["model_choice"] == (
+        (model or inherited_model, "high") if model or inherited_model else None
+    )
     post.assert_not_awaited()
     bind.assert_not_awaited()
 

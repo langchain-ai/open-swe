@@ -110,6 +110,24 @@ async def test_worker_model_overrides_and_defaults(monkeypatch: pytest.MonkeyPat
     with pytest.raises(ValueError, match="not supported"):
         await service.model_choice(metadata, None, "none")
 
+    neon = "google_genai:gemini-4-neon"
+    with pytest.raises(ValueError, match="choose one of") as invalid_model:
+        await service.model_choice(metadata, "unsupported-model", None)
+    assert neon not in str(invalid_model.value)
+    assert WORKSPACE_MODEL in str(invalid_model.value)
+
+    settings = Settings({"default_agent_model": neon, "default_agent_reasoning_effort": "low"})
+    monkeypatch.setattr(service, "get_settings", AsyncMock(return_value=settings))
+    assert await service.model_choice({}, None, None) == (neon, "low")
+    assert await service.model_choice({"model": neon, "effort": "high"}, None, None) == (
+        neon,
+        "high",
+    )
+    assert await service.model_choice({"model": neon, "effort": "high"}, MODEL, None) == (
+        MODEL,
+        "low",
+    )
+
 
 @pytest.mark.parametrize(
     ("coordinator", "channel"),

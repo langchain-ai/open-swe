@@ -41,11 +41,14 @@ NON_DEFAULT_MODEL_IDS: frozenset[str] = frozenset(
 )
 
 
-def available_requested_models(*, fable_enabled: bool) -> dict[str, ModelOption]:
+def available_requested_models(
+    *, fable_enabled: bool, include_hidden: bool = False
+) -> dict[str, ModelOption]:
     return {
         model["id"]: model
         for model in SUPPORTED_MODELS
-        if fable_enabled or model["id"] not in FABLE_MODEL_IDS
+        if (include_hidden or not model.get("hidden", False))
+        and (fable_enabled or model["id"] not in FABLE_MODEL_IDS)
     }
 
 

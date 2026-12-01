@@ -1,4 +1,4 @@
-"""Selectable models and global defaults offered to the profile editor."""
+"""Supported models and global defaults offered to the profile editor."""
 
 from fastapi import APIRouter
 
@@ -10,7 +10,7 @@ router = APIRouter(tags=["options"])
 
 @router.get("/options")
 async def options() -> dict[str, object]:
-    """The selectable models and effective global defaults."""
+    """The supported models and effective global defaults."""
     settings = await get_settings()
     agent_model, agent_effort = settings.default_model("agent")
     subagent_model, subagent_effort = settings.default_subagent_model("agent")
@@ -26,7 +26,9 @@ async def options() -> dict[str, object]:
     )
     return {
         "default_repo": settings.get("default_repo"),
-        "models": list(available_requested_models(fable_enabled=fable_enabled).values()),
+        "models": list(
+            available_requested_models(fable_enabled=fable_enabled, include_hidden=True).values()
+        ),
         "model_selection_enabled": settings.get("model_selection_enabled") is True,
         "default_agent_model": agent_model,
         "default_agent_reasoning_effort": agent_effort,

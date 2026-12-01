@@ -36,17 +36,19 @@ export function ModelSelect({
   contentClassName,
   ...props
 }: ModelSelectProps) {
-  const options = models.map((model): ChatComposerModelOption => {
-    const provider = PROVIDERS.get(model.id.split(":", 1)[0] ?? "")
-    const disabled = requireImageSupport && !model.supports_images
-    return {
-      value: model.id,
-      label: model.label,
-      group: provider?.name ?? "Other Models",
-      icon: provider?.icon ?? <CpuIcon size={16} />,
-      disabled,
-    }
-  })
+  const options = models
+    .filter((model) => !model.hidden)
+    .map((model): ChatComposerModelOption => {
+      const provider = PROVIDERS.get(model.id.split(":", 1)[0] ?? "")
+      const disabled = requireImageSupport && !model.supports_images
+      return {
+        value: model.id,
+        label: model.label,
+        group: provider?.name ?? "Other Models",
+        icon: provider?.icon ?? <CpuIcon size={16} />,
+        disabled,
+      }
+    })
   return (
     <ChatComposerModelSelect
       options={leadingOption ? [leadingOption, ...options] : options}
@@ -56,6 +58,10 @@ export function ModelSelect({
         contentClassName
       )}
       {...props}
+      placeholder={
+        models.find((model) => model.id === props.value)?.label ??
+        props.placeholder
+      }
     />
   )
 }

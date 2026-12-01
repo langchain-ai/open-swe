@@ -177,15 +177,21 @@ async def test_initial_handoff_persists_before_work_and_attributes_selected_mode
     infer.assert_awaited_once()
 
 
-async def test_a_saved_choice_no_longer_offered_falls_back_to_the_runs_model(
-    handoff: Handoff,
+@pytest.mark.parametrize(
+    ("saved", "expected"),
+    [
+        ("google_genai:gemini-4-argon", None),
+        ("google_genai:gemini-4-neon", "google_genai:gemini-4-neon"),
+        ("anthropic:claude-fable-5-2", None),
+    ],
+)
+async def test_a_saved_choice_keeps_hidden_models_but_not_unsupported_or_disabled_models(
+    handoff: Handoff, saved: str, expected: str | None
 ) -> None:
-    handoff.settings.update(
-        model_handoff_complete=True, requested_model="google_genai:gemini-4-argon"
-    )
+    handoff.settings.update(model_handoff_complete=True, requested_model=saved)
     prepared = await handoff.prepare()
-    assert prepared["selected_model_id"] == "openai:gpt-6.1-sol"
-    assert prepared["requested_model"] is None
+    assert prepared["selected_model_id"] == (expected or "openai:gpt-6.1-sol")
+    assert prepared["requested_model"] == expected
 
 
 @pytest.mark.parametrize("previous_route", ["fast", "default"])
@@ -231,6 +237,7 @@ async def test_preparing_a_turn_never_classifies_its_route(handoff: Handoff) -> 
         ("fireworks:accounts/fireworks/models/kimi-k3", None, None),
         ("anthropic:claude-opus-5-5", "image", None),
         ("anthropic:claude-fable-5-2", None, "unavailable"),
+        ("google_genai:gemini-4-neon", None, "unavailable"),
         ("openai:gpt-6.1-sol", None, "unavailable"),
         ("openai:gpt-6.1-sol", None, "persistence"),
     ],

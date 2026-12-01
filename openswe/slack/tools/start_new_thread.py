@@ -200,7 +200,9 @@ async def slack_breakout_thread(
     model_choice: tuple[str, str] | None = None
     if model is not None or effort is not None:
         settings = await cached_settings()
-        models = available_requested_models(fable_enabled=settings.fable_enabled)
+        models = available_requested_models(
+            fable_enabled=settings.fable_enabled, include_hidden=model is None
+        )
         selected_model = (
             model
             if model is not None
@@ -213,14 +215,18 @@ async def slack_breakout_thread(
             return {
                 "success": False,
                 "error": f"Unsupported model: {selected_model!r}",
-                "available_models": list(models.values()),
+                "available_models": [
+                    option for option in models.values() if not option.get("hidden")
+                ],
             }
         selected_effort = effort if effort is not None else option["default_effort"]
         if selected_effort not in option["efforts"]:
             return {
                 "success": False,
                 "error": f"Unsupported effort {selected_effort!r} for {selected_model!r}",
-                "available_models": list(models.values()),
+                "available_models": [
+                    option for option in models.values() if not option.get("hidden")
+                ],
                 "available_efforts": option["efforts"],
             }
         model_choice = selected_model, selected_effort

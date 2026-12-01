@@ -25,6 +25,14 @@ const MODELS: ModelOption[] = [
     supports_images: true,
   },
   {
+    id: "google_genai:gemini-4-neon",
+    label: "Gemini 4 Neon",
+    efforts: ["low", "high"],
+    default_effort: "high",
+    supports_images: true,
+    hidden: true,
+  },
+  {
     id: "fireworks:accounts/fireworks/models/kimi-k3",
     label: "Kimi K3",
     efforts: ["high"],
@@ -90,13 +98,22 @@ describe("ModelPicker", () => {
     expect(onSelectionChange).toHaveBeenCalledWith(null)
   })
 
-  it("changes reasoning without changing the selected model", async () => {
-    const { onSelectionChange } = renderPicker()
+  it("changes reasoning without changing a hidden selected model or offering it", async () => {
+    const { onSelectionChange, trigger } = renderPicker({
+      selection: { modelId: "google_genai:gemini-4-neon", effort: "high" },
+    })
+    expect(trigger.textContent).toContain("Gemini 4 Neon")
+    fireEvent.click(trigger)
+    await screen.findByRole("option", { name: "GPT-6.1 Sol" })
+    expect(screen.queryByRole("option", { name: "Gemini 4 Neon" })).toBeNull()
+    fireEvent.keyDown(screen.getByPlaceholderText("Search models…"), {
+      key: "Escape",
+    })
     fireEvent.click(screen.getByRole("combobox", { name: "Reasoning effort" }))
     fireEvent.click(await screen.findByRole("option", { name: "Low" }))
 
     expect(onSelectionChange).toHaveBeenCalledWith({
-      modelId: "openai:gpt-6.1-sol",
+      modelId: "google_genai:gemini-4-neon",
       effort: "low",
     })
   })

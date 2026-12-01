@@ -39,6 +39,7 @@ class ModelOption(TypedDict):
     supports_images: bool
     context_window: int
     can_be_default: NotRequired[bool]
+    hidden: NotRequired[bool]
 
 
 SUPPORTED_MODELS: list[ModelOption] = [
@@ -127,6 +128,7 @@ SUPPORTED_MODELS: list[ModelOption] = [
     {
         "id": "google_genai:gemini-4-neon",
         "label": "Gemini 4 Neon",
+        "hidden": True,
         "efforts": ["low", "medium", "high", "xhigh"],
         "default_effort": "high",
         "supports_images": True,

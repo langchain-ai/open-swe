@@ -1279,6 +1279,7 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
         requested_model: str | None = None
         requested_effort: str | None = None
         if self._requested_models is not None:
+            models = self._requested_models
             settings = (await load_thread_settings(client, self._thread_id)).copy()
             if not settings.get("model_handoff_complete"):
                 handoff_config = RunConfig.from_config(self._config)
@@ -1363,8 +1364,11 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
                     raise
                 decision.pin_persisted = bool(requested_model)
             else:
+                models = available_requested_models(
+                    fable_enabled=self._turn.fable_enabled, include_hidden=True
+                )
                 requested_model = settings.get("requested_model")
-                if requested_model not in self._requested_models:
+                if requested_model not in models:
                     requested_model = None
                 decision.requested_model = requested_model
                 decision.outcome = "reused_saved_choice" if requested_model else "not_classified"
@@ -1373,7 +1377,7 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
                 )
                 decision.pin_persisted = bool(requested_model)
             if requested_model:
-                option = self._requested_models[requested_model]
+                option = models[requested_model]
                 requested_effort = settings.get("effort") or option["default_effort"]
                 decision.requested_effort = requested_effort
                 if decision.outcome != "reused_saved_choice":
