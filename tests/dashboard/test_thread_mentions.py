@@ -137,3 +137,20 @@ async def test_recent_desktop_users_get_a_longer_slack_fallback_delay(
         delays[user.login_for("github")] = job.due_at - job.created_at
     assert delays["alice"] < timedelta(minutes=2)
     assert timedelta(hours=7, minutes=59) < delays["bob"] <= timedelta(hours=8, seconds=5)
+
+
+async def test_an_urgent_notice_reaches_slack_quickly_even_for_desktop_users(
+    monkeypatch: pytest.MonkeyPatch, registry_db: None
+) -> None:
+    """A notice the app can't show (being signed out) doesn't wait out the desktop delay."""
+    monkeypatch.setenv("ALLOWED_GITHUB_USERS", "bob")
+    bob = await User.sign_in("github", "2", login="bob")
+    await bob.note_desktop_use()
+    bob = await User.get(bob.id)
+    assert bob is not None
+    await AppNotification.send(
+        bob, key="m1", title="Sign in", body="", url="/", fallback_text="Sign in", urgent=True
+    )
+    job = await queue.get(f"{service.JOB_KIND}:{bob.id}:m1")
+    assert job is not None
+    assert job.due_at - job.created_at < timedelta(minutes=2)

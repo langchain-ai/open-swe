@@ -139,7 +139,7 @@ async def save_credential(
 
 async def delete_credential(
     provider: OAuthProvider, login: str, *, encrypted_access_token: str | None = None
-) -> None:
+) -> bool:
     statement = delete(OAuthCredential).where(
         OAuthCredential.user_id == user_id_for_login(login),
         OAuthCredential.provider == provider,
@@ -149,4 +149,4 @@ async def delete_credential(
             OAuthCredential.encrypted_access_token == encrypted_access_token
         )
     async with postgres.session() as session:
-        await session.execute(statement)
+        return await session.scalar(statement.returning(OAuthCredential.user_id)) is not None

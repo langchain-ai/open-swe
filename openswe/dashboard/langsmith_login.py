@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from openswe.config import ENV
 from openswe.dashboard.langsmith_oauth import langsmith_issuer, langsmith_oauth_configured
+from openswe.dashboard.login_lost import login_dropped
 from openswe.dashboard.oauth import hash_state_nonce, issue_state, pkce_s256_challenge
 from openswe.dashboard.oauth_credentials import (
     OAuthCredential,
@@ -448,11 +449,12 @@ class LangSmithLogin:
                 return await self.authorize_credential(rotated, principal)
             except HTTPException as exc:
                 if exc.status_code in {401, 403}:
-                    await delete_credential(
+                    if await delete_credential(
                         "langsmith_login",
                         principal.subject,
                         encrypted_access_token=rotated.encrypted_access_token,
-                    )
+                    ):
+                        await login_dropped(principal.subject, reason=str(exc.detail))
                 raise
 
     def cached_token(self, credential: OAuthCredential) -> str | None:
@@ -547,11 +549,12 @@ class LangSmithLogin:
             return await self.authorize_credential(credential, principal)
         except HTTPException as exc:
             if exc.status_code in {401, 403}:
-                await delete_credential(
+                if await delete_credential(
                     "langsmith_login",
                     key,
                     encrypted_access_token=credential.encrypted_access_token,
-                )
+                ):
+                    await login_dropped(key, reason=str(exc.detail))
             raise
 
     async def logout(self, key: str) -> None:

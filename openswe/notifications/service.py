@@ -56,7 +56,13 @@ class AppNotification(BaseModel):
         fallback_text: str,
         origin: DmOrigin | None = None,
         by: UUID | None = None,
+        urgent: bool = False,
     ) -> None:
+        """Queue ``title`` for ``recipient``, once per ``key``; Slack gets it if the app doesn't.
+
+        A recent desktop user waits hours for the Slack copy, unless ``urgent``: the app
+        can't show it, as when the notice is that they've been signed out.
+        """
         async with postgres.session() as session:
             await session.execute(
                 insert(Notification)
@@ -83,7 +89,7 @@ class AppNotification(BaseModel):
             due_at=datetime.now(UTC)
             + (
                 DESKTOP_FALLBACK_DELAY
-                if recipient.used_desktop_within(DESKTOP_RECENT)
+                if not urgent and recipient.used_desktop_within(DESKTOP_RECENT)
                 else FALLBACK_DELAY
             ),
             key=f"{JOB_KIND}:{recipient.id}:{key}",
@@ -100,6 +106,7 @@ class AppNotification(BaseModel):
                     Notification.recipient_id == recipient,
                     Notification.delivered_at.is_(None),
                     Notification.fallback_sent_at.is_(None),
+                    Notification.resolved_at.is_(None),
                 )
                 .order_by(Notification.created_at)
                 .limit(50)
@@ -117,6 +124,7 @@ class AppNotification(BaseModel):
                     Notification.id == notification_id,
                     Notification.recipient_id == recipient,
                     Notification.fallback_sent_at.is_(None),
+                    Notification.resolved_at.is_(None),
                 )
                 .values(
                     delivered_at=func.clock_timestamp(),
@@ -130,6 +138,25 @@ class AppNotification(BaseModel):
             return acknowledged_id is not None
 
     @classmethod
+    async def resolve(cls, recipient: UUID, *, key_prefix: str) -> None:
+        """Retire obsolete notices without recording delivery or forgetting deduplication."""
+        async with postgres.session() as session:
+            await session.execute(
+                update(Notification)
+                .where(
+                    Notification.recipient_id == recipient,
+                    Notification.dedupe_key.startswith(key_prefix, autoescape=True),
+                    Notification.resolved_at.is_(None),
+                )
+                .values(
+                    resolved_at=func.clock_timestamp(),
+                    updated_at=func.clock_timestamp(),
+                    updated_by=recipient,
+                )
+            )
+            await Topic.NOTIFICATIONS.invalidate(session, key=str(recipient))
+
+    @classmethod
     async def deliver_fallback(cls, recipient_id: UUID, key: str) -> None:
         """DM the recipient on Slack unless the app already confirmed delivery."""
         async with postgres.session() as session:
@@ -139,6 +166,7 @@ class AppNotification(BaseModel):
                     Notification.dedupe_key == key,
                     Notification.delivered_at.is_(None),
                     Notification.fallback_sent_at.is_(None),
+                    Notification.resolved_at.is_(None),
                 )
             )
         if row is None:

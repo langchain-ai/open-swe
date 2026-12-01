@@ -3,7 +3,7 @@
 import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
@@ -17,11 +17,12 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from langchain_core.runnables import RunnableConfig
 from runtime_api.loop import GatewayCredential
-from sqlalchemy import event, update
+from sqlalchemy import event, select, update
 
 from openswe.agent_api.connections import SENDER_USER_KEY
 from openswe.dashboard import auth_routes, authentication, langsmith_login, langsmith_oauth, oauth
 from openswe.dashboard.langsmith_login import LangSmithAccount
+from openswe.dashboard.login_lost import login_lost
 from openswe.dashboard.oauth_credentials import load_credential, save_credential
 from openswe.dashboard.principal import DashboardPrincipal
 from openswe.dashboard.profiles import PROFILES, get_profile
@@ -30,6 +31,9 @@ from openswe.dashboard.user_preferences import USER_PREFERENCES
 from openswe.database import postgres
 from openswe.encryption import decrypt_token, encrypt_token
 from openswe.github import dashboard_routes
+from openswe.notifications import service as notification_service
+from openswe.notifications.models import Notification
+from openswe.notifications.service import AppNotification
 from openswe.review.routes import router as review_router
 from openswe.threads.pins import THREAD_PINS
 from openswe.threads.principals import Principal
@@ -513,6 +517,40 @@ async def test_desktop_login_is_independent_and_pkce_bound(langsmith_client) -> 
         await github_user.link("langsmith", server.subject)
 
 
+async def test_signing_in_again_retires_login_warnings(
+    langsmith_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server, client = langsmith_client
+    assert (await server.desktop_login(client)).status_code == 302
+    user = await User.for_identity("langsmith", server.subject)
+    assert user is not None
+    await user.link("slack", "U-alice")
+    await login_lost(user.id)
+    [warning] = await AppNotification.pending(user.id)
+    await AppNotification.send(
+        user, key="thread-mention", title="Mention", body="", url="/", fallback_text="Mention"
+    )
+    other = await User.sign_in("github", "1", login="alice")
+    await login_lost(other.id)
+    post_dm = AsyncMock()
+    monkeypatch.setattr(notification_service, "post_dm", post_dm)
+
+    assert (await server.desktop_login(client)).status_code == 302
+
+    assert [notice.title for notice in await AppNotification.pending(user.id)] == ["Mention"]
+    assert len(await AppNotification.pending(other.id)) == 1
+    async with postgres.session() as session:
+        row = await session.scalar(select(Notification).where(Notification.id == warning.id))
+        assert row is not None and row.resolved_at is not None
+        assert row.delivered_at is None and row.fallback_sent_at is None
+        key = row.dedupe_key
+    await AppNotification.deliver_fallback(user.id, key)
+    post_dm.assert_not_awaited()
+    assert not await AppNotification.acknowledge(user.id, warning.id)
+    await login_lost(user.id)
+    assert [notice.title for notice in await AppNotification.pending(user.id)] == ["Mention"]
+
+
 async def test_slack_email_collision_keeps_accounts_independent(langsmith_client) -> None:
     server, client = langsmith_client
     github_user = await User.sign_in("github", "1", login="alice", email="alice@example.com")
@@ -945,7 +983,7 @@ async def test_logout_revokes_replayed_sessions_and_runtime_grants(
 
 @pytest.mark.parametrize("replace_grant", [False, True])
 async def test_inflight_authorization_cannot_restore_or_delete_a_replaced_grant(
-    langsmith_client, replace_grant: bool
+    langsmith_client, replace_grant: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
     server, client = langsmith_client
     exchanged = await server.exchange(client, await server.desktop_login(client))
@@ -969,11 +1007,23 @@ async def test_inflight_authorization_cannot_restore_or_delete_a_replaced_grant(
     assert (await request).status_code == 401
     stored = await load_credential("langsmith_login", session["sub"])
     assert (stored is not None) == replace_grant
+    assert "Dropped a person's LangSmith login" not in caplog.messages
+    async with postgres.session() as db:
+        assert (
+            await db.scalar(
+                select(Notification.id).where(
+                    Notification.recipient_id == User.key_id(session["sub"])
+                )
+            )
+            is None
+        )
     if replace_grant:
         assert (await client.get("/dashboard/api/me")).status_code == 200
 
 
-async def test_refreshed_identity_mismatch_removes_the_rotated_grant(langsmith_client) -> None:
+async def test_refreshed_identity_mismatch_removes_the_rotated_grant(
+    langsmith_client, caplog: pytest.LogCaptureFixture
+) -> None:
     server, client = langsmith_client
     exchanged = await server.exchange(client, await server.desktop_login(client))
     session = oauth.decode_session(exchanged.json()["session"])
@@ -992,6 +1042,7 @@ async def test_refreshed_identity_mismatch_removes_the_rotated_grant(langsmith_c
     assert (await client.get("/dashboard/api/me")).status_code == 401
     assert server.refreshes == 1
     assert await load_credential("langsmith_login", session["sub"]) is None
+    assert caplog.messages.count("Dropped a person's LangSmith login") == 1
 
 
 async def test_refresh_survives_transient_membership_failure(langsmith_client) -> None:
@@ -1138,7 +1189,13 @@ async def test_a_billed_run_without_a_usable_login(
     async def get(_user_id: object) -> object:
         return person
 
+    told: list[object] = []
+
+    async def login_lost(lost: object) -> None:
+        told.append(lost)
+
     monkeypatch.setattr(langsmith_oauth, "langsmith_access_token", access_token)
+    monkeypatch.setattr(langsmith_oauth, "login_lost", login_lost)
     monkeypatch.setattr(User, "get", get)
     monkeypatch.setattr(User, "key_id", lambda _key: user_id)
     billed: RunnableConfig = {
@@ -1161,3 +1218,5 @@ async def test_a_billed_run_without_a_usable_login(
             assert "Retry in a few minutes" in credential.unavailable
         else:
             assert "sign in to Robin again" in credential.unavailable
+    # Only a lapsed login is theirs to fix, so only then are they told.
+    assert told == ([user_id] if case == "lapsed" else [])

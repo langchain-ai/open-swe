@@ -28,3 +28,4 @@ class Notification(Base):
     updated_at: Mapped[datetime] = mapped_column(server_default=NOW, init=False)
     delivered_at: Mapped[datetime | None] = mapped_column(default=None)
     fallback_sent_at: Mapped[datetime | None] = mapped_column(default=None)
+    resolved_at: Mapped[datetime | None] = mapped_column(default=None)

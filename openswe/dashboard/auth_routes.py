@@ -58,6 +58,7 @@ from openswe.dashboard.profiles import (
     upsert_access_token,
 )
 from openswe.dashboard.user_preferences import get_user_preferences
+from openswe.notifications.service import AppNotification
 from openswe.slack.oauth import slack_base_url, slack_oauth_configured
 from openswe.slack.recovery import SlackRecovery
 from openswe.users import User
@@ -400,6 +401,14 @@ async def auth_langsmith_callback(
     key = f"user:{user.id}"
     async with refresh_guard("langsmith_login", key):
         await login.save(key, tokens, token_endpoint, email=account.email or None)
+        try:
+            await AppNotification.resolve(user.id, key_prefix="langsmith-login-lost:")
+        except Exception:
+            logger.warning(
+                "Could not retire a recovered login warning",
+                extra={"robin_user_id": str(user.id)},
+                exc_info=True,
+            )
     if handoff is None:
         session_jwt = issue_session(
             login=user.session_login,

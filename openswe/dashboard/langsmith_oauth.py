@@ -15,6 +15,7 @@ from runtime_api.models import gateway_api_key
 
 from openswe.agent_api.connections import SENDER_USER_KEY
 from openswe.config import ENV
+from openswe.dashboard.login_lost import login_lost
 from openswe.users.models import User
 
 if TYPE_CHECKING:
@@ -156,6 +157,8 @@ class LangSmithModelAccess:
             "A run's billed person has no usable LangSmith login",
             extra={"billed_robin_user_id": str(self.user_id)},
         )
+        # Their review or automation stops where they won't see it; tell them directly.
+        await login_lost(self.user_id)
         return GatewayCredential(
             unavailable=self.BILLED_SIGN_IN_AGAIN.format(person=self._named(person))
         )
