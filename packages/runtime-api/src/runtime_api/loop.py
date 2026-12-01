@@ -20,7 +20,7 @@ until a run receives it.
 from typing import Final, Literal
 from uuid import UUID
 
-from pydantic import AliasChoices, BaseModel, Field, JsonValue, field_validator
+from pydantic import AliasChoices, BaseModel, Field, JsonValue
 
 from runtime_api.catalog import InboxSpec, ModelSpec
 from runtime_api.endpoint import LOOP_CALL_SECONDS, Endpoint
@@ -135,18 +135,6 @@ class GatewayCredential(BaseModel):
         return "person" if self.token is not None else "deployment"
 
 
-class RunNotice(BaseModel):
-    """A notice the transcript shows on the run's turn."""
-
-    kind: Literal["execution_stale"]
-    data: dict[str, JsonValue] = {}
-
-    @field_validator("kind", mode="before")
-    @classmethod
-    def _legacy_kind(cls, kind: object) -> object:
-        return "execution_stale" if kind == "workspace_stale" else kind
-
-
 class RunSender(BaseModel):
     """Who the invocation a run plays is attributed to, as preparing it found."""
 
@@ -161,9 +149,6 @@ class Prepared(PhaseResult):
     # What ``Prepare.inbox`` read once the turn was ready; None when nothing read it, and
     # the first model call reads it itself (``INBOX``).
     inbox: Inbox | None = None
-    # What the turn's transcript shows, which the run hands back with ``run_started``: the
-    # replica that opens the turn need not be the one that prepared it.
-    notices: list[RunNotice] = []
     # Who the turn is attributed to, which the run hands back with ``run_started``: a later
     # run, with a token of its own, may send that report for it.
     sender: RunSender | None = None
@@ -205,7 +190,7 @@ class Report(RunRequest):
 
 class ModelResult(Report):
     response: list[dict[str, JsonValue]]
-    # The human messages added since the model last answered, which the transcript records.
+    # The human messages added since the model last answered, which steering records.
     humans: list[dict[str, JsonValue]] = []
     # Whether the run's model answered before this call, so ``humans`` reached a turn
     # already under way and steered it.
@@ -215,18 +200,15 @@ class ModelResult(Report):
     first_in_thread: bool = False
     # The route the call took, which usage tags the reply with.
     model_route: str | None = None
-    # A conversation offload's status, which the transcript notes once.
-    offloading: dict[str, JsonValue] | None = None
 
 
 class ToolCallReport(Report):
-    """A tool call the runtime runs, for the transcript to record."""
+    """A tool call the runtime runs: a root ``task`` call's start lists a subagent, and every
+    call's result is counted and keeps its images."""
 
     name: str
     arguments: dict[str, JsonValue] = {}
     tool_call_id: str
-    # The reply that made the call; None for a call code mode made.
-    message_id: str | None = None
 
 
 class ToolResultReport(ToolCallReport):
@@ -246,8 +228,7 @@ class RunStarted(Report):
     model_id: str | None = None
     effort: str | None = None
     model_route: str | None = None
-    # What preparing the turn found for its transcript, and whom it is attributed to.
-    notices: list[RunNotice] = []
+    # Whom the turn is attributed to, as preparing it found.
     sender: RunSender | None = None
 
 

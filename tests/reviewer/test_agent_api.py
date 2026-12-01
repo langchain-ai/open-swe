@@ -278,7 +278,6 @@ async def test_an_agent_turn_is_prepared_from_its_token_and_its_start_recorded_o
     bound.assert_awaited_once_with("thread-1", "sandbox-1", open_error=None)
     updated.assert_not_awaited()
     usage.assert_not_awaited()
-    assert prepared["notices"] == []
 
     await TokenRun.answer(
         parts,
@@ -290,7 +289,6 @@ async def test_an_agent_turn_is_prepared_from_its_token_and_its_start_recorded_o
             "model_id": "openai:gpt-6.1-sol",
             "effort": "high",
             "model_route": "default",
-            "notices": prepared["notices"],
             "sender": prepared["sender"],
         },
     )

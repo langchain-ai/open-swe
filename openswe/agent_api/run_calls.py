@@ -367,7 +367,6 @@ class TokenRun:
             observe,
             messages=humans,
             model_route=request.model_route,
-            conversation_offloading=request.offloading,
         )
         if request.mid_turn and request.run_id and self.kind.assistant_id == "agent":
             RunInterjections(self.run.thread_id, request.run_id).steered(humans)
@@ -452,7 +451,6 @@ class TokenRun:
                 await self._sandbox.finish_git_identity()
             return Prepared(
                 **result.model_dump(),
-                notices=[],
                 sender=self.kind.sender(self.config, self.run.settings),
             )
 

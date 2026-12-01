@@ -109,7 +109,7 @@ from rt.loop import RunLoop
 from rt.managed_sandbox import OpenedSandbox
 from rt.model_calls import OutputLimitContinuationMiddleware, call_with_fallback
 from rt.models import build_model
-from rt.offload import OFFLOADING_KEY, RequestedOffload
+from rt.offload import RequestedOffload
 from rt.outbox import OUTBOX_KEY, carry
 from rt.sandbox_binding import SandboxBinding
 from rt.sandbox_setup import sandbox_setup
@@ -560,7 +560,6 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
             effort=chosen("selected_effort"),
             model_route=chosen("model_route"),
             invocation_id=self._backend.invocation_id,
-            notices=prepared.notices,
             sender=prepared.sender,
         )
 
@@ -612,14 +611,10 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
         files = getattr(runtime, "backend", None)
         if not isinstance(files, BackendProtocol):
             raise BackendCallError("The run has no files to offload the conversation to")
-        update, outcome = await RequestedOffload(
-            self._models.get(self._backend.run), files
-        ).offload(state, runtime)
-        return {
-            **update,
-            STATE_KEY: {**_held(update), OFFLOADING_KEY: outcome},
-            "jump_to": "end",
-        }
+        update = await RequestedOffload(self._models.get(self._backend.run), files).offload(
+            state, runtime
+        )
+        return {**update, "jump_to": "end"}
 
     async def _before_model(self, state: RunState) -> dict[str, object] | None:
         inbox = await self._read_inbox()
@@ -889,7 +884,6 @@ class ReportRepliesMiddleware(AgentMiddleware):
                         else {}
                     ),
                 }
-        offloading = held.get("conversation_offloading")
         inside = namespace()
         answered = _ANSWERED.get(self._backend.run)
         self._backend.outbox.replied(
@@ -910,9 +904,6 @@ class ReportRepliesMiddleware(AgentMiddleware):
                 mid_turn=not inside and answered.yet,
                 first_in_thread=not inside and self._first_in_thread(request.state),
                 model_route=route,
-                offloading=_json_object.validate_python(offloading)
-                if isinstance(offloading, Mapping)
-                else None,
             )
         )
         if not inside:
@@ -937,7 +928,7 @@ async def reported(
     request: ToolCallRequest,
     handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command]],
 ) -> ToolMessage | Command:
-    """Run ``request``, telling the backend's transcript it started and how it ended.
+    """Run ``request``, telling the backend it started and how it ended.
 
     The reports go out alongside the call rather than before it. A ``task`` call's
     subagent runs here, so every call made within it names the ``task`` call.
@@ -946,7 +937,6 @@ async def reported(
     if not tool_call_id:
         return await handler(request)
     report = tool_report(
-        request.state,
         name=request.tool_call["name"],
         arguments=request.tool_call["args"],
         tool_call_id=tool_call_id,

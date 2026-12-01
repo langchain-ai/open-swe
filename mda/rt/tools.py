@@ -50,7 +50,6 @@ from rt.backend import (
     BackendUnavailableError,
     OpenSweBackend,
     held_state,
-    issuing_message_id,
     namespace,
     reported_call,
 )
@@ -103,20 +102,18 @@ def run_id() -> str | None:
 
 
 def tool_report(
-    state: Mapping[str, object],
     *,
     name: str,
     arguments: Mapping[str, JsonValue],
     tool_call_id: str,
 ) -> ToolCallReport:
-    """A tool call as the backend's transcript takes it."""
+    """A tool call as the backend takes it."""
     return ToolCallReport(
         run_id=run_id(),
         namespace=namespace(),
         name=name,
         arguments=dict(arguments),
         tool_call_id=tool_call_id,
-        message_id=issuing_message_id(state, tool_call_id),
     )
 
 
@@ -277,7 +274,7 @@ async def called(
     if outer is None or outer == runtime.tool_call_id:
         return await make(runtime.tool_call_id or "")
     tool_call_id = f"{outer}:{name}:{uuid4().hex[:8]}"
-    report = tool_report(runtime.state, name=name, arguments=arguments, tool_call_id=tool_call_id)
+    report = tool_report(name=name, arguments=arguments, tool_call_id=tool_call_id)
     backend.outbox.started(report)
     try:
         result = await make(tool_call_id)

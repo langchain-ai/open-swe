@@ -23,8 +23,7 @@ class _Offloading(AgentMiddleware):
 
     @hook_config(can_jump_to=["end"])
     async def abefore_model(self, state: AgentState, runtime: Runtime) -> dict[str, object]:
-        update, _outcome = await self._offload.offload(state, runtime)
-        return {**update, "jump_to": "end"}
+        return {**await self._offload.offload(state, runtime), "jump_to": "end"}
 
 
 async def test_a_requested_offload_keeps_the_history_and_streams_only_its_status(

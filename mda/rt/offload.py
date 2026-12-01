@@ -26,7 +26,7 @@ from langgraph.config import get_stream_writer
 from langgraph.runtime import Runtime
 from pydantic import JsonValue
 
-# Held state the transcript reads the offload's outcome from, with the next model call.
+# The custom stream event the dashboard reads an offload's status from.
 OFFLOADING_KEY: Final = "conversation_offloading"
 
 
@@ -42,10 +42,10 @@ class RequestedOffload(SummarizationMiddleware):
             model=summary_model, backend=backend, **compute_summarization_defaults(model)
         )
 
-    def _status(self, status: str, **details: JsonValue) -> dict[str, JsonValue]:
-        payload: dict[str, JsonValue] = {"status": status, "trigger": "manual", **details}
-        get_stream_writer()({"type": OFFLOADING_KEY, **payload})
-        return payload
+    def _status(self, status: str, **details: JsonValue) -> None:
+        get_stream_writer()(
+            {"type": OFFLOADING_KEY, "status": status, "trigger": "manual", **details}
+        )
 
     def _should_summarize(self, messages: list[AnyMessage], total_tokens: int) -> bool:  # noqa: ARG002
         return True
@@ -63,10 +63,8 @@ class RequestedOffload(SummarizationMiddleware):
             self._status("failed")
             raise
 
-    async def offload(
-        self, state: AgentState, runtime: Runtime
-    ) -> tuple[dict[str, object], dict[str, JsonValue]]:
-        """The conversation summarized: the graph state it writes, and the offload's outcome."""
+    async def offload(self, state: AgentState, runtime: Runtime) -> dict[str, object]:
+        """The conversation summarized: the graph state it writes. Its status streams."""
 
         async def finish(_request: ModelRequest) -> ModelResponse:
             return ModelResponse(result=[])
@@ -88,7 +86,7 @@ class RequestedOffload(SummarizationMiddleware):
         )
         event = update.get(SUMMARIZATION_EVENT_KEY) if isinstance(update, dict) else None
         if not isinstance(update, dict) or not isinstance(event, dict):
-            return {}, self._status("skipped")
-        return update, self._status(
-            "completed", cutoff_index=event["cutoff_index"], file_path=event["file_path"]
-        )
+            self._status("skipped")
+            return {}
+        self._status("completed", cutoff_index=event["cutoff_index"], file_path=event["file_path"])
+        return update

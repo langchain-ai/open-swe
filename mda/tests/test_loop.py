@@ -793,8 +793,8 @@ async def test_reports_carry_what_they_report_never_the_conversation(
     assert [r.mid_turn for r in replies] == [False, True]
     # Only the thread's first call can read nothing but what other threads cached.
     assert [r.first_in_thread for r in replies] == [True, False]
-    [started] = [body for name, body in calls if name == "tool_started"]
-    assert started["message_id"] == "ai-1"
+    # Only a root ``task`` call's start lists anything; every call's result is counted.
+    assert [name for name, _ in calls if name.startswith("tool_")] == ["tool_result"]
 
 
 async def test_legacy_automation_rules_allow_model_overrides(

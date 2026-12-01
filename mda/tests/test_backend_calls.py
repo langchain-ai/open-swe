@@ -757,14 +757,13 @@ async def test_reports_the_backend_never_took_go_out_first_from_the_runs_checkpo
     assert [endpoint for endpoint, _ in sent] == [
         "run_started",
         "model_result",
-        "tool_started",
         "tool_result",
         "model_result",
         "run_ended",
         "model_result",
         "run_ended",
     ]
-    assert {key for _, key in sent[:6]} == set(carried)
+    assert {key for _, key in sent[:5]} == set(carried)
     assert messages_from_dict(results)[0].content == payload
     after = await checkpointer.aget_tuple(config)
     assert after is not None
@@ -816,40 +815,35 @@ async def test_outbox_keeps_results_when_checkpoint_messages_cannot_restore_them
         assert orphaned.carried({"messages": [], OUTBOX_KEY: saved}) == dict.fromkeys(saved)
 
 
-async def test_a_legacy_execution_notice_survives_checkpoint_replay(
+async def test_only_a_root_task_calls_start_is_reported(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from rt.outbox import OUTBOX_KEY, Outbox
+    from rt.outbox import Outbox
+    from runtime_api.loop import ToolCallReport
 
     monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
     backend = _run_backend()
-    taking = AsyncMock(return_value=ReportsTaken(replies=[{}]).model_dump(mode="json"))
-    monkeypatch.setattr(backend, "post", taking)
-    restored = Outbox(backend)
-    restored.adopt(
-        {
-            OUTBOX_KEY: {
-                "run-1:run_started": {
-                    "order": 1,
-                    "item": {
-                        "key": "run-1:run_started",
-                        "endpoint": "run_started",
-                        "request": {
-                            "run_id": "run-1",
-                            "notices": [{"kind": "workspace_stale", "data": {"outdated": True}}],
-                        },
-                    },
-                }
-            }
-        }
-    )
-    await restored.drain()
+    sent: list[tuple[str, str]] = []
 
-    taking.assert_awaited_once()
-    [report] = Reports.model_validate(taking.call_args.args[1]).items
-    assert report.request.model_dump(mode="json")["notices"] == [
-        {"kind": "execution_stale", "data": {"outdated": True}}
-    ]
+    async def taking(_path: str, body: dict[str, JsonValue], **_kwargs: object) -> JsonValue:
+        items = Reports.model_validate(body).items
+        sent.extend((item.endpoint, item.key) for item in items)
+        return ReportsTaken(replies=[{} for _ in items]).model_dump(mode="json")
+
+    monkeypatch.setattr(backend, "post", taking)
+    outbox = Outbox(backend)
+    # The backend lists a subagent under the thread only for the agent's own ``task`` call.
+    for name, call_id, namespace in [
+        ("look", "call-1", []),
+        ("task", "call-2", ["call-0"]),
+        ("task", "call-3", []),
+    ]:
+        outbox.started(
+            ToolCallReport(run_id="run-1", name=name, tool_call_id=call_id, namespace=namespace)
+        )
+    await outbox.drain()
+
+    assert sent == [("tool_started", "run-1:call-3:started")]
 
 
 class _RecordingAnthropic(ChatAnthropic):
@@ -3598,7 +3592,7 @@ async def test_backend_calls_carry_the_running_spans_trace_without_its_metadata(
             },
         )
     [turn] = [run for run in collector.traced_runs if run.name == "LangGraph"]
-    assert {"prepare", "tool_started", "tool_result", "run_ended"} <= sent.keys()
+    assert {"prepare", "tool_result", "run_ended"} <= sent.keys()
     for hook, headers in sent.items():
         assert headers["Authorization"] == "Bearer secret-token", hook
         root, _, span = headers["langsmith-trace"].partition(".")

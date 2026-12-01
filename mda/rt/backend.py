@@ -192,16 +192,6 @@ def since_last_reply[T](messages: Sequence[T]) -> Sequence[T]:
     return messages
 
 
-def issuing_message_id(state: Mapping[str, object], tool_call_id: str) -> str | None:
-    """The reply in the run's conversation that made the tool call ``tool_call_id``."""
-    for message in reversed(_messages(state.get("messages"))):
-        if isinstance(message, AIMessage) and any(
-            call.get("id") == tool_call_id for call in message.tool_calls
-        ):
-            return message.id
-    return None
-
-
 def run_call[Call: RunCall](
     request: type[Call], run_id: str | None, state: Mapping[str, object], **extra: JsonValue
 ) -> Call:

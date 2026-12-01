@@ -1,8 +1,7 @@
 """What this runtime tells the backend happened, held until the backend says it took it.
 
 Nothing the run does next waits on a report, until it ends: the run is done only once
-the backend took them all, since its completion closes the transcript turn they belong
-to. Each reply and tool call, each inbox receipt and each notice (work the backend does
+the backend took them all, since its completion reads what they recorded. Each reply and tool call, each inbox receipt and each notice (work the backend does
 for the run whose answer the run never reads) joins the outbox in the order it was
 made, and goes out with whatever else is waiting in one ``reports`` call, after a
 moment's gathering unless a phase waits on it. An item leaves the outbox only once an
@@ -181,6 +180,10 @@ class Outbox:
         self._add(MODEL_RESULT, result, uuid.uuid4().hex)
 
     def started(self, report: ToolCallReport) -> None:
+        # The backend reads only a root ``task`` call's start, which lists a subagent under
+        # the thread; every call's result is reported either way.
+        if report.name != "task" or report.namespace:
+            return
         self._add(TOOL_STARTED, report, _key(report, report.tool_call_id, "started"))
 
     def finished(self, report: ToolCallReport, result: ToolMessage) -> None:
