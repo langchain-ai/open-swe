@@ -25,9 +25,9 @@ pytestmark = pytest.mark.usefixtures("registry_db")
 
 
 _MODEL_DEFAULTS = {
-    "default_agent_model": "openai:gpt-6.1-sol",
+    "default_agent_model": "openai:gpt-6.2-sol",
     "default_agent_reasoning_effort": "medium",
-    "default_agent_subagent_model": "openai:gpt-6.1-sol",
+    "default_agent_subagent_model": "openai:gpt-6.2-sol",
     "default_agent_subagent_reasoning_effort": "low",
 }
 
@@ -163,7 +163,7 @@ async def _agent_catalog(
                     **_MODEL_DEFAULTS,
                     "default_agent_routing_fast_model": "google_genai:gemini-4-hydrogen",
                     "default_agent_routing_fast_reasoning_effort": "low",
-                    "default_agent_routing_balanced_model": "openai:gpt-6.1-sol",
+                    "default_agent_routing_balanced_model": "openai:gpt-6.2-sol",
                     "default_agent_routing_balanced_reasoning_effort": "medium",
                     "default_agent_routing_performance_model": "anthropic:claude-opus-5-5",
                     "default_agent_routing_performance_reasoning_effort": "high",
@@ -216,7 +216,7 @@ async def test_existing_thread_reloads_sender_draft_preference_into_run_config(
         profile={"draft_prs": False},
         thread_settings={
             "owner_login": "draft-preference-owner",
-            "model_id": "openai:gpt-6.1-sol",
+            "model_id": "openai:gpt-6.2-sol",
         },
     )
 
@@ -250,7 +250,7 @@ async def test_sender_profile_decides_run_draft_preference(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("tier", "expected_model"),
-    [("balanced", "openai:gpt-6.1-sol"), ("performance", "anthropic:claude-opus-5-5")],
+    [("balanced", "openai:gpt-6.2-sol"), ("performance", "anthropic:claude-opus-5-5")],
 )
 async def test_an_auto_thread_runs_on_its_experiment_tier_not_profile_default(
     tier: str, expected_model: str, monkeypatch: pytest.MonkeyPatch
@@ -258,7 +258,7 @@ async def test_an_auto_thread_runs_on_its_experiment_tier_not_profile_default(
     monkeypatch.setattr("openswe.server.RoutingArm.tier", lambda _: tier)
     config = _base_config()
     config["configurable"].update(thread_id="thread-1", source="dashboard", model_selection="auto")
-    profile = {"default_model": "fireworks:accounts/fireworks/models/kimi-k3"}
+    profile = {"default_model": "fireworks:accounts/fireworks/models/kimi-k3p1-pro"}
     agent = await _agent_catalog(config, profile=profile)
 
     assert _main_model(agent).model_id == expected_model
@@ -329,7 +329,7 @@ async def test_an_automated_thread_is_left_out_of_the_experiment(
     with patch("openswe.server.store_thread_settings", new_callable=AsyncMock) as store:
         agent = await _agent_catalog(config)
 
-    assert _main_model(agent).model_id == "openai:gpt-6.1-sol"
+    assert _main_model(agent).model_id == "openai:gpt-6.2-sol"
     loop = cast(ToolSurface, agent["surface"]).loop
     assert loop.model_experiment is None
     assert loop.routing is not None and not loop.routing.shadow
@@ -341,7 +341,7 @@ async def test_an_automated_thread_is_left_out_of_the_experiment(
 @pytest.mark.parametrize("legacy_thread", [False, True])
 async def test_admin_model_changes_only_affect_new_threads(legacy_thread: bool) -> None:
     initial_settings = (
-        {"model_id": "openai:gpt-6.1-sol", "effort": "medium", "model_routing_enabled": True}
+        {"model_id": "openai:gpt-6.2-sol", "effort": "medium", "model_routing_enabled": True}
         if legacy_thread
         else {}
     )
@@ -706,34 +706,40 @@ async def test_requested_model_survives_auto_followups_but_explicit_selection_wi
     configurable.update(
         source=source,
         model_selection="auto",
-        agent_model_id="openai:gpt-6.1-sol",
+        agent_model_id="openai:gpt-6.2-sol",
         agent_effort="low",
     )
     await _agent_catalog(config, thread_settings=pinned_settings)
     assert configurable["resolved_agent_model_id"] == "anthropic:claude-opus-5-5"
     configurable.update(
-        model_selection="explicit", agent_model_id="openai:gpt-6.1-sol", agent_effort="low"
+        model_selection="explicit", agent_model_id="openai:gpt-6.2-sol", agent_effort="low"
     )
     await _agent_catalog(config, thread_settings=pinned_settings)
-    assert configurable["resolved_agent_model_id"] == "openai:gpt-6.1-sol"
+    assert configurable["resolved_agent_model_id"] == "openai:gpt-6.2-sol"
 
 
 @pytest.mark.parametrize("route", ["fast", "balanced", "performance"])
 async def test_text_only_adaptive_route_names_a_vision_model_after_handoff(
+    monkeypatch: pytest.MonkeyPatch,
     route: Literal["fast", "balanced", "performance"],
 ) -> None:
-    model_id = "fireworks:accounts/fireworks/models/kimi-k3"
+    from runtime_api.models import SUPPORTED_MODELS
+
+    model_id = "fireworks:accounts/fireworks/models/kimi-k3p1-pro"
+    monkeypatch.setitem(
+        next(m for m in SUPPORTED_MODELS if m["id"] == model_id), "supports_images", False
+    )
     config = _base_config()
     config["configurable"].update(source="dashboard", model_selection="auto")
     planned = await _agent_catalog(
         config,
         thread_settings={
-            "model_id": "openai:gpt-6.1-sol",
+            "model_id": "openai:gpt-6.2-sol",
             "effort": "medium",
             "model_handoff_complete": True,
             "model_routing_enabled": True,
             "routing_models": {
-                "fast": {"model_id": "openai:gpt-6.1-sol", "effort": "medium"},
+                "fast": {"model_id": "openai:gpt-6.2-sol", "effort": "medium"},
                 route: {"model_id": model_id, "effort": "high"},
             },
         },
@@ -741,17 +747,17 @@ async def test_text_only_adaptive_route_names_a_vision_model_after_handoff(
     models = _models(planned)
 
     assert models.routes[route].model_id == model_id
-    assert models.vision is not None and models.vision.model_id == "openai:gpt-6.1-sol"
+    assert models.vision is not None and models.vision.model_id == "openai:gpt-6.2-sol"
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("profile", "expected_model", "expected_effort"),
     [
-        (None, "openai:gpt-6.1-sol", "medium"),
+        (None, "openai:gpt-6.2-sol", "medium"),
         (
             {"default_model": "anthropic:claude-opus-5-5", "reasoning_effort": "high"},
-            "openai:gpt-6.1-sol",
+            "openai:gpt-6.2-sol",
             "medium",
         ),
     ],
@@ -778,7 +784,7 @@ async def test_explicit_auto_selection_clears_pin_and_keeps_its_tier_on_followup
     assert snapshot["model_handoff_complete"] is True
     assert snapshot["model_id"] == expected_model
     assert snapshot["effort"] == expected_effort
-    assert snapshot["subagent_model_id"] == "openai:gpt-6.1-sol"
+    assert snapshot["subagent_model_id"] == "openai:gpt-6.2-sol"
     assert snapshot["subagent_effort"] == "low"
 
     followup = _base_config()
@@ -802,7 +808,7 @@ async def test_a_picked_model_is_run_and_recorded(
     config = _base_config()
     config["configurable"].update(
         model_selection="explicit",
-        agent_model_id="fireworks:accounts/fireworks/models/kimi-k3",
+        agent_model_id="fireworks:accounts/fireworks/models/kimi-k3p1-pro",
         agent_effort="high",
     )
     with patch("openswe.server.store_thread_settings", new_callable=AsyncMock) as store:
@@ -810,19 +816,21 @@ async def test_a_picked_model_is_run_and_recorded(
             config, settings=Settings({**_MODEL_DEFAULTS, "model_routing_split": split})
         )
 
-    assert _main_model(captured).model_id == "fireworks:accounts/fireworks/models/kimi-k3"
+    assert _main_model(captured).model_id == "fireworks:accounts/fireworks/models/kimi-k3p1-pro"
     loop = cast(ToolSurface, captured["surface"]).loop
     assert loop.model_experiment is None
     assert loop.routing is not None and loop.routing.mode is None
     metadata = cast(dict[str, object], config["metadata"])
-    assert metadata["user_model_choice"] == "fireworks:accounts/fireworks/models/kimi-k3"
+    assert metadata["user_model_choice"] == "fireworks:accounts/fireworks/models/kimi-k3p1-pro"
     assert metadata["user_effort_choice"] == "high"
     # Later runs on the thread keep the pick until the person goes back to Auto.
     snapshot = cast(dict[str, object], store.call_args.args[2])
     followup = _base_config()
     followup["configurable"].update(source="dashboard", model_selection="auto")
     followup_agent = await _agent_catalog(followup, thread_settings=snapshot)
-    assert _main_model(followup_agent).model_id == "fireworks:accounts/fireworks/models/kimi-k3"
+    assert (
+        _main_model(followup_agent).model_id == "fireworks:accounts/fireworks/models/kimi-k3p1-pro"
+    )
 
 
 @pytest.mark.parametrize("reply_thread_ts", ["", "123.456"])
@@ -855,16 +863,28 @@ async def test_slack_question_joins_the_experiment_after_dashboard_handoff(
 
 
 async def test_queued_images_reach_vision_fallback_for_text_only_main_model(
+    monkeypatch: pytest.MonkeyPatch,
     registry_db: None,
 ) -> None:
     from langchain_core.messages import convert_to_messages
+    from runtime_api.models import SUPPORTED_MODELS
 
     from openswe.message_queue import QueuedMessage
+
+    monkeypatch.setitem(
+        next(
+            m
+            for m in SUPPORTED_MODELS
+            if m["id"] == "fireworks:accounts/fireworks/models/kimi-k3p1-pro"
+        ),
+        "supports_images",
+        False,
+    )
 
     config = _base_config()
     planned = await _agent_catalog(
         config,
-        thread_settings={"model_id": "fireworks:accounts/fireworks/models/kimi-k3"},
+        thread_settings={"model_id": "fireworks:accounts/fireworks/models/kimi-k3p1-pro"},
     )
     url = "https://example.com/image.png"
     image = {"type": "image_url", "image_url": {"url": url}}
@@ -895,7 +915,7 @@ async def test_historical_personal_models_and_routing_do_not_override_global_def
         }
     )
     main = _main_model(captured)
-    assert main.model_id == "openai:gpt-6.1-sol"
+    assert main.model_id == "openai:gpt-6.2-sol"
     assert main.kwargs["reasoning"]["effort"] == "medium"
 
 

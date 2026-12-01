@@ -358,7 +358,6 @@ async def test_a_breakout_mda_cant_open_starts_no_run(
     [
         ("unknown:model", None),
         ("anthropic:claude-fable-5-2", None),
-        ("google_genai:gemini-4-neon", None),
         ("anthropic:claude-opus-5-5", "none"),
     ],
 )
@@ -440,7 +439,7 @@ async def test_web_breakout_does_not_post_or_bind_slack(
             "google_genai:gemini-4-hydrogen",
             "high",
         ),
-        ("C1", "C1", None, "none", "openai:gpt-6.1-sol", "none"),
+        ("C1", "C1", None, "none", "openai:gpt-6.2-sol", "none"),
     ],
 )
 @pytest.mark.usefixtures("registry_db")
@@ -530,7 +529,7 @@ async def test_slack_breakout_thread_success(
     monkeypatch.setattr(solo_threads, "slack_thread_mutation_lock", routing.mutation_lock)
     config = _config()
     config["configurable"]["slack_thread"]["channel_id"] = source
-    config["configurable"]["resolved_agent_model_id"] = "openai:gpt-6.1-sol"
+    config["configurable"]["resolved_agent_model_id"] = "openai:gpt-6.2-sol"
     monkeypatch.setattr("openswe.run_config.get_config", lambda: config)
     monkeypatch.setattr(slack_breakout_tool, "bind_slack_thread_id", fake_bind)
     monkeypatch.setattr(slack_breakout_tool, "langgraph_client", lambda: fake_client)

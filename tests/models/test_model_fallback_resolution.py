@@ -16,7 +16,7 @@ from openswe.dashboard.settings import (
 )
 
 SUPPORTED_ANTHROPIC = "anthropic:claude-opus-5-5"
-SUPPORTED_OPENAI = "openai:gpt-6.1-sol"
+SUPPORTED_OPENAI = "openai:gpt-6.2-sol"
 DEPRECATED_GLM = "fireworks:accounts/fireworks/models/glm-5p2"
 
 

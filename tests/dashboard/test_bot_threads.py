@@ -146,14 +146,14 @@ async def test_summary_reports_effective_model_selection(
     monkeypatch.setattr(summary, "get_langsmith_trace_url", AsyncMock(return_value=None))
     thread = bot_thread[0]
     thread["metadata"].update(
-        model="openai:gpt-6.1-sol",
+        model="openai:gpt-6.2-sol",
         effort="high",
         model_route=route,
         model_selection=selection,
     )
     result = await summary._thread_summary(thread)
     assert result["modelSelection"] == expected
-    assert result["model"] == "openai:gpt-6.1-sol"
+    assert result["model"] == "openai:gpt-6.2-sol"
 
 
 async def test_summary_names_the_starting_bot(bot_thread, monkeypatch):

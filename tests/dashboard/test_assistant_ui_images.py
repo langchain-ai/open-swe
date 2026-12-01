@@ -51,7 +51,7 @@ async def test_mixed_attachments_stage_the_same_bytes_they_are_stored_as(
     pdf = {"type": "file", "base64": "cGRm", "mime_type": "application/pdf", "file_name": "a.pdf"}
     content = [image] * 6 + [pdf] * 11
     images = _dashboard_images_from_content(content)
-    assert len(runs._image_blocks(images, model_id="openai:gpt-6.1-sol")) == 6
+    assert len(runs._image_blocks(images, model_id="openai:gpt-6.2-sol")) == 6
     files = [*images, *runs.DashboardImageBody.files_in(content)]
 
     paths = await runs.DashboardImageBody.stage_files("t1", files, message_id="m1")
@@ -75,7 +75,7 @@ def test_attachment_batches_reject_excessive_total_bytes(
     monkeypatch.setattr(runs, "_MAX_DASHBOARD_FILES_BASE64", 40)
     image = runs.DashboardImageBody(base64="aGk=", mimeType="image/png")
     with pytest.raises(HTTPException) as failure:
-        runs._image_blocks([image] * 6, model_id="openai:gpt-6.1-sol")
+        runs._image_blocks([image] * 6, model_id="openai:gpt-6.2-sol")
     assert failure.value.status_code == 413
     with pytest.raises(HTTPException) as failure:
         runs.DashboardImageBody.files_in(

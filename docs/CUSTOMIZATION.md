@@ -83,7 +83,7 @@ LLM_MODEL_ID="anthropic:claude-opus-5-5"
 LLM_REASONING_EFFORT="high"
 ```
 
-When `LLM_MODEL_ID` is unset or blank, the deployment defaults to `openai:gpt-6.1-sol`, independently of provider credentials.
+When `LLM_MODEL_ID` is unset or blank, the deployment defaults to `openai:gpt-6.2-sol`, independently of provider credentials.
 The default reasoning effort is `medium`.
 
 Either variable can be set independently.
@@ -110,7 +110,7 @@ The MDA run builds the chat model from it (`mda/rt/models.py`), so a model objec
 ModelChoice("anthropic:claude-opus-5-5", {"temperature": 0, "max_tokens": 16_000})
 
 # OpenAI (uses the Responses API on MDA)
-ModelChoice("openai:gpt-6.1-sol", {"max_tokens": 128_000, "reasoning": {"effort": "medium"}})
+ModelChoice("openai:gpt-6.2-sol", {"max_tokens": 128_000, "reasoning": {"effort": "medium"}})
 
 # Google
 ModelChoice("google_genai:gemini-2.5-pro", {"temperature": 0, "max_tokens": 16_000})
@@ -130,7 +130,7 @@ if cfg.source == "slack":
 else:
     # Full model for code changes from Linear
     main = ModelChoice(
-        "openai:gpt-6.1-sol", {"max_tokens": 128_000, "reasoning": {"effort": "medium"}}
+        "openai:gpt-6.2-sol", {"max_tokens": 128_000, "reasoning": {"effort": "medium"}}
     )
 
 surface.models = SurfaceModels(main=main, subagent=main)

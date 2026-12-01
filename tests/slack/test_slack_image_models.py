@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from runtime_api.models import SUPPORTED_MODELS
 
 from openswe.input_messages import RunInput
 from openswe.run_config import RunConfig
@@ -15,8 +16,15 @@ from tests.slack.test_slack_context import _setup_slack_mention_fakes
 pytestmark = pytest.mark.usefixtures("registry_db")
 
 
-_KIMI = "fireworks:accounts/fireworks/models/kimi-k3"
+_KIMI = "fireworks:accounts/fireworks/models/kimi-k3p1-pro"
 _VISION = "anthropic:claude-opus-5-5"
+
+
+@pytest.fixture(autouse=True)
+def _text_only_kimi(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(
+        next(m for m in SUPPORTED_MODELS if m["id"] == _KIMI), "supports_images", False
+    )
 
 
 @pytest.mark.parametrize(

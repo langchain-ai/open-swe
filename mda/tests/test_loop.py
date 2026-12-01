@@ -50,7 +50,7 @@ from runtime_api.provenance import Provenance
 from runtime_api.reports import REPORTS, Reports, ReportsTaken
 
 _MAIN = ModelSpec(model_id="anthropic:claude-opus-5-5", kwargs={})
-_FALLBACK = ModelSpec(model_id="openai:gpt-6.1-sol", kwargs={})
+_FALLBACK = ModelSpec(model_id="openai:gpt-6.2-sol", kwargs={})
 _FAST = ModelSpec(model_id="fireworks:kimi", kwargs={}, reads_images=False, fallback=_FALLBACK)
 _VISION = ModelSpec(model_id="google_genai:gemini-3.8-flash", kwargs={})
 _MODELS = RunModels(model=_MAIN, subagent_model=_MAIN, routes={"fast": _FAST}, vision=_VISION)
@@ -281,7 +281,7 @@ async def test_a_requested_model_is_chosen_here_as_the_backend_would(
     monkeypatch: pytest.MonkeyPatch,
     routing_mode: Literal["fast", "auto"],
 ) -> None:
-    requested = chosen_model("openai:gpt-6.1-sol", "high")
+    requested = chosen_model("openai:gpt-6.2-sol", "high")
     backend, calls = _backend(
         monkeypatch,
         {},
@@ -807,7 +807,7 @@ async def test_legacy_automation_rules_allow_model_overrides(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     backend, calls = _backend(monkeypatch, {}, LoopRules.model_validate({"pinned_model": True}))
-    requested = chosen_model("openai:gpt-6.1-sol", "high")
+    requested = chosen_model("openai:gpt-6.2-sol", "high")
     result = await RunLoop(backend).before_model(
         _state(
             HumanMessage(content="Work"),

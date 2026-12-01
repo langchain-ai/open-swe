@@ -21,17 +21,17 @@ def _models() -> RunModels:
 def test_a_model_falls_back_to_the_other_provider_reading_images_as_it_does() -> None:
     fallback = fallback_spec("anthropic:claude-opus-5-5")
 
-    assert fallback is not None and fallback.model_id == "openai:gpt-6.1-sol"
+    assert fallback is not None and fallback.model_id == "openai:gpt-6.2-sol"
     assert fallback.reads_images is True
     assert fallback.kwargs["reasoning"] == {"effort": "medium", "summary": "auto"}
     assert fallback_spec("google_genai:gemini-4-carbon") is None
 
 
 def test_the_deployments_fallback_wins_but_never_the_model_itself() -> None:
-    chosen = chosen_model("openai:gpt-6.1-sol", "high", fallback_model_id=_FALLBACK)
+    chosen = chosen_model("openai:gpt-6.2-sol", "high", fallback_model_id=_FALLBACK)
 
     assert chosen.fallback is not None and chosen.fallback.model_id == _FALLBACK
-    assert fallback_spec("openai:gpt-6.1-sol", fallback_model_id="openai:gpt-6.1-sol") is None
+    assert fallback_spec("openai:gpt-6.2-sol", fallback_model_id="openai:gpt-6.2-sol") is None
 
 
 @pytest.mark.parametrize(
@@ -43,8 +43,8 @@ def test_the_deployments_fallback_wins_but_never_the_model_itself() -> None:
         ({"model_route": "default"}, _MAIN),
         ({"selected_model_id": "anthropic:claude-opus-5-5"}, _MAIN),
         (
-            {"selected_model_id": "openai:gpt-6.1-sol", "selected_effort": "low"},
-            chosen_model("openai:gpt-6.1-sol", "low", fallback_model_id=_FALLBACK),
+            {"selected_model_id": "openai:gpt-6.2-sol", "selected_effort": "low"},
+            chosen_model("openai:gpt-6.2-sol", "low", fallback_model_id=_FALLBACK),
         ),
         (
             {"requested_model": "openai:gpt-6-luna", "model_route": "fast"},

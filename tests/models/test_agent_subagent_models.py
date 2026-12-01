@@ -14,9 +14,9 @@ pytestmark = pytest.mark.usefixtures("registry_db")
 
 
 _MODEL_DEFAULTS = {
-    "default_agent_model": "openai:gpt-6.1-sol",
+    "default_agent_model": "openai:gpt-6.2-sol",
     "default_agent_reasoning_effort": "medium",
-    "default_agent_subagent_model": "openai:gpt-6.1-sol",
+    "default_agent_subagent_model": "openai:gpt-6.2-sol",
     "default_agent_subagent_reasoning_effort": "low",
 }
 
@@ -83,7 +83,7 @@ async def test_agent_subagent_uses_global_defaults_despite_profile_override() ->
 
     assert surface.models is not None
     assert surface.models.subagent == surface.models.main
-    assert surface.models.main.model_id == "openai:gpt-6.1-sol"
+    assert surface.models.main.model_id == "openai:gpt-6.2-sol"
     assert surface.models.main.kwargs["reasoning"]["effort"] == "medium"
 
 
@@ -130,6 +130,6 @@ async def test_agent_ignores_disabled_fable_profile() -> None:
         await agent_catalog(config, surface)
 
     assert surface.models is not None
-    assert surface.models.main.model_id == "openai:gpt-6.1-sol"
+    assert surface.models.main.model_id == "openai:gpt-6.2-sol"
     assert surface.models.main.kwargs["reasoning"]["effort"] == "medium"
     assert surface.models.subagent == surface.models.main

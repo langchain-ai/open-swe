@@ -42,7 +42,7 @@ _run_settings: ContextVar[Settings | None] = ContextVar("run_settings", default=
 ORG_GUIDELINES_MAX_CHARS = 10_000
 DEFAULT_THREAD_TITLE_MODEL = "openai:gpt-6-luna"
 DEFAULT_THREAD_TITLE_REASONING_EFFORT = "low"
-REVIEW_SCOUT_FALLBACK_MODEL = ("openai:gpt-6.1-sol", "medium")
+REVIEW_SCOUT_FALLBACK_MODEL = ("openai:gpt-6.2-sol", "medium")
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _DOMAIN = re.compile(rf"(?=.{{1,253}}$){_LABEL}(?:\.{_LABEL})+")
 # An MCP connection's name, then the name of a tool on its server.
@@ -396,9 +396,9 @@ def _default_settings() -> dict[str, Any]:
         "default_agent_reasoning_effort": fallback_effort,
         "default_agent_subagent_model": fallback_model,
         "default_agent_subagent_reasoning_effort": fallback_effort,
-        "default_agent_routing_fast_model": "openai:gpt-6.1-sol",
+        "default_agent_routing_fast_model": "openai:gpt-6.2-sol",
         "default_agent_routing_fast_reasoning_effort": "medium",
-        "default_agent_routing_balanced_model": "openai:gpt-6.1-sol",
+        "default_agent_routing_balanced_model": "openai:gpt-6.2-sol",
         "default_agent_routing_balanced_reasoning_effort": "medium",
         "default_agent_routing_performance_model": "anthropic:claude-opus-5-5",
         "default_agent_routing_performance_reasoning_effort": "high",

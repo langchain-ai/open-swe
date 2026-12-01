@@ -74,7 +74,7 @@ def gate_fable_model(
     return model_id, effort
 
 
-DEFAULT_MODEL_ID: str = "openai:gpt-6.1-sol"
+DEFAULT_MODEL_ID: str = "openai:gpt-6.2-sol"
 DEFAULT_MODEL_EFFORT: str = "medium"
 
 

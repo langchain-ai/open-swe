@@ -52,10 +52,10 @@ from tests.conftest import LangSmithUsers, ThreadStoreOverClient, patch_thread_m
 
 pytestmark = pytest.mark.usefixtures("registry_db")
 
-_TEXT_ONLY_MODEL = "fireworks:accounts/fireworks/models/kimi-k3"
-_VISION_MODEL = "openai:gpt-6.1-sol"
+_TEXT_ONLY_MODEL = "fireworks:accounts/fireworks/models/kimi-k3p1-pro"
+_VISION_MODEL = "openai:gpt-6.2-sol"
 _FABLE = "anthropic:claude-fable-5-2"
-_PAIR = ("openai:gpt-6.1-sol", "medium")
+_PAIR = ("openai:gpt-6.2-sol", "medium")
 
 
 @asynccontextmanager
@@ -854,6 +854,13 @@ async def test_enrich_run_start_command_uses_vision_fallback_for_text_only_model
     monkeypatch: pytest.MonkeyPatch,
     creating: bool,
 ) -> None:
+    from runtime_api.models import SUPPORTED_MODELS
+
+    monkeypatch.setitem(
+        next(m for m in SUPPORTED_MODELS if m["id"] == _TEXT_ONLY_MODEL),
+        "supports_images",
+        False,
+    )
     metadata = {
         "model": _TEXT_ONLY_MODEL,
         "effort": "high",

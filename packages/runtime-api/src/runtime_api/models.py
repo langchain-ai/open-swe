@@ -94,14 +94,6 @@ SUPPORTED_MODELS: list[ModelOption] = [
         "context_window": 272_000,
     },
     {
-        "id": "openai:gpt-6.1-sol",
-        "label": "GPT-6.1 Sol",
-        "efforts": ["none", "low", "medium", "high", "xhigh"],
-        "default_effort": "xhigh",
-        "supports_images": True,
-        "context_window": 272_000,
-    },
-    {
         "id": "openai:gpt-6.1-terra",
         "label": "GPT-6.1 Terra",
         "efforts": ["none", "low", "medium", "high", "xhigh", "max"],
@@ -128,7 +120,6 @@ SUPPORTED_MODELS: list[ModelOption] = [
     {
         "id": "google_genai:gemini-4-neon",
         "label": "Gemini 4 Neon",
-        "hidden": True,
         "efforts": ["low", "medium", "high", "xhigh"],
         "default_effort": "high",
         "supports_images": True,
@@ -148,15 +139,6 @@ SUPPORTED_MODELS: list[ModelOption] = [
         "efforts": ["low", "high", "max"],
         "default_effort": "high",
         "supports_images": True,
-        "context_window": 1_048_576,
-    },
-    {
-        "id": "fireworks:accounts/fireworks/models/kimi-k3",
-        "label": "Kimi K3",
-        # K3 always reasons and only accepts low/high/max — "medium" is rejected.
-        "efforts": ["low", "high", "max"],
-        "default_effort": "high",
-        "supports_images": False,
         "context_window": 1_048_576,
     },
 ]
@@ -241,7 +223,7 @@ def fallback_model_id_for(primary_model_id: str) -> str | None:
     local, or self-hosted providers we don't want to silently route off-host).
     """
     if primary_model_id.startswith("anthropic:"):
-        return "openai:gpt-6.1-sol"
+        return "openai:gpt-6.2-sol"
     if primary_model_id.startswith("openai:"):
         return "anthropic:claude-opus-5-5"
     return None

@@ -22,7 +22,7 @@ class Case:
 
 
 OPUS = ModelRequestIntent(requested_model="anthropic:claude-opus-5-5")
-PERFORMANCE = ModelRequestIntent(requested_model="openai:gpt-6.1-sol", requested_effort="low")
+PERFORMANCE = ModelRequestIntent(requested_model="openai:gpt-6.2-sol", requested_effort="low")
 NO_REQUEST = ModelRequestIntent()
 UNAVAILABLE = ModelRequestIntent(unavailable_model=True)
 CASES = (
@@ -78,7 +78,7 @@ async def main() -> int:
         actual = await infer_requested_model(
             messages=[HumanMessage(content=case.request)],
             requested_models=available_requested_models(fable_enabled=case.fable_enabled),
-            performance_model=("openai:gpt-6.1-sol", "low"),
+            performance_model=("openai:gpt-6.2-sol", "low"),
         )
         passed = actual == case.expected
         failures += not passed

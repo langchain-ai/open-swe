@@ -56,9 +56,20 @@ async def test_the_vision_fallback_reads_the_global_model(
     monkeypatch.setattr(webhook_common, "fetch_slack_thread_messages", fake_thread_messages)
     monkeypatch.setattr(webhook_common, "fetch_image_block", no_image_block)
 
+    from runtime_api.models import SUPPORTED_MODELS
+
+    monkeypatch.setitem(
+        next(
+            m
+            for m in SUPPORTED_MODELS
+            if m["id"] == "fireworks:accounts/fireworks/models/kimi-k3p1-pro"
+        ),
+        "supports_images",
+        False,
+    )
     await upsert_instance_settings(
         SettingsUpdate(
-            default_agent_model="fireworks:accounts/fireworks/models/kimi-k3",
+            default_agent_model="fireworks:accounts/fireworks/models/kimi-k3p1-pro",
             default_agent_reasoning_effort="high",
         )
     )
