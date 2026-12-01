@@ -4,12 +4,13 @@ from unittest.mock import ANY, AsyncMock
 import pytest
 from runtime_api.slack import SlackNotice
 
-from openswe.slack import breakout, breakout_links
-from openswe.slack.channels import SlackChannel
+from openswe.slack import breakout, breakout_destination, breakout_links
+from openswe.slack.channels import ChannelLookupUnavailable, SlackChannel
 from openswe.slack.parsed_message import ParsedSlackMessage
 from openswe.slack.request import SlackRequest
 from openswe.users import User
 from openswe.users.models import UserIdentity
+from openswe.utils.jev import JevUnavailable
 
 Command = breakout.BreakoutCommand
 
@@ -34,6 +35,9 @@ def public_channels(monkeypatch, langsmith_users):
     monkeypatch.setattr(breakout.common, "account_link_reason", AsyncMock(return_value=None))
     load = AsyncMock(side_effect=lambda channel_id, **_: _channel(channel_id, private=False))
     monkeypatch.setattr(SlackChannel, "load", load)
+    monkeypatch.setattr(
+        breakout_destination.INTEGRATIONS, "channel_prompt", AsyncMock(return_value=None)
+    )
     monkeypatch.setattr(breakout.common, "thread_exists", AsyncMock(return_value=False))
     monkeypatch.setattr(User, "login_for_slack", AsyncMock(return_value="alice"))
     return load
@@ -96,18 +100,32 @@ def test_breakout_command_from_message(text, expected):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("explicit", "expected", "without_thread", "private_channel"),
+    ("explicit", "expected", "without_thread", "private_channel", "configured"),
     [
-        ("", "C1", False, False),
-        ("C3", "C3", False, False),
-        ("", "C1", True, False),
-        ("", "C1", False, True),
-        ("C1", "C1", False, True),
+        ("", "C1", False, False, False),
+        ("C3", "C3", False, False, False),
+        ("", "C1", True, False, False),
+        ("", "C1", False, True, False),
+        ("C1", "C1", False, True, False),
+        ("", "C2", False, False, True),
+        ("C3", "C3", False, False, True),
     ],
 )
 async def test_breakout_with_text_starts_new_thread_with_old_transcript(
-    monkeypatch, explicit, expected, without_thread, private_channel, public_channels
+    monkeypatch, explicit, expected, without_thread, private_channel, configured, public_channels
 ):
+    if configured:
+        monkeypatch.setattr(
+            breakout_destination.INTEGRATIONS,
+            "channel_prompt",
+            AsyncMock(return_value="Breakouts from #ask go to #work unless explicitly overridden."),
+        )
+        monkeypatch.setattr(
+            breakout_destination, "JEV", SimpleNamespace(choose_one=AsyncMock(return_value="#work"))
+        )
+        monkeypatch.setattr(
+            SlackChannel, "resolve", AsyncMock(return_value=_channel("C2", private=False))
+        )
     public_channels.side_effect = lambda channel_id, **_: _channel(
         channel_id, private=private_channel
     )
@@ -177,6 +195,78 @@ async def test_breakout_with_text_starts_new_thread_with_old_transcript(
     )
     assert sent.breakout_root_suffix == " · <https://slack/p105|(source)> · <@U_ALICE>"
     posted.ephemeral.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("choice", "confidence", "private", "exists", "target"),
+    [
+        ("<#C2|work>", 1.0, False, True, "C2"),
+        ("source", 1.0, False, True, "C1"),
+        ("<#C2|work>", 0.55, False, True, None),
+        (JevUnavailable("missing_credentials"), 1.0, False, True, "C1"),
+        (JevUnavailable("classifier_auth_failure"), 1.0, False, True, "C1"),
+        (JevUnavailable("classifier_error"), 1.0, False, True, "C1"),
+        ("#not-configured", 1.0, False, True, None),
+        ("C0123456789", 1.0, False, True, "C2"),
+        ("<#C2|work>", 1.0, False, ChannelLookupUnavailable(17), None),
+        ("<#C2|work>", 1.0, False, False, None),
+        ("<#C2|work>", 1.0, True, True, None),
+    ],
+)
+@pytest.mark.parametrize("instruction", ["", "fix it"])
+async def test_configured_breakout_routes_only_to_a_verified_destination(
+    monkeypatch, public_channels, choice, confidence, private, exists, target, instruction
+):
+    posted = _patch_slack(monkeypatch)
+    monkeypatch.setattr(
+        breakout_destination.INTEGRATIONS,
+        "channel_prompt",
+        AsyncMock(
+            return_value="Send breakouts to C0123456789."
+            if choice == "C0123456789"
+            else "Breakouts from #ask go to <#C2|work>."
+        ),
+    )
+    monkeypatch.setattr(
+        type(breakout_destination.JEV),
+        "ask",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                choices={
+                    "breakout_destination": SimpleNamespace(choice=choice, confidence=confidence)
+                }
+            ),
+            side_effect=choice if isinstance(choice, JevUnavailable) else None,
+        ),
+    )
+    monkeypatch.setattr(
+        SlackChannel,
+        "resolve",
+        AsyncMock(
+            return_value=_channel("C2", private=private) if exists else None,
+            side_effect=exists if isinstance(exists, ChannelLookupUnavailable) else None,
+        ),
+    )
+    public_channels.side_effect = lambda channel_id, **_: _channel(
+        channel_id, private=private and channel_id == "C2"
+    )
+    start = AsyncMock()
+    move = AsyncMock()
+    monkeypatch.setattr(breakout, "_start", start)
+    monkeypatch.setattr(breakout, "_move", move)
+
+    await breakout.process_slack_breakout(_request(), Command(instruction), None)
+
+    if target is None:
+        start.assert_not_awaited()
+        move.assert_not_awaited()
+        posted.ephemeral.assert_awaited_once()
+        if isinstance(exists, ChannelLookupUnavailable):
+            assert "Try again in 17 seconds" in posted.ephemeral.await_args.args[2]
+    else:
+        action = start if instruction else move
+        assert action.await_args.args[2 if instruction else 1] == target
+        posted.ephemeral.assert_not_awaited()
 
 
 @pytest.mark.asyncio

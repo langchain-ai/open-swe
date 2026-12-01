@@ -49,7 +49,7 @@ async def check_move(message: str, destination: str | None = None) -> CheckedMov
 
     The answer is an error, or a move an earlier call left unfinished, finished now.
     The thread is the run's own, from its config. Without ``destination`` (a person's
-    bare move) it stays in the source channel.
+    bare move) it follows the source channel's configured breakout destination.
     """
     config = get_config()
     configurable = config.get("configurable", {})
