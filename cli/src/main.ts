@@ -36,6 +36,7 @@ Run options:
   --effort <name>    Reasoning effort for --model
   --sandbox <id>     Attach an existing LangSmith sandbox (new thread only)
   --work-dir <path>  Working directory inside --sandbox
+  --metadata <k=v>   Tag the run's traces with k=v (repeatable)
 
 A new thread works on the GitHub repository this directory's origin names.
 Piped input is attached below the prompt, or is the prompt when none is given.
@@ -146,7 +147,22 @@ interface RunOptions {
   effort: string | undefined
   sandbox: string | undefined
   workDir: string | undefined
+  metadata: string[]
   prompt: string
+}
+
+/** `key=value` pairs, as `--metadata` takes them, or the first that isn't one. */
+export function parseMetadata(
+  pairs: readonly string[]
+): { metadata: JsonObject } | { malformed: string } {
+  const metadata: JsonObject = {}
+  for (const pair of pairs) {
+    const split = pair.indexOf("=")
+    const key = split > 0 ? pair.slice(0, split).trim() : ""
+    if (!key) return { malformed: pair }
+    metadata[key] = pair.slice(split + 1)
+  }
+  return { metadata }
 }
 
 const STATUS_EXIT: Record<RunStatus, number> = {
@@ -170,6 +186,11 @@ async function runCommand(options: RunOptions): Promise<number> {
   }
   if (options.workDir !== undefined && options.sandbox === undefined) {
     fail("--work-dir requires --sandbox")
+    return 2
+  }
+  const tags = parseMetadata(options.metadata)
+  if ("malformed" in tags) {
+    fail(`--metadata takes key=value, got ${JSON.stringify(tags.malformed)}`)
     return 2
   }
   const config = await readConfig()
@@ -234,7 +255,12 @@ async function runCommand(options: RunOptions): Promise<number> {
   let status: RunStatus
   try {
     following = true
-    const runId = await api.startRun(threadId, configurable, prompt)
+    const runId = await api.startRun(
+      threadId,
+      configurable,
+      prompt,
+      tags.metadata
+    )
     out(threadUrl)
     status = await followTask(thread, runId, {
       onRetry: (attempt, reason) =>
@@ -266,6 +292,7 @@ const CLI_OPTIONS = {
   effort: { type: "string" },
   sandbox: { type: "string" },
   "work-dir": { type: "string" },
+  metadata: { type: "string", multiple: true },
   help: { type: "boolean", short: "h" },
   version: { type: "boolean", short: "v" },
 } as const
@@ -320,6 +347,7 @@ export async function main(argv: readonly string[]): Promise<number> {
         effort: values.effort,
         sandbox: values.sandbox,
         workDir: values["work-dir"],
+        metadata: values.metadata ?? [],
         prompt: positionals.slice(1).join(" "),
       })
     default:

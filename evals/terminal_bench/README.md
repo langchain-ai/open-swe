@@ -97,6 +97,12 @@ Each takes a run name and otherwise uses the newest; records live in `~/.harbor-
 Browse pulled results with `uv run --locked harbor view jobs`.
 Each trial's `agent/robin.stdout` holds the Robin thread's URL, whose trace is in LangSmith, and `agent/robin.stderr` the CLI's progress and errors.
 
+Robin's traces carry the Harbor job, trial, and task as `eval_job`, `eval_trial`, and `eval_task` metadata (with a `robin` CLI that takes `--metadata`), so one job's runs filter apart from everything else in the deployment's tracing project, other evals included:
+
+```text
+and(eq(metadata_key, "eval_job"), eq(metadata_value, "<job name>"))
+```
+
 To also upload the job as a LangSmith experiment over a dataset of the tasks, pass Harbor's plugin:
 
 ```bash

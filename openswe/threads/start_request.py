@@ -9,7 +9,8 @@ from typing import Literal, get_args
 from fastapi import HTTPException
 from pydantic import BaseModel, JsonValue
 
-from openswe.dispatch import SERVER_STREAM, RunFormat
+from openswe.dispatch import SERVER_STREAM, TURN_ATTRIBUTION_FIELDS, RunFormat
+from openswe.invocation import INVOCATION_ID_KEY, LEGACY_INVOCATION_ID_KEY
 from openswe.utils.dashboard_handoff import RELAYED_FROM_KEY
 
 MultitaskStrategy = Literal["reject", "interrupt", "rollback", "enqueue"]
@@ -112,6 +113,39 @@ class StartRequest:
             if (value := params.get(key)) is not None:
                 command[key] = value
         return cls(command=command)
+
+    @property
+    def custom_metadata(self) -> dict[str, JsonValue]:
+        """Caller-supplied trace tags without server-owned attribution or routing fields."""
+        return {
+            key: value
+            for key, value in self.metadata.items()
+            if key not in TURN_ATTRIBUTION_FIELDS
+            and key
+            not in {
+                INVOCATION_ID_KEY,
+                LEGACY_INVOCATION_ID_KEY,
+                "invocation_started_at",
+                "queued_by",
+                "agent_model_id",
+                "visibility",
+                "owner_type",
+                "owner_login",
+                "owner_user_id",
+                "system_authorization",
+                "automation_creator_user_id",
+                "automation_system",
+                "automation_scope",
+                "schedule_id",
+                "thread_category",
+                "source",
+                "origin",
+                "created_by",
+                "admin_thread",
+                "workspace",
+                "environment",
+            }
+        }
 
     @property
     def promoted_message_id(self) -> str | None:

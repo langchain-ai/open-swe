@@ -359,6 +359,8 @@ class RobinAgent(BaseAgent):
 
     # One download per Harbor process, shared by its trials.
     _binary: ClassVar[dict[str, Path]] = {}
+    # Whether each downloaded CLI takes `--metadata`, which releases before it reject.
+    _takes_metadata: ClassVar[dict[Path, bool]] = {}
     _download_lock: ClassVar[asyncio.Lock | None] = None
 
     options: RobinOptions
@@ -516,6 +518,30 @@ class RobinAgent(BaseAgent):
         if check.returncode != 0:
             raise RuntimeError(f"robin auth status failed: {output.decode().strip()[-500:]}")
 
+    async def takes_metadata(self, robin: Path) -> bool:
+        if (known := self._takes_metadata.get(robin)) is None:
+            usage = await asyncio.create_subprocess_exec(
+                str(robin),
+                "--help",
+                env=self.cli_env(),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            output, _ = await usage.communicate()
+            known = self._takes_metadata[robin] = b"--metadata" in output
+        return known
+
+    @staticmethod
+    def run_metadata(environment: RobinSandbox) -> dict[str, str]:
+        """What the run's traces are tagged with, so one job's or task's runs filter apart:
+        `and(eq(metadata_key, "eval_job"), eq(metadata_value, "<job>"))`."""
+        trial_dir = environment.trial_paths.trial_dir
+        return {
+            "eval_job": trial_dir.parent.name,
+            "eval_trial": trial_dir.name,
+            "eval_task": environment.environment_name,
+        }
+
     async def workdir(self, environment: BaseEnvironment) -> str:
         """The option, or the directory a command starts in: the image's WORKDIR."""
         if self.options.workdir:
@@ -542,7 +568,8 @@ class RobinAgent(BaseAgent):
         self, instruction: str, environment: BaseEnvironment, context: AgentContext
     ) -> None:
         assert isinstance(environment, RobinSandbox)
-        argv = [str(await self.binary()), "run"]
+        robin = await self.binary()
+        argv = [str(robin), "run"]
         if self.thread_id is not None:
             # The thread keeps its sandbox, so a follow-up names only the thread.
             argv += ["--thread", self.thread_id]
@@ -555,6 +582,9 @@ class RobinAgent(BaseAgent):
             ]
         if model := await self.robin_model():
             argv += ["--model", model, "--effort", str(self.options.effort)]
+        if await self.takes_metadata(robin):
+            for key, value in self.run_metadata(environment).items():
+                argv += ["--metadata", f"{key}={value}"]
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         stdout_path = self.logs_dir / self.STDOUT
         stderr_path = self.logs_dir / self.STDERR

@@ -188,7 +188,8 @@ export class ApiClient {
   async startRun(
     threadId: string,
     configurable: JsonObject,
-    prompt: string
+    prompt: string,
+    metadata: JsonObject = {}
   ): Promise<string | null> {
     const payload = await this.json(
       "POST",
@@ -202,6 +203,8 @@ export class ApiClient {
               messages: [{ type: "human", content: prompt }],
             },
             config: { configurable },
+            // The backend copies it onto the run, whose traces carry it.
+            ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
           },
         },
       }

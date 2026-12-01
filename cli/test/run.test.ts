@@ -25,6 +25,8 @@ interface Backend {
   calls: string[]
   /** The configurable the CLI's `run.start` carried. */
   configurable(): Record<string, unknown>
+  /** The run metadata the CLI's `run.start` carried, if any. */
+  metadata(): unknown
   /** Resolves on the first `/workers` poll, once the CLI is waiting on the thread. */
   waiting: Promise<void>
   stop(): Promise<void>
@@ -53,6 +55,7 @@ function fakeBackend(scenario: Scenario = {}): Backend {
   const calls: string[] = []
   const polls = [...(scenario.activity ?? [activity(true)])]
   let configurable: Record<string, unknown> | null = null
+  let metadata: unknown
   let markWaiting = (): void => {}
   const waiting = new Promise<void>((resolve) => {
     markWaiting = resolve
@@ -74,6 +77,7 @@ function fakeBackend(scenario: Scenario = {}): Backend {
         const config = isRecord(params) ? params["config"] : null
         const sent = isRecord(config) ? config["configurable"] : null
         configurable = isRecord(sent) ? sent : null
+        metadata = isRecord(params) ? params["metadata"] : undefined
         return Response.json({
           id: 1,
           type: "success",
@@ -107,6 +111,7 @@ function fakeBackend(scenario: Scenario = {}): Backend {
       if (configurable === null) throw new Error("the CLI started no run")
       return configurable
     },
+    metadata: () => metadata,
     waiting,
     stop: () => server.stop(true),
   }
@@ -223,6 +228,48 @@ describe("robin run", () => {
       "Worker done: https://robin.test/agents/worker-1\n"
     )
   })
+
+  test("tags the run with each --metadata pair, and sends none without one", async () => {
+    const tagged = backendFor()
+    const untagged = backendFor()
+
+    const run = await robin(tagged, {
+      args: [
+        "run",
+        "--metadata",
+        "eval_job=tb-1",
+        "--metadata",
+        "eval_task=terminal-bench/cad-model",
+        "--metadata",
+        "note=a=b",
+        "fix it",
+      ],
+    })
+    await robin(untagged)
+
+    expect(run.exitCode).toBe(0)
+    expect(tagged.metadata()).toEqual({
+      eval_job: "tb-1",
+      eval_task: "terminal-bench/cad-model",
+      note: "a=b",
+    })
+    expect(untagged.metadata()).toBeUndefined()
+  })
+
+  test.each(["no-equals", "=value"])(
+    "refuses --metadata %s before starting anything",
+    async (pair) => {
+      const backend = backendFor()
+
+      const run = await robin(backend, {
+        args: ["run", "--metadata", pair, "fix it"],
+      })
+
+      expect(run.exitCode).toBe(2)
+      expect(run.stderr).toContain("--metadata takes key=value")
+      expect(backend.calls).toEqual([])
+    }
+  )
 
   test("continues an existing thread without naming its repository again", async () => {
     const backend = backendFor()

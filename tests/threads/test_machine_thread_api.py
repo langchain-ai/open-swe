@@ -11,10 +11,13 @@ import pytest
 from fastapi import HTTPException
 
 from openswe.dashboard.langsmith_api_keys import LangSmithApiKey
+from openswe.dispatch import TURN_ATTRIBUTION_FIELDS
 from openswe.tasks import activity
 from openswe.tasks.routes import api_thread_workers
 from openswe.threads import index, runs
 from openswe.threads.principals import STARTED_BY_ID, Principal
+from openswe.threads.runtimes import ChannelWrite, MdaRuntime
+from openswe.threads.start_request import StartRequest
 from openswe.transcript.attachments import PendingAttachment
 from openswe.transcript.cursor import TurnPageCursor, encode_turn_cursor
 from openswe.transcript.engine import Command, append
@@ -95,11 +98,46 @@ def _bot_caller(workspace_id: str = "ws") -> Principal:
 
 async def test_the_bot_starts_a_system_thread_with_no_person_on_it(machine: _FakeClient) -> None:
     principal = _bot_caller()
+    tags = {"eval_job": "job-1", "eval_trial": "trial-1", "eval_task": "task-1"}
+    reserved = dict.fromkeys(
+        TURN_ATTRIBUTION_FIELDS
+        | {
+            "queued_by",
+            "agent_model_id",
+            "prepare_run_id",
+            "visibility",
+            "owner_type",
+            "owner_login",
+            "owner_user_id",
+            "system_authorization",
+            "automation_creator_user_id",
+            "automation_system",
+            "automation_scope",
+            "schedule_id",
+            "thread_category",
+            "source",
+            "created_by",
+            "admin_thread",
+            "workspace",
+            "environment",
+        },
+        "spoofed",
+    )
+    command = _command("Upgrade the linter", thread_type="system", repo="acme/api")
+    command["params"]["metadata"] = {
+        **tags,
+        **reserved,
+        "origin": "spoofed",
+        "invocation_id": "spoofed",
+        "invocation_started_at": "2099-01-01T00:00:00Z",
+    }
+    request = StartRequest.of_command(command["params"])
+    started = datetime.now(UTC)
 
     enriched = await runs._enrich_system_run_start_command(
         "thread-1",
         principal,
-        _command("Upgrade the linter", thread_type="system", repo="acme/api"),
+        command,
         metadata={},
         creating=True,
     )
@@ -119,7 +157,20 @@ async def test_the_bot_starts_a_system_thread_with_no_person_on_it(machine: _Fak
     assert configurable["repo"] == {"owner": "acme", "name": "api"}
     assert configurable["invocation_id"]
     assert configurable["origin"] == "api"
-    assert enriched["params"]["metadata"]["origin"] == "api"
+    built = request.built_from(enriched)
+    run_metadata = built.metadata
+    assert run_metadata["invocation_started_at"] == configurable["invocation_started_at"]
+    assert (
+        started
+        <= datetime.fromisoformat(configurable["invocation_started_at"])
+        <= datetime.now(UTC)
+    )
+    assert MdaRuntime.run_body("thread-1", built, write=ChannelWrite())["metadata"] == run_metadata
+    assert run_metadata.items() >= tags.items()
+    assert not reserved.keys() & run_metadata.keys()
+    assert run_metadata["origin"] == "api"
+    assert run_metadata["invocation_id"] == configurable["invocation_id"]
+    assert run_metadata["invocation_id"] != "spoofed"
     assert "github_login" not in configurable
     assert "user_email" not in configurable
     assert "admin_thread" not in configurable

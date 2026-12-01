@@ -131,6 +131,7 @@ Options:
 | `--thread <id>` | Continue an existing thread you can post to. |
 | `--model <id>` | Agent model id, with `--effort`; the backend refuses a model or effort it does not support. |
 | `--effort <name>` | Reasoning effort for `--model`. |
+| `--metadata <key=value>` | Tag the run with `key=value`, which its traces carry; repeat it for more than one. |
 
 Piped input is attached below the prompt inside `<stdin>` tags, or is the whole prompt when no arguments are given.
 Stdin is only read when it is a pipe or a redirected file, so a CI runner's open stdin never blocks a run.

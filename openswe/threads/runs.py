@@ -79,7 +79,7 @@ from openswe.threads.access import (
 from openswe.threads.creation import create_thread
 from openswe.threads.identity import ThreadIdentity
 from openswe.threads.principals import STARTED_BY_ID, STARTED_BY_NAME, Principal, ThreadType
-from openswe.threads.start_request import SentRun
+from openswe.threads.start_request import SentRun, StartRequest
 from openswe.threads.store import MAC_THREAD, THREADS
 from openswe.threads.summary import (
     DASHBOARD_SOURCE,
@@ -117,7 +117,7 @@ from openswe.utils.dashboard_handoff import (
     passage_replies,
 )
 from openswe.utils.dashboard_links import dashboard_thread_url
-from openswe.utils.json_types import as_thread_dict, thread_metadata
+from openswe.utils.json_types import as_json_object, as_thread_dict, thread_metadata
 from openswe.utils.thread_ops import langgraph_client, queue_message_for_thread
 from openswe.utils.thread_participants import participant_metadata
 from openswe.utils.thread_settings import thread_model_choice
@@ -1304,35 +1304,9 @@ async def _enrich_run_start_command(
         plugin_tools=client_configurable.get("plugin_dock") is True,
     )
 
-    run_metadata = params.get("metadata")
-    if not isinstance(run_metadata, dict):
-        run_metadata = {}
     run_metadata = with_invocation_id(
         {
-            **{
-                key: value
-                for key, value in run_metadata.items()
-                if key not in TURN_ATTRIBUTION_FIELDS
-                and key
-                not in {
-                    "visibility",
-                    "owner_type",
-                    "owner_login",
-                    "owner_user_id",
-                    "system_authorization",
-                    "automation_creator_user_id",
-                    "automation_system",
-                    "automation_scope",
-                    "schedule_id",
-                    "thread_category",
-                    "source",
-                    "origin",
-                    "created_by",
-                    "admin_thread",
-                    "workspace",
-                    "environment",
-                }
-            },
+            **StartRequest.of_command(params).custom_metadata,
             **agent_version_metadata(),
             "invocation_started_at": invocation_started_at,
             **(
@@ -1996,7 +1970,13 @@ async def _enrich_system_run_start_command(
     params["assistant_id"] = _ASSISTANT_ID
     params["config"] = {**client_config, "configurable": configurable}
     params["metadata"] = with_invocation_id(
-        {**agent_version_metadata(), "origin": API_SOURCE}, invocation_id
+        {
+            **StartRequest.of_command(as_json_object(params)).custom_metadata,
+            **agent_version_metadata(),
+            "origin": API_SOURCE,
+            "invocation_started_at": configurable["invocation_started_at"],
+        },
+        invocation_id,
     )
     command["params"] = params
     return command
