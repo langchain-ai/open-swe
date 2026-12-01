@@ -1,5 +1,8 @@
 import { SlackLinks } from "@/lib/slack-links"
-import { PushPinRegularIcon } from "@langchain/macaw-components/icons"
+import {
+  LaptopRegularIcon,
+  PushPinRegularIcon,
+} from "@langchain/macaw-components/icons"
 import { ContextMenuSeparator } from "@langchain/macaw-components/ContextMenu"
 import {
   DropdownMenuSeparator,
@@ -51,6 +54,7 @@ export function ThreadMenuItems({
   onTogglePin,
   onToggleViewed,
   onToggleArchived,
+  onRevokeLocalAccess,
   onDelete,
 }: {
   menu?: ThreadMenuKind
@@ -62,6 +66,7 @@ export function ThreadMenuItems({
   onTogglePin: () => void
   onToggleViewed: () => void
   onToggleArchived: () => void
+  onRevokeLocalAccess?: () => void
   onDelete: () => void
 }) {
   const { Item, Separator } = MENU[menu]
@@ -140,8 +145,15 @@ export function ThreadMenuItems({
         )}
         {thread.viewed ? "Mark unread" : "Mark read"}
       </Item>
-      {(openInBrowser || thread.sourceUrl || thread.automationId) && (
-        <Separator />
+      {(openInBrowser ||
+        onRevokeLocalAccess ||
+        thread.sourceUrl ||
+        thread.automationId) && <Separator />}
+      {onRevokeLocalAccess && (
+        <Item onSelect={onRevokeLocalAccess}>
+          <LaptopRegularIcon size={ICON_SIZE} />
+          Revoke local access
+        </Item>
       )}
       {openInBrowser && (
         <Item

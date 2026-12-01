@@ -96,12 +96,14 @@ export function AgentThreadHeader({
   thread,
   startingThread,
   onRename,
+  onRevokeLocalAccess,
   visibility,
   onVisibilityChange,
   loading = false,
 }: {
   panelCollapsed: boolean
   onRename?: (title: string) => Promise<unknown>
+  onRevokeLocalAccess?: () => void
   thread?: AgentThread
   /** The thread is open but its summary, title included, is still on its way. */
   loading?: boolean
@@ -230,6 +232,7 @@ export function AgentThreadHeader({
           resolveThread.mutate({ threadId: current.id, resolved: !archived })
         }
       }}
+      onRevokeLocalAccess={onRevokeLocalAccess}
       onDelete={() => setDeleteOpen(true)}
     />
   )

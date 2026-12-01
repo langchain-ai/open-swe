@@ -33,7 +33,10 @@ import type { ModelSelection } from "@/features/agents/lib/provider/useModelOpti
 import { AgentGitPanel } from "@/features/agents/components/AgentGitPanel"
 import { BackgroundWorkStatus } from "@/features/agents/components/BackgroundWorkPanel"
 import { AgentThreadHeader } from "@/features/agents/components/AgentThreadHeader"
-import { LocalAccessGrantBanner } from "@/features/agents/components/LocalAccessGrantBanner"
+import {
+  LocalAccessGrantBanner,
+  useLocalAccessGrants,
+} from "@/features/agents/components/LocalAccessGrantBanner"
 import { LocalAccessRequests } from "@/features/agents/components/LocalAccessRequests"
 import { SIBLING_COLUMN_MIN_WIDTH } from "@/features/agents/components/panel/RightPanelShell"
 import { AgentPromptBar } from "@/features/agents/components/AgentPromptBar"
@@ -133,6 +136,7 @@ export function AgentThreadView({
 }: AgentThreadViewProps) {
   const reviewChat = useContext(ReviewChatActionsContext)
   const embedded = useContext(EmbeddedThreadContext)
+  const localAccess = useLocalAccessGrants(thread.id)
   const renameThread = useRenameAgentThread()
   const sendMessage = useSubmitAgentMessage(thread.id)
   const source = useThreadSource()
@@ -878,6 +882,11 @@ export function AgentThreadView({
             onRename={(title) =>
               renameThread.mutateAsync({ threadId: thread.id, title })
             }
+            onRevokeLocalAccess={
+              localAccess.grants.length > 0
+                ? () => localAccess.revoke.mutate()
+                : undefined
+            }
             panelCollapsed={panelCollapsed}
             thread={thread}
           />
@@ -886,7 +895,11 @@ export function AgentThreadView({
           threadId={thread.id}
           composerWriting={composerWriting}
         />
-        <LocalAccessGrantBanner threadId={thread.id} />
+        <LocalAccessGrantBanner
+          threadId={thread.id}
+          grants={localAccess.grants}
+          onRevoke={() => localAccess.revoke.mutate()}
+        />
         {thread.status === "error" && !reconnect.label && (
           <div className="mx-auto w-full max-w-3xl shrink-0 px-space-4 pt-space-3 empty:hidden">
             <RunErrorBanner
