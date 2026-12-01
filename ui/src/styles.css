@@ -255,9 +255,9 @@ html.dark,
 }
 
 @layer utilities {
-  /* Placeholder instructions need readable contrast on every field surface. */
-  input:placeholder-shown::placeholder,
-  textarea:placeholder-shown::placeholder {
+  /* Fields without Macaw's input fill need stronger placeholder contrast. */
+  input:placeholder-shown:not(.bg-input, .bg-input *)::placeholder,
+  textarea:placeholder-shown:not(.bg-input, .bg-input *)::placeholder {
     color: var(--text-secondary);
   }
 
