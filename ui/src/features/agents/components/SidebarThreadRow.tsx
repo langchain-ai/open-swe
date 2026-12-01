@@ -55,10 +55,7 @@ import {
 } from "@/features/agents/lib/apiWarmup"
 import { earlyJoins } from "@/lib/earlyJoins"
 import { earlyReads } from "@/lib/earlyReads"
-import {
-  readThreadSourcePreference,
-  threadSourceFor,
-} from "@/lib/threadSourcePreference"
+import { readThreadSourcePreference } from "@/lib/threadSourcePreference"
 import {
   markReviewViewed,
   useDeleteAgentThread,
@@ -546,11 +543,7 @@ export function SidebarThreadRow({
       event.target.closest("button, [role=button]")
     if (control && event.currentTarget.contains(control)) return
     // Only `useStream` reads the state.
-    if (
-      threadSourceFor(readThreadSourcePreference(), thread.transcript) !==
-      "stream"
-    )
-      return
+    if (readThreadSourcePreference() !== "stream") return
     earlyReads.start(threadStateUrl(item.id))
     if (thread.status === "running") {
       earlyReads.start(threadRunningRunUrl(item.id))

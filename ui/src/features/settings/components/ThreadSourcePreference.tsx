@@ -10,7 +10,6 @@ import {
 
 const THREAD_SOURCES: Array<{ value: ThreadSourceKind; label: string }> = [
   { value: "stream", label: "useStream (default)" },
-  { value: "transcript", label: "Robin transcript" },
   { value: "use_transcript", label: "useTranscript (experimental)" },
 ]
 

@@ -117,9 +117,8 @@ export interface ToolExecutionChunk {
   status: AcpToolStatus
   output?: string
   /**
-   * Fetches the call's full output, for sources that only hold a preview (the
-   * transcript log keeps large outputs out of its snapshot). Present only when
-   * there is more output than {@link output} already shows.
+   * Fetches the call's full output, for sources that only hold a preview.
+   * Present only when there is more output than {@link output} already shows.
    */
   loadOutput?: () => Promise<string>
   display?: OutputIframeDisplay
@@ -194,9 +193,8 @@ export interface ComposerDraft {
 }
 
 /**
- * An image the transcript references rather than inlines: the log stores
- * metadata plus either an attachment id addressing bytes on our own API, or a
- * third-party URL recorded with the message.
+ * An image a message references rather than inlines: a stored attachment on
+ * our own API, or a third-party URL recorded with the message.
  *
  * `credentials` says how the bytes are reachable — `"session"` needs the
  * session cookie, so the URL is fetched and shown through a blob URL rather
@@ -647,13 +645,8 @@ export interface AgentThread {
   id: string
   /** Set on a PR review listed in the sidebar: its row opens this review page. */
   reviewPage?: ReviewPageRef
-  /** Root-level subagents, oldest first; only transcript-log threads report them. */
+  /** Root-level subagents, oldest first. */
   subagents?: Array<AgentSubagentSummary>
-  /**
-   * Transcript source for the thread, from its LangGraph metadata. `"v2"` means
-   * the append-only event log serves it; absent means the SDK stream does.
-   */
-  transcript?: "v2"
 
   title: string
   repo: string

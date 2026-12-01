@@ -7,23 +7,18 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { api } from "@/lib/api"
 import { clearPerfSpans, getPerfSpans } from "@/lib/perf/trace"
-import {
-  LEGACY_USE_STREAM_STORAGE_KEY,
-  THREAD_SOURCE_STORAGE_KEY,
-} from "@/lib/threadSourcePreference"
+import { THREAD_SOURCE_STORAGE_KEY } from "@/lib/threadSourcePreference"
 import { agentsApi } from "./api"
 import { apiWarmupScript } from "./apiWarmup"
 import { SIDEBAR_PAGE_SIZE, sidebarRecentsParams } from "./queries"
 import { useAgentThreadStream } from "./stream/useAgentThreadStream"
 import { useRuntimeTranscriptSource } from "./threadSource/useRuntimeTranscriptSource"
-import { fetchTranscript } from "./transcript/api"
 import type { ChatSort } from "./sidebarPrefs"
 import type { ReactNode } from "react"
 
 const THREAD_ID = "1dd69115-f4b9-507f-b4d5-9f355f9f5ba0"
 const SUMMARY_PATH = `/dashboard/api/threads/${THREAD_ID}`
 const STATE_PATH = `${SUMMARY_PATH}/state`
-const TRANSCRIPT_PATH = `${SUMMARY_PATH}/transcript`
 const RUNS_PATH = `${SUMMARY_PATH}/runs`
 const RUNTIME_TRANSCRIPT_PATH = `${SUMMARY_PATH}/runtime/transcript`
 const SIDEBAR_PATH = "/dashboard/api/threads/page"
@@ -263,7 +258,7 @@ describe("apiWarmupScript", () => {
   })
 
   it("warms the transcript, the summary and the sidebar on a thread route, and hands each over once", async () => {
-    stubStored({ [THREAD_SOURCE_STORAGE_KEY]: "transcript" })
+    stubStored({ [THREAD_SOURCE_STORAGE_KEY]: "use_transcript" })
     setReadyState("loading")
     const original = stubFetch()
 
@@ -272,7 +267,7 @@ describe("apiWarmupScript", () => {
     expect(requestsTo(original, STATE_PATH)).toHaveLength(0)
     expect(requestsTo(original, RUNS_PATH)).toHaveLength(0)
 
-    for (const path of [TRANSCRIPT_PATH, SUMMARY_PATH, SIDEBAR_PATH]) {
+    for (const path of [RUNTIME_TRANSCRIPT_PATH, SUMMARY_PATH, SIDEBAR_PATH]) {
       const [warmed] = requestsTo(original, path)
       expect(await window.fetch(requestUrl(warmed![0]))).toBeInstanceOf(
         Response
@@ -360,26 +355,9 @@ describe("apiWarmupScript", () => {
     expect(asSent(warmed[0]!)).toEqual(asSent(own.mock.calls[0]!))
   })
 
-  it("warms the transcript as the transcript view requests it, and hands it to that request", async () => {
-    stubStored({ [THREAD_SOURCE_STORAGE_KEY]: "transcript" })
-    const own = stubFetch()
-    await fetchTranscript(THREAD_ID)
-
-    setReadyState("loading")
-    const network = stubFetch()
-    run(`/agents/${THREAD_ID}`)
-    const warmed = requestsTo(network, TRANSCRIPT_PATH)
-    expect(warmed).toHaveLength(1)
-    await fetchTranscript(THREAD_ID)
-
-    expect(requestsTo(network, TRANSCRIPT_PATH)).toEqual(warmed)
-    expect(asSent(warmed[0]!)).toEqual(asSent(own.mock.calls[0]!))
-  })
-
   // The state URL comes from the SDK (its `select` list follows `stateKeys`), so
   // only the real stream can say what the page will ask for.
   it("sends the app's own request once a warmed one has failed", async () => {
-    stubStored({ [THREAD_SOURCE_STORAGE_KEY]: "transcript" })
     setReadyState("loading")
     let status = 404
     const original = vi.fn(() =>
@@ -390,17 +368,20 @@ describe("apiWarmupScript", () => {
     await new Promise((resolve) => setTimeout(resolve))
     status = 200
 
-    await expect(fetchTranscript(THREAD_ID)).resolves.toEqual({})
-    expect(requestsTo(original, TRANSCRIPT_PATH)).toHaveLength(2)
+    const response = await window.fetch(absolute(SUMMARY_PATH), {
+      credentials: "include",
+    })
+    expect(response.status).toBe(200)
+    expect(requestsTo(original, SUMMARY_PATH)).toHaveLength(2)
     expect(window.fetch).toBe(original)
   })
 
   it.each<[string, Record<string, string>, string]>([
     ["nothing", {}, STATE_PATH],
     [
-      "transcript",
+      "the retired Robin transcript",
       { [THREAD_SOURCE_STORAGE_KEY]: "transcript" },
-      TRANSCRIPT_PATH,
+      STATE_PATH,
     ],
     ["stream", { [THREAD_SOURCE_STORAGE_KEY]: "stream" }, STATE_PATH],
     [
@@ -409,23 +390,13 @@ describe("apiWarmupScript", () => {
       RUNTIME_TRANSCRIPT_PATH,
     ],
     ["an unknown value", { [THREAD_SOURCE_STORAGE_KEY]: "sdk" }, STATE_PATH],
-    [
-      "only the old switch on",
-      { [LEGACY_USE_STREAM_STORAGE_KEY]: "true" },
-      STATE_PATH,
-    ],
-    [
-      "only the old switch off",
-      { [LEGACY_USE_STREAM_STORAGE_KEY]: "false" },
-      TRANSCRIPT_PATH,
-    ],
   ])("with %s stored, warms only that source's read", (_, stored, warmed) => {
     stubStored(stored)
     setReadyState("loading")
     const original = stubFetch()
     run(`/agents/${THREAD_ID}`)
 
-    const sources = [TRANSCRIPT_PATH, STATE_PATH, RUNTIME_TRANSCRIPT_PATH]
+    const sources = [STATE_PATH, RUNTIME_TRANSCRIPT_PATH]
     expect(
       sources.filter((path) => requestsTo(original, path).length > 0)
     ).toEqual([warmed])

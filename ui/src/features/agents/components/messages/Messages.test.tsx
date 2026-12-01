@@ -24,7 +24,7 @@ import type { ReactNode } from "react"
 import { Messages } from "./Messages"
 import { BackgroundEvent } from "@/features/agents/lib/backgroundEvent"
 import { streamMessagesToUi } from "@/features/agents/lib/streamMessagesToUi"
-import { attachmentUrl } from "@/features/agents/lib/transcript/api"
+import { dashboardApiUrl } from "@/lib/dashboard-fetch"
 import type { TaskEventMetadata } from "@/features/agents/lib/structuredInputMessages"
 import {
   DELIVERY_STATUS,
@@ -1706,8 +1706,8 @@ describe("Messages", () => {
 
   it("shows a tool result's images on its card outside the folded work", async () => {
     const dataUrl = "data:image/png;base64,iVBORw0KGgo="
-    // A screenshot the state read links to, which loads from the transcript's copy.
-    const stored = attachmentUrl("t-1", "a-1")
+    // A screenshot the state read links to, which loads from its stored copy.
+    const stored = dashboardApiUrl("/threads/t-1/attachments/a-1")
     const fetchImage = vi
       .spyOn(globalThis, "fetch")
       .mockResolvedValue(new Response(new Blob(["png"], { type: "image/png" })))
@@ -1733,7 +1733,7 @@ describe("Messages", () => {
           { type: "image", url: dataUrl },
           {
             type: "image",
-            url: "/dashboard/api/threads/t-1/transcript/attachments/a-1",
+            url: "/dashboard/api/threads/t-1/attachments/a-1",
             mime_type: "image/png",
           },
         ],

@@ -71,19 +71,27 @@ const root = [
   { type: "ai", id: "failed", content: "The subagent failed." },
   { type: "human", id: "retry", content: "Try another way" },
 ]
+// The runtime stamps each message it adds to state with when it added it.
 const subagent = [
-  { type: "human", id: "prompt", content: "Inspect the repository layout" },
+  {
+    type: "human",
+    id: "prompt",
+    content: "Inspect the repository layout",
+    response_metadata: { created_at: "2026-11-25T15:00:00Z" },
+  },
   {
     type: "ai",
     id: "look",
     content: "Looking around.",
     tool_calls: [{ id: "call-ls", name: "execute", args: { command: "ls" } }],
+    response_metadata: { created_at: "2026-11-25T15:00:05Z" },
   },
   {
     type: "tool",
     id: "listing",
     tool_call_id: "call-ls",
     content: "README.md",
+    response_metadata: { created_at: "2026-11-25T15:00:06Z" },
   },
 ]
 
@@ -134,11 +142,6 @@ function stubAgentServer() {
             ? [{ run_id: RUN_ID, thread_id: THREAD.id, status: "running" }]
             : []
         )
-      if (pathname.endsWith("/subagents/call-layout/times"))
-        return json({
-          prompt: "2026-11-25T15:00:00Z",
-          messages: { look: "2026-11-25T15:00:05Z" },
-        })
       if (pathname.endsWith("/info")) return json({})
       if (pathname.endsWith("/stream")) return json({}, 404)
       if (pathname.endsWith("/history")) {
@@ -170,7 +173,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it("shows an earlier run's failed subagent, timed as recorded, on a page that opens while a later run streams", async () => {
+it("shows an earlier run's failed subagent, timed as its messages carry, on a page that opens while a later run streams", async () => {
   stubAgentServer()
   const router = createRouter({
     routeTree: createRootRoute({

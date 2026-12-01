@@ -23,12 +23,12 @@ import type {
   Turn,
 } from "@/features/agents/lib/runtimeTranscript/useTranscript"
 import { streamMessagesToUi } from "@/features/agents/lib/streamMessagesToUi"
-import type { QueuedTurn } from "@/features/agents/lib/transcript/reducer"
+import type { QueuedTurn } from "@/features/agents/lib/queuedMessages"
 import { DELIVERY_STATUS, type Message } from "@/features/agents/lib/types"
 import {
   runStartCommand,
   startRun as postRunStart,
-} from "@/features/agents/lib/transcript/api"
+} from "@/features/agents/lib/runs/api"
 import { absoluteApiUrl, dashboardFetch } from "@/lib/langgraph-client"
 import { useSession } from "@/lib/session"
 import { useCancelRun } from "./useCancelRun"
@@ -99,8 +99,8 @@ export function useRuntimeTranscriptSource(
 }
 
 /**
- * `useTranscript` reads `/threads/{id}/transcript`, but there the dashboard
- * serves Robin's own transcript; the runtime's is `/threads/{id}/runtime/transcript`.
+ * `useTranscript` reads `/threads/{id}/transcript`, but the dashboard serves the
+ * runtime's at `/threads/{id}/runtime/transcript`.
  * The stream needs no rewrite: `/threads/{id}/stream` already reaches the runtime.
  */
 const runtimeFetch: typeof fetch = (input, init) => {

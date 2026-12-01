@@ -35,7 +35,7 @@ import {
   visiblePendingMessages,
 } from "@/features/agents/lib/queuedMessages"
 import { modelConfigurable } from "@/features/agents/lib/stream/promptMessage"
-import { runStartCommand, startRun } from "@/features/agents/lib/transcript/api"
+import { runStartCommand, startRun } from "@/features/agents/lib/runs/api"
 import {
   readStoredPanelCollapsed,
   writeStoredPanelCollapsed,
@@ -251,7 +251,6 @@ export function AgentsHome({
     const threadId = crypto.randomUUID()
     const thread: AgentThread = {
       ...optimisticThread(threadId, draft, {
-        recorded: session.data?.transcript_recording === true,
         owner: session.data,
         sentAt,
       }),

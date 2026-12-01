@@ -64,14 +64,6 @@ export async function optIntoQueue(page: Page) {
   await setFollowUpBehavior(page, "queue");
 }
 
-// The "Thread source" setting, under the dashboard's THREAD_SOURCE_STORAGE_KEY.
-export async function setThreadView(page: Page, view: "stream" | "transcript") {
-  await page.addInitScript(
-    (source) => window.localStorage.setItem("open-swe.thread-source", source),
-    view,
-  );
-}
-
 // The composer is a rich-text editor, not a <textarea>: it carries the prompt
 // as `aria-placeholder` plus a visible overlay, so `getByPlaceholder` (which
 // only matches the `placeholder` attribute) can't see it. Assert on both hooks

@@ -3,11 +3,7 @@ import type {
   RoutedModel,
   StreamConnection,
 } from "@/features/agents/lib/stream/connection"
-import type {
-  QueuedTurn,
-  SubagentToolCall,
-  TranscriptToolCallState,
-} from "@/features/agents/lib/transcript/reducer"
+import type { QueuedTurn } from "@/features/agents/lib/queuedMessages"
 import type { ImageChunk, Message } from "@/features/agents/lib/types"
 import type { PassageReply } from "@/features/agents/utils/passageReply"
 import type { ContextUsage } from "@/features/agents/lib/contextUsage"
@@ -16,7 +12,7 @@ import type { ContextUsage } from "@/features/agents/lib/contextUsage"
 export interface ThreadRunInput {
   /** Omitted for a message-less run such as `/offload`. */
   message?: {
-    /** Client-minted id, shared by the graph's message and the transcript row. */
+    /** Client-minted id, shared with the graph's message. */
     id: string
     text: string
     images?: ReadonlyArray<ImageChunk>
@@ -61,7 +57,7 @@ interface ThreadSourceShared {
   /**
    * Start a run. A rejection means the run could not be started; resolution
    * says nothing about the run finishing (the SDK stream resolves only when it
-   * does, the transcript log as soon as the command is accepted).
+   * does, `useTranscript` as soon as the command is accepted).
    */
   startRun: (input: ThreadRunInput) => Promise<void>
   /** Cancel the live run. Resolves with whether the server accepted it. */
@@ -102,20 +98,6 @@ export interface StreamThreadSource extends ThreadSourceShared {
   forgetQueued: (id: string) => Promise<void>
 }
 
-/** The thread is served by the append-only transcript event log. */
-export interface TranscriptThreadSource extends ThreadSourceShared {
-  kind: "transcript"
-  settledRunId: string | null
-  /** Nested tool calls under a subagent namespace, for the subagent card. */
-  subagentToolCalls: (
-    namespace: ReadonlyArray<string>
-  ) => Array<SubagentToolCall>
-  /** A subagent's own transcript: what it said and did under its namespace. */
-  subagentMessages: (namespace: ReadonlyArray<string>) => Array<Message>
-  /** The `task` call that spawned a subagent, or null when there is none. */
-  subagentTask: (toolCallId: string) => TranscriptToolCallState | null
-}
-
 /**
  * The thread is served by the Agent Server's Transcript API on its runtime
  * (MDA), through `useTranscript`. No subagent views yet.
@@ -124,7 +106,4 @@ export interface RuntimeTranscriptThreadSource extends ThreadSourceShared {
   kind: "use_transcript"
 }
 
-export type ThreadSource =
-  | StreamThreadSource
-  | TranscriptThreadSource
-  | RuntimeTranscriptThreadSource
+export type ThreadSource = StreamThreadSource | RuntimeTranscriptThreadSource

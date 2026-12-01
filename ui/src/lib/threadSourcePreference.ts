@@ -2,42 +2,40 @@ import { useSyncExternalStore } from "react"
 
 /**
  * Where a thread view's data comes from, as `ThreadSource.kind`:
- * - `transcript`: Robin transcript, Robin's own append-only transcript.
  * - `stream`: the SDK's `useStream`, on the Agent Server's thread state and run stream.
  * - `use_transcript`: the SDK's `useTranscript`, on the Agent Server's Transcript API.
  */
-export type ThreadSourceKind = "transcript" | "stream" | "use_transcript"
+export type ThreadSourceKind = "stream" | "use_transcript"
 
 export const THREAD_SOURCE_STORAGE_KEY = "open-swe.thread-source"
-/** The "SDK useStream" switch this setting replaced, read until the new key is set. */
-export const LEGACY_USE_STREAM_STORAGE_KEY = "open-swe.streaming.use-stream.v2"
 export const THREAD_SOURCE_DEFAULT: ThreadSourceKind = "stream"
 const CHANGE_EVENT = "open-swe-thread-source"
 
 /**
- * The preference from the two stored values. The head script inlines it with
- * `toString()`, so it may not reference imports or module scope.
+ * The preference from its stored value. Anything but `use_transcript` reads as
+ * `useStream`, including the retired Robin transcript (`transcript`). The head
+ * script inlines it with `toString()`, so it may not reference imports or
+ * module scope.
  */
 export function resolveThreadSourcePreference(
-  stored: string | null,
-  legacyUseStream: string | null
+  stored: string | null
 ): ThreadSourceKind {
-  if (
-    stored === "transcript" ||
-    stored === "stream" ||
-    stored === "use_transcript"
-  )
-    return stored
-  if (stored !== null) return "stream"
-  return legacyUseStream === "false" ? "transcript" : "stream"
+  return stored === "use_transcript" ? "use_transcript" : "stream"
 }
 
 export function readThreadSourcePreference(): ThreadSourceKind {
-  if (typeof window === "undefined") return "transcript"
-  return resolveThreadSourcePreference(
-    window.localStorage.getItem(THREAD_SOURCE_STORAGE_KEY),
-    window.localStorage.getItem(LEGACY_USE_STREAM_STORAGE_KEY)
-  )
+  if (typeof window === "undefined") return THREAD_SOURCE_DEFAULT
+  const stored = window.localStorage.getItem(THREAD_SOURCE_STORAGE_KEY)
+  const kind = resolveThreadSourcePreference(stored)
+  // Rewrite a retired or unknown value, so the stored setting says what loads.
+  if (stored !== null && stored !== kind) {
+    try {
+      window.localStorage.setItem(THREAD_SOURCE_STORAGE_KEY, kind)
+    } catch {
+      // Unwritable storage still reads as the resolved kind.
+    }
+  }
+  return kind
 }
 
 function subscribe(listener: () => void): () => void {
@@ -55,25 +53,10 @@ export function setThreadSourcePreference(kind: ThreadSourceKind): void {
 }
 
 export function useThreadSourcePreference(): ThreadSourceKind {
-  // A server render can't read the setting and renders Robin transcript,
-  // whatever the default. Rendered as another source, a page set to Robin
-  // transcript would start that source's reads while it hydrates, before the
-  // setting is read.
+  // A server render can't read the setting and renders the default.
   return useSyncExternalStore(
     subscribe,
     readThreadSourcePreference,
-    () => "transcript"
+    () => THREAD_SOURCE_DEFAULT
   )
-}
-
-/**
- * The source a thread opens in. `transcript` is the thread's own field:
- * `"v2"` when Robin transcript recorded it.
- */
-export function threadSourceFor(
-  preference: ThreadSourceKind,
-  transcript: "v2" | undefined
-): ThreadSourceKind {
-  if (preference !== "transcript") return preference
-  return transcript === "v2" ? "transcript" : "stream"
 }

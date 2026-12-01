@@ -87,16 +87,11 @@ class ThreadLoad {
     }
     if (
       this.#painted ||
-      (timing.kind !== "thread_detail" &&
-        timing.kind !== "thread_state" &&
-        timing.kind !== "thread_transcript")
+      (timing.kind !== "thread_detail" && timing.kind !== "thread_state")
     )
       return
     // The SDK can show its state read only once it is parsed.
-    if (timing.kind === "thread_transcript" || timing.bodyMs !== undefined)
-      this.#readAnswered = true
-    // The snapshot is the transcript log's hydration request, so it reports under
-    // the same `state_*` attributes the SDK's state fetch does.
+    if (timing.bodyMs !== undefined) this.#readAnswered = true
     const prefix = timing.kind === "thread_detail" ? "detail" : "state"
     const attributes: PerfAttributes = {
       [`${prefix}_ttfb_ms`]: Math.round(timing.ttfbMs),
@@ -130,7 +125,6 @@ class ThreadLoad {
       endedAt,
     }
     ThreadJoin.of(this.threadId)?.painted(endedAt, cacheHit)
-    if (attributes.threadSource === "transcript") return this.end()
     const settle = () => {
       this.#readsSettled = true
       this.#endIfDone()

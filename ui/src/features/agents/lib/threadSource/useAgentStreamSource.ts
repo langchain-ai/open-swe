@@ -14,8 +14,8 @@ import { useAgentThreadStream } from "@/features/agents/lib/stream/useAgentThrea
 import {
   runStartCommand,
   startRun as postRunStart,
-} from "@/features/agents/lib/transcript/api"
-import type { QueuedTurn } from "@/features/agents/lib/transcript/reducer"
+} from "@/features/agents/lib/runs/api"
+import type { QueuedTurn } from "@/features/agents/lib/queuedMessages"
 import { runTranscriptBuilt } from "@/lib/perf/streaming"
 import { threadTranscriptBuilt } from "@/lib/perf/threadLoad"
 import { perfNow } from "@/lib/perf/trace"

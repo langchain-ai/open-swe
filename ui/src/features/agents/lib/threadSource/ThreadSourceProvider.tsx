@@ -1,13 +1,9 @@
 import { createContext, useContext } from "react"
 
-import {
-  threadSourceFor,
-  useThreadSourcePreference,
-} from "@/lib/threadSourcePreference"
+import { useThreadSourcePreference } from "@/lib/threadSourcePreference"
 
 import { useAgentStreamSource } from "./useAgentStreamSource"
 import { useRuntimeTranscriptSource } from "./useRuntimeTranscriptSource"
-import { useTranscriptSource } from "./useTranscriptSource"
 import type { ReactNode } from "react"
 import type { ThreadSource } from "./types"
 
@@ -54,21 +50,6 @@ function StreamSource({
   )
 }
 
-function TranscriptSource({
-  threadId,
-  children,
-}: {
-  threadId: string
-  children: ReactNode
-}) {
-  const source = useTranscriptSource(threadId)
-  return (
-    <ThreadSourceContext.Provider value={source}>
-      {children}
-    </ThreadSourceContext.Provider>
-  )
-}
-
 function RuntimeTranscriptSource({
   threadId,
   children,
@@ -87,22 +68,17 @@ function RuntimeTranscriptSource({
 /**
  * Picks the thread's source. The component identity differs per kind, so each
  * implementation owns its own hooks and none runs for another's threads: a
- * transcript thread never opens an SDK stream, because only `StreamSource`
- * mounts one and the page renders this once the thread detail has resolved.
+ * `useTranscript` thread never opens an SDK stream, because only `StreamSource`
+ * mounts one.
  */
 export function ThreadSourceProvider({
   threadId,
-  transcript,
   children,
 }: {
   threadId: string
-  /** The thread's `transcript` field; unknown until its summary arrives. */
-  transcript?: "v2"
   children: ReactNode
 }) {
-  const kind = threadSourceFor(useThreadSourcePreference(), transcript)
-
-  if (kind === "use_transcript") {
+  if (useThreadSourcePreference() === "use_transcript") {
     return (
       <RuntimeTranscriptSource threadId={threadId}>
         {children}
@@ -110,9 +86,5 @@ export function ThreadSourceProvider({
     )
   }
 
-  if (kind === "stream") {
-    return <StreamSource threadId={threadId}>{children}</StreamSource>
-  }
-
-  return <TranscriptSource threadId={threadId}>{children}</TranscriptSource>
+  return <StreamSource threadId={threadId}>{children}</StreamSource>
 }

@@ -3,9 +3,7 @@ import {
   SAME_USER,
   expectTranscriptVisible,
   loginAs,
-  openRunningThreadViaSlackLink,
   openThreadViaSlackLink,
-  setThreadView,
   threadIdFromUrl,
   threadState,
   typeIntoComposer,
@@ -254,7 +252,6 @@ test.describe("transcript rendering", () => {
     page,
   }) => {
     await loginAs(page, SAME_USER);
-    await setThreadView(page, "transcript");
     await openThreadViaSlackLink(page);
     const threadId = threadIdFromUrl(page);
     await waitForThreadIdle(page, threadId);
@@ -270,27 +267,9 @@ test.describe("transcript rendering", () => {
         .first(),
     ).toBeVisible();
 
-    // The transcript source hydrates from its snapshot once; coming back to
-    // the foreground must not fetch it again.
-    const foregroundHydration = page
-      .waitForRequest(
-        (request) => {
-          const path = new URL(request.url()).pathname;
-          return (
-            request.method() === "GET" &&
-            path === `/dashboard/api/threads/${threadId}/transcript`
-          );
-        },
-        { timeout: 1_000 },
-      )
-      .then(
-        () => true,
-        () => false,
-      );
     await page.evaluate(() =>
       document.dispatchEvent(new Event("visibilitychange")),
     );
-    expect(await foregroundHydration).toBe(false);
     await expect(
       page
         .getByRole("main")
@@ -310,7 +289,7 @@ test.describe("transcript rendering", () => {
     ).toBeVisible();
   });
 
-  test("a new user hydrates from the thread state by default, and from the transcript once switched to it", async ({
+  test("a new user hydrates from the thread state by default", async ({
     page,
   }) => {
     await loginAs(page, { login: "carol", email: "carol@example.com" });
@@ -318,24 +297,15 @@ test.describe("transcript rendering", () => {
     page.on("request", (request) => {
       if (request.method() !== "GET") return;
       const path = new URL(request.url()).pathname;
-      if (/^\/dashboard\/api\/threads\/[^/]+\/(state|transcript)$/.test(path))
+      if (/^\/dashboard\/api\/threads\/[^/]+\/state$/.test(path))
         hydrations.push(path);
     });
 
     await openThreadViaSlackLink(page);
     const threadId = threadIdFromUrl(page);
-    const state = `/dashboard/api/threads/${threadId}/state`;
-    const transcript = `/dashboard/api/threads/${threadId}/transcript`;
     await waitForThreadIdle(page, threadId);
     await expectTranscriptVisible(page);
-    expect(hydrations).toContain(state);
-    expect(hydrations).not.toContain(transcript);
-
-    hydrations.length = 0;
-    await setThreadView(page, "transcript");
-    await expectTranscriptVisible(page);
-    expect(hydrations).toContain(transcript);
-    expect(hydrations).not.toContain(state);
+    expect(hydrations).toContain(`/dashboard/api/threads/${threadId}/state`);
   });
 
   test("renders a web follow-up exactly once", async ({ page }) => {
@@ -362,7 +332,6 @@ test.describe("transcript rendering", () => {
     page,
   }) => {
     await loginAs(page, SAME_USER);
-    await setThreadView(page, "transcript");
     await openThreadViaSlackLink(page);
     const threadId = threadIdFromUrl(page);
     await waitForThreadIdle(page, threadId);
@@ -371,6 +340,9 @@ test.describe("transcript rendering", () => {
     const passage = page
       .getByText("Opening a pull request.", { exact: true })
       .first();
+    // The stream view can still re-render the reply as the thread settles.
+    await expect(passage).toBeVisible();
+    await passage.scrollIntoViewIfNeeded();
     const box = await passage.boundingBox();
     if (!box) throw new Error("The agent's reply has no layout box");
     await page.mouse.move(box.x + 1, box.y + box.height / 2);
@@ -395,8 +367,15 @@ test.describe("transcript rendering", () => {
     const sendReceived = new Promise<void>((resolve) => {
       sendStarted = resolve;
     });
-    const commands = `**/dashboard/api/threads/${threadId}/commands`;
-    await page.route(commands, async (route) => {
+    // An idle thread's send starts its run with `useStream`'s `runs/stream` (a
+    // `run.start` command while a run is live); refuse whichever it is once.
+    const runStarts = new Set([
+      `/dashboard/api/threads/${threadId}/commands`,
+      `/dashboard/api/threads/${threadId}/runs/stream`,
+    ]);
+    const isRunStart = (url: URL) => runStarts.has(url.pathname);
+    await page.route(isRunStart, async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
       sendStarted();
       await sendRejected;
       await route.fulfill({ status: 503, json: { detail: "Try again" } });
@@ -412,7 +391,7 @@ test.describe("transcript rendering", () => {
     await expect(restoredReplies).toContainText("Which branch?");
     await expect(restoredReplies.getByRole("listitem")).toHaveCount(1);
     await expect(editor).toHaveText("Thanks!");
-    await page.unroute(commands);
+    await page.unroute(isRunStart);
     await editor.press("Enter");
     // The agent gets the selection with a line of context on each side.
     await waitForStateToContain(
@@ -525,92 +504,5 @@ test.describe("transcript rendering", () => {
         return claims.cfg?.agent_model_id;
       })
       .toBe("anthropic:claude-opus-5-5");
-  });
-
-  test("renders structured input envelopes safely and keeps legacy messages", async ({
-    page,
-  }) => {
-    await loginAs(page, SAME_USER);
-    await setThreadView(page, "transcript");
-    await openRunningThreadViaSlackLink(page);
-    const threadId = threadIdFromUrl(page);
-    await waitForThreadIdle(page, threadId);
-
-    // The transcript view reads a new thread from its snapshot, so the rows the
-    // renderer has to defend against are injected there.
-    await page.route(
-      `**/dashboard/api/threads/${threadId}/transcript`,
-      async (route) => {
-        const response = await route.fetch();
-        const body = (await response.json()) as {
-          turns?: Array<{ turn_id: string }>;
-          messages?: Array<Record<string, unknown>>;
-        };
-        const turnId = body.turns?.[0]?.turn_id;
-        if (!turnId) {
-          await route.fulfill({ response });
-          return;
-        }
-        const injected = [
-          [
-            "entity-person",
-            '<dynamic-context kind="person" id="github:alice">\ndisplay_name: Alice\n</dynamic-context>',
-          ],
-          [
-            "entity-system",
-            '<dynamic-context kind="system" id="system:scheduler">\ndisplay_name: Scheduler\n</dynamic-context>',
-          ],
-          [
-            "structured-person",
-            '<input-message sender="github:alice" surface="web" kind="human">\nPerson says &lt;img data-e2e-injected src=x&gt;\n</input-message>',
-          ],
-          // Rows already in the database wrap their text in `<content>`.
-          [
-            "structured-system",
-            '<input-message sender="system:scheduler" surface="automation"><content>Automation checks CI</content></input-message>',
-          ],
-          ["legacy-e2e", "Legacy stays visible"],
-        ].map(([messageId, text], index) => ({
-          message_id: messageId,
-          turn_id: turnId,
-          role: "human",
-          text,
-          reasoning: "",
-          namespace: [],
-          attachments: null,
-          usage: null,
-          created_at: `2000-01-01T00:00:0${index}Z`,
-        }));
-        body.messages = [...injected, ...(body.messages ?? [])];
-        await route.fulfill({ response, json: body });
-      },
-    );
-
-    await page.reload();
-    await expect(
-      page.getByText("Person says <img data-e2e-injected src=x>"),
-    ).toBeVisible();
-    await expect(page.locator("img[data-e2e-injected]")).toHaveCount(0);
-    await expect(page.getByText("Automation checks CI")).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Scheduler" })).toHaveCount(
-      0,
-    );
-    await expect(page.getByText("Legacy stays visible")).toBeVisible();
-    await expect(page.getByText("github:alice", { exact: false })).toHaveCount(
-      0,
-    );
-    await expect(
-      page.getByText("system:scheduler", { exact: false }),
-    ).toHaveCount(0);
-    await expect(
-      page
-        .locator('[data-message-sender-kind="person"]')
-        .filter({ hasText: "Person says" }),
-    ).toBeVisible();
-    await expect(
-      page
-        .locator('[data-message-sender-kind="system"]')
-        .filter({ hasText: "Automation checks CI" }),
-    ).toHaveCount(0);
   });
 });

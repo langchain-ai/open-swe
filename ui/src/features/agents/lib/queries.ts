@@ -15,7 +15,6 @@ import { useNavigate } from "@tanstack/react-router"
 import { useEffect, useRef } from "react"
 
 import { agentsApi } from "./api"
-import { fetchSubagentTimes } from "./transcript/api"
 import { pendingThreadStarts } from "./pendingThreadStarts"
 import type {
   InfiniteData,
@@ -73,8 +72,6 @@ export const agentThreadKeys = {
     ["agent-threads", threadId, "background-work"] as const,
   backgroundOutput: (threadId: string, taskId: string) =>
     ["agent-threads", threadId, "background-work", taskId, "output"] as const,
-  subagentTimes: (threadId: string, toolCallId: string, running: boolean) =>
-    ["agent-threads", threadId, "subagent-times", toolCallId, running] as const,
   branchDiff: (threadId: string) =>
     ["agent-threads", threadId, "branch-diff"] as const,
   workingTreeDiff: (threadId: string) =>
@@ -1277,23 +1274,6 @@ export function useAgentThreadBackgroundOutput(
   })
 }
 
-/**
- * A subagent's recorded times. Read again once it stops running, so the
- * replies it recorded while open get their times too.
- */
-export function useSubagentTimes(
-  threadId: string,
-  toolCallId: string,
-  running: boolean
-) {
-  return useQuery({
-    queryKey: agentThreadKeys.subagentTimes(threadId, toolCallId, running),
-    queryFn: () => fetchSubagentTimes(threadId, toolCallId),
-    staleTime: Infinity,
-    retry: false,
-  })
-}
-
 export function useAgentThreadBranchDiff(threadId: string, enabled: boolean) {
   return useQuery({
     queryKey: agentThreadKeys.branchDiff(threadId),
@@ -1523,12 +1503,6 @@ export function optimisticThread(
   threadId: string,
   vars: CreateAgentThreadVariables,
   options: {
-    /**
-     * Whether the server records new threads into the transcript log. The seed
-     * has to carry the same `transcript` stamp the server writes, or the thread
-     * page picks the SDK stream first and swaps sources on the next refetch.
-     */
-    recorded?: boolean
     /** Who started it: the thread's owner, and the sender of its prompt. */
     owner?: SessionUser | null
     /** When the prompt was sent, so every placeholder built for it agrees. */
@@ -1557,7 +1531,6 @@ export function optimisticThread(
     id: threadId,
     ...(owner ? { ownerLogin: owner.login, ownerId: owner.user_id } : {}),
     visibility: vars.visibility ?? "public",
-    ...(options.recorded ? { transcript: "v2" as const } : {}),
     title: text.slice(0, 80) || "New agent",
     repo: repoFullName.split("/")[1] ?? "",
     repoFullName,

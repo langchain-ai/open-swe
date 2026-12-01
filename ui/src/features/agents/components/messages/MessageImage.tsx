@@ -4,7 +4,7 @@ import { Skeleton } from "@/components/Skeleton"
 import { useEffect, useState } from "react"
 
 import { cn } from "@/lib/utils"
-import { fetchImageBlob } from "@/features/agents/lib/transcript/api"
+import { fetchImageBlob } from "@/features/agents/lib/attachments"
 import type { AnyImageChunk } from "@/features/agents/lib/types"
 
 /**

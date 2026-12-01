@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { AgentsApiError } from "@/features/agents/lib/api"
 import type { AgentStream } from "@/features/agents/lib/stream/connection"
 import type { RunAcceptance } from "@/features/agents/lib/stream/runAcceptance"
-import { startRun as postRunStart } from "@/features/agents/lib/transcript/api"
+import { startRun as postRunStart } from "@/features/agents/lib/runs/api"
 import { useAgentStreamSource } from "./useAgentStreamSource"
 
 const accepted = vi.fn<() => Promise<RunAcceptance>>()
@@ -50,10 +50,8 @@ vi.mock("@langchain/react", () => ({
 vi.mock("./useCancelRun", () => ({ useCancelRun: () => vi.fn() }))
 const session = { data: { login: "alice", user_id: "u-alice" } }
 vi.mock("@/lib/session", () => ({ useSession: () => session }))
-vi.mock("@/features/agents/lib/transcript/api", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/features/agents/lib/transcript/api")
-  >()),
+vi.mock("@/features/agents/lib/runs/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/features/agents/lib/runs/api")>()),
   startRun: vi.fn(),
 }))
 

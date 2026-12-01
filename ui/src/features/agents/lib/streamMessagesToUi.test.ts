@@ -9,7 +9,7 @@ import type { BaseMessage } from "@langchain/core/messages"
 
 import { MessageClock } from "./messageTimestamps"
 import { streamMessagesToUi } from "./streamMessagesToUi"
-import { attachmentUrl } from "./transcript/api"
+import { dashboardApiUrl } from "@/lib/dashboard-fetch"
 import { groupQuietRuns } from "@/features/agents/components/messages/quietRuns"
 
 describe("streamMessagesToUi", () => {
@@ -49,9 +49,15 @@ describe("streamMessagesToUi", () => {
         content: [
           {
             type: "image",
-            url: "/dashboard/api/threads/t-1/transcript/attachments/a-1",
+            url: "/dashboard/api/threads/t-1/attachments/a-1",
             mime_type: "image/jpeg",
             file_name: "a.jpg",
+          },
+          // Linked before the route moved out from under `/transcript`.
+          {
+            type: "image",
+            url: "/dashboard/api/threads/t-1/transcript/attachments/a-2",
+            mime_type: "image/png",
           },
           { type: "image", base64: "aW1hZ2U=", mime_type: "image/png" },
           { type: "image", url: "https://example.com/elsewhere.png" },
@@ -63,13 +69,46 @@ describe("streamMessagesToUi", () => {
     expect(messages[0]?.chunks).toEqual([
       {
         kind: "image",
-        url: attachmentUrl("t-1", "a-1"),
+        url: dashboardApiUrl("/threads/t-1/attachments/a-1"),
         credentials: "session",
         mimeType: "image/jpeg",
         fileName: "a.jpg",
       },
+      {
+        kind: "image",
+        url: dashboardApiUrl("/threads/t-1/transcript/attachments/a-2"),
+        credentials: "session",
+        mimeType: "image/png",
+      },
       { kind: "image", base64: "aW1hZ2U=", mimeType: "image/png" },
       { kind: "text", text: "What's wrong here?" },
+    ])
+  })
+
+  it("keeps a message that only carries a stored file, shown by its name", () => {
+    const messages = streamMessagesToUi([
+      new HumanMessage({
+        id: "file-only",
+        content: [
+          {
+            type: "file",
+            url: "/dashboard/api/threads/t-1/attachments/a-3",
+            mime_type: "application/pdf",
+            file_name: "report.pdf",
+          },
+        ],
+      }),
+    ])
+
+    expect(messages).toHaveLength(1)
+    expect(messages[0]?.chunks).toEqual([
+      {
+        kind: "image",
+        url: dashboardApiUrl("/threads/t-1/attachments/a-3"),
+        credentials: "session",
+        mimeType: "application/pdf",
+        fileName: "report.pdf",
+      },
     ])
   })
 
@@ -440,7 +479,7 @@ describe("streamMessagesToUi", () => {
       { type: "file", base64: "A".repeat(4096), mime_type: "application/pdf" },
       {
         type: "image",
-        url: "/dashboard/api/threads/t-1/transcript/attachments/a-1",
+        url: "/dashboard/api/threads/t-1/attachments/a-1",
         mime_type: "image/png",
       },
     ]
@@ -477,7 +516,7 @@ describe("streamMessagesToUi", () => {
         { kind: "image", mimeType: "image/png" },
         {
           kind: "image",
-          url: attachmentUrl("t-1", "a-1"),
+          url: dashboardApiUrl("/threads/t-1/attachments/a-1"),
           credentials: "session",
         },
       ],

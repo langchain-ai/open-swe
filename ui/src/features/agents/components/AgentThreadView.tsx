@@ -67,7 +67,7 @@ import {
   pendingSenderName,
   visiblePendingMessages,
 } from "@/features/agents/lib/queuedMessages"
-import type { QueuedTurn } from "@/features/agents/lib/transcript/reducer"
+import type { QueuedTurn } from "@/features/agents/lib/queuedMessages"
 import type {
   ComposerSubmission,
   RestoredDraft,

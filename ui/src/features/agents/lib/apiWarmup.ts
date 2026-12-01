@@ -1,6 +1,5 @@
 import { resolveDashboardApiBase } from "@/lib/api-base"
 import {
-  LEGACY_USE_STREAM_STORAGE_KEY,
   THREAD_SOURCE_DEFAULT,
   THREAD_SOURCE_STORAGE_KEY,
   resolveThreadSourcePreference,
@@ -30,9 +29,8 @@ interface WarmupConfig {
   /** The session read, or empty where the page already holds the session. */
   session: string
   prefsKey: string
-  /** The thread-source setting's raw keys: the script runs before the bundle can read it. */
+  /** The thread-source setting's raw key: the script runs before the bundle can read it. */
   threadSourceKey: string
-  legacyUseStreamKey: string
   threadSourceDefault: ThreadSourceKind
   pageSize: number
 }
@@ -78,26 +76,18 @@ function warmApiRequests(
     const read = (path: string) => api + path.replace(config.threadId, threadId)
     let source = config.threadSourceDefault
     try {
-      source = resolveThreadSource(
-        localStorage.getItem(config.threadSourceKey),
-        localStorage.getItem(config.legacyUseStreamKey)
-      )
+      source = resolveThreadSource(localStorage.getItem(config.threadSourceKey))
     } catch {
       // An unreadable preference just means the default.
     }
-    // Each source reads only its own data. Under Robin transcript, a thread it
-    // didn't record opens on `useStream`, and its state read waits for the
-    // summary. That is on purpose: warming the state too would waste it on
-    // every other thread.
-    if (source === "stream") {
+    // Each source reads only its own data.
+    if (source === "use_transcript") {
+      targets.push({ url: read(config.thread.useTranscript), dashboard: false })
+    } else {
       targets.push(
         { url: read(config.thread.state), dashboard: false },
         { url: read(config.thread.runningRun), dashboard: false }
       )
-    } else if (source === "use_transcript") {
-      targets.push({ url: read(config.thread.useTranscript), dashboard: false })
-    } else {
-      targets.push({ url: read(config.thread.transcript), dashboard: true })
     }
     targets.push({ url: read(config.thread.summary), dashboard: true })
   }
@@ -180,8 +170,8 @@ function warmApiRequests(
     const request = fetch(href, init)
     const key = requestKey(href)
     const warmed = { request, timing }
-    // A failure that settles before the app asks may be stale by then, such as
-    // a new thread's transcript before its first run records it, so the app asks again.
+    // A failure that settles before the app asks may be stale by then, so the
+    // app asks again.
     const settle = (ok: boolean) => {
       try {
         timing.endedAt = performance.now()
@@ -284,8 +274,6 @@ const THREAD_READS = {
     ["status", "running"],
     ...RUNNING_RUN_SELECT.map((field) => ["select", field]),
   ])}`,
-  /** What `fetchTranscript` requests: the transcript view's whole thread. */
-  transcript: `/threads/${THREAD_ID}/transcript`,
   /**
    * `useTranscript`'s first page, as `useRuntimeTranscriptSource` rewrites it.
    * Keep in sync with the hook's first request (`readPage`, default `pageSize`):
@@ -348,7 +336,6 @@ export function apiWarmupScript(
     session: readsSession ? "/me" : "",
     prefsKey: SIDEBAR_PREFS_STORAGE_KEY,
     threadSourceKey: THREAD_SOURCE_STORAGE_KEY,
-    legacyUseStreamKey: LEGACY_USE_STREAM_STORAGE_KEY,
     threadSourceDefault: THREAD_SOURCE_DEFAULT,
     pageSize: SIDEBAR_PAGE_SIZE,
   }

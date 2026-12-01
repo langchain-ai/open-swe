@@ -171,7 +171,7 @@ const runningPage = {
 
 /**
  * Answers the runtime's transcript page and holds its stream open; anything
- * else, Robin's own `/threads/{id}/transcript` included, is a 404.
+ * else, an unrewritten `/threads/{id}/transcript` included, is a 404.
  */
 function stubRuntime(page: object | null) {
   const runtime = vi.fn((input: RequestInfo | URL, _init?: RequestInit) => {

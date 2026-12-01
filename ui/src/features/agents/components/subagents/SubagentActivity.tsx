@@ -17,21 +17,9 @@ type ActivityStatus = "in_progress" | "completed" | "error"
  */
 export function SubagentActivity({ namespace }: { namespace: Array<string> }) {
   const source = useThreadSource()
-  if (source.kind === "stream") {
-    return <StreamActivity stream={source.stream} namespace={namespace} />
-  }
   // TODO: The runtime's transcript has no subagent namespaces yet.
-  if (source.kind === "use_transcript") return null
-  const calls = source.subagentToolCalls(namespace)
-  const current = calls[calls.length - 1]
-  if (!current) return null
-  return (
-    <ActivityLine
-      name={current.name}
-      status={current.status}
-      steps={calls.length}
-    />
-  )
+  if (source.kind !== "stream") return null
+  return <StreamActivity stream={source.stream} namespace={namespace} />
 }
 
 /**

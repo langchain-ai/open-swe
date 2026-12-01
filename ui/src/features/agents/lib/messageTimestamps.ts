@@ -133,21 +133,13 @@ export class MessageClock {
 
   /**
    * Times one read of a view that opens on messages already sent, such as a
-   * running subagent's: its first read is history, so none of it is live. A
-   * time `recorded` for a message stands in for one it does not carry.
+   * running subagent's: its first read is history, so none of it is live.
    */
-  reading(
-    live: boolean,
-    recorded: ReadonlyMap<string, string> = new Map()
-  ): MessageTimeOf {
+  reading(live: boolean): MessageTimeOf {
     const history = !this.opened
     this.opened = true
     return (messageId, sentAt) =>
-      this.timeOf(
-        messageId,
-        sentAt ?? recorded.get(messageId),
-        live && !history
-      )
+      this.timeOf(messageId, sentAt, live && !history)
   }
 
   timeOf(

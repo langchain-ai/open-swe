@@ -293,8 +293,6 @@ export interface SessionUser {
   follow_up_behavior?: FollowUpBehavior
   /** Mirrors the user's preference: open Changes when a run that edited files finishes. */
   auto_show_changes?: boolean
-  /** Whether the server records new threads into the transcript log. */
-  transcript_recording?: boolean
   slack_oauth_enabled?: boolean
   build_info?: BuildInfo
   api_base_url?: string

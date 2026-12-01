@@ -60,7 +60,7 @@ afterEach(() => {
 })
 
 describe("thread load span", () => {
-  it("runs from navigation through paint and folds in request timings", () => {
+  it("runs from navigation through paint and folds in request timings", async () => {
     onRouterNavigation(`/agents/${THREAD_A}`, "/agents")
     ensureThreadLoad(THREAD_A)
     threadDetailResolved(THREAD_A, { cached: true })
@@ -74,14 +74,16 @@ describe("thread load span", () => {
     threadHydrated(THREAD_A)
     threadTranscriptBuilt(THREAD_A, 3.2)
     threadTranscriptBuilt(THREAD_A, 1.1)
+    const hydration = Promise.resolve()
     threadTranscriptPainted(THREAD_A, {
       messages: 7,
       chunks: 21,
       hasOlder: false,
-      threadSource: "transcript",
+      threadSource: "stream",
       fromSource: true,
-      hydration: Promise.resolve(),
+      hydration,
     })
+    await hydration
 
     const [span] = getPerfSpans()
     expect(span?.status).toBe("ended")
@@ -101,7 +103,7 @@ describe("thread load span", () => {
       build_ms: 4,
       messages: 7,
       chunks: 21,
-      thread_source: "transcript",
+      thread_source: "stream",
     })
     expect(getPerfSpans()).toHaveLength(1)
   })
@@ -135,13 +137,6 @@ describe("thread load span", () => {
       hit: false,
     },
     {
-      name: "transcript paint of its snapshot",
-      reads: [{ ...STATE_READ, kind: "thread_transcript" }],
-      threadSource: "transcript",
-      fromSource: true,
-      hit: false,
-    },
-    {
       name: "new thread's pending row",
       reads: [],
       threadSource: "stream",
@@ -151,7 +146,7 @@ describe("thread load span", () => {
   ]
 
   // A cache hit is a paint of the source's own rows before its read answered:
-  // the SDK's state read once parsed, the transcript snapshot at its headers.
+  // the SDK's state read once parsed.
   it.each(CACHE_HIT_CASES)(
     "$name: thread_cache_hit is $hit",
     async ({ reads, threadSource, fromSource, hit }) => {

@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import {
   QueryClient,
   QueryClientProvider,
@@ -12,7 +12,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { AgentThreadPage } from "./AgentThreadPage"
 import { LoadError } from "@/components/LoadError"
 import { agentThreadKeys, useAgentThread } from "@/features/agents/lib/queries"
-import { fetchTranscript } from "@/features/agents/lib/transcript/api"
 import type { Message } from "@/features/agents/lib/types"
 import { setThreadSourcePreference } from "@/lib/threadSourcePreference"
 
@@ -70,9 +69,6 @@ vi.mock("@/features/agents/lib/threadSource/ThreadSourceProvider", async () => {
     }),
   }
 })
-vi.mock("@/features/agents/lib/transcript/api", () => ({
-  fetchTranscript: vi.fn(() => new Promise(() => {})),
-}))
 vi.mock("@/features/agents/components/AgentPromptBar", () => ({
   AgentPromptBar: ({ disabled }: { disabled?: boolean }) => (
     <textarea aria-label="Message" disabled={disabled} />
@@ -214,15 +210,11 @@ describe("AgentThreadPage", () => {
   it.each(["stream", "use_transcript"] as const)(
     "reads the thread through its source while its summary loads, under %s",
     (kind) => {
-      setThreadSourcePreference("transcript")
+      setThreadSourcePreference(kind)
       vi.mocked(useAgentThread).mockReturnValue(awaitingSummary as never)
       stream.messages = [answer]
 
       const view = render(<AgentThreadPage threadId="thread-1" />, { wrapper })
-      expect(screen.queryByRole("region", { name: "Thread stream" })).toBeNull()
-
-      act(() => setThreadSourcePreference(kind))
-      view.rerender(<AgentThreadPage threadId="thread-1" />)
 
       expect(screen.getByText("The title now updates on rename.")).toBeTruthy()
       expect(
@@ -238,28 +230,6 @@ describe("AgentThreadPage", () => {
 
       expect(screen.getByText("Fix web title")).toBeTruthy()
       expect(stream.mounts).toBe(1)
-    }
-  )
-
-  it.each([
-    ["transcript", true],
-    ["stream", false],
-    ["use_transcript", false],
-  ] as const)(
-    "under %s, preloads Robin transcript while the summary loads: %s",
-    (kind, preloads) => {
-      setThreadSourcePreference(kind)
-      vi.mocked(useAgentThread).mockReturnValue(awaitingSummary as never)
-      render(<AgentThreadPage threadId={`${kind}-early`} />, { wrapper })
-
-      expect(
-        vi
-          .mocked(fetchTranscript)
-          .mock.calls.filter(([threadId]) => threadId === `${kind}-early`)
-      ).toHaveLength(preloads ? 1 : 0)
-      expect(
-        screen.queryByRole("region", { name: "Thread stream" }) !== null
-      ).toBe(!preloads)
     }
   )
 

@@ -202,14 +202,20 @@ function inlineImage(block: Record<string, unknown>): InlineImage {
 
 /**
  * Where the dashboard serves an image the state read links to in place of its
- * bytes: the transcript's copy, behind the thread's own read check.
+ * bytes: the thread's stored attachment, behind the thread's own read check.
+ * Older backends serve it under `/transcript`; the path is kept as sent.
  */
 const STORED_IMAGE_PATH =
-  /^\/dashboard\/api(\/threads\/[^/?#]+\/transcript\/attachments\/[^/?#]+)$/
+  /^\/dashboard\/api(\/threads\/[^/?#]+\/(?:transcript\/)?attachments\/[^/?#]+)$/
+
+function storedImagePath(url: string): string | undefined {
+  return STORED_IMAGE_PATH.exec(url)?.[1]
+}
 
 /**
  * What a content block shows: its inline bytes, or the stored copy it links to,
- * which loads with the session when shown, as the transcript view's do.
+ * which loads with the session when shown. A stored file (a `file` block, which
+ * the server adds for what the run read from its sandbox) shows by its name.
  */
 function imageChunk(block: Record<string, unknown>): AnyImageChunk | null {
   const fileName = block.fileName ?? block.file_name
@@ -217,8 +223,9 @@ function imageChunk(block: Record<string, unknown>): AnyImageChunk | null {
   const { base64, mimeType } = inlineImage(block)
   if (base64 && mimeType) return { kind: "image", base64, mimeType, ...named }
   const path =
-    block.type === "image" && typeof block.url === "string"
-      ? STORED_IMAGE_PATH.exec(block.url)?.[1]
+    (block.type === "image" || block.type === "file") &&
+    typeof block.url === "string"
+      ? storedImagePath(block.url)
       : undefined
   if (!path) return null
   const storedType = block.mime_type

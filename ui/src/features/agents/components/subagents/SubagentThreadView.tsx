@@ -1,9 +1,8 @@
 import { ArrowLeftIcon } from "@langchain/macaw-components/icons"
-import { useMemo, useState } from "react"
+import { useState } from "react"
 import { Link } from "@tanstack/react-router"
 import { Badge } from "@langchain/macaw-components/Badge"
 import { ChatState } from "@langchain/macaw-components/ChatState"
-import { HumanMessage } from "@langchain/core/messages"
 import { useMessages, useToolCalls } from "@langchain/react"
 import type { SubagentDiscoverySnapshot } from "@langchain/react"
 
@@ -14,14 +13,12 @@ import { Messages } from "@/features/agents/components/messages"
 import type { MessagesProps } from "@/features/agents/components/messages"
 import { asString } from "@/features/agents/components/subagents/SubagentCard"
 import { MessageClock } from "@/features/agents/lib/messageTimestamps"
-import { useSubagentTimes } from "@/features/agents/lib/queries"
 import type { AgentStream } from "@/features/agents/lib/stream/connection"
 import { streamMessagesToUi } from "@/features/agents/lib/streamMessagesToUi"
 import { useThreadSource } from "@/features/agents/lib/threadSource/ThreadSourceProvider"
 import type {
   AcpToolStatus,
   AgentThread,
-  Message,
   ToolExecutionChunk,
 } from "@/features/agents/lib/types"
 import { cn } from "@/lib/utils"
@@ -43,10 +40,8 @@ export function SubagentThreadView({
   const isDesktop =
     typeof window !== "undefined" && Boolean(window.openSweDesktop)
   const sidebarCollapsed = useSidebarCollapsed()
-  const transcriptTask =
-    source.kind === "transcript" ? source.subagentTask(subagentId) : null
   // The stream finds only the root conversation's `task` calls, which start
-  // every subagent the sidebar lists.
+  // every subagent the sidebar lists. `useTranscript` has no subagent views yet.
   const task =
     source.kind === "stream"
       ? source.messages
@@ -57,25 +52,8 @@ export function SubagentThreadView({
               chunk.toolKind === "task" &&
               chunk.toolCallId === subagentId
           )
-      : transcriptTask
+      : undefined
   const description = asString(task?.input?.description)
-  const transcriptMessages = useMemo(() => {
-    if (!transcriptTask || source.kind !== "transcript") return []
-    const own = source.subagentMessages([
-      ...transcriptTask.namespace,
-      transcriptTask.toolCallId,
-    ])
-    if (!description) return own
-    // The transcript never records the task prompt as a human message — the
-    // model wrote it, not a person — so the `task` call's input stands in.
-    const prompt: Message = {
-      id: `${transcriptTask.toolCallId}:prompt`,
-      author: "user",
-      timestamp: transcriptTask.startedAt,
-      chunks: [{ kind: "text", text: description }],
-    }
-    return [prompt, ...own]
-  }, [description, source, transcriptTask])
 
   const title = description.split("\n", 1)[0]?.trim() || "Subagent"
   const subagentType = asString(task?.input?.subagent_type)
@@ -116,7 +94,7 @@ export function SubagentThreadView({
         error={
           source.kind === "stream"
             ? "This thread started no subagent with that id."
-            : "This thread's transcript has no subagent with that id. It may belong to a turn older than the loaded window."
+            : "Subagents can only be opened under the useStream thread source."
         }
       />
     )
@@ -132,17 +110,14 @@ export function SubagentThreadView({
         </p>
       ),
     }
-    body =
-      source.kind === "stream" ? (
-        <StreamSubagentMessages
-          stream={source.stream}
-          toolCallId={subagentId}
-          status={task.status}
-          {...view}
-        />
-      ) : (
-        <Messages messages={transcriptMessages} {...view} />
-      )
+    body = source.kind === "stream" && (
+      <StreamSubagentMessages
+        stream={source.stream}
+        toolCallId={subagentId}
+        status={task.status}
+        {...view}
+      />
+    )
   }
 
   return (
@@ -236,14 +211,6 @@ function StreamSubagentMessages({
   const toolCalls = useToolCalls(stream, target)
   const [clock] = useState(() => new MessageClock())
   const running = target.status === "running"
-  // The subagent's messages carry no time, so the transcript's stand in; its
-  // task prompt was sent as its `task` call started.
-  const { data: times } = useSubagentTimes(view.threadId, toolCallId, running)
-  const recorded = new Map(Object.entries(times?.messages ?? {}))
-  const promptId = messages.find((message) =>
-    HumanMessage.isInstance(message)
-  )?.id
-  if (promptId && times?.prompt) recorded.set(promptId, times.prompt)
   // A subagent starts from its task prompt, so an empty list is one not read yet.
   const timedOut = useLoadTimedOut(messages.length === 0)
 
@@ -259,11 +226,7 @@ function StreamSubagentMessages({
     return <ConversationLoading label="Loading subagent" />
   return (
     <Messages
-      messages={streamMessagesToUi(
-        messages,
-        toolCalls,
-        clock.reading(running, recorded)
-      )}
+      messages={streamMessagesToUi(messages, toolCalls, clock.reading(running))}
       {...view}
     />
   )
