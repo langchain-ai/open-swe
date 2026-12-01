@@ -3,8 +3,8 @@
 Each weekday one job beats once for every opted-in person. A beat gathers the threads
 they were active in and looks at them two ways:
 
-- As a whole, for recurring work: a small model picks the one playbook that fits, or
-  drafts a custom automation, and Robin proposes it.
+- As a whole, for recurring work: a model describes the one recurring task Robin could
+  take on for them, if any, and Robin proposes it.
 - One thread at a time, for one-off help: among unresolved threads gone quiet with Robin
   having the last word, the model picks one Robin could help finish and Robin offers to.
 
@@ -32,7 +32,7 @@ from openswe.input_messages import InputMessageContext, SystemIdentity
 from openswe.jobs import queue
 from openswe.jobs.queue import Job
 from openswe.notifications.service import AppNotification
-from openswe.proactivity.proactivity_engine import ProactivityEngine
+from openswe.proactivity.proactivity_engine import ProactivityEngine, subject_of
 from openswe.prompts import prompt
 from openswe.threads.index import IndexedThread, ThreadSearch
 from openswe.threads.runs import start_dashboard_thread
@@ -82,22 +82,17 @@ _RECENT_MESSAGES = text(
 
 
 class HeartbeatDecision(BaseModel):
-    playbook: str = Field(description="The id of the one playbook to offer, or none.")
-    subject: str = Field(
-        default="", description="A short name for what the offer is about, or empty."
-    )
+    subject: str = Field(default="", description="A short name for the task, or empty for none.")
+    task: str = Field(default="", description="What it does, in one or two sentences.")
+    schedule: str = Field(default="", description="When it runs, in plain words.")
     thread_id: str = Field(
         default="", description="The thread that shows this work best, or empty."
-    )
-    details: str = Field(
-        default="",
-        description="What the automation should cover for them: topic, channels or repos.",
     )
     reason: str = Field(
         default="", description="One sentence on what in their threads shows the need."
     )
 
-    @field_validator("subject", "details", "reason")
+    @field_validator("subject", "task", "schedule", "reason")
     @classmethod
     def _no_markup(cls, value: str) -> str:
         # The proposal fences these in a tag; thread content must not be able to close it.
@@ -125,7 +120,6 @@ class OneOffDecision(BaseModel):
 type PassOutcome = Literal[
     "offered",
     "no_recent_activity",
-    "no_candidates",
     "nothing_stuck",
     "decision_failed",
     "model_none",
@@ -221,42 +215,38 @@ class ProactiveHeartbeat:
         self, threads: list[IndexedThread], excerpts: dict[str, list[dict[str, str]]]
     ) -> PassOutcome:
         """Propose the one automation their threads as a whole show a need for, if any."""
-        candidates = await self.engine.candidates(threads, self.now)
-        if not candidates:
-            return "no_candidates"
         decision = await self._decide(
             HeartbeatDecision,
-            prompt("proactivity/heartbeat", candidates=candidates),
+            prompt("proactivity/heartbeat", existing=await self.engine.existing(self.now)),
             threads,
             excerpts,
         )
         if decision is None:
             return "decision_failed"
-        candidate = next((c for c in candidates if c.playbook.id == decision.playbook), None)
-        if candidate is None:
+        subject = subject_of(decision.subject)
+        if not subject or not decision.task.strip():
             return "model_none"
-        if not candidate.playbook.admits(decision.subject, candidate.covered):
+        if await self.engine.covers(subject, self.now):
             return "already_covered"
-        playbook = candidate.playbook
         proposal = prompt(
             "proactivity/proposal",
-            playbook=playbook,
-            subject=playbook.subject_of(decision.subject),
-            details=decision.details,
+            subject=subject,
+            task=decision.task,
+            schedule=decision.schedule,
             reason=decision.reason,
         )
         thread_id = await self._deliver(
             proposal,
             next((t for t in threads if t.thread_id == decision.thread_id), None),
-            title=f"Suggestion: {playbook.name}",
+            title=f"Suggestion: {subject}",
             since=self.now - QUIET_AFTER,
         )
-        key = playbook.offer_key(decision.subject)
+        key = self.engine.offer_key(subject)
         await self.engine.offered(self.now, key)
-        await self._notify(key, playbook.offer, thread_id)
+        await self._notify(key, f"Robin can take on {subject} for you.", thread_id)
         logger.info(
-            "Proactive heartbeat proposed a playbook",
-            extra={"playbook": playbook.id, "agent_thread_id": thread_id},
+            "Proactive heartbeat proposed an automation",
+            extra={"subject": subject, "agent_thread_id": thread_id},
         )
         return "offered"
 

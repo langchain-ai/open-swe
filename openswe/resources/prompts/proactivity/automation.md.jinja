@@ -1,11 +1,7 @@
-{{ run_prompt }}
-{% if subject or details %}
+Do the one recurring task below for me, and nothing else.
+Only read and report: never push code, open pull requests, change external systems or contact anyone.
+Send the result to me as a DM and nowhere else.
+If there is nothing worth reporting, send nothing.
 
-What I asked for when I set this up:
-{% if subject %}
-Subject: {{ subject }}
-{% endif %}
-{% if details %}
+Task: {{ subject }}
 {{ details }}
-{% endif %}
-{% endif %}

@@ -12,7 +12,7 @@ class UserPreferences(BaseModel):
     concierge_mode: bool = False
     thread_title_instructions: str = ""
     experimental_proactivity: bool = False
-    # When Robin's heartbeat last offered each playbook, so a declined offer cools down.
+    # When Robin's heartbeat last offered each automation or thread, so offers cool down.
     proactive_offered_at: dict[str, str] = Field(default_factory=dict)
 
 
