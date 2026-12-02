@@ -1,16 +1,19 @@
 """Recovery delivery reconciles uncertain sends and rejects unbound callers."""
 
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid7
 
 import pytest
+from langchain_core.messages import ToolMessage
 from pydantic import JsonValue
 from tenacity import wait_none
 
 from openswe.merge_queue import diagnosis
 from openswe.merge_queue.configuration import QueueConfiguration
+from openswe.merge_queue.controller import QueueController
 from openswe.merge_queue.diagnosis import QueueBusy, QueueRecovery
 from openswe.merge_queue.dispatch import ConflictRemoval, ConflictRemovalResult
 from openswe.merge_queue.models import Lease
@@ -18,6 +21,7 @@ from openswe.merge_queue.recovery import (
     RecoveryDecision,
     RecoveryMember,
     RecoveryProposal,
+    RecoveryQuarantine,
     RecoverySettings,
     RecoveryThread,
 )
@@ -113,6 +117,88 @@ class RecoveryTurn:
         if self.outcome == "lost_response":
             raise TimeoutError("Dispatch accepted but response lost")
         return self.state.thread_id
+
+
+class TestRecoveryQuarantine:
+    @pytest.mark.parametrize("outcome", ["confirmed", "already", "wrong-id", "no-dev", "no-budget"])
+    async def test_only_bound_retry_uses_dev_homebase(self, monkeypatch, outcome):
+        request = RecoveryQuarantine(
+            batch_id=uuid7(),
+            attempt_id=uuid7(),
+            candidate_sha="a" * 40,
+            reason="Same intermittent failure on main",
+            test_identity_id=uuid7(),
+        )
+        config = QueueConfiguration(
+            routing_id=uuid7(),
+            repository="langchain-ai/langchainplus",
+            repository_id=1,
+            mode="native",
+            operator_emails={"operator@example.com"},
+        )
+        queue = Mock(spec=MergeQueue, target_branch="main")
+        queue.check_native_retry = AsyncMock(
+            side_effect=ValueError("Recovery decision budget exhausted")
+            if outcome == "no-budget"
+            else None
+        )
+        service = QueueRecovery(config, queue)
+        lease = AsyncMock()
+        lease.__aenter__.return_value = Lease(owner=uuid7(), fence=1)
+        monkeypatch.setattr(service, "leased", lambda: lease)
+        monkeypatch.setattr(
+            service,
+            "bound",
+            AsyncMock(
+                return_value=(Mock(batch=Mock(id=request.batch_id)), Mock(thread_id="bound"))
+            ),
+        )
+        repo = AsyncMock()
+        repo.__aenter__.return_value.native_queue.return_value.repository_id = config.repository_id
+        monkeypatch.setattr(QueueController, "open_repo", lambda *_: repo)
+        ids = (
+            []
+            if outcome == "already"
+            else [str(uuid7() if outcome == "wrong-id" else request.test_identity_id)]
+        )
+        result = {"quarantined_test_identity_ids": ids}
+        dev = Mock()
+        dev.name = "mcp_lmt_homebase_dev_flaky_tests_quarantine"
+        dev.metadata = {"mcp_tool_name": "homebase_dev_flaky_tests_quarantine"}
+        dev.ainvoke = AsyncMock(
+            return_value=ToolMessage(
+                content=json.dumps(result),
+                tool_call_id="quarantine",
+                artifact={"structured_content": result},
+            )
+        )
+        prod = Mock()
+        prod.name = "mcp_lmt_homebase_bot_flaky_tests_quarantine"
+        prod.metadata = {"mcp_tool_name": "homebase_bot_flaky_tests_quarantine"}
+        prod.ainvoke = AsyncMock()
+        monkeypatch.setattr(
+            diagnosis,
+            "load_mcp_tools",
+            AsyncMock(return_value=[prod] if outcome == "no-dev" else [prod, dev]),
+        )
+
+        if outcome in {"confirmed", "already"}:
+            assert await service.quarantine(request) == result
+            assert dev.ainvoke.call_args.args[0]["args"] == {
+                "test_identity_ids": [str(request.test_identity_id)],
+                "reason": request.reason,
+            }
+        else:
+            error = {
+                "no-budget": "Recovery decision budget exhausted",
+                "wrong-id": "quarantine was not confirmed",
+                "no-dev": "Dev Homebase quarantine tool is unavailable",
+            }[outcome]
+            with pytest.raises(ValueError, match=error):
+                await service.quarantine(request)
+            if outcome != "wrong-id":
+                dev.ainvoke.assert_not_awaited()
+        prod.ainvoke.assert_not_awaited()
 
 
 class TestRecoveryDelivery:

@@ -10,6 +10,7 @@ For defer/escalate, suggested_fix must describe a concrete next step.
 A deferral proposal is pending until GitHub confirms removal; do not announce it before merge_queue_notify lists its confirmed outcome.
 Escalation alone does not globally pause.
 Never use except_tests or approve a candidate with a failing workflow, even when allow_test_exceptions is enabled or the failure is solely a test defect or flake.
-Retry justified flakes; defer implicated batch PRs or report pre-existing test defects for correction.
+For a confirmed pre-existing flake, follow the bundled skill’s Homebase quarantine procedure before proposing a retry that relies on quarantine.
+Defer implicated batch PRs or report deterministic pre-existing test defects for correction.
 Validation must pass before landing.
 No action force-merges or extends deadlines.

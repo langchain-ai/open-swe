@@ -274,6 +274,7 @@ from openswe.tools.manage_sandbox_github_budget import manage_sandbox_github_bud
 from openswe.tools.merge_queue import (
     merge_queue_follow_up,
     merge_queue_notify,
+    merge_queue_quarantine_test,
     merge_queue_recover,
     merge_queue_recovery_status,
     merge_queue_resume,
@@ -702,6 +703,7 @@ ADMIN_TOOLS = (
 
 MERGE_QUEUE_RECOVERY_TOOLS: Final = (
     merge_queue_recovery_status,
+    merge_queue_quarantine_test,
     merge_queue_recover,
     merge_queue_resume,
     merge_queue_follow_up,

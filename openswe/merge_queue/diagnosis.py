@@ -10,7 +10,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Final, Self
 from uuid import NAMESPACE_URL, UUID, uuid5, uuid7
 
-from pydantic import BaseModel, JsonValue
+from langchain_core.messages import ToolMessage
+from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 from sqlalchemy import select
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_fixed
 
@@ -22,6 +23,8 @@ from openswe.github.repositories import Repository
 from openswe.github.token_scope import GITHUB_TOKEN_REPOSITORIES_KEY
 from openswe.jobs import queue as jobs
 from openswe.jobs.queue import Job
+from openswe.mcp.managed import BotTools
+from openswe.mcp.runtime import load_mcp_tools
 from openswe.merge_queue.configuration import QueueConfiguration
 from openswe.merge_queue.dispatch import ConflictRemoval, ConflictRemovalResult
 from openswe.merge_queue.models import Decision, Lease
@@ -29,6 +32,7 @@ from openswe.merge_queue.recovery import (
     RecoveryDecision,
     RecoveryMember,
     RecoveryProposal,
+    RecoveryQuarantine,
     RecoveryThread,
 )
 from openswe.merge_queue.store import BatchHistory, LeaseLost, MergeQueue, NativeSelection
@@ -642,6 +646,76 @@ class QueueRecovery:
                 await self.queue.update_recovery_thread(
                     batch_id, current.model_copy(update={"delivered": fingerprint}), lease
                 )
+
+    async def quarantine(self, request: RecoveryQuarantine) -> dict[str, JsonValue]:
+        from openswe.merge_queue.controller import QueueController
+
+        if self.config.repository != "langchain-ai/langchainplus":
+            raise PermissionError("Test quarantine is not configured for this queue")
+        async with (
+            self.leased() as lease,
+            QueueController(self.config).open_repo(self.queue) as repo,
+        ):
+            history, state = await self.bound()
+            if request.batch_id != history.batch.id:
+                raise PermissionError("Quarantine belongs to another recovery sequence")
+            tools = await load_mcp_tools(BotTools().source(), connection_name="lmt")
+            matches = [
+                tool
+                for tool in tools
+                if (tool.metadata or {}).get("mcp_tool_name")
+                == "homebase_dev_flaky_tests_quarantine"
+            ]
+            if len(matches) != 1:
+                raise ValueError("Dev Homebase quarantine tool is unavailable in Robin's bot kit")
+            snapshot = await repo.native_queue(self.queue.target_branch)
+            if snapshot.repository_id != self.config.repository_id:
+                raise PermissionError("Queue repository identity changed")
+            proposal = RecoveryProposal(
+                request_key=uuid7(),
+                batch_id=request.batch_id,
+                attempt_id=request.attempt_id,
+                candidate_sha=request.candidate_sha,
+                action="retry",
+                reason=request.reason,
+            )
+            await self.queue.check_native_retry(
+                proposal, state.thread_id, snapshot, lease, trust=self.config.native_trust
+            )
+            arguments: dict[str, JsonValue] = {"reason": request.reason}
+            if request.test_identity_id is not None:
+                arguments["test_identity_ids"] = [str(request.test_identity_id)]
+            elif request.test is not None:
+                arguments["tests"] = [request.test.model_dump(mode="json", exclude_none=True)]
+            tool = matches[0]
+            response = await tool.ainvoke(
+                {
+                    "type": "tool_call",
+                    "id": str(proposal.request_key),
+                    "name": tool.name,
+                    "args": arguments,
+                }
+            )
+            uncertain = "Dev Homebase quarantine was not confirmed; check the exact test state before retrying"
+            if not isinstance(response, ToolMessage) or response.status != "success":
+                raise ValueError(uncertain)
+            artifact = response.artifact
+            result = artifact.get("structured_content") if isinstance(artifact, dict) else None
+            if not isinstance(result, dict) or not isinstance(
+                result.get("quarantined_test_identity_ids"), list
+            ):
+                raise ValueError(uncertain)
+            try:
+                ids = TypeAdapter(list[UUID]).validate_python(
+                    result["quarantined_test_identity_ids"]
+                )
+            except ValidationError:
+                raise ValueError(uncertain) from None
+            if len(ids) > 1 or (
+                ids and request.test_identity_id is not None and ids != [request.test_identity_id]
+            ):
+                raise ValueError(uncertain)
+            return {"quarantined_test_identity_ids": [str(identity) for identity in ids]}
 
     async def act(self, proposal: RecoveryProposal) -> dict[str, JsonValue]:
         from openswe.merge_queue.controller import QueueController

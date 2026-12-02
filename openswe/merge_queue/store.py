@@ -1874,6 +1874,41 @@ class MergeQueue(Record):
                 raise ValueError("Deferral does not match a current selected PR head")
         return batch, latest
 
+    @staticmethod
+    async def require_recovery_budget(batch: Batch, decisions: list[Decision]) -> None:
+        if await Decision.budget_used(decisions) >= batch.max_plans:
+            raise ValueError("Recovery decision budget exhausted")
+        if any(
+            row.plan.get("kind") == "native-recovery"
+            and row.plan.get("status") in {"pending", "applying"}
+            for row in decisions
+        ):
+            raise ValueError("A recovery action is already pending")
+
+    async def check_native_retry(
+        self,
+        proposal: RecoveryProposal,
+        thread_id: str,
+        snapshot: NativeQueueSnapshot,
+        lease: Lease,
+        *,
+        trust: str,
+    ) -> None:
+        if proposal.action != "retry":
+            raise ValueError("Retry preflight requires a retry proposal")
+        async with self._locked(lease) as (session, queue, now):
+            batch, attempt = await self._recovery_attempt(session, proposal, snapshot, now)
+            if attempt.state != "failed":
+                raise ValueError("Test quarantine requires a failed validation attempt")
+            if queue.mode != "native" or batch.policy.get("recovery_thread_id") != thread_id:
+                raise PermissionError("Only the bound recovery thread may act for this batch")
+            if queue.paused or batch.policy.get("trust") != trust:
+                raise ValueError("Queue paused or recovery policy changed")
+            decisions = list(
+                await session.scalars(select(Decision).where(Decision.batch_id == batch.id))
+            )
+            await self.require_recovery_budget(batch, decisions)
+
     async def decide_native_recovery(
         self,
         proposal: RecoveryProposal,
@@ -1903,14 +1938,7 @@ class MergeQueue(Record):
             if batch.policy.get("trust") != trust:
                 raise ValueError("Recovery policy changed")
             batch, attempt = await self._recovery_attempt(session, proposal, snapshot, now)
-            if await Decision.budget_used(decisions) >= batch.max_plans:
-                raise ValueError("Recovery decision budget exhausted")
-            if any(
-                row.plan.get("kind") == "native-recovery"
-                and row.plan.get("status") in {"pending", "applying"}
-                for row in decisions
-            ):
-                raise ValueError("A recovery action is already pending")
+            await self.require_recovery_budget(batch, decisions)
             selected_ids = {
                 entry.id for entry in NativeSelection.model_validate(batch.candidate).entries
             }

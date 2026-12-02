@@ -2740,6 +2740,21 @@ class TestNativeRecovery:
         )
         return policy, lease, operator, snapshot, work, proposal
 
+    async def test_quarantine_preflight_requires_remaining_decision_budget(self, queue):
+        _, lease, _, snapshot, work, retry = await self.failed(queue)
+        await queue.check_native_retry(
+            retry, "recovery-thread", snapshot, lease, trust="trusted-policy"
+        )
+        assert not (await queue.history(work.batch.id)).decisions
+        async with postgres.session() as session:
+            await session.execute(
+                update(Batch).where(Batch.id == work.batch.id).values(max_plans=0)
+            )
+        with pytest.raises(ValueError, match="Recovery decision budget exhausted"):
+            await queue.check_native_retry(
+                retry, "recovery-thread", snapshot, lease, trust="trusted-policy"
+            )
+
     async def test_test_exception_preserves_failure_and_cannot_follow_main(self, queue):
         _, lease, _, snapshot, work, retry = await self.failed(queue, allow_main_advance=True)
         await queue.record_evidence(work.attempt.id, "validation-run", {"run_id": 42}, lease)

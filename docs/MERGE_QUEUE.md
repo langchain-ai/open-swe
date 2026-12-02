@@ -145,6 +145,13 @@ A failed validation binds one durable MDA/Slack thread to its sequence.
 The dashboard investigation is private to its configured operator; outcome notices are posted to the configured Slack channel.
 The minute reconciler recovers missed job deliveries; keyed jobs deliver changes and scheduled investigations to the same owner.
 The `merge-queue-recovery` skill uses read tools for diagnosis and guarded tools for full retry, exact-PR deferral, outage pause/resume, and rare escalation.
+For a confirmed pre-existing flake in a quarantine-aware LangChainPlus job, the recovery agent can quarantine the exact tracked test in Homebase before requesting a full retry.
+The quarantine is shared with CI, not limited to the batch.
+It does not waive required checks: the new run fetches a fresh quarantine snapshot and must pass validation before the candidate can land.
+The bound recovery tool uses Robin's bot credential for dev Homebase, not the operator's Engineering kit.
+It checks the current failed candidate and both retry budgets before writing.
+Set the workflow quarantine endpoint to dev Homebase and verify in a controlled queue run that a fresh retry picks up only the intended new identity.
+
 The dispatch gateway owns GitHub writes: workflow dispatch, passing-check publication, and native queue removal.
 Robin's controller retains diagnosis, pause/resume state, dependency checks, and outcome reconciliation; its native-queue GitHub token is read-only.
 
