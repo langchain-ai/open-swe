@@ -393,7 +393,7 @@ describe("AutomationEditor", () => {
     expect(mocks.createMutate.mock.calls[0]?.[0].system).toBe(false)
   })
 
-  it("shows a saved automation error and its latest run separately", () => {
+  it("shows a saved automation error", () => {
     signInAsAdmin()
     render(
       <AutomationEditor
@@ -409,9 +409,6 @@ describe("AutomationEditor", () => {
 
     expect(screen.getByText("Latest automation error")).toBeTruthy()
     expect(screen.getByText("Permission denied")).toBeTruthy()
-    expect(
-      screen.getByRole("link", { name: "Open latest run" }).getAttribute("href")
-    ).toBe("/agents/previous-run")
   })
 
   it("saves a GitHub trigger with its own repository and branch filters beside the schedule", () => {

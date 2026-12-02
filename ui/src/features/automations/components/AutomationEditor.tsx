@@ -8,7 +8,6 @@ import { Checkbox } from "@langchain/macaw-components/Checkbox"
 import { GroupedTabs } from "@langchain/macaw-components/GroupedTabs"
 import { IconButton } from "@langchain/macaw-components/IconButton"
 import { Input } from "@langchain/macaw-components/Input"
-import { Link as MacawLink } from "@langchain/macaw-components/Link"
 import { Switch } from "@langchain/macaw-components/Switch"
 import { Textarea } from "@langchain/macaw-components/Textarea"
 import { LightningIcon } from "@phosphor-icons/react/dist/ssr/Lightning"
@@ -751,21 +750,6 @@ export function AutomationEditor({
               >
                 {schedule.lastError}
               </Banner>
-            )}
-            {schedule.lastThreadId && (
-              <div className="mb-space-3">
-                <MacawLink
-                  variant="xs"
-                  as={
-                    <Link
-                      to="/agents/$threadId"
-                      params={{ threadId: schedule.lastThreadId }}
-                    />
-                  }
-                >
-                  Open latest run
-                </MacawLink>
-              </div>
             )}
             <AutomationRuns
               key={schedule.id}
