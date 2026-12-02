@@ -26,6 +26,17 @@ _RESOURCES: Final = ("core", "graphql")
 
 class InstallationQuota:
     @staticmethod
+    def _reset_in(reset_at: datetime, sampled_at: datetime) -> str:
+        seconds = (reset_at - sampled_at).total_seconds()
+        if seconds <= 0:
+            return ""
+        for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60)):
+            if seconds >= size:
+                count = int(seconds // size)
+                return f"about {count} {unit}{'s' if count != 1 else ''}"
+        return "less than a minute"
+
+    @staticmethod
     async def sample(_job: Job) -> None:
         """Log what is left of each quota, for dashboards and alerts on the installation."""
         # Without the App, a token is a developer's own ``gh`` login, not the installation's.
@@ -33,6 +44,7 @@ class InstallationQuota:
             return
         async with GitHubClient.as_app() as github:
             quotas = await github.rate_limits()
+        sampled_at = datetime.now(UTC)
         budget = await SandboxGitHubBudget.configured()
         for resource in _RESOURCES:
             if (quota := quotas.get(resource)) is None:
@@ -47,6 +59,7 @@ class InstallationQuota:
                     "github_quota_used": quota.used,
                     "github_quota_remaining": quota.remaining,
                     "github_quota_reset_at": reset_at.isoformat(),
+                    "github_quota_reset_in": InstallationQuota._reset_in(reset_at, sampled_at),
                 },
             )
             await budget.sampled(
