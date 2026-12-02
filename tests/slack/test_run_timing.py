@@ -7,6 +7,7 @@ import pytest
 from runtime_api.loop import FIRST_OUTPUT_AT_KEY, FIRST_TEXT_AT_KEY
 
 from openswe.dashboard import ttft
+from openswe.input_messages import RunMessage, human_input, system_input
 from openswe.slack import run_timing
 from openswe.slack.run_timing import SlackRunTimeline
 
@@ -161,7 +162,7 @@ async def test_run_completion_times_the_slack_message_it_started(
                 "open_swe_slack_thread_first_generation": 3.0,
                 "open_swe_slack_thread_first_reply": 5.0,
             },
-            {"source": "slack"},
+            {"source": "slack", "trigger": "person"},
         )
     ]
     (timing,) = [r for r in caplog.records if r.getMessage() == "Slack run timing"]
@@ -188,7 +189,7 @@ async def test_a_message_is_timed_as_its_run_replies_and_posts_and_only_once(
             run_id="run-1",
         )
 
-    slack = {"source": "slack"}
+    slack = {"source": "slack", "trigger": "person"}
     assert recorded.latencies == [
         ({"open_swe_slack_thread_first_generation": 3.0}, slack),
         ({"open_swe_slack_thread_first_reply": 5.0}, slack),
@@ -262,6 +263,47 @@ async def test_a_push_approvals_retry_is_not_timed_as_a_first_reply(
     )
 
     assert recorded.latencies == []
+
+
+@pytest.mark.parametrize(
+    ("message", "trigger"),
+    [
+        (
+            human_input("Fix it", {"sender_id": "slack:U1", "surface": "slack", "kind": "human"}),
+            "person",
+        ),
+        (
+            system_input(
+                "Pick a reviewer",
+                {"sender_id": "system:background-event", "surface": "slack", "kind": "system"},
+            ),
+            "background_event",
+        ),
+        (
+            system_input(
+                "Alert", {"sender_id": "system:slack-bot-B1", "surface": "slack", "kind": "system"}
+            ),
+            "bot",
+        ),
+    ],
+)
+async def test_a_message_is_labelled_by_what_posted_it(
+    monkeypatch: pytest.MonkeyPatch, message: RunMessage, trigger: str
+) -> None:
+    # A background event handed to the thread's agent is timed like a message, but
+    # nobody waits on it, so a monitor of people's waits can leave it out.
+    recorded = _Recorded(monkeypatch)
+
+    await SlackRunTimeline.settle(
+        _finished_run(
+            [_reply("", output_at=POSTED_MS + 3_000)],
+            slack_trigger=SlackRunTimeline.trigger_of({"messages": [message]}),
+        )
+    )
+
+    assert recorded.latencies == [
+        ({"open_swe_slack_thread_first_generation": 3.0}, {"source": "slack", "trigger": trigger})
+    ]
 
 
 # B is posted at 0s while the run for an earlier message A (invocation inv-0) still
@@ -351,7 +393,9 @@ async def test_slack_latencies_go_to_their_own_histograms(monkeypatch: pytest.Mo
 
     await timeline.record(thread_id="thread-1")
 
-    assert recorded == [("lg_api_open_swe_slack_thread_first_reply", 2.5, {"source": "slack"})]
+    assert recorded == [
+        ("lg_api_open_swe_slack_thread_first_reply", 2.5, {"source": "slack", "trigger": "person"})
+    ]
 
 
 def test_dashboard_marks_keep_the_earliest_across_reads() -> None:

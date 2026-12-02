@@ -52,7 +52,7 @@ from openswe.slack.failures import report_slack_failure
 from openswe.slack.parsed_message import ParsedSlackMessage
 from openswe.slack.payloads import SlackChannelContext
 from openswe.slack.request import SlackRequest
-from openswe.slack.run_timing import SlackRunTimeline
+from openswe.slack.run_timing import TRIGGER_KEY, SlackRunTimeline
 from openswe.slack.staged_files import (
     queue_slack_files,
     slack_file_entries,
@@ -136,7 +136,14 @@ async def _dispatch_or_queue_slack_run(
             input=run_input,
             metadata={
                 **common.AGENT_VERSION_METADATA,
-                **({} if configurable.get("source") == "web" else {"slack_trigger_ts": trigger_ts}),
+                **(
+                    {}
+                    if configurable.get("source") == "web"
+                    else {
+                        "slack_trigger_ts": trigger_ts,
+                        TRIGGER_KEY: SlackRunTimeline.trigger_of(run_input),
+                    }
+                ),
                 "slack_concierge_message_ts": concierge_message_ts,
             },
             client=client,

@@ -61,7 +61,7 @@ from openswe.slack.payloads import SlackChannelContext, SlackEventEnvelope, Slac
 from openswe.slack.records import lookup_slack_thread_id
 from openswe.slack.request import SlackRequest
 from openswe.slack.retry import SlackRetry
-from openswe.slack.run_timing import SlackRunTimeline
+from openswe.slack.run_timing import TRIGGER_KEY, SlackRunTimeline
 from openswe.slack.solo_threads import allow_solo_thread_followup, track_explicit_mention
 from openswe.slack.tools.search import SlackSearchGrant
 from openswe.slack.webhook import SlackTurnRead
@@ -805,6 +805,7 @@ async def _prepare_run(
             **common.AGENT_VERSION_METADATA,
             CHANNEL_METADATA_KEY: mda_forwarding.CHANNEL,
             "slack_trigger_ts": prepared.trigger_ts,
+            TRIGGER_KEY: SlackRunTimeline.trigger_of(prepared.input),
             "slack_concierge_message_ts": prepared.concierge_message_ts,
             **(metadata or {}),
         },

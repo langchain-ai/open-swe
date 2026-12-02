@@ -85,6 +85,7 @@ _TOKEN_METADATA_KEYS: Final = (
     "dashboard_submitted_at_ms",
     "dashboard_client",
     "slack_trigger_ts",
+    "slack_trigger",
 )
 # Whom a run is for, which ``MdaRuntime.run_payload`` settles before signing its token and
 # writes the same into its config metadata, whatever its caller sent.
