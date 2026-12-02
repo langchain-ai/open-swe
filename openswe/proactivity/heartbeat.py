@@ -1,9 +1,12 @@
 """Robin's proactive check-in: gather what changed around a person and suggest what to do.
 
-On weekdays every three hours, one job beats once for every opted-in person. A beat
-gathers signals Robin already recorded since the last check-in (``CheckInSignals``). When
-something changed, or a day has passed since the last check-in, it starts a run in the
-person's private check-in thread with those signals. That run looks further with its own
+Once an hour, one job beats for every opted-in person. A beat
+outside their working hours in their Slack timezone, or while Slack says they are out of
+office, does nothing. Without a Slack timezone, only UTC weekdays are eligible.
+Otherwise it gathers signals
+Robin already recorded since the last check-in (``CheckInSignals``). When something
+changed, or a day has passed since the last check-in, it starts a run in the person's
+private check-in thread with those signals. That run looks further with its own
 tools and suggests what Robin could do; it never acts without the person saying yes.
 Earlier check-ins and the person's answers stay in that thread, so the run sees what it
 already suggested.
@@ -26,6 +29,7 @@ from openswe.notifications.service import AppNotification
 from openswe.proactivity.proactivity_engine import ProactivityEngine
 from openswe.proactivity.signals import CheckInSignals
 from openswe.prompts import prompt
+from openswe.slack.availability import ReviewerAvailability
 from openswe.threads.index import IndexedThread, ThreadSearch
 from openswe.threads.proxy import with_current_run
 from openswe.threads.read_state import THREAD_READ_STATES
@@ -62,14 +66,14 @@ _SYSTEM: Final[SystemIdentity] = {
 _CHECK_IN_RUN: Final = {"proactive_check_in": True}
 
 # How a beat ended for one person.
-type BeatOutcome = Literal["started", "checking_in", "nothing_changed", "busy"]
+type BeatOutcome = Literal["started", "checking_in", "nothing_changed", "busy", "away"]
 
 
 @dataclass(frozen=True)
 class ProactiveHeartbeat:
     JOB: ClassVar[str] = "proactive_heartbeat"
     MANUAL_JOB: ClassVar[str] = "proactive_heartbeat_manual"
-    SCHEDULE: ClassVar[str] = "0 */3 * * 1-5"
+    SCHEDULE: ClassVar[str] = "0 * * * *"
 
     engine: ProactivityEngine
     now: datetime
@@ -114,7 +118,34 @@ class ProactiveHeartbeat:
             await cls(ProactivityEngine.for_user(user), datetime.now(UTC), manual=True).beat()
 
     async def beat(self) -> BeatOutcome:
-        """Check in with this person when something changed, or a day went by."""
+        """Check in with this person when something changed, or a day went by, while they work."""
+        counts: dict[str, int] = {}
+        if self.manual or await self._at_work():
+            outcome, counts = await self._check_in_if_due()
+        else:
+            outcome = "away"
+        logger.info(
+            "Proactive heartbeat finished",
+            extra={
+                "user_id": str(self.engine.user.id),
+                "outcome": outcome,
+                "manual": self.manual,
+                **counts,
+            },
+        )
+        return outcome
+
+    async def _at_work(self) -> bool:
+        """Use local working hours, or UTC weekdays when the timezone is unknown."""
+        availability = await ReviewerAvailability.for_user(self.engine.user, on_shift_at=self.now)
+        if availability.out_of_office is True:
+            return False
+        if availability.zone is None:
+            return self.now.astimezone(UTC).weekday() < 5
+        return availability.on_shift(self.now)
+
+    async def _check_in_if_due(self) -> tuple[BeatOutcome, dict[str, int]]:
+        """How the beat ended, and the signals it gathered."""
         thread = await self._check_in_thread()
         threads = await self._recent_threads()
         signals = await CheckInSignals.gather(self.engine.user, threads, self._since())
@@ -146,16 +177,7 @@ class ProactiveHeartbeat:
             )
             if signals.changed:
                 await self._notify(thread_id)
-        logger.info(
-            "Proactive heartbeat finished",
-            extra={
-                "user_id": str(self.engine.user.id),
-                "outcome": outcome,
-                "manual": self.manual,
-                **signals.counts(),
-            },
-        )
-        return outcome
+        return outcome, signals.counts()
 
     def _since(self) -> datetime:
         """When the last check-in started, or ``FIRST_CHECK_IN_SINCE`` ago for the first."""

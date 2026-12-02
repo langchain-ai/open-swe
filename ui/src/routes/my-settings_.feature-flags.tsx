@@ -44,7 +44,7 @@ function FeatureFlagsPage() {
         <ProfileSwitchRow
           field="experimental_proactivity"
           label="Proactive Robin"
-          description="Every few hours on weekdays Robin checks what changed in your pull requests, reviews, Slack mentions and threads, and suggests what it could do, in a private “Robin check-ins” thread."
+          description="Once an hour during your working day, Robin checks what changed in your pull requests, reviews, Slack mentions and threads, and suggests what it could do, in a private “Robin check-ins” thread."
         />
         <RunProactivityRow />
       </SettingsSection>

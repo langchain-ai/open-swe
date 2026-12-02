@@ -97,22 +97,23 @@ class ReviewerAvailability:
         raise AssertionError("a work day starts within a week")
 
     @classmethod
-    async def for_user(cls, user: User) -> Self:
+    async def for_user(cls, user: User, *, on_shift_at: datetime | None = None) -> Self:
         if not user.slack_user_id:
             return cls(None)
         info = await get_slack_user_info(user.slack_user_id)
         if info is None:
             return cls(None, None)
         profile = SlackUserInfo.model_validate(info)
-        away = await profile.out_of_office(datetime.now(UTC))
-        name = profile.tz
-        if not name:
-            return cls(None, away)
-        try:
-            return cls(ZoneInfo(name), away)
-        except ZoneInfoNotFoundError, ValueError:
-            logger.warning(
-                "Unknown Slack timezone; treating the person as always on shift",
-                extra={"slack_user_id": user.slack_user_id, "slack_timezone": name},
-            )
-            return cls(None, away)
+        zone = None
+        if profile.tz:
+            try:
+                zone = ZoneInfo(profile.tz)
+            except ZoneInfoNotFoundError, ValueError:
+                logger.warning(
+                    "Unknown Slack timezone; treating the person as always on shift",
+                    extra={"slack_user_id": user.slack_user_id, "slack_timezone": profile.tz},
+                )
+        availability = cls(zone)
+        if on_shift_at is not None and not availability.on_shift(on_shift_at):
+            return cls(zone, None)
+        return cls(zone, await profile.out_of_office(on_shift_at or datetime.now(UTC)))

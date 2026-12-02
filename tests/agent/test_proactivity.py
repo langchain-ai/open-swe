@@ -1,6 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from typing import cast
 from uuid import UUID, uuid4, uuid7
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi import HTTPException
@@ -14,6 +15,7 @@ from openswe.proactivity.proactivity_engine import OfferRefused, ProactivityEngi
 from openswe.proactivity.signals import CheckInSignals, PullRequestSignal
 from openswe.run_config import RunConfig
 from openswe.schedules.store import ScheduleTrigger
+from openswe.slack.availability import ReviewerAvailability
 from openswe.slack.thread_mentions import SlackThreadMention
 from openswe.threads.index import IndexedThread, ThreadSearch
 from openswe.threads.read_state import THREAD_READ_STATES
@@ -22,7 +24,7 @@ from openswe.tools.access import direct_user_run
 from openswe.users import User, UserPreferencesPatch
 from openswe.webhooks.event_log import EventLog, LoggedEvent
 
-NOW = datetime(2026, 11, 20, 15, tzinfo=UTC)
+NOW = datetime(2026, 11, 19, 15, tzinfo=UTC)
 
 
 def _thread(
@@ -156,7 +158,7 @@ async def test_check_ins_happen_in_one_thread_when_something_changed(
     engine = ProactivityEngine(User(id=uuid7(), preferences={}), "alice")
 
     first = await ProactiveHeartbeat(engine, NOW).beat()
-    second = await ProactiveHeartbeat(engine, NOW + timedelta(hours=3)).beat()
+    second = await ProactiveHeartbeat(engine, NOW + timedelta(hours=1)).beat()
 
     assert (first, second) == ("started", "checking_in")
     assert len(check_ins.started) == 1
@@ -172,7 +174,7 @@ async def test_check_ins_happen_in_one_thread_when_something_changed(
         for configurable in check_ins.configurables
     )
     assert check_ins.notified == [thread_id, thread_id]
-    assert check_ins.saved[-1].proactive_checked_at == (NOW + timedelta(hours=3)).isoformat()
+    assert check_ins.saved[-1].proactive_checked_at == (NOW + timedelta(hours=1)).isoformat()
 
 
 async def test_quiet_check_ins_wait_until_a_day_has_passed(
@@ -191,6 +193,37 @@ async def test_quiet_check_ins_wait_until_a_day_has_passed(
     assert await ProactiveHeartbeat(engine, NOW, manual=True).beat() == "checking_in"
     assert await ProactiveHeartbeat(engine, NOW + timedelta(days=1)).beat() == "checking_in"
     assert check_ins.notified == []
+
+
+@pytest.mark.parametrize(
+    ("now", "zone", "out_of_office", "expected"),
+    [
+        (NOW, "America/Los_Angeles", False, "away"),
+        (NOW, "America/New_York", True, "away"),
+        (NOW, "America/New_York", None, "started"),
+        (NOW, None, False, "started"),
+        (datetime(2026, 12, 6, 20, tzinfo=UTC), "Pacific/Auckland", False, "started"),
+        (datetime(2026, 12, 6, 20, tzinfo=UTC), None, False, "away"),
+    ],
+)
+async def test_check_ins_wait_for_working_hours(
+    monkeypatch: pytest.MonkeyPatch,
+    now: datetime,
+    zone: str | None,
+    out_of_office: bool | None,
+    expected: str,
+) -> None:
+    check_ins = _CheckIns(monkeypatch, {}, _changed(now))
+
+    async def availability(_user: User, *, on_shift_at: datetime) -> ReviewerAvailability:
+        return ReviewerAvailability(ZoneInfo(zone) if zone else None, out_of_office)
+
+    monkeypatch.setattr(ReviewerAvailability, "for_user", availability)
+    engine = ProactivityEngine(User(id=uuid7(), preferences={}), "alice")
+
+    assert await ProactiveHeartbeat(engine, now).beat() == expected
+    assert len(check_ins.started) == (expected == "started")
+    assert await ProactiveHeartbeat(engine, now, manual=True).beat() != "away"
 
 
 async def test_a_busy_check_in_thread_waits_for_the_next_beat(
