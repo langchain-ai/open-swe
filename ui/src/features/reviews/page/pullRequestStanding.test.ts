@@ -33,6 +33,21 @@ describe("pullRequestStanding", () => {
     ).toBe("Approved and ready to merge.")
   })
 
+  it("shows the queue only after GitHub confirms the PR is in it", () => {
+    const ready = { ...status("clean"), mergeQueueEnabled: true }
+    expect(pullRequestStanding(detail, ready, "a", null).headline).toBe(
+      "Approved and ready to merge."
+    )
+    const queued = { ...ready, inMergeQueue: true }
+    expect(pullRequestStanding(detail, queued, "a", null).headline).toBe(
+      "In merge queue."
+    )
+    expect(
+      pullRequestStanding(detail, { ...queued, ci: "pending" }, "a", null)
+        .headline
+    ).toBe("In merge queue.")
+  })
+
   it("does not claim readiness while GitHub blocks the merge", () => {
     const standing = pullRequestStanding(detail, status("blocked"), "a", null)
     expect(standing.tone).toBe("blocked")

@@ -104,6 +104,13 @@ export function pullRequestStanding(
       details,
       next: { kind: "mark-ready" },
     }
+  if (status.inMergeQueue)
+    return {
+      tone: "waiting",
+      headline: "In merge queue.",
+      details,
+      next: canAttemptMerge(status) ? { kind: "merge" } : null,
+    }
   if (isConflicted(status))
     return {
       tone: "blocked",
