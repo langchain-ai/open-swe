@@ -6,13 +6,15 @@ import {
 } from "@langchain/macaw-components/DropdownMenu"
 import { useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useRef, useState } from "react"
+import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/ConfirmDialog"
 import { DropdownMenuItem } from "@/components/MenuItem"
 import { api, type MergeMethod, type OpenPullRequest } from "@/lib/api"
 import { expiresInBrowser } from "@/lib/query"
+import { useSession } from "@/lib/session"
 import { SplitButton } from "@/components/SplitButton"
-import { PullRequestCache } from "../lib/cache"
+import { PullRequestCache, pullRequestStatusQuery } from "../lib/cache"
 import { actionLabel, githubActions } from "../lib/githubActions"
 import {
   mergeMethodCopy,
@@ -34,6 +36,7 @@ export function MergePullRequest({
   onMerged?: () => void
 }) {
   const queryClient = useQueryClient()
+  const { data: session } = useSession()
   const cache = new PullRequestCache(queryClient, pr)
   const [choice, setChoice] = useState<MergeMethod | null>(null)
   const [preferred] = useState(readPreferredMergeMethod)
@@ -42,7 +45,7 @@ export function MergePullRequest({
   const [confirmation, setConfirmation] = useState<
     "label" | "unknown" | "conversations" | "bypass" | null
   >(null)
-  const [checkingLabels, setCheckingLabels] = useState(false)
+  const [checkingRequirements, setCheckingRequirements] = useState(false)
   const checking = useRef(false)
   const allowed = useQuery({
     queryKey: ["repo-merge-methods", pr.repo],
@@ -189,27 +192,57 @@ export function MergePullRequest({
     }
     setBypassRules(bypass)
     checking.current = true
-    setCheckingLabels(true)
-    let reason: "label" | "unknown" | "conversations" | null = null
-    try {
-      const pullRequestLabels = await queryClient.fetchQuery({
+    setCheckingRequirements(true)
+    const statusQuery = pullRequestStatusQuery(session?.login ?? "", pr)
+    if (!bypass)
+      await queryClient.cancelQueries({ queryKey: statusQuery.queryKey })
+    const [statusResult, labelsResult] = await Promise.allSettled([
+      bypass
+        ? Promise.resolve(pr)
+        : queryClient.fetchQuery({
+            ...statusQuery,
+            queryFn: () => api.pullRequestStatus(pr.repo, pr.number, true),
+            staleTime: 0,
+            retry: false,
+          }),
+      queryClient.fetchQuery({
         queryKey: ["pullRequestLabels", owner, repo, pr.number],
         queryFn: () => api.getPullRequestLabels(owner!, repo!, pr.number),
         staleTime: 0,
         retry: false,
-      })
-      if (
-        pullRequestLabels.selected.some(
-          (label) => label.name.toLowerCase() === "do-not-merge"
-        )
-      )
-        reason = "label"
-    } catch {
-      reason = "unknown"
-    }
+      }),
+    ])
     checking.current = false
-    setCheckingLabels(false)
-    if (bypass || reason || blocking > 0)
+    setCheckingRequirements(false)
+    const latest =
+      statusResult.status === "fulfilled" ? statusResult.value : null
+    if (!latest || (!bypass && latest.unresolvedThreads == null)) {
+      toast.error(
+        "Could not check review conversations. Try again before merging."
+      )
+      return
+    }
+    if (latest.state !== "open" || latest.headSha !== pr.headSha) {
+      toast.error(
+        "This pull request changed. Review its latest state before merging."
+      )
+      return
+    }
+    const latestBlocking =
+      latest.conversationResolutionRequired === true ||
+      (latest.conversationResolutionRequired == null &&
+        latest.mergeState !== "clean")
+        ? (latest.unresolvedThreads ?? 0)
+        : 0
+    const reason =
+      labelsResult.status === "rejected"
+        ? "unknown"
+        : labelsResult.value.selected.some(
+              (label) => label.name.toLowerCase() === "do-not-merge"
+            )
+          ? "label"
+          : null
+    if (bypass || reason || latestBlocking > 0)
       setConfirmation(reason ?? (bypass ? "bypass" : "conversations"))
     else if (queryClient.isMutating({ mutationKey }) === 0) merge.mutate()
   }
@@ -219,12 +252,12 @@ export function MergePullRequest({
         disabled={
           inMergeQueue ||
           busy ||
-          checkingLabels ||
+          checkingRequirements ||
           (!autoMergeEnabled && (!pr.headSha || allowed.isPending))
         }
         onClick={() => void start()}
         menuLabel={`Merge method for PR #${pr.number}`}
-        menuDisabled={busy || checkingLabels}
+        menuDisabled={busy || checkingRequirements}
         menuOpen={menuOpen}
         onMenuOpenChange={setMenuOpen}
         menu={
@@ -275,8 +308,8 @@ export function MergePullRequest({
       >
         {inMergeQueue
           ? "Queued"
-          : checkingLabels
-            ? "Checking labels…"
+          : checkingRequirements
+            ? "Checking requirements…"
             : bypassRules && merge.isPending
               ? "Merging…"
               : autoMergeEnabled

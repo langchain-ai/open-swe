@@ -222,6 +222,28 @@ async def test_viewers_waiting_on_a_degraded_read_make_their_own(
     assert reads == []
 
 
+async def test_explicit_dashboard_refresh_replaces_the_shared_conversation_count(
+    registry_db: None, shared_cache: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    viewer = MagicMock(github_login="octocat")
+    viewer.can_read_repository = AsyncMock(return_value=True)
+    monkeypatch.setattr(routes.User, "for_session", AsyncMock(return_value=viewer))
+    monkeypatch.setattr(routes.GitHubClient, "as_user", lambda _: _OpenClient())
+    cached = _read().model_copy(update={"unresolved_threads": 2})
+    load = AsyncMock(side_effect=[cached, _read()])
+    _answers(monkeypatch, load)
+
+    before = await routes.api_pull_request_details("lc", "repo", 7, session={"sub": "octocat"})
+    refreshed = await routes.api_pull_request_details(
+        "lc", "repo", 7, session={"sub": "octocat"}, refresh=True
+    )
+
+    assert before is not None and before.unresolved_threads == 2
+    assert refreshed is not None and refreshed.unresolved_threads == 0
+    assert await SharedPullRequestStatus.read(_pull()) == refreshed
+    assert load.await_count == 2
+
+
 async def test_a_failed_action_still_refreshes_the_shared_status(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

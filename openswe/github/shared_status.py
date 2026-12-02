@@ -158,6 +158,11 @@ class SharedPullRequestStatus:
         return await cls._join(pull, key, changed_at, now, kept)
 
     @classmethod
+    async def refresh(cls, pull: PullRequestClient) -> OpenPullRequest | None:
+        key = PullRequestKey.of(pull.repo.owner, pull.repo.name, pull.number)
+        return (await cls._load_now(pull, key)).status
+
+    @classmethod
     async def _join(
         cls,
         pull: PullRequestClient,

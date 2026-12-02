@@ -106,7 +106,11 @@ async def api_list_pull_requests(
 
 @router.get("/repos/{owner}/{repo}/pulls/{number}")
 async def api_pull_request_details(
-    owner: str, repo: str, number: int, session: dict[str, Any] = SESSION_DEP
+    owner: str,
+    repo: str,
+    number: int,
+    session: dict[str, Any] = SESSION_DEP,
+    refresh: bool = False,
 ) -> OpenPullRequest | None:
     if pull_request_identity({"repo_full_name": f"{owner}/{repo}", "number": number}) is None:
         raise HTTPException(422, "invalid pull request")
@@ -120,7 +124,11 @@ async def api_pull_request_details(
     )
     async with GitHubClient.as_user(session["sub"]) as github:
         pull = github.repo(owner, repo).pull_request(number)
-        return await (SharedPullRequestStatus.read(pull) if shared else pull.load())
+        if not shared:
+            return await pull.load()
+        if refresh:
+            return await SharedPullRequestStatus.refresh(pull)
+        return await SharedPullRequestStatus.read(pull)
 
 
 @router.post("/repos/{owner}/{repo}/pulls/{number}/action")

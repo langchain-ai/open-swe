@@ -245,7 +245,8 @@ const pendingPrDetails: Array<() => void> = []
 
 async function loadPrDetails(
   repo: string,
-  number: number
+  number: number,
+  refresh = false
 ): Promise<OpenPullRequest | null> {
   await new Promise<void>((resolve) => {
     const start = () => {
@@ -257,7 +258,7 @@ async function loadPrDetails(
   })
   try {
     return await request<OpenPullRequest | null>(
-      `/repos/${repo.split("/").map(encodeURIComponent).join("/")}/pulls/${number}`
+      `/repos/${repo.split("/").map(encodeURIComponent).join("/")}/pulls/${number}${refresh ? "?refresh=true" : ""}`
     )
   } finally {
     activePrDetails--
@@ -1737,8 +1738,8 @@ export const api = {
     request<OpenPullRequestsPayload>(
       `${scope === "review-assigned" ? "/review-assignments" : "/pull-requests"}?repo=${encodeURIComponent(repo)}&lightweight=true&sort=${sort === "createdAt" ? "created" : "updated"}&direction=${direction}&page=${page}&scope=${scope}`
     ),
-  pullRequestStatus: (repo: string, number: number) =>
-    loadPrDetails(repo, number),
+  pullRequestStatus: (repo: string, number: number, refresh = false) =>
+    loadPrDetails(repo, number, refresh),
   fixUpPullRequest: (pr: OpenPullRequest) =>
     pullRequestThread(pr.repo, pr.number, { intent: "fix-up", context: pr }),
   resolveReviewThreads: (

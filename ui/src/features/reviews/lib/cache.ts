@@ -53,7 +53,7 @@ export function pullRequestChecksTopic(pr: PullRequestRef) {
 /** A pull request's live state on GitHub, shared by every page that shows it. */
 export function pullRequestStatusQuery(login: string, pr: PullRequestRef) {
   return {
-    queryKey: [PULL_REQUEST_STATUS, login, pr.repo, pr.number],
+    queryKey: [PULL_REQUEST_STATUS, login, pr.repo.toLowerCase(), pr.number],
     queryFn: () => api.pullRequestStatus(pr.repo, pr.number),
     meta: {
       invalidatedBy: [
@@ -170,7 +170,7 @@ export function markPullRequestReady(
       {
         predicate: ({ queryKey: [scope, , repo, number] }) =>
           scope === PULL_REQUEST_STATUS &&
-          repo === pr.repo &&
+          repo === pr.repo.toLowerCase() &&
           number === pr.number,
       },
       (old) => (old ? { ...old, draft } : old)
