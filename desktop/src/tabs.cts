@@ -126,7 +126,10 @@ class AppTabs {
   activate(tab: Tab): Promise<void> {
     if (!this.tabs.includes(tab)) return Promise.resolve();
     this.opening = null;
-    const changed = this.active !== tab;
+    const previous = this.active;
+    const changed = previous !== tab;
+    if (changed && previous && !previous.webContents.isDestroyed())
+      previous.webContents.send("desktop:tab-deactivated");
     this.active = tab;
     const raised = this.raise(tab);
     this.layout();

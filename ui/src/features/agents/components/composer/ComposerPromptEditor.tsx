@@ -690,6 +690,19 @@ function ComposerPromptEditorInner({
   const applyingControlledUpdateRef = useRef(false)
 
   useEffect(() => {
+    const clearCommandTap = () => {
+      commandTapRef.current = false
+    }
+    window.addEventListener("robin:desktop-tab-deactivated", clearCommandTap)
+    return () => {
+      window.removeEventListener(
+        "robin:desktop-tab-deactivated",
+        clearCommandTap
+      )
+    }
+  }, [])
+
+  useEffect(() => {
     onChangeRef.current = onChange
   }, [onChange])
 

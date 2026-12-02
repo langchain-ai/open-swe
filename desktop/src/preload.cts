@@ -91,6 +91,10 @@ ipcRenderer.on("desktop:tabbed", (_event, tabbed) => {
   document.documentElement.classList.toggle("desktop-tabbed", tabbed === true);
 });
 
+ipcRenderer.on("desktop:tab-deactivated", () => {
+  window.dispatchEvent(new Event("robin:desktop-tab-deactivated"));
+});
+
 const THEME_TOKENS = [
   "--bg-surface-level-1",
   "--bg-surface-level-2",
