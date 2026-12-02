@@ -1191,6 +1191,10 @@ async def list_dashboard_threads_page(
         searches = [{}]
     elif scope == "automation" and filter_participant_login is None:
         searches = [{"thread_category": "automation"}, {"source": "schedule"}]
+        # Narrow in the index: filtering every person's runs afterwards scans
+        # thousands of threads when the viewer owns few or none.
+        if owned and (owner := await ThreadIdentity(login).user()) is not None:
+            searches = [{**search, "owner_user_id": str(owner.id)} for search in searches]
     elif scope == "bot" and filter_participant_login is None:
         # Bot threads have no participants, and every signed-in user may read them.
         searches = [{"trigger_kind": SLACK_BOT_TRIGGER_KIND}]

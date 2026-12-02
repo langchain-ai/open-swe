@@ -5,6 +5,7 @@ import pytest
 from fastapi import HTTPException
 
 from openswe.threads import handlers, index, listing, plan_api, summary, workflow_approval_api
+from openswe.users.models import User
 from tests.support.models import TestModels
 
 pytestmark = pytest.mark.usefixtures("registry_db")
@@ -200,3 +201,42 @@ async def test_bot_scope_lists_bot_threads_for_any_user(bot_thread, monkeypatch)
         {"trigger_kind": "slack_bot", "triggering_bot": "T123:B123"}
     ]
     assert [item["id"] for item in page["items"]] == ["bot-thread"]
+
+
+async def test_owned_automation_scope_searches_only_the_viewers_runs(monkeypatch):
+    monkeypatch.setenv("ALLOWED_GITHUB_USERS", "alice,bob")
+    monkeypatch.setenv("ALLOWED_GITHUB_ORGS", "")
+    alice = await User.sign_in("github", "1", login="alice")
+    bob = await User.sign_in("github", "2", login="bob")
+    for owner in (alice, bob):
+        await index.create(
+            f"{owner.github_login}-run",
+            runtime="mda",
+            metadata={
+                "source": "schedule",
+                "thread_category": "automation",
+                "owner_type": "user",
+                "owner_user_id": str(owner.id),
+                "owner_login": owner.github_login,
+            },
+        )
+    searches: list[index.ThreadSearch] = []
+    search = listing.THREADS.search
+
+    async def record(query: index.ThreadSearch) -> list[index.IndexedThread]:
+        searches.append(query)
+        return await search(query)
+
+    monkeypatch.setattr(listing.THREADS, "search", record)
+    monkeypatch.setattr(
+        listing,
+        "_summarize_threads",
+        AsyncMock(
+            side_effect=lambda _client, threads, **_: [{"id": t["thread_id"]} for t in threads]
+        ),
+    )
+
+    page = await listing.list_dashboard_threads_page("alice", scope="automation", owned=True)
+
+    assert [item["id"] for item in page["items"]] == ["alice-run"]
+    assert all(query.metadata["owner_user_id"] == str(alice.id) for query in searches)
