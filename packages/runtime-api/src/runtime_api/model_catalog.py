@@ -118,6 +118,14 @@ SUPPORTED_MODELS: list[ModelOption] = [
         "supports_images": True,
         "context_window": 1_048_576,
     },
+    {
+        "id": "xai:grok-4.7",
+        "label": "Grok 4.7",
+        "efforts": ["low", "medium", "high", "xhigh"],
+        "default_effort": "high",
+        "supports_images": True,
+        "context_window": 500_000,
+    },
 ]
 
 SUPPORTED_MODEL_IDS: frozenset[str] = frozenset(m["id"] for m in SUPPORTED_MODELS)

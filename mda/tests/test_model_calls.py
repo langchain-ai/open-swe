@@ -250,6 +250,45 @@ async def test_stateless_openai_replay_drops_unresolvable_reasoning() -> None:
     assert "fc_execute" in ids
 
 
+async def test_openai_xai_replay_drops_cross_provider_reasoning() -> None:
+    xai = ChatOpenAI(
+        model="grok-4.7",
+        api_key=SecretStr("test"),
+        base_url="https://gateway.smith.langchain.com/xai/v1",
+        use_responses_api=True,
+        output_version="responses/v1",
+        store=False,
+        include=["reasoning.encrypted_content"],
+    )
+    gpt_reply = AIMessage(
+        content=[
+            {"type": "reasoning", "id": "rs_gpt", "summary": [], "encrypted_content": "gpt_enc"},
+            {"type": "text", "text": "from gpt"},
+        ],
+        response_metadata={"model_provider": "openai", "model_name": "gpt-6.2-sol"},
+    )
+    grok_reply = AIMessage(
+        content=[
+            {"type": "reasoning", "id": "rs_grok", "summary": [], "encrypted_content": "grok_enc"},
+            {"type": "text", "text": "from grok"},
+        ],
+        response_metadata={"model_provider": "openai", "model_name": "grok-4.7"},
+    )
+    messages: list[AnyMessage] = [HumanMessage("hi"), gpt_reply, HumanMessage("next"), grok_reply]
+
+    to_xai = await _forwarded(ReplayableHistoryMiddleware(), messages, xai)
+    xai_ids = [item.get("id") for item in xai._get_request_payload(to_xai.messages)["input"]]
+    assert "rs_gpt" not in xai_ids
+    assert "rs_grok" in xai_ids
+
+    to_openai = await _forwarded(ReplayableHistoryMiddleware(), messages, _OPENAI)
+    openai_ids = [
+        item.get("id") for item in _OPENAI._get_request_payload(to_openai.messages)["input"]
+    ]
+    assert "rs_grok" not in openai_ids
+    assert "rs_gpt" in openai_ids
+
+
 async def test_fireworks_replay_drops_the_legacy_function_call() -> None:
     # The gateway rejects it: "Extra inputs are not permitted, field: 'messages[N].function_call'".
     reply = AIMessage(

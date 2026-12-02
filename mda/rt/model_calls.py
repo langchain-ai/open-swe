@@ -48,6 +48,7 @@ from langchain_core.exceptions import ModelError, ModelRefusalError
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolMessage
 from langchain_fireworks import ChatFireworks
+from langchain_openai import ChatOpenAI
 from langgraph.runtime import Runtime
 from pydantic import BaseModel, ValidationError
 from runtime_api.gateway_auth import GatewayFailure
@@ -204,9 +205,11 @@ def _chat_model(model: object) -> object:
     return model
 
 
-def _replayable(block: object, model: object) -> bool:
+def _replayable(block: object, model: object, *, drop_reasoning: bool = False) -> bool:
     if not isinstance(block, dict):
         return True
+    if drop_reasoning and block.get("type") == "reasoning":
+        return False
     if isinstance(model, ChatAnthropic):
         # Anthropic rejects an empty thinking block.
         return not (block.get("type") == "thinking" and not block.get("thinking"))
@@ -218,7 +221,22 @@ def _for_provider(message: AnyMessage, model: object) -> AnyMessage:
         return message
     update: dict[str, object] = {}
     if isinstance(message.content, list):
-        content = [block for block in message.content if _replayable(block, model)]
+        drop_reasoning = False
+        if isinstance(model, ChatOpenAI):
+            source_model = message.response_metadata.get(
+                "model_name"
+            ) or message.response_metadata.get("model")
+            if isinstance(source_model, str):
+                target_is_xai = model.model_name.startswith("grok-") or (
+                    model.openai_api_base or ""
+                ).rstrip("/").endswith("/xai/v1")
+                # OpenAI and xAI both use ChatOpenAI Responses API, but each rejects the other's encrypted reasoning.
+                drop_reasoning = source_model.startswith("grok-") != target_is_xai
+        content = [
+            block
+            for block in message.content
+            if _replayable(block, model, drop_reasoning=drop_reasoning)
+        ]
         if len(content) != len(message.content):
             update["content"] = content
     if isinstance(model, ChatFireworks) and "function_call" in message.additional_kwargs:

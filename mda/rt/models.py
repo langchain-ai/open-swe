@@ -25,6 +25,7 @@ _SDK_RETRY_DISABLE: Final = {
     "anthropic": 0,
     "fireworks": 0,
     "google_genai": 1,
+    "xai": 0,
 }
 _kwargs = TypeAdapter(dict[str, JsonValue])
 logger = logging.getLogger(__name__)

@@ -230,6 +230,13 @@ def google_thinking_level_for(
     return None
 
 
+def xai_reasoning_for(profile_effort: str | None) -> OpenAIReasoning | None:
+    """Map profile effort to an xAI Responses API ``reasoning`` dict."""
+    if profile_effort in ("low", "medium", "high", "xhigh"):
+        return {"effort": profile_effort}
+    return None
+
+
 def provider_model_kwargs(
     model_id: str,
     profile_effort: str | None,
@@ -263,6 +270,10 @@ def provider_model_kwargs(
             kwargs["model_kwargs"] = {"reasoning_effort": effort}
     elif model_id.startswith("baseten:") and profile_effort in ("low", "high", "max"):
         kwargs["reasoning_effort"] = profile_effort
+    elif model_id.startswith("xai:"):
+        reasoning = xai_reasoning_for(profile_effort)
+        if reasoning is not None:
+            kwargs["reasoning"] = reasoning
     return kwargs
 
 
@@ -299,6 +310,7 @@ _GATEWAY_PROVIDER_PATHS: Final[Mapping[str, str]] = {
     "baseten": "/baseten/v1",
     "fireworks": "/fireworks",
     "google_genai": "/gemini",
+    "xai": "/xai/v1",
 }
 
 
@@ -343,9 +355,10 @@ def gateway_overrides(
         raise ValueError("LANGSMITH_GATEWAY_API_KEY or LANGSMITH_API_KEY is required")
     overrides["base_url"] = base_url
     headers = {GATEWAY_SERVICE_HEADER: GATEWAY_SERVICE_NAME, GATEWAY_MODEL_ROUTE_HEADER: "default"}
-    if provider == "openai":
+    if provider in ("openai", "xai"):
         # Use HTTPS Responses through the gateway; tool-calling OpenAI
-        # reasoning models reject reasoning_effort on Chat Completions.
+        # reasoning models reject reasoning_effort on Chat Completions,
+        # and xAI's Responses API returns encrypted reasoning for replay.
         overrides["use_responses_api"] = True
     if provider == "google_genai":
         overrides["api_version"] = "v1beta"
@@ -377,6 +390,7 @@ _TIMEOUT_PROVIDER_PREFIXES: Final = (
     "baseten:",
     "google_genai:",
     "fireworks:",
+    "xai:",
 )
 
 
@@ -390,10 +404,10 @@ def _configure_openai_responses_kwargs(model_kwargs: dict[str, object]) -> None:
         model_kwargs["include"] = [*include, "reasoning.encrypted_content"]
 
 
-def _codex_profile(model_id: str) -> dict[str, object] | None:
-    """OpenAI's models.dev profile with the smaller window Codex serves them at."""
+def _openai_profile(model_id: str) -> dict[str, object] | None:
+    """Model profile with the catalog's context window for OpenAI-SDK providers."""
     context_window = model_context_window(model_id)
-    if not model_id.startswith("openai:") or context_window is None:
+    if not model_id.startswith(("openai:", "xai:")) or context_window is None:
         return None
     # The bundled profile has no public accessor; init_chat_model imports this module next anyway.
     from langchain_openai.chat_models.base import _get_default_model_profile  # noqa: PLC2701
@@ -440,17 +454,17 @@ def model_init_kwargs(
             value = merged
         model_kwargs[key] = value
 
-    if model_id.startswith("openai:"):
+    if model_id.startswith(("openai:", "xai:")):
         _configure_openai_responses_kwargs(model_kwargs)
 
     init_model_id = model_id
-    if model_id.startswith("baseten:"):
+    if model_id.startswith(("baseten:", "xai:")):
         init_model_id = model_id.split(":", 1)[1]
         model_kwargs["model_provider"] = "openai"
 
-    codex_profile = _codex_profile(model_id)
-    if codex_profile is not None:
-        model_kwargs["profile"] = codex_profile
+    openai_profile = _openai_profile(model_id)
+    if openai_profile is not None:
+        model_kwargs["profile"] = openai_profile
     return init_model_id, model_kwargs
 
 

@@ -149,6 +149,17 @@ def test_a_baseten_model_uses_the_gateway() -> None:
     assert model.openai_api_base == "https://gateway.smith.langchain.com/baseten/v1"
 
 
+def test_an_xai_model_uses_gateway_responses_and_catalog_window() -> None:
+    model = build_model(_spec("xai:grok-4.7", "xhigh"))
+    assert isinstance(model, ChatOpenAI)
+    assert model.model_name == "grok-4.7"
+    assert model.openai_api_base == "https://gateway.smith.langchain.com/xai/v1"
+    assert model.use_responses_api is True
+    assert model.max_retries == 0
+    assert model.reasoning == {"effort": "xhigh"}
+    assert model.profile is not None and model.profile["max_input_tokens"] == 500_000
+
+
 @pytest.mark.parametrize("subagent", [False, True])
 @pytest.mark.parametrize(
     ("rules", "held_route", "routed"),

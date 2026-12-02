@@ -21,6 +21,7 @@ const PROVIDERS = new Map([
   ["openai", { name: "OpenAI", icon: <OpenAILogo className="size-4" /> }],
   ["google_genai", { name: "Google", icon: <GeminiLogo className="size-4" /> }],
   ["fireworks", { name: "Fireworks AI", icon: <CpuIcon size={16} /> }],
+  ["xai", { name: "xAI", icon: <CpuIcon size={16} /> }],
 ])
 
 type ModelSelectProps = Omit<ChatComposerModelSelectProps, "options"> & {

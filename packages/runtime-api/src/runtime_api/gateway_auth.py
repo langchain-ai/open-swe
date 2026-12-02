@@ -81,7 +81,7 @@ class GatewayFailure:
             )
         if self.status == 424:
             secret = re.search(
-                r"\b(?:OPENAI|ANTHROPIC|GOOGLE|GEMINI|FIREWORKS|BASETEN)_API_KEY\b",
+                r"\b(?:OPENAI|ANTHROPIC|GOOGLE|GEMINI|FIREWORKS|BASETEN|XAI)_API_KEY\b",
                 self.message.upper(),
             )
             name = f" ({secret.group()})" if secret else ""
@@ -130,7 +130,7 @@ class GatewayBearer:
                         timeout=timeout, auth=_Httpx2BearerAuth(self)
                     ),
                 }
-            case "openai" | "baseten":
+            case "openai" | "baseten" | "xai":
                 return {
                     "api_key": PLACEHOLDER_API_KEY,
                     "http_async_client": openai.DefaultAsyncHttpxClient(
