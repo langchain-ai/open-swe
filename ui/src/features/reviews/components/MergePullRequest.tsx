@@ -146,7 +146,14 @@ export function MergePullRequest({
           done: "Auto-merge enabled",
           retry: "Retry auto-merge",
         }
-      : githubActions.merge.labels
+      : pr.mergeQueueEnabled
+        ? {
+            idle: "Add to merge queue",
+            pending: "Adding to merge queue…",
+            done: null,
+            retry: "Retry adding to merge queue",
+          }
+        : githubActions.merge.labels
   const state = merge.isPending
     ? labels.pending
     : merge.data?.auto_merge === true && !autoMergeEnabled
@@ -164,7 +171,9 @@ export function MergePullRequest({
     ? "bypass rules and merge"
     : autoMerge
       ? "enable auto-merge"
-      : "merge"
+      : pr.mergeQueueEnabled
+        ? "add to merge queue"
+        : "merge"
   const bypassWarning =
     "Merge immediately without waiting for required checks or approvals. Conversations will not be resolved. GitHub still requires your account to have permission to bypass the repository’s rules."
   const conversationWarning = `${rulesUnknown ? `Could not confirm whether ${pr.repo} requires conversations to be resolved before merging.` : `${pr.repo} requires every conversation to be resolved before merging.`} Resolve ${blocking === 1 ? "it" : `all ${blocking}`} and ${action}? You can also enable auto-merge without resolving; GitHub will wait for the repository’s requirements.`
@@ -172,9 +181,7 @@ export function MergePullRequest({
     ? "Bypass rules and merge"
     : blocking > 0
       ? `Resolve and ${action}`
-      : autoMerge
-        ? "Enable auto-merge anyway"
-        : "Merge anyway"
+      : `${labels.idle} anyway`
   const start = async (bypass = false) => {
     if (
       (inMergeQueue && !bypass) ||

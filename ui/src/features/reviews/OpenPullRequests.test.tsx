@@ -1073,7 +1073,11 @@ describe("My PRs", () => {
   })
 
   it("shares queue entry across controls, remounts and status refreshes", async () => {
-    const initial = pull(1, { ci: "pending", requiredChecksPassing: false })
+    const initial = pull(1, {
+      ci: "pending",
+      requiredChecksPassing: false,
+      mergeQueueEnabled: true,
+    })
     const client = makeQueryClient()
     const query = pullRequestStatusQuery("octocat", initial)
     client.setQueryData(query.queryKey, initial)
@@ -1150,11 +1154,13 @@ describe("My PRs", () => {
       await chooseMergeMethod(1, "Squash merge")
       fireEvent.click(
         screen.getByRole("button", {
-          name: queueEnabled ? "Merge" : "Squash and merge",
+          name: queueEnabled ? "Add to merge queue" : "Squash and merge",
         })
       )
       await waitFor(() => expect(api.mergePullRequest).toHaveBeenCalled())
-      await screen.findByText(queueEnabled ? "Merging…" : /^Merged ·/)
+      await screen.findByText(
+        queueEnabled ? "Adding to merge queue…" : /^Merged ·/
+      )
       expect(screen.queryAllByText(/^Merged ·/)).toHaveLength(
         queueEnabled ? 0 : 1
       )
