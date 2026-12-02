@@ -112,6 +112,32 @@ async def test_heartbeat_offers_an_automation_once(monkeypatch: pytest.MonkeyPat
     assert "Subject: Billing watch" in proposals[0]
 
 
+async def test_an_offer_in_an_existing_thread_moves_it_to_the_top(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    thread = _thread(NOW - timedelta(days=2))
+    thread.metadata.update(visibility="private", owner_login="alice")
+    updates: list[tuple[str, dict[str, int]]] = []
+
+    async def dispatch(*_: object, **__: object) -> None:
+        return None
+
+    async def update(thread_id: str, metadata: dict[str, int]) -> None:
+        updates.append((thread_id, metadata))
+
+    monkeypatch.setattr("openswe.proactivity.heartbeat.dispatch_agent_run", dispatch)
+    monkeypatch.setattr(THREADS, "update", update)
+    engine = ProactivityEngine(User(id=uuid7(), preferences={}), "alice")
+
+    delivered = await ProactiveHeartbeat(engine, NOW)._deliver(
+        "Want help?", thread, title="Suggestion: Billing PR", since=NOW - timedelta(days=7)
+    )
+
+    assert delivered == thread.thread_id
+    assert [thread_id for thread_id, _ in updates] == [thread.thread_id]
+    assert updates[0][1]["updated_at_ms"] > thread.updated_at.timestamp() * 1000
+
+
 async def test_a_manual_run_beats_only_for_someone_opted_in(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

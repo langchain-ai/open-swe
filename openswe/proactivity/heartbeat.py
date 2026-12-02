@@ -413,6 +413,10 @@ class ProactiveHeartbeat:
                 systems=[_SYSTEM],
                 multitask_strategy="enqueue",
             )
+            # A system run leaves the thread's activity time alone; the offer should surface it.
+            await THREADS.update(
+                target.thread_id, {"updated_at_ms": int(datetime.now(UTC).timestamp() * 1000)}
+            )
             return target.thread_id
         return await start_dashboard_thread(
             self.engine.login,
