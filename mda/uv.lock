@@ -585,7 +585,7 @@ wheels = [
 
 [[package]]
 name = "deepagents"
-version = "0.7.43"
+version = "0.7.44"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "langchain" },
@@ -597,9 +597,9 @@ dependencies = [
     { name = "packaging" },
     { name = "wcmatch" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/66/f8/cb73a94ae8f7851b1d3e8cd61e74e5fa32e17612d8368dd85f36c3e1dee7/deepagents-0.7.43.tar.gz", hash = "sha256:0a363b6945a782b95cc5c338b6b13a7a84747b3aded31fb1f0a52f34b2d0f9c1", size = 356702, upload-time = "2026-11-28T22:28:10.368Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/de/1c/59fa8dee06b20293c081b85a53bb92b75af8dcbd85588efe11b6442bdbac/deepagents-0.7.44.tar.gz", hash = "sha256:273d5ca77f483be0decdf90570cfc75092516d2b852d1409ecff423d31e993a4", size = 357404, upload-time = "2026-12-01T15:16:56.147Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/72/57/1cd63458b488d81125c684e9510a17f75f6685324915b320bb1e629ea68c/deepagents-0.7.43-py3-none-any.whl", hash = "sha256:2ecbf1d733de4b29097d15e9a90160512ac3ba38939d74359a7ceb67d24709f0", size = 389159, upload-time = "2026-11-28T22:28:08.83Z" },
+    { url = "https://files.pythonhosted.org/packages/71/e6/947f1334ab42439ca0a6302f9fd7191be9d1b38472aff8964a1f84c1ded5/deepagents-0.7.44-py3-none-any.whl", hash = "sha256:6ba2ee8e075aef5b8313c858c7b54f4570a42aadec999a67dd18d67386b217b3", size = 389854, upload-time = "2026-12-01T15:16:54.772Z" },
 ]
 
 [[package]]
@@ -1232,7 +1232,7 @@ wheels = [
 
 [[package]]
 name = "langchain-google-genai"
-version = "4.5.3"
+version = "4.5.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "filetype" },
@@ -1240,9 +1240,9 @@ dependencies = [
     { name = "langchain-core" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/f8/c6/68fbd8feb85112e6b4359b4c742127b31603aff45beddaf5d64b3004c390/langchain_google_genai-4.5.3.tar.gz", hash = "sha256:a68e4f605ead52670d64fcc7923caa96edc0894d8d75d7aa0ae4591106a25260", size = 377406, upload-time = "2026-11-25T21:59:00.289Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9e/6a/9eba89298dc1468eaacb1abf385b2bf4c8e069a10b9d25535621731c766f/langchain_google_genai-4.5.4.tar.gz", hash = "sha256:ec2c904a57c008aedac60ed0ebec48f0b5f7fd8a016fb421f45777d673cc98b8", size = 378636, upload-time = "2026-12-01T21:26:23.576Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/96/f5/37ab9427864552df6fc8279d29443e068e70ba418d7f48bfa4dbf8a6db57/langchain_google_genai-4.5.3-py3-none-any.whl", hash = "sha256:109694b0425cec252fa12f722dab31898543d75f362826f12d902bfb96439056", size = 92442, upload-time = "2026-11-25T21:58:59.333Z" },
+    { url = "https://files.pythonhosted.org/packages/b2/9e/8509423ff0be62af66528e79a6ecd771924b5c5fcb4e4feb69d328bef38a/langchain_google_genai-4.5.4-py3-none-any.whl", hash = "sha256:18987b368abd1999cc757961ae60318dbe3ef92d78d5fdb1bebed20dfeaefc58", size = 92853, upload-time = "2026-12-01T21:26:22.219Z" },
 ]
 
 [[package]]
@@ -1369,7 +1369,7 @@ wheels = [
 
 [[package]]
 name = "langsmith"
-version = "0.16.3"
+version = "0.16.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -1387,9 +1387,9 @@ dependencies = [
     { name = "xxhash" },
     { name = "zstandard" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/03/46/3904adfe4d30a4f20a585650c394467755769f222d1933833146601ddb62/langsmith-0.16.3.tar.gz", hash = "sha256:d0e269f95686130670259929d00a99e5a1b94f660ba750098c9eab60b97a772a", size = 5141405, upload-time = "2026-11-29T17:51:50.243Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/2b/d8/40245421c1d6a35ffc141830bc8551d20abfca9e8580185b4df700f36c85/langsmith-0.16.4.tar.gz", hash = "sha256:58cdff427512b2b3bf13b3893f779b1c50393dee8f3dbef15a2fdcb7ea369c7d", size = 5144232, upload-time = "2026-12-01T18:49:02.895Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/07/5d/f1495073267c26f4e5f4c826de288ece92fe906137f04eb64d207f49dd8b/langsmith-0.16.3-py3-none-any.whl", hash = "sha256:2df8fa8250733a449081896f239f071f6c861a59e7c904cfd5e74ca738f2778c", size = 1046941, upload-time = "2026-11-29T17:51:48.361Z" },
+    { url = "https://files.pythonhosted.org/packages/98/a7/8f295721c5cd3c71854824ce4defc9108567150041da24f2aac66d894b3c/langsmith-0.16.4-py3-none-any.whl", hash = "sha256:71d46dde627457024d2ca6067555be650f6358424189c57a4af4f953e9025c00", size = 1049678, upload-time = "2026-12-01T18:49:00.047Z" },
 ]
 
 [[package]]
@@ -1730,16 +1730,16 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "deepagents", specifier = "==0.7.43" },
+    { name = "deepagents", specifier = "==0.7.44" },
     { name = "httpx2", specifier = ">=2.12.0" },
     { name = "jinja2", specifier = ">=3.1.6" },
     { name = "langchain", extras = ["mcp"], specifier = ">=1.5.2" },
     { name = "langchain-anthropic", specifier = ">=1.7.13" },
     { name = "langchain-fireworks", specifier = ">=1.8.0,<2.0.0" },
-    { name = "langchain-google-genai", specifier = ">=4.5.3" },
+    { name = "langchain-google-genai", specifier = ">=4.5.4" },
     { name = "langchain-openai", specifier = ">=1.8.5,<2.0.0" },
     { name = "langchain-quickjs", editable = "../vendor/langchain-quickjs" },
-    { name = "langsmith", specifier = ">=0.16.3" },
+    { name = "langsmith", specifier = ">=0.16.4" },
     { name = "managed-deepagents", editable = "../../sdks/managed-deepagents/packages/pypi" },
     { name = "markdownify", specifier = "==1.2.3" },
     { name = "mcp", specifier = ">=2.2.0" },
