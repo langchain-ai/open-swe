@@ -818,7 +818,9 @@ export function useSidebarRepos({
   return query
 }
 
-function useCachedAgentThread(threadId?: string): AgentThread | undefined {
+export function useCachedAgentThread(
+  threadId?: string
+): AgentThread | undefined {
   const queryClient = useQueryClient()
   return useQuery({
     ...agentThreadDetailOptions(threadId ?? "", queryClient),

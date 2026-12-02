@@ -10,6 +10,24 @@ import type {
   ReviewPageRef,
 } from "./types"
 
+export type ThreadIndicator = "approval" | "running" | "error" | "unread"
+
+export const threadIndicator = {
+  forThread(
+    thread:
+      | Pick<AgentThread, "status" | "viewed" | "waitingForDelegatedWork">
+      | undefined,
+    needsApproval = false
+  ): ThreadIndicator | undefined {
+    if (needsApproval) return "approval"
+    if (!thread) return undefined
+    if (thread.status === "running" || thread.waitingForDelegatedWork)
+      return "running"
+    if (thread.status === "error") return "error"
+    if (!thread.viewed) return "unread"
+  },
+}
+
 export interface SidebarThreadItem {
   key: string
   id: string

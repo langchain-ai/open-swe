@@ -41,7 +41,10 @@ import type {
   AgentSubagentSummary,
   AgentThread,
 } from "@/features/agents/lib/types"
-import type { SidebarThreadItem } from "@/features/agents/lib/sidebarThreads"
+import {
+  threadIndicator,
+  type SidebarThreadItem,
+} from "@/features/agents/lib/sidebarThreads"
 import { DeleteThreadDialog } from "@/features/agents/components/DeleteThreadDialog"
 import { parsePullRequestReference } from "@/features/reviews/search"
 import { ThreadMenuItems } from "@/features/agents/components/ThreadMenuItems"
@@ -519,7 +522,7 @@ export function SidebarThreadRow({
   const activeRowRef = useRef<HTMLAnchorElement>(null)
   useScrollIntoView(activeRowRef, rowIsActive && !hidden)
 
-  const unread = !item.viewed
+  const indicator = threadIndicator.forThread(item, needsApproval)
   const isDeleting =
     deleteThread.isPending && deleteThread.variables === item.id
 
@@ -616,15 +619,15 @@ export function SidebarThreadRow({
           (moreMenuOpen || titleDraft !== null) && "invisible min-w-6"
         )}
       >
-        {needsApproval ? (
+        {indicator === "approval" ? (
           <Badge size="xxs" color="warning">
             Needs approval
           </Badge>
-        ) : item.status === "running" || item.waitingForDelegatedWork ? (
+        ) : indicator === "running" ? (
           <RunningIndicator label="Thread running" />
-        ) : item.status === "error" ? (
+        ) : indicator === "error" ? (
           <ErrorIndicator label="Thread error" />
-        ) : unread ? (
+        ) : indicator === "unread" ? (
           <span
             className="size-2 rounded-full bg-brand"
             aria-label="Unread thread"
