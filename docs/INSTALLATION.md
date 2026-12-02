@@ -300,7 +300,7 @@ Unsupported providers or missing gateway credentials fail closed.
 OpenAI uses the Responses API.
 
 **Which model runs.**
-The deployment default is `openai:gpt-6.2-sol` with medium reasoning effort; override it with `LLM_MODEL_ID` (`provider:model`) and `LLM_REASONING_EFFORT` (`low`, `medium`, `high`, `max`), and name a `LLM_FALLBACK_MODEL_ID` for when the primary provider fails.
+The deployment default is `DEFAULT_MODEL_ID` with `DEFAULT_MODEL_EFFORT` in `packages/runtime-api/src/runtime_api/model_catalog.py`; override it with `LLM_MODEL_ID` (`provider:model`) and `LLM_REASONING_EFFORT` (`low`, `medium`, `high`, `max`), and name a `LLM_FALLBACK_MODEL_ID` for when the primary provider fails.
 Admins set global model and effort defaults under **Defaults** (`/settings`).
 Users can override the model for an individual thread, for example by asking the agent to switch to the performance model there.
 Model ids and their providers are described in [CUSTOMIZATION.md](CUSTOMIZATION.md).

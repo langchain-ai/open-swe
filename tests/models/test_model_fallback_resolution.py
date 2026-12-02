@@ -14,9 +14,10 @@ from openswe.dashboard.settings import (
     _set_fields,
     normalize_settings_for_response,
 )
+from tests.support.models import TestModels
 
-SUPPORTED_ANTHROPIC = "anthropic:claude-opus-5-5"
-SUPPORTED_OPENAI = "openai:gpt-6.2-sol"
+SUPPORTED_ANTHROPIC = TestModels.ANTHROPIC
+SUPPORTED_OPENAI = TestModels.OPENAI
 DEPRECATED_GLM = "fireworks:accounts/fireworks/models/glm-5p2"
 
 
@@ -54,9 +55,9 @@ def test_global_settings_update_rejects_invalid_effort_for_openai_model() -> Non
 @pytest.mark.parametrize(
     ("anthropic_key", "openai_key", "expected"),
     [
-        ("key", "", SUPPORTED_OPENAI),
-        ("key", "key", SUPPORTED_OPENAI),
-        ("", "", SUPPORTED_OPENAI),
+        ("key", "", TestModels.DEFAULT),
+        ("key", "key", TestModels.DEFAULT),
+        ("", "", TestModels.DEFAULT),
     ],
 )
 def test_global_default_ignores_direct_provider_credentials(
@@ -65,8 +66,8 @@ def test_global_default_ignores_direct_provider_credentials(
     monkeypatch.setenv("ANTHROPIC_API_KEY", anthropic_key)
     monkeypatch.setenv("OPENAI_API_KEY", openai_key)
     defaults = runpy.run_path(options.__file__)
-    assert defaults["default_model_pair"]() == (expected, "medium")
-    assert defaults["default_vision_model_pair"]() == (expected, "medium")
+    assert defaults["default_model_pair"]() == (expected, TestModels.DEFAULT_EFFORT)
+    assert defaults["default_vision_model_pair"]() == (expected, TestModels.DEFAULT_EFFORT)
 
 
 def test_fable_disabled_fallback_is_non_fable_anthropic() -> None:

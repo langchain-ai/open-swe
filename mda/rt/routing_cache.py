@@ -10,6 +10,7 @@ from langchain_core.messages import AIMessage, BaseMessage
 from pydantic import JsonValue
 from runtime_api.catalog import ModelSpec
 from runtime_api.model_errors import is_model_failure_reply
+from runtime_api.models import PROMPT_CACHE_1H_ANTHROPIC_MODELS, PROMPT_CACHE_30M_OPENAI_MODELS
 
 from rt.model_calls import PROMPT_CACHE_TTL
 
@@ -114,11 +115,11 @@ class RoutingCache:
             nested = model.kwargs.get(key)
             if isinstance(nested, dict):
                 locations.append(nested)
-        if model.model_id == "anthropic:claude-opus-5-5":
+        if model.model_id in PROMPT_CACHE_1H_ANTHROPIC_MODELS:
             if PROMPT_CACHE_TTL == "1h" and not any("cache_control" in obj for obj in locations):
                 return 3600
             return None
-        if model.model_id not in ("openai:gpt-6.1-sol", "openai:gpt-6.2-sol") or any(
+        if model.model_id not in PROMPT_CACHE_30M_OPENAI_MODELS or any(
             "prompt_cache_retention" in obj or "prompt_cache_breakpoint" in obj for obj in locations
         ):
             return None

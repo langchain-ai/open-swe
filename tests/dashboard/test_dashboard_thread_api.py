@@ -49,13 +49,14 @@ from openswe.trace_metadata import RunOrigin
 from openswe.users import User
 from openswe.users.models import UserIdentity
 from tests.conftest import LangSmithUsers, ThreadStoreOverClient, patch_thread_module
+from tests.support.models import TestModels
 
 pytestmark = pytest.mark.usefixtures("registry_db")
 
-_TEXT_ONLY_MODEL = "fireworks:accounts/fireworks/models/kimi-k3p1-pro"
-_VISION_MODEL = "openai:gpt-6.2-sol"
-_FABLE = "anthropic:claude-fable-5-2"
-_PAIR = ("openai:gpt-6.2-sol", "medium")
+_TEXT_ONLY_MODEL = TestModels.ALT
+_VISION_MODEL = TestModels.DEFAULT
+_FABLE = TestModels.FABLE
+_PAIR = (TestModels.DEFAULT, TestModels.DEFAULT_EFFORT)
 
 
 @asynccontextmanager
@@ -479,7 +480,7 @@ async def test_enrich_run_start_command_resolves_global_default_model(
 
     await upsert_instance_settings(
         SettingsUpdate(
-            default_agent_model="anthropic:claude-opus-5-5",
+            default_agent_model=TestModels.PERFORMANCE,
             default_agent_reasoning_effort="high",
         )
     )
@@ -504,7 +505,7 @@ async def test_enrich_run_start_command_resolves_global_default_model(
     assert isinstance(created_metadata, dict)
     assert created_metadata["repo_owner"] == "acme"
     assert created_metadata["repo_name"] == "oss"
-    assert created_metadata["resolved_model"] == "anthropic:claude-opus-5-5"
+    assert created_metadata["resolved_model"] == TestModels.PERFORMANCE
     assert created_metadata["resolved_effort"] == "high"
 
 
@@ -851,18 +852,12 @@ async def test_enrich_run_start_command_inherits_explicit_model_without_picker_i
 
 @pytest.mark.parametrize("creating", [False, True])
 async def test_enrich_run_start_command_uses_vision_fallback_for_text_only_model(
+    text_only_model: str,
     monkeypatch: pytest.MonkeyPatch,
     creating: bool,
 ) -> None:
-    from runtime_api.models import SUPPORTED_MODELS
-
-    monkeypatch.setitem(
-        next(m for m in SUPPORTED_MODELS if m["id"] == _TEXT_ONLY_MODEL),
-        "supports_images",
-        False,
-    )
     metadata = {
-        "model": _TEXT_ONLY_MODEL,
+        "model": text_only_model,
         "effort": "high",
         "model_selection": "auto",
     }
@@ -870,7 +865,7 @@ async def test_enrich_run_start_command_uses_vision_fallback_for_text_only_model
     monkeypatch.setattr(thread_runs, "queue_slack_files", AsyncMock(return_value=[]))
     _patch_new_thread_deps(
         monkeypatch,
-        profile={"default_model": _TEXT_ONLY_MODEL, "reasoning_effort": "high"},
+        profile={"default_model": text_only_model, "reasoning_effort": "high"},
     )
     patch_thread_module(monkeypatch, "langgraph_client", lambda: _new_thread_client(created))
 
@@ -908,12 +903,12 @@ async def test_enrich_run_start_command_uses_vision_fallback_for_text_only_model
     stamped = created["metadata"]
     assert isinstance(stamped, dict)
     assert stamped["model"] == _VISION_MODEL
-    assert stamped["effort"] == "medium"
+    assert stamped["effort"] == TestModels.DEFAULT_EFFORT
     assert stamped["resolved_model"] == _VISION_MODEL
-    assert stamped["resolved_effort"] == "medium"
+    assert stamped["resolved_effort"] == TestModels.DEFAULT_EFFORT
     configurable = enriched["params"]["config"]["configurable"]
     assert configurable["agent_model_id"] == _VISION_MODEL
-    assert configurable["agent_effort"] == "medium"
+    assert configurable["agent_effort"] == TestModels.DEFAULT_EFFORT
     assert configurable["model_override_reason"] == "image_input"
 
 

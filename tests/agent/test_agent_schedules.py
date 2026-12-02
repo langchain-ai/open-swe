@@ -40,6 +40,7 @@ from openswe.threads.index import IndexedThread
 from openswe.users import User
 from tests.conftest import ThreadStoreOverClient
 from tests.mda_helpers import stub_mda_runtime
+from tests.support.models import TestModels
 
 
 async def _fired(event_type: str, payload: dict[str, Any]) -> list[FiredGitHubAutomation]:
@@ -1305,7 +1306,7 @@ async def test_open_swe_events_do_not_trigger_automations(
 @pytest.mark.parametrize(
     ("model_id", "effort", "expected"),
     [
-        ("anthropic:claude-fable-5-2", "high", fable_disabled_fallback("high")),
+        (TestModels.FABLE, "high", fable_disabled_fallback("high")),
         ("google_genai:gemini-3.8-flash", "medium", None),
         ("openai:gpt-6-astra", "low", None),
     ],
@@ -2074,7 +2075,7 @@ async def test_member_automation_runs_on_auto_whatever_model_was_asked_for(
 ) -> None:  # noqa: ANN001, ARG001
     body = ScheduleCreateBody(
         prompt="Report",
-        model_id="anthropic:claude-opus-5-5",
+        model_id=TestModels.PERFORMANCE,
         effort="high",
         triggers=[ScheduleTrigger(cron="0 9 * * *")],
     )
@@ -2083,9 +2084,9 @@ async def test_member_automation_runs_on_auto_whatever_model_was_asked_for(
     async with transaction() as conn:
         await conn.execute(
             text(
-                "UPDATE automation SET model = 'anthropic:claude-opus-5-5', effort = 'high', admin_thread = true WHERE id = :id"
+                "UPDATE automation SET model = :model, effort = 'high', admin_thread = true WHERE id = :id"
             ),
-            {"id": uuid.UUID(created["id"])},
+            {"id": uuid.UUID(created["id"]), "model": TestModels.PERFORMANCE},
         )
     assert (await schedules.trigger_agent_schedule(created["id"], login="alice"))[
         "status"

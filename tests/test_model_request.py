@@ -11,6 +11,7 @@ from openswe.agent_api.run_state import as_messages
 from openswe.dashboard.options import available_requested_models
 from openswe.input_messages import human_input
 from openswe.model_request import ModelRequestIntent, infer_requested_model
+from tests.support.models import TestModels
 
 
 def _said(text: str) -> HumanMessage:
@@ -59,7 +60,7 @@ async def test_only_opening_human_request_reaches_classifier_without_run_context
         assert get_current_run_tree() is None
         assert var_child_runnable_config.get() is None
         observed.append(task)
-        return {"runtime_model": "anthropic:claude-opus-5-5", "runtime_effort": "max"}
+        return {"runtime_model": TestModels.PERFORMANCE, "runtime_effort": "max"}
 
     monkeypatch.setattr("openswe.model_request.JEV", SimpleNamespace(choose=classify))
     token = stream.set("agent-stream")
@@ -89,7 +90,7 @@ async def test_only_opening_human_request_reaches_classifier_without_run_context
         var_child_runnable_config.reset(config_token)
     assert observed == ["Use Oppus for this"]
     assert intent == ModelRequestIntent(
-        requested_model="anthropic:claude-opus-5-5", requested_effort="max"
+        requested_model=TestModels.PERFORMANCE, requested_effort="max"
     )
 
 
@@ -97,9 +98,9 @@ async def test_only_opening_human_request_reaches_classifier_without_run_context
     ("model_choice", "effort_choice", "expected"),
     [
         (
-            "anthropic:claude-opus-5-5",
+            TestModels.PERFORMANCE,
             "max",
-            ModelRequestIntent(requested_model="anthropic:claude-opus-5-5", requested_effort="max"),
+            ModelRequestIntent(requested_model=TestModels.PERFORMANCE, requested_effort="max"),
         ),
         ("no_request", "high", ModelRequestIntent(requested_effort="high")),
         ("no_request", "none", ModelRequestIntent(requested_effort="none")),
@@ -112,9 +113,9 @@ async def test_only_opening_human_request_reaches_classifier_without_run_context
         (None, "high", None),
         ("unknown_model", "high", None),
         (
-            "anthropic:claude-opus-5-5",
+            TestModels.PERFORMANCE,
             None,
-            ModelRequestIntent(requested_model="anthropic:claude-opus-5-5"),
+            ModelRequestIntent(requested_model=TestModels.PERFORMANCE),
         ),
         ("no_request", "no_request", ModelRequestIntent()),
     ],

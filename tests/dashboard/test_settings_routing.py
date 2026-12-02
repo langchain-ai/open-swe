@@ -15,12 +15,13 @@ from openswe.dashboard.settings import (
 from openswe.dashboard.settings_records import INSTANCE_SETTINGS
 from openswe.tools.manage_model_defaults import manage_model_defaults
 from openswe.utils.json_types import JsonObject
+from tests.support.models import TestModels
 
 
 def test_review_scout_ignores_balanced_routing_tier() -> None:
     settings = Settings(
         {
-            "default_agent_routing_balanced_model": "anthropic:claude-opus-5-5",
+            "default_agent_routing_balanced_model": TestModels.PERFORMANCE,
             "default_agent_routing_balanced_reasoning_effort": "high",
         }
     )
@@ -30,11 +31,11 @@ def test_review_scout_ignores_balanced_routing_tier() -> None:
 def test_review_scout_uses_its_own_setting_and_falls_back_when_invalid() -> None:
     configured = Settings(
         {
-            "default_review_scout_model": "anthropic:claude-opus-5-5",
+            "default_review_scout_model": TestModels.PERFORMANCE,
             "default_review_scout_reasoning_effort": "medium",
         }
     )
-    assert configured.review_scout_model == ("anthropic:claude-opus-5-5", "medium")
+    assert configured.review_scout_model == (TestModels.PERFORMANCE, "medium")
 
     invalid = Settings(
         {
@@ -52,11 +53,9 @@ async def test_manage_model_defaults_sets_and_resets_review_scout(
     grant_tool_access(admin=True, admin_surface=True)
     await upsert_instance_settings(SettingsUpdate(org_guidelines="Keep me"))
 
-    updated = await manage_model_defaults(
-        "set", "review_scout", "anthropic:claude-opus-5-5", "medium"
-    )
+    updated = await manage_model_defaults("set", "review_scout", TestModels.PERFORMANCE, "medium")
     assert updated["effective"]["review_scout"] == {
-        "model": "anthropic:claude-opus-5-5",
+        "model": TestModels.PERFORMANCE,
         "reasoning_effort": "medium",
     }
     assert (await get_settings())["org_guidelines"] == "Keep me"
@@ -73,9 +72,10 @@ async def test_manage_model_defaults_enforces_sole_writer_and_admin_access(
     grant_tool_access: Callable[..., None],
 ) -> None:
     grant_tool_access(admin=True, sole=True)
-    assert await manage_model_defaults(
-        "set", "review_scout", "anthropic:claude-opus-5-5", "medium"
-    ) == {"ok": True, "scope": "instance"}
+    assert await manage_model_defaults("set", "review_scout", TestModels.PERFORMANCE, "medium") == {
+        "ok": True,
+        "scope": "instance",
+    }
     assert "not available in this thread" in str((await manage_model_defaults("read"))["error"])
 
 
@@ -106,10 +106,10 @@ async def test_manage_model_defaults_preserves_concurrent_role_updates(
     monkeypatch.setattr(INSTANCE_SETTINGS, "lock", overlapping_lock)
     async with asyncio.timeout(10):
         await asyncio.gather(
-            manage_model_defaults("set", "reviewer", "anthropic:claude-opus-5-5", "high"),
-            manage_model_defaults("set", "review_scout", "anthropic:claude-opus-5-5", "medium"),
+            manage_model_defaults("set", "reviewer", TestModels.PERFORMANCE, "high"),
+            manage_model_defaults("set", "review_scout", TestModels.PERFORMANCE, "medium"),
         )
 
     effective = await get_settings()
-    assert effective.default_model("reviewer") == ("anthropic:claude-opus-5-5", "high")
-    assert effective.review_scout_model == ("anthropic:claude-opus-5-5", "medium")
+    assert effective.default_model("reviewer") == (TestModels.PERFORMANCE, "high")
+    assert effective.review_scout_model == (TestModels.PERFORMANCE, "medium")

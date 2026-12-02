@@ -15,6 +15,8 @@ from pydantic import SecretStr
 from runtime_api import models as model
 from runtime_api.gateway_auth import GatewayBearer
 
+from tests.support.models import TestModels
+
 _GATEWAY_ENV_VARS = (
     "LANGSMITH_API_KEY",
     "LANGSMITH_GATEWAY_API_KEY",
@@ -243,7 +245,7 @@ def test_make_model_ignores_direct_provider_settings(monkeypatch: pytest.MonkeyP
     monkeypatch.setenv("LANGSMITH_GATEWAY_OPENAI_USE_RESPONSES", "false")
     captured, fake = _capture_init_chat_model()
     with patch.object(model, "init_chat_model", fake):
-        model.make_model("openai:gpt-6.1-sol", reasoning={"effort": "high"})
+        model.make_model(TestModels.OPENAI, reasoning={"effort": "high"})
     assert captured["base_url"] == "https://gateway.smith.langchain.com/openai/v1"
     assert captured["api_key"] == "ls-key"
     assert captured["use_responses_api"] is True
@@ -273,7 +275,7 @@ def test_make_model_without_gateway_key_refuses_direct_provider_key(
     monkeypatch.setenv("OPENAI_API_KEY", "provider-key")
     with patch.object(model, "init_chat_model") as init:
         with pytest.raises(ValueError, match="LANGSMITH_GATEWAY_API_KEY or LANGSMITH_API_KEY"):
-            model.make_model("openai:gpt-6.1-sol")
+            model.make_model(TestModels.OPENAI)
     init.assert_not_called()
 
 
@@ -286,9 +288,9 @@ def test_make_model_refuses_unsupported_gateway_provider(monkeypatch: pytest.Mon
 @pytest.mark.parametrize(
     ("model_id", "path_prefix"),
     [
-        ("openai:gpt-6.2-astra", "/openai/v1/responses"),
+        (TestModels.OPENAI, "/openai/v1/responses"),
         ("baseten:zai-org/GLM-5", "/baseten/v1/chat/completions"),
-        ("anthropic:claude-haiku-5-5", "/anthropic/v1/messages"),
+        (TestModels.ANTHROPIC, "/anthropic/v1/messages"),
         ("fireworks:accounts/fireworks/models/glm-5p2", "/fireworks/v1/chat/completions"),
         ("google_genai:gemini-3.5-flash", "/gemini/v1beta/models/gemini-3.5-flash:"),
     ],

@@ -11,6 +11,7 @@ from openswe.tools.read_user_settings import read_user_settings
 from openswe.tools.save_user_settings import save_user_settings
 from openswe.users import User
 from tests.conftest import FakeUserRecords, serve_threads_from
+from tests.support.models import TestModels
 
 pytestmark = pytest.mark.usefixtures("registry_db")
 
@@ -54,7 +55,7 @@ async def test_private_requester_partial_update_preserves_other_settings_and_use
 ) -> None:
     requester["source"] = source
     legacy_model_settings = {
-        "default_model": "openai:gpt-6.2-sol",
+        "default_model": TestModels.DEFAULT,
         "reasoning_effort": "high",
         "default_subagent_model": "anthropic:claude-haiku-4-5",
         "subagent_reasoning_effort": "none",
@@ -157,15 +158,15 @@ async def test_unavailable_thread_scope_fails_closed(
         {"login": "bob"},
         {"encrypted_gh_token": "secret"},
         {"admin": True},
-        {"default_model": "openai:gpt-6.2-sol"},
+        {"default_model": TestModels.DEFAULT},
         {"reasoning_effort": "high"},
-        {"default_subagent_model": "openai:gpt-6.2-sol"},
+        {"default_subagent_model": TestModels.DEFAULT},
         {"subagent_reasoning_effort": "low"},
         {"model_routing_enabled": True},
         {"recent_thread_context_enabled": False, "auto_fix_ci": False},
         {"default_model": "unknown-model"},
         {"default_model": "openai:gpt-5.5"},
-        {"default_model": "anthropic:claude-fable-5-2"},
+        {"default_model": TestModels.FABLE},
         {"default_subagent_model": None, "subagent_reasoning_effort": "high"},
         {"branch_prefix": "new/", "default_visibility": "invalid"},
     ],
@@ -177,7 +178,7 @@ async def test_invalid_patch_rejects_all_changes(
     settings: dict[str, SettingValue],
 ) -> None:
     user_records.seed(
-        "profile", "Alice", {"default_model": "openai:gpt-6.2-sol", "reasoning_effort": "high"}
+        "profile", "Alice", {"default_model": TestModels.DEFAULT, "reasoning_effort": "high"}
     )
     before = deepcopy(user_records.items)
     assert (await save_user_settings(settings))["ok"] is False

@@ -19,6 +19,9 @@ from openswe.model_request import ModelRequestIntent
 from openswe.prompt import SystemPrompt
 from openswe.utils.jev import JevDecision
 from openswe.utils.thread_settings import ThreadSettings
+from tests.support.models import TestModels
+
+_NO_MAX_MODEL = TestModels.pick(provider="openai", effort="none", without_effort="max")
 
 
 @dataclass
@@ -33,7 +36,7 @@ class Handoff:
 
 @pytest.fixture
 def handoff(monkeypatch: pytest.MonkeyPatch) -> Handoff:
-    settings: ThreadSettings = {"model_id": "openai:gpt-6.2-sol", "repo_instructions": "retain"}
+    settings: ThreadSettings = {"model_id": TestModels.DEFAULT, "repo_instructions": "retain"}
 
     async def persist(
         client: object, thread_id: str, value: ThreadSettings, *, strict: bool
@@ -71,7 +74,7 @@ def handoff(monkeypatch: pytest.MonkeyPatch) -> Handoff:
             "thread_id": "thread-1",
             "source": "slack",
             "invocation_id": "inv-1",
-            "resolved_agent_model_id": "openai:gpt-6.2-sol",
+            "resolved_agent_model_id": TestModels.DEFAULT,
             "slack_thread": {
                 "channel_id": "C1",
                 "thread_ts": "1.2",
@@ -81,8 +84,8 @@ def handoff(monkeypatch: pytest.MonkeyPatch) -> Handoff:
         }
     }
     turn = AgentTurnSettings(
-        title_model_id="openai:gpt-6-luna",
-        route_models={"fast": ("openai:gpt-6-luna", "low")},
+        title_model_id=TestModels.TITLE,
+        route_models={"fast": (TestModels.TITLE, "low")},
         offers_requested_models=True,
     )
     middleware = server.PrepareAgentRunMiddleware(
@@ -98,7 +101,7 @@ async def test_preparing_a_turn_keeps_an_unset_draft_preference(handoff: Handoff
 
 
 @pytest.mark.parametrize(
-    "requested", ["anthropic:claude-opus-5-5", None, "inference_failure", "low_confidence"]
+    "requested", [TestModels.PERFORMANCE, None, "inference_failure", "low_confidence"]
 )
 async def test_initial_handoff_persists_before_work_and_attributes_selected_model(
     handoff: Handoff, monkeypatch: pytest.MonkeyPatch, requested: str | None
@@ -116,7 +119,7 @@ async def test_initial_handoff_persists_before_work_and_attributes_selected_mode
             decision.outcome = "classifier_failure"
             decision.reason = "classifier_error"
         else:
-            decision.choice = requested or ("no_request" if intent else "anthropic:claude-opus-5-5")
+            decision.choice = requested or ("no_request" if intent else TestModels.PERFORMANCE)
             decision.confidence = 0.4 if outcome == "low_confidence" else 0.95
             decision.outcome = "low_confidence" if outcome == "low_confidence" else "accepted"
             decision.reason = (
@@ -161,8 +164,10 @@ async def test_initial_handoff_persists_before_work_and_attributes_selected_mode
     assert handoff.settings["model_handoff_complete"] is True
     assert handoff.settings["repo_instructions"] == "retain"
     # The run routes the thread itself: preparing attributes the run's own model.
-    assert prepared["selected_model_id"] == (requested or "openai:gpt-6.2-sol")
-    assert prepared["selected_effort"] == ("high" if requested else None)
+    assert prepared["selected_model_id"] == (requested or TestModels.DEFAULT)
+    assert prepared["selected_effort"] == (
+        TestModels.option(TestModels.PERFORMANCE)["default_effort"] if requested else None
+    )
     assert prepared["requested_model"] == requested
     if requested:
         assert handoff.settings["model_id"] == requested
@@ -181,16 +186,17 @@ async def test_initial_handoff_persists_before_work_and_attributes_selected_mode
     ("saved", "expected"),
     [
         ("google_genai:gemini-4-argon", None),
-        ("google_genai:gemini-4-neon", "google_genai:gemini-4-neon"),
-        ("anthropic:claude-fable-5-2", None),
+        (TestModels.GOOGLE, TestModels.GOOGLE),
+        (TestModels.FABLE, None),
     ],
 )
 async def test_a_saved_choice_keeps_hidden_models_but_not_unsupported_or_disabled_models(
-    handoff: Handoff, saved: str, expected: str | None
+    hidden_model: str, handoff: Handoff, saved: str, expected: str | None
 ) -> None:
+    del hidden_model
     handoff.settings.update(model_handoff_complete=True, requested_model=saved)
     prepared = await handoff.prepare()
-    assert prepared["selected_model_id"] == (expected or "openai:gpt-6.2-sol")
+    assert prepared["selected_model_id"] == (expected or TestModels.DEFAULT)
     assert prepared["requested_model"] == expected
 
 
@@ -205,7 +211,7 @@ async def test_explicit_auto_selection_has_the_run_classify_the_route_again(
     state = {
         "messages": [HumanMessage(content="Fix the typo")],
         "model_route": previous_route,
-        "requested_model": "anthropic:claude-opus-5-5",
+        "requested_model": TestModels.PERFORMANCE,
     }
 
     prepared = await handoff.prepare(cast(PrepareRunState, state))
@@ -213,7 +219,7 @@ async def test_explicit_auto_selection_has_the_run_classify_the_route_again(
     # The route kept from before is dropped, so the run's own classifier decides again.
     assert prepared["requested_model"] is None
     assert prepared["model_route"] is None
-    assert prepared["selected_model_id"] == "openai:gpt-6.2-sol"
+    assert prepared["selected_model_id"] == TestModels.DEFAULT
 
 
 async def test_preparing_a_turn_never_classifies_its_route(handoff: Handoff) -> None:
@@ -222,48 +228,42 @@ async def test_preparing_a_turn_never_classifies_its_route(handoff: Handoff) -> 
     prepared = await handoff.prepare({"messages": [HumanMessage(content="Fix the typo")]})
 
     assert "model_route" not in prepared
-    assert prepared["selected_model_id"] == "openai:gpt-6.2-sol"
+    assert prepared["selected_model_id"] == TestModels.DEFAULT
     assert (
-        handoff.middleware._config["configurable"]["resolved_agent_model_id"]
-        == "openai:gpt-6.2-sol"
+        handoff.middleware._config["configurable"]["resolved_agent_model_id"] == TestModels.DEFAULT
     )
 
 
 @pytest.mark.parametrize(
     ("model", "image_type", "failure"),
     [
-        ("fireworks:accounts/fireworks/models/kimi-k3p1-pro", "image", "image"),
-        ("fireworks:accounts/fireworks/models/kimi-k3p1-pro", "image_url", "image"),
-        ("fireworks:accounts/fireworks/models/kimi-k3p1-pro", None, None),
-        ("anthropic:claude-opus-5-5", "image", None),
-        ("anthropic:claude-fable-5-2", None, "unavailable"),
-        ("openai:gpt-6.2-sol", None, "unavailable"),
-        ("openai:gpt-6.2-sol", None, "persistence"),
+        (TestModels.ALT, "image", "image"),
+        (TestModels.ALT, "image_url", "image"),
+        (TestModels.ALT, None, None),
+        (TestModels.PERFORMANCE, "image", None),
+        (TestModels.FABLE, None, "unavailable"),
+        (TestModels.GOOGLE, None, "unavailable"),
+        (TestModels.DEFAULT, None, "unavailable"),
+        (TestModels.DEFAULT, None, "persistence"),
     ],
 )
 async def test_handoff_validates_and_persists_before_selecting_model(
+    hidden_model: str,
+    text_only_model: str,
     handoff: Handoff,
     monkeypatch: pytest.MonkeyPatch,
     image_type: str | None,
     model: str,
     failure: str | None,
 ) -> None:
-    if (
-        model == "fireworks:accounts/fireworks/models/kimi-k3p1-pro"
-        and handoff.middleware._requested_models is not None
-    ):
-        monkeypatch.setitem(
-            handoff.middleware._requested_models,
-            model,
-            {**handoff.middleware._requested_models[model], "supports_images": False},
-        )
+    del hidden_model, text_only_model
     monkeypatch.setattr(
         server,
         "infer_requested_model",
         AsyncMock(
             return_value=ModelRequestIntent(
                 requested_model=model,
-                unavailable_model=failure == "unavailable" and model == "openai:gpt-6.2-sol",
+                unavailable_model=failure == "unavailable" and model == TestModels.DEFAULT,
             )
         ),
     )
@@ -301,7 +301,7 @@ async def test_handoff_validates_and_persists_before_selecting_model(
         )
         if failure != "persistence":
             handoff.store.assert_not_awaited()
-        assert handoff.settings == {"model_id": "openai:gpt-6.2-sol", "repo_instructions": "retain"}
+        assert handoff.settings == {"model_id": TestModels.DEFAULT, "repo_instructions": "retain"}
     else:
         assert (await handoff.prepare(state))["selected_model_id"] == model
         handoff.store.assert_awaited_once()
@@ -312,7 +312,7 @@ async def test_handoff_validates_and_persists_before_selecting_model(
 async def test_performance_handoff_uses_tier_effort_unless_overridden(
     handoff: Handoff, monkeypatch: pytest.MonkeyPatch, effort: str, expected_effort: str
 ) -> None:
-    model = "anthropic:claude-opus-5-5"
+    model = TestModels.PERFORMANCE
     handoff.middleware._routing_defaults["performance"] = (model, "low")
     monkeypatch.setattr(
         "openswe.model_request.JEV",
@@ -337,7 +337,7 @@ async def test_performance_handoff_uses_tier_effort_unless_overridden(
 async def test_later_run_traces_saved_choice_without_classification(
     handoff: Handoff, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    model = "anthropic:claude-opus-5-5"
+    model = TestModels.PERFORMANCE
     handoff.middleware._requested_models = None
     handoff.middleware._saved_requested_model = model
     handoff.middleware._model_id = model
@@ -387,10 +387,10 @@ async def test_later_run_traces_saved_choice_without_classification(
 @pytest.mark.parametrize(
     ("model", "effort", "invalid"),
     [
-        ("anthropic:claude-opus-5-5", "max", False),
+        (TestModels.PERFORMANCE, "max", False),
         (None, "low", False),
-        ("openai:gpt-6.2-sol", "none", False),
-        ("openai:gpt-6.2-sol", "max", True),
+        (_NO_MAX_MODEL, "none", False),
+        (_NO_MAX_MODEL, "max", True),
         (None, "max", True),
     ],
 )
@@ -401,6 +401,9 @@ async def test_requested_effort_is_validated_persisted_and_reused(
     effort: str,
     invalid: bool,
 ) -> None:
+    handoff.settings["model_id"] = _NO_MAX_MODEL
+    handoff.middleware._model_id = _NO_MAX_MODEL
+    handoff.middleware._config["configurable"]["resolved_agent_model_id"] = _NO_MAX_MODEL
     monkeypatch.setattr(
         server,
         "infer_requested_model",
@@ -411,7 +414,7 @@ async def test_requested_effort_is_validated_persisted_and_reused(
             await handoff.prepare()
         handoff.store.assert_not_awaited()
         return
-    selected_model = model or "openai:gpt-6.2-sol"
+    selected_model = model or _NO_MAX_MODEL
     for _ in range(2):
         prepared = await handoff.prepare()
         assert prepared["selected_model_id"] == selected_model

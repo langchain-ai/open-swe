@@ -81,6 +81,7 @@ from rt.slack_move import SlackMoveMiddleware
 from rt.task_errors import TaskErrorMiddleware
 from rt.tracing import MIDDLEWARE_TRACE_POLICY, RootAgentTraceMiddleware
 from runtime_api.catalog import Catalog, ModelSpec
+from runtime_api.models import DEFAULT_ANTHROPIC_MODEL
 
 if TYPE_CHECKING:
     from managed_deepagents.define_deep_agent import ManagedAsyncSubAgent, ManagedSubAgent
@@ -90,7 +91,7 @@ if TYPE_CHECKING:
 configure_trace_policy(MIDDLEWARE_TRACE_POLICY)
 
 # What a graph built for no run's models, such as a read's, is declared with.
-_DEFAULT_MODEL: Final = "anthropic:claude-opus-5-5"
+_DEFAULT_MODEL: Final = DEFAULT_ANTHROPIC_MODEL
 # The in-process graphs' cap on model calls per run, for a catalog that sets none.
 _MODEL_CALL_LIMIT: Final = 5_000
 # A worker's system prompt starts as this agent's; each run's follows it.

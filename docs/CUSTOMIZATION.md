@@ -83,12 +83,11 @@ LLM_MODEL_ID="anthropic:claude-opus-5-5"
 LLM_REASONING_EFFORT="high"
 ```
 
-When `LLM_MODEL_ID` is unset or blank, the deployment defaults to `openai:gpt-6.2-sol`, independently of provider credentials.
-The default reasoning effort is `medium`.
+When `LLM_MODEL_ID` is unset or blank, the deployment defaults to `DEFAULT_MODEL_ID` and `DEFAULT_MODEL_EFFORT` in `packages/runtime-api/src/runtime_api/model_catalog.py`, independently of provider credentials.
 
 Either variable can be set independently.
-When only the model is set, `medium` is used if supported, otherwise that model's catalog default effort is used.
-The model must be an allowed default in `openswe/dashboard/options.py`; unsupported models or incompatible efforts raise a configuration error when defaults are resolved.
+When only the model is set, `DEFAULT_MODEL_EFFORT` is used if supported, otherwise that model's catalog default effort is used.
+The model must be an allowed default in `packages/runtime-api/src/runtime_api/model_catalog.py`; unsupported models or incompatible efforts raise a configuration error when defaults are resolved.
 
 These defaults apply below explicit run, thread, and global selections, including inherited reviewer and subagent defaults.
 Existing selections are not overwritten.

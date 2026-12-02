@@ -8,6 +8,11 @@ import asyncio
 from dataclasses import dataclass
 
 from langchain_core.messages import HumanMessage
+from runtime_api.models import (
+    DEFAULT_MODEL_ID,
+    DEFAULT_ROUTING_PERFORMANCE_MODEL,
+    FABLE_MODEL_IDS,
+)
 
 from openswe.dashboard.options import available_requested_models
 from openswe.model_request import ModelRequestIntent, infer_requested_model
@@ -21,15 +26,17 @@ class Case:
     fable_enabled: bool = False
 
 
-OPUS = ModelRequestIntent(requested_model="anthropic:claude-opus-5-5")
-PERFORMANCE = ModelRequestIntent(requested_model="openai:gpt-6.2-sol", requested_effort="low")
+_OPUS_ID = DEFAULT_ROUTING_PERFORMANCE_MODEL[0]
+_FABLE_ID = next(iter(FABLE_MODEL_IDS))
+OPUS = ModelRequestIntent(requested_model=_OPUS_ID)
+PERFORMANCE = ModelRequestIntent(requested_model=DEFAULT_MODEL_ID, requested_effort="low")
 NO_REQUEST = ModelRequestIntent()
 UNAVAILABLE = ModelRequestIntent(unavailable_model=True)
 CASES = (
     Case("natural language", "Use Opus to fix the login bug", OPUS),
     Case("inline command", "Fix the login bug. /model Opus", OPUS),
     Case("typo", "/model Oppus\nFix the login bug", OPUS),
-    Case("canonical ID", "Use anthropic:claude-opus-5-5 for this task", OPUS),
+    Case("canonical ID", f"Use {_OPUS_ID} for this task", OPUS),
     Case("correction", "Use Sonnet; actually use Opus to fix the bug", OPUS),
     Case("performance tier", "Use the performance model to fix the bug", PERFORMANCE),
     Case("perf alias", "Use perf to fix the bug", PERFORMANCE),
@@ -66,7 +73,7 @@ CASES = (
     Case(
         "enabled model",
         "Use Fable to fix the bug",
-        ModelRequestIntent(requested_model="anthropic:claude-fable-5-2"),
+        ModelRequestIntent(requested_model=_FABLE_ID),
         fable_enabled=True,
     ),
 )
@@ -78,7 +85,7 @@ async def main() -> int:
         actual = await infer_requested_model(
             messages=[HumanMessage(content=case.request)],
             requested_models=available_requested_models(fable_enabled=case.fable_enabled),
-            performance_model=("openai:gpt-6.2-sol", "low"),
+            performance_model=(DEFAULT_MODEL_ID, "low"),
         )
         passed = actual == case.expected
         failures += not passed

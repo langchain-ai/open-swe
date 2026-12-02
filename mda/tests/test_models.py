@@ -31,7 +31,13 @@ from runtime_api.gateway_auth import (
 )
 from runtime_api.loop import GATEWAY_CREDENTIAL, GatewayCredential
 from runtime_api.model_errors import is_model_failure_reply
-from runtime_api.models import SUPPORTED_MODELS, model_init_kwargs, provider_model_kwargs
+from runtime_api.models import (
+    DEFAULT_MODEL_ID,
+    DEFAULT_ROUTING_PERFORMANCE_MODEL,
+    SUPPORTED_MODELS,
+    model_init_kwargs,
+    provider_model_kwargs,
+)
 
 _ENV = (
     "LANGSMITH_API_KEY",
@@ -95,7 +101,9 @@ def test_the_runtime_builds_each_model_with_the_backends_settings(
     ] == [(expected_id, {k: v for k, v in expected.items() if k not in fresh})]
 
 
-@pytest.mark.parametrize("model_id", ["openai:gpt-6.2-sol", "openai:gpt-6.2-astra"])
+@pytest.mark.parametrize(
+    "model_id", [m["id"] for m in SUPPORTED_MODELS if m["id"].startswith("openai:")]
+)
 def test_an_openai_model_has_the_window_codex_serves_it_at(model_id: str) -> None:
     model = build_model(_spec(model_id, "xhigh"))
 
@@ -106,7 +114,7 @@ def test_an_openai_model_has_the_window_codex_serves_it_at(model_id: str) -> Non
 
 
 def test_an_anthropic_model_streams() -> None:
-    model = build_model(_spec("anthropic:claude-opus-5-5", "high"))
+    model = build_model(_spec(DEFAULT_ROUTING_PERFORMANCE_MODEL[0], "high"))
     assert type(model) is ChatAnthropic
     assert model.streaming is True
     assert model.max_retries == 0
@@ -115,9 +123,9 @@ def test_an_anthropic_model_streams() -> None:
 @pytest.mark.parametrize(
     "model_id",
     [
-        "openai:gpt-6.1-sol",
-        "google_genai:gemini-4-carbon",
-        "fireworks:accounts/fireworks/models/kimi-k3",
+        DEFAULT_MODEL_ID,
+        next(m["id"] for m in SUPPORTED_MODELS if m["id"].startswith("google_genai:")),
+        next(m["id"] for m in SUPPORTED_MODELS if m["id"].startswith("fireworks:")),
         "baseten:moonshot/kimi",
     ],
 )
@@ -129,7 +137,7 @@ def test_an_anthropic_model_builds_with_an_anthropic_proxy_set(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("ANTHROPIC_PROXY", "http://proxy.example:8080")
-    model = build_model(_spec("anthropic:claude-opus-5-5", "high"))
+    model = build_model(_spec(DEFAULT_ROUTING_PERFORMANCE_MODEL[0], "high"))
     assert type(model) is ChatAnthropic
     assert model.anthropic_proxy is None
 
@@ -193,7 +201,7 @@ async def test_a_shared_model_calls_the_gateway_as_each_run_acts_for(
     monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "http://backend.invalid")
     asked: list[str] = []
 
-    spec = _spec("anthropic:claude-haiku-5-5", "medium")
+    spec = _spec(DEFAULT_ROUTING_PERFORMANCE_MODEL[0], "medium")
     catalog = Catalog(
         loop=rules,
         models=RunModels(model=spec, subagent_model=spec, routes={"fast": spec}),

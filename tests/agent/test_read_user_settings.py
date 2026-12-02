@@ -7,6 +7,7 @@ import pytest
 
 from openswe.tools.read_user_settings import read_user_settings
 from openswe.utils import thread_participants as participants
+from tests.support.models import TestModels
 
 
 @pytest.fixture(autouse=True)
@@ -37,7 +38,7 @@ async def test_read_user_settings_returns_redacted_participant_settings() -> Non
             "openswe.tools.read_user_settings.get_profile",
             new_callable=AsyncMock,
             return_value={
-                "default_model": "openai:gpt-6.2-sol",
+                "default_model": TestModels.DEFAULT,
                 "reasoning_effort": "high",
                 "email": "private@example.com",
                 "default_repo": "private/internal",

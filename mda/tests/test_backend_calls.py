@@ -3030,6 +3030,7 @@ async def test_a_coordinator_picks_the_model_its_worker_runs_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from langchain_core.tools import BaseTool
+    from runtime_api.models import DEFAULT_ROUTING_PERFORMANCE_MODEL, SUPPORTED_MODELS
 
     client = MagicMock()
     client.threads.create = AsyncMock(return_value={"thread_id": "worker-thread"})
@@ -3037,7 +3038,13 @@ async def test_a_coordinator_picks_the_model_its_worker_runs_on(
     offered: list[object] = []
 
     monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
-    coordinator_model = ModelSpec(model_id="anthropic:claude-opus-5-5", kwargs={})
+    coordinator_model_id = DEFAULT_ROUTING_PERFORMANCE_MODEL[0]
+    worker_model_id = next(
+        m["id"]
+        for m in SUPPORTED_MODELS
+        if m["id"].startswith("google_genai:") and not m.get("hidden", False)
+    )
+    coordinator_model = ModelSpec(model_id=coordinator_model_id, kwargs={})
     catalog = COORDINATOR_CATALOG.model_copy(
         update={"models": RunModels(model=coordinator_model, subagent_model=coordinator_model)}
     )
@@ -3045,7 +3052,7 @@ async def test_a_coordinator_picks_the_model_its_worker_runs_on(
     _, calls, _ = await _launch_worker(
         monkeypatch,
         client,
-        launch_args={"model_id": "google_genai:gemini-4-carbon", "effort": "high"},
+        launch_args={"model_id": worker_model_id, "effort": "high"},
         offered=offered,
         backend=_run_backend("coordinator-token", catalog=catalog),
     )
@@ -3059,22 +3066,26 @@ async def test_a_coordinator_picks_the_model_its_worker_runs_on(
         assert {"description", "subagent_type", "model_id", "effort"} <= set(schema["properties"])
         assert set(schema["required"]) == {"description", "subagent_type"}
     # The backend hears the pick on both calls, so whichever registers the worker records it.
-    picked = {"model_id": "google_genai:gemini-4-carbon", "effort": "high"}
+    picked = {"model_id": worker_model_id, "effort": "high"}
     assert [{k: body[k] for k in picked} for _, body in calls] == [picked, picked]
     # The worker's graph is built with its own model, which deepagents summarizes with.
     assert client.runs.create.await_args is not None
     catalog = client.runs.create.await_args.kwargs["context"]["__catalog"]
-    assert catalog["models"]["model"]["model_id"] == "google_genai:gemini-4-carbon"
+    assert catalog["models"]["model"]["model_id"] == worker_model_id
 
 
 async def test_a_fable_pick_leaves_the_launch_graph_on_the_coordinators_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from runtime_api.models import DEFAULT_ROUTING_PERFORMANCE_MODEL, FABLE_MODEL_IDS
+
     client = MagicMock()
     client.threads.create = AsyncMock(return_value={"thread_id": "worker-thread"})
     client.runs.create = AsyncMock(return_value={"run_id": "worker-run"})
     monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
-    coordinator_model = ModelSpec(model_id="anthropic:claude-opus-5-5", kwargs={})
+    coordinator_model_id = DEFAULT_ROUTING_PERFORMANCE_MODEL[0]
+    fable_model_id = next(iter(FABLE_MODEL_IDS))
+    coordinator_model = ModelSpec(model_id=coordinator_model_id, kwargs={})
     catalog = COORDINATOR_CATALOG.model_copy(
         update={"models": RunModels(model=coordinator_model, subagent_model=coordinator_model)}
     )
@@ -3082,7 +3093,7 @@ async def test_a_fable_pick_leaves_the_launch_graph_on_the_coordinators_model(
     await _launch_worker(
         monkeypatch,
         client,
-        launch_args={"model_id": "anthropic:claude-fable-5-2"},
+        launch_args={"model_id": fable_model_id},
         backend=_run_backend("coordinator-token", catalog=catalog),
     )
 
@@ -3090,7 +3101,7 @@ async def test_a_fable_pick_leaves_the_launch_graph_on_the_coordinators_model(
     # which keeps its model for the run, stays on the coordinator's.
     assert client.runs.create.await_args is not None
     launched = client.runs.create.await_args.kwargs["context"]["__catalog"]
-    assert launched["models"]["model"]["model_id"] == "anthropic:claude-opus-5-5"
+    assert launched["models"]["model"]["model_id"] == coordinator_model_id
 
 
 async def test_a_pick_an_older_backend_would_ignore_launches_no_worker(

@@ -15,6 +15,7 @@ from openswe.threads import index, runs
 from openswe.threads.principals import STARTED_BY_ID, Principal
 from openswe.threads.runtimes import ChannelWrite, MdaRuntime
 from openswe.threads.start_request import StartRequest
+from tests.support.models import TestModels
 
 
 class _FakeThreads:
@@ -162,7 +163,7 @@ async def test_a_machine_run_uses_the_model_its_client_names(machine: _FakeClien
         _command(
             "Upgrade the linter",
             thread_type="system",
-            agent_model_id="anthropic:claude-opus-5-5",
+            agent_model_id=TestModels.PERFORMANCE,
             agent_effort="medium",
         ),
         metadata={},
@@ -170,7 +171,7 @@ async def test_a_machine_run_uses_the_model_its_client_names(machine: _FakeClien
     )
 
     configurable = enriched["params"]["config"]["configurable"]
-    assert configurable["agent_model_id"] == "anthropic:claude-opus-5-5"
+    assert configurable["agent_model_id"] == TestModels.PERFORMANCE
     assert configurable["agent_effort"] == "medium"
     assert configurable["model_selection"] == "explicit"
 
@@ -178,8 +179,8 @@ async def test_a_machine_run_uses_the_model_its_client_names(machine: _FakeClien
 @pytest.mark.parametrize(
     "choice",
     [
-        {"agent_model_id": "anthropic:claude-opus-5-5"},
-        {"agent_model_id": "anthropic:claude-opus-5-5", "agent_effort": "turbo"},
+        {"agent_model_id": TestModels.PERFORMANCE},
+        {"agent_model_id": TestModels.PERFORMANCE, "agent_effort": "turbo"},
         {"agent_model_id": "acme:unknown-model", "agent_effort": "medium"},
         {"agent_effort": "medium"},
     ],

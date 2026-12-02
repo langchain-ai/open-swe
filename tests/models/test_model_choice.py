@@ -2,11 +2,19 @@
 
 import pytest
 from runtime_api.catalog import ModelSpec, RunModels
-from runtime_api.models import chosen_model, fallback_spec, model_for, model_spec
+from runtime_api.models import (
+    chosen_model,
+    fallback_model_id_for,
+    fallback_spec,
+    model_for,
+    model_spec,
+)
 
-_FALLBACK = "anthropic:claude-sonnet-5-5"
-_MAIN = model_spec("anthropic:claude-opus-5-5", {"max_tokens": 64_000})
-_FAST = model_spec("anthropic:claude-haiku-5-5", {"max_tokens": 64_000})
+from tests.support.models import TestModels
+
+_FALLBACK = TestModels.ANTHROPIC_ALT
+_MAIN = model_spec(TestModels.ANTHROPIC, {"max_tokens": 64_000})
+_FAST = model_spec(TestModels.TITLE, {"max_tokens": 64_000})
 
 
 def _models() -> RunModels:
@@ -19,19 +27,19 @@ def _models() -> RunModels:
 
 
 def test_a_model_falls_back_to_the_other_provider_reading_images_as_it_does() -> None:
-    fallback = fallback_spec("anthropic:claude-opus-5-5")
+    fallback = fallback_spec(TestModels.ANTHROPIC)
 
-    assert fallback is not None and fallback.model_id == "openai:gpt-6.2-sol"
+    assert fallback is not None and fallback.model_id == fallback_model_id_for(TestModels.ANTHROPIC)
     assert fallback.reads_images is True
     assert fallback.kwargs["reasoning"] == {"effort": "medium", "summary": "auto"}
-    assert fallback_spec("google_genai:gemini-4-carbon") is None
+    assert fallback_spec(TestModels.GOOGLE) is None
 
 
 def test_the_deployments_fallback_wins_but_never_the_model_itself() -> None:
-    chosen = chosen_model("openai:gpt-6.2-sol", "high", fallback_model_id=_FALLBACK)
+    chosen = chosen_model(TestModels.OPENAI, "high", fallback_model_id=_FALLBACK)
 
     assert chosen.fallback is not None and chosen.fallback.model_id == _FALLBACK
-    assert fallback_spec("openai:gpt-6.2-sol", fallback_model_id="openai:gpt-6.2-sol") is None
+    assert fallback_spec(TestModels.OPENAI, fallback_model_id=TestModels.OPENAI) is None
 
 
 @pytest.mark.parametrize(
@@ -41,14 +49,14 @@ def test_the_deployments_fallback_wins_but_never_the_model_itself() -> None:
         ({"model_route": "fast"}, _FAST),
         ({"model_route": "fast_alt"}, _FAST),
         ({"model_route": "default"}, _MAIN),
-        ({"selected_model_id": "anthropic:claude-opus-5-5"}, _MAIN),
+        ({"selected_model_id": TestModels.ANTHROPIC}, _MAIN),
         (
-            {"selected_model_id": "openai:gpt-6.2-sol", "selected_effort": "low"},
-            chosen_model("openai:gpt-6.2-sol", "low", fallback_model_id=_FALLBACK),
+            {"selected_model_id": TestModels.OPENAI, "selected_effort": "low"},
+            chosen_model(TestModels.OPENAI, "low", fallback_model_id=_FALLBACK),
         ),
         (
-            {"requested_model": "openai:gpt-6-luna", "model_route": "fast"},
-            chosen_model("openai:gpt-6-luna", None, fallback_model_id=_FALLBACK),
+            {"requested_model": TestModels.TITLE, "model_route": "fast"},
+            chosen_model(TestModels.TITLE, None, fallback_model_id=_FALLBACK),
         ),
     ],
 )

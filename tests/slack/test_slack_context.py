@@ -34,6 +34,7 @@ from openswe.utils import thread_reads
 from openswe.utils.run_usage import RunUsageSummary
 from openswe.utils.thread_participants import participant_ids
 from openswe.webhooks import common as webhook_common
+from tests.support.models import TestModels
 
 pytestmark = pytest.mark.usefixtures("registry_db")
 
@@ -527,7 +528,7 @@ def _setup_slack_mention_fakes(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model_choice", [None, ("anthropic:claude-opus-5-5", "max")])
+@pytest.mark.parametrize("model_choice", [None, (TestModels.PERFORMANCE, "max")])
 @pytest.mark.parametrize("origin", ["slack", "github"])
 async def test_web_question_keeps_context_without_slack_delivery(
     monkeypatch, model_choice: tuple[str, str] | None, origin: str
@@ -1992,9 +1993,7 @@ async def test_performance_directive_switches_unless_quoted(
         "load_thread_settings",
         AsyncMock(
             return_value={
-                "routing_models": {
-                    "performance": {"model_id": "openai:gpt-6.2-astra", "effort": "low"}
-                }
+                "routing_models": {"performance": {"model_id": TestModels.ALT, "effort": "low"}}
             }
         ),
     )
@@ -2040,7 +2039,7 @@ async def test_performance_directive_switches_unless_quoted(
         feedback.assert_not_awaited()
     else:
         assert feedback.call_args.args == ("run-perf", "performance_model_switch_slack")
-        assert configurable["agent_model_id"] == "openai:gpt-6.2-astra"
+        assert configurable["agent_model_id"] == TestModels.ALT
         assert configurable["model_selection"] == "explicit"
         assert notice.call_args.args[:2] == ("C123", "U123")
         # Slack never names the model.

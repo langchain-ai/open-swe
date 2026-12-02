@@ -631,3 +631,19 @@ def _no_dropped_events(monkeypatch: pytest.MonkeyPatch) -> None:
     from openswe.webhooks import event_log
 
     monkeypatch.setattr(event_log, "DROPPED_EVENTS", frozenset())
+
+
+@pytest.fixture
+def text_only_model(monkeypatch: pytest.MonkeyPatch) -> str:
+    """Mark ``TestModels.ALT`` text-only for this test, regardless of the live catalog."""
+    from tests.support.models import TestModels
+
+    return TestModels.make_text_only(monkeypatch, TestModels.ALT)
+
+
+@pytest.fixture
+def hidden_model(monkeypatch: pytest.MonkeyPatch) -> str:
+    """Mark ``TestModels.GOOGLE`` hidden for this test, regardless of the live catalog."""
+    from tests.support.models import TestModels
+
+    return TestModels.make_hidden(monkeypatch, TestModels.GOOGLE)

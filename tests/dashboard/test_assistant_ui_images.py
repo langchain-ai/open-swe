@@ -4,19 +4,22 @@ from fastapi import HTTPException
 from openswe.slack.staged_files import SlackFileEntry, StagedSlackFile
 from openswe.threads import runs
 from openswe.threads.runs import _dashboard_images_from_content
+from tests.support.models import TestModels
 
 
 @pytest.mark.parametrize(
     "url", ["data:image/png;base64,aGVsbG8=", {"url": "data:image/png;base64,aGVsbG8="}]
 )
-def test_native_image_blocks_are_validated_against_the_model(url: str | dict[str, str]) -> None:
+def test_native_image_blocks_are_validated_against_the_model(
+    text_only_model: str, url: str | dict[str, str]
+) -> None:
     content = [{"type": "image_url", "image_url": url}]
     images = _dashboard_images_from_content(content)
     assert len(images) == 1
     assert images[0].mime_type == "image/png"
     assert images[0].base64 == "aGVsbG8="
     with pytest.raises(HTTPException) as failure:
-        runs._image_blocks(images, model_id="fireworks:accounts/fireworks/models/kimi-k3")
+        runs._image_blocks(images, model_id=text_only_model)
     assert failure.value.status_code == 422
 
 
@@ -51,7 +54,7 @@ async def test_mixed_attachments_stage_the_same_bytes_they_are_stored_as(
     pdf = {"type": "file", "base64": "cGRm", "mime_type": "application/pdf", "file_name": "a.pdf"}
     content = [image] * 6 + [pdf] * 11
     images = _dashboard_images_from_content(content)
-    assert len(runs._image_blocks(images, model_id="openai:gpt-6.2-sol")) == 6
+    assert len(runs._image_blocks(images, model_id=TestModels.DEFAULT)) == 6
     files = [*images, *runs.DashboardImageBody.files_in(content)]
 
     paths = await runs.DashboardImageBody.stage_files("t1", files, message_id="m1")
@@ -75,7 +78,7 @@ def test_attachment_batches_reject_excessive_total_bytes(
     monkeypatch.setattr(runs, "_MAX_DASHBOARD_FILES_BASE64", 40)
     image = runs.DashboardImageBody(base64="aGk=", mimeType="image/png")
     with pytest.raises(HTTPException) as failure:
-        runs._image_blocks([image] * 6, model_id="openai:gpt-6.2-sol")
+        runs._image_blocks([image] * 6, model_id=TestModels.DEFAULT)
     assert failure.value.status_code == 413
     with pytest.raises(HTTPException) as failure:
         runs.DashboardImageBody.files_in(

@@ -9,14 +9,15 @@ from openswe.dashboard.settings import Settings
 from openswe.sandboxes.tool_runtime import ToolSurface
 from openswe.server import agent_catalog
 from openswe.threads import index
+from tests.support.models import TestModels
 
 pytestmark = pytest.mark.usefixtures("registry_db")
 
 
 _MODEL_DEFAULTS = {
-    "default_agent_model": "openai:gpt-6.2-sol",
-    "default_agent_reasoning_effort": "medium",
-    "default_agent_subagent_model": "openai:gpt-6.2-sol",
+    "default_agent_model": TestModels.DEFAULT,
+    "default_agent_reasoning_effort": TestModels.DEFAULT_EFFORT,
+    "default_agent_subagent_model": TestModels.DEFAULT,
     "default_agent_subagent_reasoning_effort": "low",
 }
 
@@ -73,7 +74,7 @@ async def test_agent_subagent_uses_global_defaults_despite_profile_override() ->
             "openswe.server.load_profile",
             new_callable=AsyncMock,
             return_value={
-                "default_model": "anthropic:claude-opus-5-5",
+                "default_model": TestModels.PERFORMANCE,
                 "reasoning_effort": "high",
             },
         ),
@@ -83,8 +84,8 @@ async def test_agent_subagent_uses_global_defaults_despite_profile_override() ->
 
     assert surface.models is not None
     assert surface.models.subagent == surface.models.main
-    assert surface.models.main.model_id == "openai:gpt-6.2-sol"
-    assert surface.models.main.kwargs["reasoning"]["effort"] == "medium"
+    assert surface.models.main.model_id == TestModels.DEFAULT
+    assert surface.models.main.kwargs["reasoning"]["effort"] == TestModels.DEFAULT_EFFORT
 
 
 @pytest.mark.asyncio
@@ -121,7 +122,7 @@ async def test_agent_ignores_disabled_fable_profile() -> None:
             "openswe.server.load_profile",
             new_callable=AsyncMock,
             return_value={
-                "default_model": "anthropic:claude-fable-5-2",
+                "default_model": TestModels.FABLE,
                 "reasoning_effort": "high",
             },
         ),
@@ -130,6 +131,6 @@ async def test_agent_ignores_disabled_fable_profile() -> None:
         await agent_catalog(config, surface)
 
     assert surface.models is not None
-    assert surface.models.main.model_id == "openai:gpt-6.2-sol"
-    assert surface.models.main.kwargs["reasoning"]["effort"] == "medium"
+    assert surface.models.main.model_id == TestModels.DEFAULT
+    assert surface.models.main.kwargs["reasoning"]["effort"] == TestModels.DEFAULT_EFFORT
     assert surface.models.subagent == surface.models.main

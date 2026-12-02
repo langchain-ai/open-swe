@@ -26,11 +26,16 @@ from openswe.webhooks import event_matches
 from openswe.webhooks.event_matches import EventMatch
 from openswe.webhooks.event_subscriptions import EventSubscription
 from tests.conftest import serve_threads_from
+from tests.support.models import TestModels
 
-MODEL = "openai:gpt-6.2-astra"
+WORKSPACE_MODEL = TestModels.ANTHROPIC_ALT
+MODEL = TestModels.pick(
+    effort="max",
+    without_effort="none",
+    exclude=frozenset({WORKSPACE_MODEL, TestModels.GOOGLE, TestModels.PERFORMANCE}),
+)
 COORDINATOR = str(uuid4())
 OWNER = "owner"
-WORKSPACE_MODEL = "anthropic:claude-sonnet-5-5"
 
 
 class Launch(Protocol):
@@ -89,7 +94,9 @@ async def test_worker_inherits_coordinator_model_and_effort(
     assert await service.model_choice(metadata, None, None) == (MODEL, "high")
 
 
-async def test_worker_model_overrides_and_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_worker_model_overrides_and_defaults(
+    hidden_model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     settings = Settings(
         {"default_agent_model": WORKSPACE_MODEL, "default_agent_reasoning_effort": "low"}
     )
@@ -105,27 +112,31 @@ async def test_worker_model_overrides_and_defaults(monkeypatch: pytest.MonkeyPat
     )
     assert await service.model_choice({}, None, None) == (WORKSPACE_MODEL, "low")
     assert await service.model_choice(
-        {"model": "anthropic:claude-fable-5-2", "effort": "high"}, None, None
-    ) == (WORKSPACE_MODEL, "low")
+        {"model": TestModels.FABLE, "effort": "high"}, None, None
+    ) == (
+        WORKSPACE_MODEL,
+        "low",
+    )
     with pytest.raises(ValueError, match="not supported"):
         await service.model_choice(metadata, None, "none")
 
-    neon = "google_genai:gemini-4-neon"
     with pytest.raises(ValueError, match="choose one of") as invalid_model:
         await service.model_choice(metadata, "unsupported-model", None)
-    assert neon in str(invalid_model.value)
+    assert hidden_model not in str(invalid_model.value)
     assert WORKSPACE_MODEL in str(invalid_model.value)
 
-    settings = Settings({"default_agent_model": neon, "default_agent_reasoning_effort": "low"})
+    settings = Settings(
+        {"default_agent_model": hidden_model, "default_agent_reasoning_effort": "low"}
+    )
     monkeypatch.setattr(service, "get_settings", AsyncMock(return_value=settings))
-    assert await service.model_choice({}, None, None) == (neon, "low")
-    assert await service.model_choice({"model": neon, "effort": "high"}, None, None) == (
-        neon,
+    assert await service.model_choice({}, None, None) == (hidden_model, "low")
+    assert await service.model_choice({"model": hidden_model, "effort": "high"}, None, None) == (
+        hidden_model,
         "high",
     )
-    assert await service.model_choice({"model": neon, "effort": "high"}, MODEL, None) == (
+    assert await service.model_choice({"model": hidden_model, "effort": "high"}, MODEL, None) == (
         MODEL,
-        "low",
+        TestModels.option(MODEL)["default_effort"],
     )
 
 
@@ -487,7 +498,7 @@ async def test_task_wakeup_preserves_current_model_selection(
     client: MagicMock, selection: str
 ) -> None:
     client.metadata[COORDINATOR].update(
-        model="anthropic:claude-opus-5-5",
+        model=TestModels.PERFORMANCE,
         effort="high",
         model_selection=selection,
     )
@@ -496,7 +507,7 @@ async def test_task_wakeup_preserves_current_model_selection(
 
     assert config["model_selection"] == selection
     if selection == "explicit":
-        assert config["agent_model_id"] == "anthropic:claude-opus-5-5"
+        assert config["agent_model_id"] == TestModels.PERFORMANCE
         assert config["agent_effort"] == "high"
     else:
         assert "agent_model_id" not in config
@@ -613,16 +624,17 @@ async def test_a_coordinator_picks_each_workers_model_and_an_unavailable_one_is_
     )
     monkeypatch.setattr(service, "get_settings", AsyncMock(return_value=settings))
     actor = service.Actor(COORDINATOR, OWNER)
-
-    picked = await launch(
-        actor, "gemini", "Review", model="google_genai:gemini-4-carbon", effort="high"
+    no_max_model = TestModels.pick(
+        effort="high", without_effort="max", exclude=frozenset({MODEL, TestModels.PERFORMANCE})
     )
+
+    picked = await launch(actor, "gemini", "Review", model=no_max_model, effort="high")
     inherited = await launch(actor, "inherited", "Review")
 
     # The worker's runs start on the model its coordinator picked, as an explicit choice.
     worker = client.metadata[str(picked["worker_thread_id"])]
     assert (worker["model"], worker["effort"], worker["model_selection"]) == (
-        "google_genai:gemini-4-carbon",
+        no_max_model,
         "high",
         "explicit",
     )
@@ -630,20 +642,24 @@ async def test_a_coordinator_picks_each_workers_model_and_an_unavailable_one_is_
     workers = status["workers"]
     assert isinstance(workers, list)
     assert {(w["worker_thread_id"], w["model"], w["effort"]) for w in workers} == {
-        (picked["worker_thread_id"], "google_genai:gemini-4-carbon", "high"),
+        (picked["worker_thread_id"], no_max_model, "high"),
         (inherited["worker_thread_id"], MODEL, "low"),
     }
 
-    assert (picked["model"], picked["effort"]) == ("google_genai:gemini-4-carbon", "high")
+    assert (picked["model"], picked["effort"]) == (no_max_model, "high")
     # A model picked alone runs at its own default effort, not the coordinator's.
-    alone = await launch(actor, "alone", "Review", model="anthropic:claude-opus-5-5")
-    assert (alone["model"], alone["effort"]) == ("anthropic:claude-opus-5-5", "high")
+    alone = await launch(actor, "alone", "Review", model=TestModels.PERFORMANCE)
+    assert (alone["model"], alone["effort"]) == (
+        TestModels.PERFORMANCE,
+        TestModels.option(TestModels.PERFORMANCE)["default_effort"],
+    )
 
     # Refused before any worker starts.
     with pytest.raises(ValueError, match="not available"):
         await launch(actor, "unknown", "Review", model="openai:not-a-model")
-    with pytest.raises(ValueError, match="choose one of low, medium, high"):
-        await launch(actor, "max", "Review", model="google_genai:gemini-4-carbon", effort="max")
+    expected_efforts = ", ".join(TestModels.option(no_max_model)["efforts"])
+    with pytest.raises(ValueError, match=f"choose one of {expected_efforts}"):
+        await launch(actor, "max", "Review", model=no_max_model, effort="max")
     assert len(await store.TaskDelegation.for_task(UUID(str(picked["task_id"])))) == 3
     # A replayed launch finds its worker before judging the pick, which may no longer stand.
     assert await launch(actor, "gemini", "Review", model="openai:not-a-model") == picked

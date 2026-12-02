@@ -129,7 +129,8 @@ The backend never runs middleware around a model call; the only middleware objec
 
 ## Testing
 
-When changing Robin's default model or reasoning effort, update the pinned `EVAL_MODEL` and `EVAL_EFFORT` in `.github/workflows/robin_trajectory_evals.yml` in the same PR so replay evaluations track the model Robin ships with.
+All supported models, default roles, cross-provider fallbacks, and prompt-cache retention lists live in `packages/runtime-api/src/runtime_api/model_catalog.py`.
+`.github/workflows/robin_trajectory_evals.yml` reads `DEFAULT_MODEL_ID` and `DEFAULT_MODEL_EFFORT` from it automatically.
 
 Never run the full test suite locally; run only tests related to the change.
 

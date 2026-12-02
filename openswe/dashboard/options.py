@@ -5,6 +5,8 @@ deployment and global settings choose from it is the backend's.
 """
 
 from runtime_api.models import (
+    DEFAULT_MODEL_EFFORT,
+    DEFAULT_MODEL_ID,
     FABLE_MODEL_IDS,
     SUPPORTED_MODEL_IDS,
     SUPPORTED_MODELS,
@@ -72,10 +74,6 @@ def gate_fable_model(
     if not fable_enabled and isinstance(model_id, str) and model_id in FABLE_MODEL_IDS:
         return fable_disabled_fallback(effort)
     return model_id, effort
-
-
-DEFAULT_MODEL_ID: str = "openai:gpt-6.2-sol"
-DEFAULT_MODEL_EFFORT: str = "medium"
 
 
 def _fallback_effort_for(model: ModelOption, effort: object) -> str | None:
