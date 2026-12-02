@@ -4,6 +4,7 @@ export type DesktopCommandId =
   | "open-settings"
   | "show-keyboard-shortcuts"
   | "toggle-sidebar"
+  | "rename-thread"
 
 /** A native menu the shell puts dashboard commands in; `app` is the macOS app menu, File elsewhere. */
 export type DesktopMenu =

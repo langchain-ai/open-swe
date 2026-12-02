@@ -5,6 +5,7 @@ const desktopCommandIds = new Set([
   "open-settings",
   "show-keyboard-shortcuts",
   "toggle-sidebar",
+  "rename-thread",
 ]);
 
 function isDesktopCommandId(value) {

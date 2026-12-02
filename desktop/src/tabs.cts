@@ -228,18 +228,46 @@ class AppTabs {
     if (tab) void this.activate(tab);
   }
 
+  private async rename(tab: Tab, url: string): Promise<void> {
+    if (!this.tabs.includes(tab)) return;
+    await this.activate(tab);
+    const contents = tab.webContents;
+    if (
+      this.active === tab &&
+      !contents.isDestroyed() &&
+      contents.getURL() === url
+    )
+      contents.send("desktop:command", "rename-thread");
+  }
+
   /** A right-click outside any tab acts on the front tab. */
   private menu(tab: Tab | undefined): MenuItem[] {
     const keep = tab ?? this.active;
     if (!keep) return [];
-    return [
-      ...(tab ? [{ label: "Close Tab", click: () => this.close(tab) }] : []),
-      {
-        label: "Close Other Tabs",
-        enabled: this.tabs.length > 1,
-        click: () => this.closeOthers(keep),
-      },
-    ];
+    const items: MenuItem[] = [];
+    if (tab) {
+      const url = tab.webContents.getURL();
+      const route = URL.parse(url);
+      if (
+        route &&
+        !route.searchParams.has("subagent") &&
+        /^\/agents\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/?$/i.test(
+          route.pathname,
+        )
+      ) {
+        items.push({
+          label: "Rename Tab",
+          click: () => void this.rename(tab, url),
+        });
+      }
+      items.push({ label: "Close Tab", click: () => this.close(tab) });
+    }
+    items.push({
+      label: "Close Other Tabs",
+      enabled: this.tabs.length > 1,
+      click: () => this.closeOthers(keep),
+    });
+    return items;
   }
 
   tabFor(contents: unknown): Tab | undefined {

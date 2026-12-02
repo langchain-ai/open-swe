@@ -1,6 +1,6 @@
 import { Input } from "@langchain/macaw-components/Input"
 import { Button } from "@langchain/macaw-components/Button"
-import { useRef, useState } from "react"
+import { useEffect, useEffectEvent, useRef, useState } from "react"
 import {
   ContextMenu,
   ContextMenuContent,
@@ -172,6 +172,14 @@ export function AgentThreadHeader({
     editingRef.current = true
     setDraft(title)
   }
+  const startDesktopRename = useEffectEvent(() => {
+    if (!editingRef.current) startRename()
+  })
+  useEffect(() => {
+    return window.openSweDesktop?.onCommand?.((command) => {
+      if (command === "rename-thread") startDesktopRename()
+    })
+  }, [])
   const [visibilityOpen, setVisibilityOpen] = useState(false)
   const sharingRef = useRef(false)
   // A rename or the visibility menu started from the thread menu owns focus;

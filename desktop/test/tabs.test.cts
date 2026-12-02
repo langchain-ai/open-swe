@@ -17,12 +17,16 @@ let nextId = 1;
 class FakeContents extends EventEmitter {
   id = nextId++;
   title = "Robin";
+  url = "robin://app/agents";
   destroyed = false;
   sent: unknown[][] = [];
   scripts: string[] = [];
   focused = 0;
   getTitle() {
     return this.title;
+  }
+  getURL() {
+    return this.url;
   }
   isDestroyed() {
     return this.destroyed;
@@ -231,6 +235,41 @@ test("closing other tabs from a tab's menu keeps that tab in front", async () =>
   assert.equal(c.webContents.destroyed, true);
   assert.deepEqual(window.views, [strips[0], a]);
   assert.equal(window.closed, false);
+});
+
+test("renaming a background thread tab brings it forward and opens its title editor", async () => {
+  const { tabs, strips, events } = harness();
+  const thread = tabs.add();
+  thread.webContents.url =
+    "robin://app/agents/12345678-abcd-4000-8000-123456789abc";
+  const connections = tabs.add(thread);
+  connections.webContents.url = "robin://app/agents/connections";
+  await tabs.activate(connections);
+  const findRename = (tab: FakeView) => {
+    strips[0].webContents.emit(
+      "will-navigate",
+      { preventDefault() {} },
+      "robin-tabs://menu?id=" + tab.webContents.id,
+    );
+    return events.menus.at(-1)?.find((item) => item.label === "Rename Tab");
+  };
+  assert.equal(findRename(connections), undefined);
+  const threadUrl = thread.webContents.url;
+  thread.webContents.url = threadUrl + "?subagent=call_123";
+  assert.equal(findRename(thread), undefined);
+  thread.webContents.url = threadUrl;
+  const rename = findRename(thread);
+  assert.ok(rename);
+  rename.click();
+  await settle();
+  assert.equal(tabs.active, thread);
+  assert.deepEqual(thread.webContents.sent.at(-1), [
+    "desktop:command",
+    "rename-thread",
+  ]);
+  assert.deepEqual(connections.webContents.sent.at(-1), [
+    "desktop:tab-deactivated",
+  ]);
 });
 
 test("the tab bar's own menu closes the tabs behind the front one", async () => {
