@@ -1129,6 +1129,7 @@ async def act_on_interaction(
             channel_context=channel_context,
             thread_ts=option_thread_ts,
             event_ts=action_ts,
+            option_selection=True,
             user_id=user_id,
             text=response,
             bot_user_id=common.SLACK_BOT_USER_ID,

@@ -166,6 +166,7 @@ async def handle_button(
             event_ts=action_ts or interaction.message_ts or thread_ts,
             user_id=user_id,
             text=action.request.format(subject=value.subject),
+            option_selection=True,
             bot_user_id=common.SLACK_BOT_USER_ID,
             thread_id=thread_id,
             listening_channel=await is_listening_channel(channel_id),

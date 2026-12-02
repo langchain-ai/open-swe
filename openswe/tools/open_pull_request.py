@@ -64,13 +64,13 @@ _REPORTED_RESPONSE_HEADERS = (
 )
 
 
-async def _resolve_pr_author_token() -> tuple[str | None, str]:
-    """Use the thread owner's OAuth, and the bot for system threads.
+async def _resolve_pr_author_token(*, for_creation: bool = True) -> tuple[str | None, str]:
+    """Use the authorized PR author's OAuth, or the bot for system-owned work.
 
     The requester's own GitHub grant, which an MDA run reads from the deployment's
     connection, comes before their dashboard sign-in.
     """
-    login = await pr_author_login()
+    login = await pr_author_login(for_creation=for_creation)
     if login is None:
         return await get_github_app_installation_token(), "bot"
     if granted := await _requester_grant(login):
@@ -381,7 +381,7 @@ async def _revoked_token_payload(
     from openswe.dashboard.oauth import build_settings_url
     from openswe.dashboard.profiles import mark_access_token_revoked
 
-    if login := await pr_author_login():
+    if login := await pr_author_login(for_creation=True):
         await mark_access_token_revoked(login, token)
     settings_url = build_settings_url()
     return _failure_payload(
@@ -1309,7 +1309,7 @@ async def link_pull_request(pr_url: str) -> dict[str, Any]:
     ref = parse_github_pr_url(pr_url)
     if ref is None:
         return {"success": False, "error": f"Not a GitHub pull request URL: {pr_url}"}
-    token, kind = await _resolve_pr_author_token()
+    token, kind = await _resolve_pr_author_token(for_creation=False)
     if not token:
         return {"success": False, "error": "No GitHub token was available to read the PR"}
     async with httpx2.AsyncClient(transport=pooled_transport(), timeout=30.0) as client:

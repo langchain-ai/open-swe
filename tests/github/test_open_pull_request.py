@@ -824,6 +824,9 @@ def test_ask_pr_uses_requesters_authorization(
             "github_login": login,
             "draft_prs": False,
             "background_task_completion": background,
+            "background_requester_id": "22de45b4-a7bf-4da1-a5ff-14d5263b713c"
+            if background
+            else None,
         },
         metadata={
             "visibility": "public",
@@ -887,21 +890,35 @@ def test_ask_pr_uses_requesters_authorization(
 
 @pytest.mark.asyncio
 async def test_link_pr_reads_as_the_thread_owner(monkeypatch: pytest.MonkeyPatch) -> None:
-    _set_config(monkeypatch, {"thread_id": "thread-1", "background_task_completion": True})
-    _stub_token(monkeypatch)
-    token = AsyncMock(return_value=("owner-token", "user"))
-    monkeypatch.setattr(opr, "_resolve_pr_author_token", token)
-    monkeypatch.setattr(
-        opr,
-        "_fetch_pr_details",
-        AsyncMock(
-            return_value={
-                "html_url": "https://github.com/langchain-ai/open-swe/pull/3",
-                "number": 3,
-            }
-        ),
+    _set_config(
+        monkeypatch,
+        {
+            "source": "slack",
+            "github_login": "bob",
+            "user_id": "22de45b4-a7bf-4da1-a5ff-14d5263b713c",
+            "slack_option_selection": True,
+        },
+        metadata={
+            "visibility": "public",
+            "owner_type": "user",
+            "owner_login": "alice",
+            **_SLACK_CHANNEL,
+        },
     )
+    _listens(monkeypatch, False)
+    monkeypatch.setattr(opr, "_installation_has_repository", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        "openswe.dashboard.profiles.get_valid_access_token",
+        AsyncMock(side_effect={"alice": "owner-token", "bob": "clicker-token"}.get),
+    )
+    fetch = AsyncMock(
+        return_value={
+            "html_url": "https://github.com/langchain-ai/open-swe/pull/3",
+            "number": 3,
+        }
+    )
+    monkeypatch.setattr(opr, "_fetch_pr_details", fetch)
     monkeypatch.setattr(opr, "_record_pr_telemetry", AsyncMock())
     result = await opr.link_pull_request("https://github.com/langchain-ai/open-swe/pull/3")
     assert result["success"] is True
-    token.assert_awaited_once_with()
+    assert fetch.await_args.args[1] == "owner-token"

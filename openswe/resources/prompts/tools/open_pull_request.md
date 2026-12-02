@@ -1,10 +1,11 @@
 Open a GitHub pull request using the thread’s credential scope.
 
 Use this to OPEN a NEW pull request instead of `gh pr create` so authorship and repository-access checks are enforced.
-The PR opens as the thread’s owner; system-owned threads outside listening channels use the GitHub App.
+The PR normally opens as the thread’s owner or as the GitHub App on a system-owned thread.
 Follow the current channel instructions on when to implement or open a PR; if they require investigation and a human choice, a bug report alone does not authorize PR creation.
-Public listening-channel PRs open as the authenticated requester using their own linked GitHub authorization, never the App or another participant.
-A background completion may finish an existing explicit PR request using that requester’s authenticated run identity; never infer authorization from the thread owner.
+In a shared Slack thread, an option click opens a PR as the authenticated clicker using their linked GitHub authorization.
+Public listening-channel PRs likewise use the authenticated requester.
+A Slack background completion may finish an existing explicit PR request as the recorded requester who started the work.
 Missing authorization fails without falling back to another person or the bot.
 
 Push your branch with `git push origin <branch>` BEFORE calling this.

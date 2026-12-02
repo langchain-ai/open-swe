@@ -799,15 +799,7 @@ Before upgrading a deployment that predates those imports, run an earlier releas
 ### Thread credential scope
 
 Public threads use the GitHub App installation identity for agent GitHub operations.
-PRs from user-owned threads are opened with the authenticated current run requester's stored GitHub OAuth token.
-For example, if Alice starts a Slack task and Bob triggers a follow-up run asking to create the PR, the new PR is opened as Bob.
-Alice remains the task owner, and existing PR authors are unchanged.
-If the requester's identity or token is unavailable, PR creation fails without falling back to the task owner or bot.
-The requester must have access to the target repository.
 Public PR creation first verifies that the target repository is accessible through the configured GitHub App installation.
-Ask-channel PRs use the authenticated person who explicitly requests the PR, even in a system-owned Ask thread.
-Other system-owned threads, including scheduled automations, open PRs as the GitHub App.
-Existing threads without recorded ownership retain bot PR authorship.
 System automation runs check repository access with the deployment GitHub App.
 They record the automation creator for auditing but do not require that person's OAuth token or inject their GitHub login or email as the agent's execution identity.
 Personal automations instead run as their creator, using that person's linked authorization and private thread access.
@@ -815,15 +807,15 @@ Admin schedules retain their management tools through authorization tied to the 
 The graph and tools recheck the creator's current admin status; later participants do not inherit that authorization.
 Automation management from these system runs also uses deployment credentials.
 
-PR authorship is bound to the saved thread owner outside public listening channels, never inferred from conversation text.
-Slack follow-ups carry their own requester identity whether they interrupt or queue behind an active run; that identity does not replace the saved owner outside public listening channels.
+PRs normally open as the saved thread owner, or as the GitHub App on system-owned or legacy unowned threads.
+Ordinary Slack follow-ups outside listening channels do not change that identity.
+An explicit option click in a shared Slack thread uses the authenticated clicker’s linked GitHub authorization for new PRs, without changing the thread owner or existing PRs.
+Public listening-channel PRs also use the authenticated requester, including on system-owned threads.
+A shared Slack run that resumes tracked sandbox work can finish an explicit PR request as the recorded requester who started that work.
+Without the required requester identity, GitHub authorization, or repository access, PR creation is blocked rather than falling back to the thread owner or App.
 Dashboard messages and Slack edits injected into an existing run do not change its identity.
-A collaborator outside public listening channels must start their own thread to publish under their own account.
-Workflow push approval starts a run with the authenticated actor's identity without changing the saved PR owner.
-Public listening-channel PRs use the authenticated requester's own linked GitHub authorization, including background completions of an existing explicit PR request when that requester identity is available.
-Missing requester authorization blocks the PR rather than borrowing the thread owner's or App's authorization.
-Outside listening channels, PRs use the saved thread owner's identity, including background completions; system-owned and legacy unowned threads retain bot authorship.
-GitHub prevents the author from approving their own PR; person-authored PRs otherwise follow the repository's review rules.
+Workflow push approval starts a run with the authenticated actor’s identity without changing the saved PR owner.
+GitHub prevents the author from approving their own PR; person-authored PRs otherwise follow the repository’s review rules.
 
 Public threads load Robin's LangSmith Managed Tools bot kit and organization skills.
 Personal LangSmith Managed Tools, user skills, and user custom instructions are available only in a private thread started by its immutable owner.

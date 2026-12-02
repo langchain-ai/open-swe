@@ -450,11 +450,11 @@ async def test_ask_channel_prs_require_the_persons_linked_github_credentials(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("background", [False, True])
+@pytest.mark.parametrize("trigger", ["ask", "button", "background"])
 @pytest.mark.parametrize("owner_type", ["user", "system"])
 @pytest.mark.parametrize("login", ["bob", "carol", ""])
-async def test_ask_preflight_requires_the_authenticated_requester(
-    monkeypatch, thread_metadata, credentials, background, owner_type, login
+async def test_slack_pr_preflight_requires_the_authenticated_requester(
+    monkeypatch, thread_metadata, credentials, trigger, owner_type, login
 ):
     opr = importlib.import_module("openswe.tools.open_pull_request")
     thread_metadata.update(
@@ -462,10 +462,23 @@ async def test_ask_preflight_requires_the_authenticated_requester(
         source_context={"slack_thread": {"channel_id": "CASK", "thread_ts": "1.0"}},
     )
     run_config = config(source="slack", login=login)
-    run_config["configurable"]["background_task_completion"] = background
+    run_config["configurable"].update(
+        background_task_completion=trigger == "background",
+        slack_option_selection=trigger == "button",
+        user_id="22de45b4-a7bf-4da1-a5ff-14d5263b713c" if login else None,
+    )
+    if trigger == "background":
+        if login:
+            run_config["configurable"]["background_requester_id"] = (
+                "22de45b4-a7bf-4da1-a5ff-14d5263b713c"
+            )
+        else:
+            run_config["configurable"]["github_login"] = "alice"
     monkeypatch.setattr("openswe.run_config.get_config", lambda: run_config)
     monkeypatch.setattr(
-        credential_scope.INTEGRATIONS, "listens_to_channel", AsyncMock(return_value=True)
+        credential_scope.INTEGRATIONS,
+        "listens_to_channel",
+        AsyncMock(return_value=trigger == "ask"),
     )
     credentials.side_effect = {"alice": "alice-token", "bob": "bob-token"}.get
     app = AsyncMock(return_value="bot-token")

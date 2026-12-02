@@ -53,6 +53,6 @@ class GitHubCredentialScope:
         return cls(await private_credential_login(config, thread_id=thread_id))
 
 
-async def pr_author_login() -> str | None:
-    """Use the authenticated requester in public listening channels, otherwise the saved owner."""
-    return await RunAuth.from_config().pr_author_login()
+async def pr_author_login(*, for_creation: bool = False) -> str | None:
+    """Resolve the authorized author for this pull request."""
+    return await RunAuth.from_config().pr_author_login(for_creation=for_creation)

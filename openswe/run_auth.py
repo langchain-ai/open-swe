@@ -18,8 +18,8 @@ Private thread, anyone else sends      Refused                            Refuse
 Public thread                          None: Robin's GitHub App and bots  The thread's owner, by the pinned
                                                                           ``owner_user_id`` first; the App for a
                                                                           system thread
-Public Slack channel Robin listens to  None                               The person who asked, who must have
-                                                                          GitHub linked
+Public Slack option, tracked work,      None                               The authenticated requester, who must
+or a channel Robin listens to                                             have GitHub linked
 Person signed in with LangSmith only   Their own private thread, as       Refused: GitHub is not linked
                                        ``user:<users.id>``
 GitHub webhook                         None: always the GitHub App        The GitHub App
@@ -165,6 +165,7 @@ class RunAuth(BaseModel):
     acting_user_id: str | None = None
     sender_user_id: str | None = None
     billed_user_id: str | None = None
+    slack_pr_request: Literal["option", "background", "unattributed_background"] | None = None
 
     @staticmethod
     def _text(values: Mapping[str, object] | None, key: str) -> str | None:
@@ -181,6 +182,14 @@ class RunAuth(BaseModel):
         thread_id: str | None = None,
     ) -> Self:
         """The run's auth from its config, its run metadata, and its thread's metadata."""
+        slack_pr_request = None
+        if cfg.source == "slack":
+            if cfg.background_task_completion:
+                slack_pr_request = (
+                    "background" if cfg.background_requester_id else "unattributed_background"
+                )
+            elif cfg.slack_option_selection:
+                slack_pr_request = "option"
         return cls(
             thread_id=thread_id or cfg.thread_id,
             person=RunPerson.of_config(cfg),
@@ -190,6 +199,7 @@ class RunAuth(BaseModel):
             acting_user_id=cls._text(run_metadata, ACTING_USER_KEY),
             sender_user_id=cls._text(run_metadata, SENDER_USER_KEY),
             billed_user_id=cls._text(run_metadata, "billed_robin_user_id"),
+            slack_pr_request=slack_pr_request,
         )
 
     @classmethod
@@ -366,18 +376,25 @@ class RunAuth(BaseModel):
             and await INTEGRATIONS.listens_to_channel(slack.channel_id)
         )
 
-    async def pr_author_login(self) -> str | None:
-        """Whom a pull request opens as: the person who asked in a public channel Robin
-        listens to, otherwise the thread's owner; None for the GitHub App."""
+    async def pr_author_login(self, *, for_creation: bool = False) -> str | None:
+        """Resolve whose GitHub authorization may open the pull request."""
         metadata = await self.thread_scope()
         if not self.person.github_linked:
             raise PermissionError("GitHub is not linked for this thread")
         if metadata.get("visibility", "public") == "private":
             return self._required_private_owner(metadata)
-        if await self.is_public_listening_channel(metadata):
+        slack = SourceContext.from_metadata(metadata).slack_thread
+        request = self.slack_pr_request if for_creation else None
+        if (request == "option" and not self.person.user_id) or (
+            request == "unattributed_background" and slack is not None
+        ):
+            raise RuntimeError(
+                "PR creation requires an authenticated requester for this Slack work"
+            )
+        if request in ("option", "background") or await self.is_public_listening_channel(metadata):
             login = (self.person.github_login or "").strip()
-            if not login:
-                raise RuntimeError("Ask PR creation requires an authenticated requester")
+            if not login or slack is None or not slack.channel_id:
+                raise RuntimeError("PR creation requires an authenticated requester in Slack")
             return login
         owner = metadata.get("owner_login")
         if (

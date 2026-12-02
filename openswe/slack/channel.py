@@ -742,6 +742,7 @@ async def _click_request(
         event_ts=plan.action_ts,
         event_id=f"slack-click:{uuid7()}",
         user_id=plan.user_id,
+        option_selection=isinstance(click, OptionClick),
         text=click.text
         if isinstance(click, OptionClick)
         else prompt("runs/workflow-push-approved"),

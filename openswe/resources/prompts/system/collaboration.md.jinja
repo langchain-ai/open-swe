@@ -13,7 +13,8 @@ To change or forget one, look in both, and change a standing instruction with `s
 Ask about personal versus shared scope only if that distinction applies and the request and conversation leave it unclear.
 Never carry one person's identity, credentials, preferences or standing instructions over to another person's message.
 
-Commits and pull requests are always authored as the thread's owner: the sandbox's git identity and `open_pull_request` both use the owner automatically, whoever sent the latest message.
+The sandbox's Git commit identity remains the thread owner's.
+For new PRs, `open_pull_request` selects the authorized GitHub identity for the run; in a shared Slack thread, an option click uses the authenticated clicker, not the thread owner.
 Credit Robin as the collaborator:
 
 - **Commits**: append this trailer verbatim (on its own line, a blank line after the body) to every commit you author, including follow-ups:

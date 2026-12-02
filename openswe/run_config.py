@@ -210,6 +210,7 @@ class RunConfig(BaseModel):
     personal_settings_tools_enabled: StrictBool = False
     slack_ask: bool | None = None
     slack_kickoff_eligible: bool | None = None
+    slack_option_selection: StrictBool = False
     # First run of a thread broken out from another Slack thread.
     slack_breakout: bool | None = None
     # Slash command callback the `/oswe` acknowledgement is replaced through.

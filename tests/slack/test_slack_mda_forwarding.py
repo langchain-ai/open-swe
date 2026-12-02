@@ -1672,6 +1672,7 @@ async def test_an_option_click_is_the_persons_message_and_is_acted_on_once(
         "workflow_push": None,
     }
     request = prepare.await_args_list[0].args[0]
+    assert request.option_selection is True
     assert (request.text, request.user_id, request.thread_id, request.event_ts) == (
         "Option B",
         "U1",
@@ -1716,6 +1717,7 @@ async def test_a_retry_runs_as_the_clicker_with_the_original_message(
         "Fix the bug",
         "171.2",
     )
+    assert request.option_selection is False
     assert request.target.user_id == (original_user_id or "U1")
     assert repo.await_args.kwargs["slack_user_id"] == "U1"
 

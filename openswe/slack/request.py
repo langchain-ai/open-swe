@@ -56,6 +56,7 @@ class SlackRequest(BaseModel):
     concierge_mode: bool = False
     web_only: bool = False
     explicit_request: bool = False
+    option_selection: bool = False
     explicit_mention: bool = False
 
     @property

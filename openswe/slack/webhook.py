@@ -1396,6 +1396,8 @@ async def _process_slack_mention_impl(
         "slack_search_message_ts": request.original_message_ts,
     }
 
+    if request.option_selection and not request.web_only:
+        configurable["slack_option_selection"] = True
     if authorization is not None:
         authorization.configure(configurable)
     if mapped_login:
