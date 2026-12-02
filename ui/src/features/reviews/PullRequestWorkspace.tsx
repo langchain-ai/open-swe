@@ -103,26 +103,23 @@ export function PullRequestWorkspace({
               />
             }
             trailing={
-              <>
-                <SidebarUpdateControl compact />
-                <IconButton
-                  icon={SidebarSimpleIcon}
-                  label={
-                    railShown
-                      ? "Close chat and discussion"
-                      : "Open chat and discussion"
-                  }
-                  aria-expanded={railShown}
-                  size="md"
-                  color="secondary"
-                  className="[&_svg]:rotate-180"
-                  variant="plain"
-                  onClick={() => {
-                    if (!pullRequestShown) setNavigatorOpen(false)
-                    setRailOpen(!railShown)
-                  }}
-                />
-              </>
+              <IconButton
+                icon={SidebarSimpleIcon}
+                label={
+                  railShown
+                    ? "Close chat and discussion"
+                    : "Open chat and discussion"
+                }
+                aria-expanded={railShown}
+                size="md"
+                color="secondary"
+                className="[&_svg]:rotate-180"
+                variant="plain"
+                onClick={() => {
+                  if (!pullRequestShown) setNavigatorOpen(false)
+                  setRailOpen(!railShown)
+                }}
+              />
             }
           />
         </Suspense>
@@ -222,6 +219,11 @@ export function PullRequestWorkspace({
               </div>
             )}
           </div>
+          {pr && (
+            <div className="shrink-0 p-space-2 empty:hidden">
+              <SidebarUpdateControl />
+            </div>
+          )}
         </div>
         {pr && (
           <section

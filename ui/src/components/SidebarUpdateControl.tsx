@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { Button } from "@langchain/macaw-components/Button"
-import { IconButton } from "@langchain/macaw-components/IconButton"
 import { SpinnerIcon } from "@langchain/macaw-components/Spinner"
 import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/ssr/ArrowClockwise"
 import { DownloadSimpleIcon } from "@phosphor-icons/react/dist/ssr/DownloadSimple"
@@ -12,13 +11,8 @@ import { useSession } from "@/lib/session"
 
 /**
  * Restarting into a downloaded desktop update also loads the newest UI, so it wins over a plain reload.
- * `compact` shows only the icon, for crowded headers.
  */
-export function SidebarUpdateControl({
-  compact = false,
-}: {
-  compact?: boolean
-}) {
+export function SidebarUpdateControl() {
   const hydrated = useIsHydrated()
   const { data: user } = useSession()
   const running = hydrated ? window.__OPEN_SWE_BUNDLE__?.commit : null
@@ -66,17 +60,7 @@ export function SidebarUpdateControl({
     }
     const label = installing ? "Installing…" : "Restart to update"
     const icon = installing ? SpinnerIcon : DownloadSimpleIcon
-    return compact ? (
-      <IconButton
-        icon={icon}
-        label={label}
-        color="primary"
-        size="md"
-        disabled={installing}
-        onClick={() => void install()}
-        className="shrink-0 rounded-full"
-      />
-    ) : (
+    return (
       <Button
         color="primary"
         size="md"
@@ -90,17 +74,7 @@ export function SidebarUpdateControl({
     )
   }
   if (!running || !deployed || running === deployed) return null
-  return compact ? (
-    <IconButton
-      icon={ArrowClockwiseIcon}
-      label="Reload to update"
-      color="secondary"
-      variant="outlined"
-      size="md"
-      onClick={() => window.location.reload()}
-      className="shrink-0 rounded-full"
-    />
-  ) : (
+  return (
     <Button
       color="secondary"
       variant="outlined"
