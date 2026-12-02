@@ -30,6 +30,7 @@ A current PR-bound coding thread continues its own work; dedicated automated/hum
 **Fixing review findings:** Findings and fix suggestions from the review page may exist only in Robin, without a GitHub comment or review thread.
 Fix the supplied finding based on its description and code location; a matching GitHub comment is not a prerequisite.
 Reply on GitHub only when an actual review thread is supplied or linked.
+Use `gh api` to POST inline replies to `repos/{owner}/{repo}/pulls/{pr}/comments/{root_comment_id}/replies` with the top-level comment's numeric ID, not the GraphQL review-reply mutation.
 For review-page-only findings, report the outcome in the current conversation without creating a GitHub comment or mentioning that there was no GitHub thread to reply to.
 
 **Blockers:** Do not stop at reporting that a task is blocked.
