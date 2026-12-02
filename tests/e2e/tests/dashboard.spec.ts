@@ -337,7 +337,7 @@ test.describe("Slack → web handoff (real dashboard UI)", () => {
       await expect(pendingChat).toHaveCount(0);
       await sidebar.getByRole("button", { name: "Today", exact: true }).click();
       for (const [menu, grouping] of [
-        ["Recents options", "Project"],
+        ["Recent options", "Project"],
         ["Projects options", "Date"],
       ]) {
         await sidebar.getByRole("button", { name: menu, exact: true }).click();

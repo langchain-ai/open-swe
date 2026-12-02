@@ -731,7 +731,7 @@ export function AgentsSidebar({
             onToggleCollapsed={() => toggleSectionCollapsed(group.key)}
             menu={
               index === 0 && (
-                <SidebarSectionMenu label="Recents options">
+                <SidebarSectionMenu label="Recent options">
                   {viewMenuItems}
                 </SidebarSectionMenu>
               )

@@ -576,7 +576,7 @@ it("always shows the Recents organize and new thread controls", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Expand sidebar" }))
   expect(screen.queryByRole("button", { name: "Organize" })).toBeNull()
   const organize = await screen.findByRole("button", {
-    name: "Recents options",
+    name: "Recent options",
   })
   const newThread = screen.getByRole("button", { name: "New thread" })
   for (const control of [organize, newThread])
