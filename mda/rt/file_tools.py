@@ -36,7 +36,7 @@ from langchain_core.tools import BaseTool, StructuredTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.types import Command
-from langsmith import get_current_run_tree
+from langsmith import get_current_run_tree, tracing_context
 from langsmith.sandbox import SandboxRetryableConnectionError
 from pydantic import JsonValue, TypeAdapter, ValidationError
 from runtime_api.catalog import FilesSpec
@@ -460,9 +460,25 @@ class FileToolsMiddleware(AgentMiddleware):
             git.changed(started)
 
     def _skill_tool(self, request: ToolCallRequest, tool: BaseTool) -> BaseTool:
+        """``tool``, naming on its run the skill whose SKILL.md ``request`` reads."""
+        skill = self._skill_read(request)
+        if skill is None or not isinstance(tool, StructuredTool) or tool.coroutine is None:
+            return tool
+        read = tool.coroutine
+
+        @wraps(read)
+        async def read_skill(*args: object, **kwargs: object) -> object:
+            result = await read(*args, **kwargs)
+            self._name_skill(skill, result)
+            return result
+
+        return tool.model_copy(update={"coroutine": read_skill})
+
+    def _skill_read(self, request: ToolCallRequest) -> str | None:
+        """The skill whose SKILL.md ``request`` reads, if it reads one."""
         path = _absolute(request.tool_call["args"].get("file_path"))
         if request.tool_call["name"] != "read_file" or path is None:
-            return tool
+            return None
         parent, filename = posixpath.split(path)
         source, skill = posixpath.split(parent)
         listed = any(
@@ -477,27 +493,23 @@ class FileToolsMiddleware(AgentMiddleware):
             or not skill
             or not (listed or source.endswith(("/.agents/skills", "/.claude/skills")))
         ):
-            return tool
-        if not isinstance(tool, StructuredTool) or tool.coroutine is None:
-            return tool
-        read = tool.coroutine
+            return None
+        return skill
 
-        @wraps(read)
-        async def read_skill(*args: object, **kwargs: object) -> object:
-            result = await read(*args, **kwargs)
-            failed = (isinstance(result, ToolMessage) and result.status == "error") or (
-                isinstance(result, str) and result.startswith("Error:")
-            )
-            if (
-                not failed
-                and (span := get_current_run_tree()) is not None
-                and span.run_type == "tool"
-                and span.name == "read_file"
-            ):
-                span.add_metadata({"ls_skill_name": skill})
-            return result
-
-        return tool.model_copy(update={"coroutine": read_skill})
+    @staticmethod
+    def _name_skill(skill: str, result: object) -> None:
+        """Name ``skill`` on the ``read_file`` run in progress, unless the read failed."""
+        text = result.text if isinstance(result, ToolMessage) else result
+        failed = (isinstance(result, ToolMessage) and result.status == "error") or (
+            isinstance(text, str) and text.startswith("Error:")
+        )
+        if (
+            not failed
+            and (span := get_current_run_tree()) is not None
+            and span.run_type == "tool"
+            and span.name == "read_file"
+        ):
+            span.add_metadata({"ls_skill_name": skill})
 
     async def _in_memory(self, request: ToolCallRequest, handler: Handler) -> ToolMessage | Command:
         """``handler``'s call, unless the memory policy refuses it."""
@@ -510,9 +522,14 @@ class FileToolsMiddleware(AgentMiddleware):
         )
 
     async def _run_own(self, request: ToolCallRequest) -> ToolMessage | Command:
-        """A code mode call, run by the tool the model's own call of it runs."""
-        tool = self._sandbox_tools[request.tool_call["name"]]
-        return await _invoked(self._skill_tool(request, tool), request)
+        """A code mode call, run by the tool the model's own call of it runs.
+
+        Code mode's call is the call's run in the trace, so it names the skill a read loads.
+        """
+        result = await _invoked(self._sandbox_tools[request.tool_call["name"]], request)
+        if (skill := self._skill_read(request)) is not None:
+            self._name_skill(skill, result)
+        return result
 
     async def _checked(self, request: ToolCallRequest, handler: Handler) -> ToolMessage | Command:
         """``handler`` in the graph's own order: image reads, then tool errors, then AGENTS.md."""
@@ -600,14 +617,16 @@ class FileToolsMiddleware(AgentMiddleware):
 
 async def _invoked(tool: BaseTool, request: ToolCallRequest) -> ToolMessage | Command:
     call_id = request.tool_call.get("id") or ""
-    result = await tool.ainvoke(
-        ToolCall(
-            name=tool.name,
-            args={**request.tool_call["args"], "runtime": request.runtime},
-            id=call_id,
-            type="tool_call",
+    # Code mode's call of the tool is already traced, with these arguments and this answer.
+    with tracing_context(enabled=False):
+        result = await tool.ainvoke(
+            ToolCall(
+                name=tool.name,
+                args={**request.tool_call["args"], "runtime": request.runtime},
+                id=call_id,
+                type="tool_call",
+            )
         )
-    )
     if isinstance(result, ToolMessage | Command):
         return result
     return ToolMessage(content=str(result), tool_call_id=call_id, name=tool.name)

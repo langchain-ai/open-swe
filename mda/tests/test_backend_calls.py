@@ -2718,6 +2718,19 @@ async def test_each_run_lists_only_the_skills_it_may_see_and_reads_them_here(
     await files.awrap_model_call(request, AsyncMock())
     collector = RunCollectorCallbackHandler()
 
+    async def run_tool(request: ToolCallRequest) -> ToolMessage | Command:
+        # As the agent's tool node runs the model's own call.
+        assert request.tool is not None
+        call_ = request.tool_call
+        return await request.tool.ainvoke(
+            ToolCall(
+                name=call_["name"],
+                args={**call_["args"], "runtime": request.runtime},
+                id=call_["id"],
+                type="tool_call",
+            )
+        )
+
     async def read_skill(path: str) -> ToolMessage | Command:
         if code_mode:
             [read_tool] = files.code_tools(["read_file"])
@@ -2730,11 +2743,11 @@ async def test_each_run_lists_only_the_skills_it_may_see_and_reads_them_here(
                     "id": "call-1",
                     "type": "tool_call",
                 },
-                tool=None,
+                tool=tools["read_file"],
                 state={"messages": []},
                 runtime=runtime,
             ),
-            files._run_own,
+            run_tool,
         )
 
     reader = RunnableLambda(read_skill)
@@ -2755,8 +2768,9 @@ async def test_each_run_lists_only_the_skills_it_may_see_and_reads_them_here(
         while pending:
             span = pending.pop()
             pending.extend(span.child_runs)
-            if span.name == "read_file" and not span.child_runs:
+            if span.name == "read_file" and span.id in patches:
                 reads.append(span)
+        # Each read is one run in LangSmith, however it was called.
         assert len(reads) == 1
         assert _run_metadata(patches[reads[0].id]).get("ls_skill_name") == (
             "deploy" if index == 0 else None

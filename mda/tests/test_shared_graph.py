@@ -1642,7 +1642,14 @@ async def test_code_only_search_and_files_are_hidden_but_callable(
             "search_tools": True,
         }
     )
-    await _run(InMemoryStore(), "forced", _context("agent", "forced", catalog))
+    created: list[dict[str, object]] = []
+    monkeypatch.setattr(Client, "create_run", lambda self, **run: created.append(run))
+    monkeypatch.setattr(Client, "update_run", lambda self, *args, **kwargs: None)
+    with tracing_context(enabled=True):
+        await _run(InMemoryStore(), "forced", _context("agent", "forced", catalog))
+    # A file tool called from code is traced once, as the tool code called.
+    traced_tools = [run["name"] for run in created if run["run_type"] == "tool"]
+    assert traced_tools.count("ls") == (mode == "code" and not wrong_mode)
     assert offered
     # No tool is listed twice.
     assert all(len(names) == len(set(names)) for names in listed)
