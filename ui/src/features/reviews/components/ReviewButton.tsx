@@ -14,13 +14,12 @@ import { RadioGroup } from "@langchain/macaw-components/RadioGroup"
 import { Text } from "@langchain/macaw-components/Text"
 import { Textarea } from "@langchain/macaw-components/Textarea"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { toast } from "sonner"
 
 import { SubmitShortcut } from "@/components/SubmitShortcut"
 import type { OpenPullRequest, PullRequestReviewEvent } from "@/lib/api"
 import { api, ApiError } from "@/lib/api"
-import { optimisticUpdate } from "@/lib/optimistic"
 import { useSession } from "@/lib/session"
 import { cn } from "@/lib/utils"
 import {
@@ -63,7 +62,7 @@ const VERDICTS: ReadonlyArray<{
 
 // The kit has no success button, so Approve paints its own; dark mode's green is pale.
 const approveColors =
-  "bg-success-strong! border-transparent! text-white! dark:text-black! hover:brightness-110"
+  "bg-success-strong! border-transparent! text-white! dark:text-black! enabled:hover:brightness-110"
 
 /** The viewer's next review action, with the review form behind it. */
 export function ReviewButton({
@@ -103,7 +102,24 @@ export function ReviewButton({
   const pending = usePendingReview(owner, repo, number)
   const pendingCount = pending.comments.length
   const status = usePullRequestStatus(`${owner}/${repo}`, number)
-  const approved = standingReview(status.data, login) === "approved"
+  const prKey = `${owner}/${repo}#${number}`
+  const serverVerdict = standingReview(status.data, login)
+  const [approvedOverride, setApprovedOverride] = useState<{
+    prKey: string
+    updatedAt: number
+  } | null>(null)
+  const overrideSettled =
+    approvedOverride !== null &&
+    (approvedOverride.prKey !== prKey ||
+      (status.dataUpdatedAt > approvedOverride.updatedAt &&
+        (serverVerdict === "approved" ||
+          serverVerdict === "changes_requested")))
+  if (overrideSettled) {
+    setApprovedOverride(null)
+  }
+  const approved =
+    serverVerdict === "approved" ||
+    (approvedOverride !== null && !overrideSettled)
   // GitHub refuses an author's approval or change request on their own PR.
   const isAuthor = useIsPullRequestAuthor(owner, repo, number)
   const [chosen, setEvent] = useState<PullRequestReviewEvent>(defaultVerdict)
@@ -117,28 +133,39 @@ export function ReviewButton({
   }
   const [body, setBody] = useState("")
   const needsBody = event !== "APPROVE" && pendingCount === 0
+  const inFlight = useRef(false)
   const submit = useMutation({
     retry: false,
     mutationFn: (review: { event: PullRequestReviewEvent; body: string }) =>
       api.submitPullRequestReview(owner, repo, number, review),
     meta: { errorTitle: "Couldn't submit the review", silent: true },
-    onMutate: async (review) => {
-      if (!login) return {}
-      const undo = await optimisticUpdate<OpenPullRequest | null>(
-        queryClient,
-        pullRequestStatusQuery(login, { repo: `${owner}/${repo}`, number })
-          .queryKey,
-        (current) =>
-          withSubmittedReview(
-            current,
-            { login, avatarUrl: session.data?.avatar_url ?? null },
-            review.event
-          )
-      )
-      return { undo }
-    },
-    onError: (_error, _review, context) => context?.undo?.(),
     onSuccess: (result, review) => {
+      const statusKey = login
+        ? pullRequestStatusQuery(login, { repo: `${owner}/${repo}`, number })
+            .queryKey
+        : null
+      const baseline = statusKey
+        ? (queryClient.getQueryState(statusKey)?.dataUpdatedAt ?? 0)
+        : 0
+      if (review.event === "APPROVE") {
+        setApprovedOverride({ prKey, updatedAt: baseline })
+      } else if (review.event === "REQUEST_CHANGES") {
+        setApprovedOverride(null)
+      }
+      if (statusKey && login) {
+        queryClient.setQueryData<OpenPullRequest | null>(
+          statusKey,
+          (current) =>
+            current === undefined
+              ? current
+              : withSubmittedReview(
+                  current,
+                  { login, avatarUrl: session.data?.avatar_url ?? null },
+                  review.event
+                ),
+          { updatedAt: baseline }
+        )
+      }
       toast.success(
         review.event === "APPROVE" ? "Approved" : "Review submitted",
         {
@@ -153,8 +180,14 @@ export function ReviewButton({
       void pending.invalidate()
       if (review.event === "APPROVE") onApproved?.()
     },
+    onSettled: () => {
+      inFlight.current = false
+    },
   })
-  const submitForm = () =>
+  const approving = submit.isPending && submit.variables?.event === "APPROVE"
+  const submitForm = () => {
+    if (inFlight.current) return
+    inFlight.current = true
     submit.mutate(
       { event, body: body.trim() },
       {
@@ -165,12 +198,16 @@ export function ReviewButton({
         },
       }
     )
+  }
   // The form explains a failed one-click approval and keeps its recovery links.
-  const approve = () =>
+  const approve = () => {
+    if (inFlight.current || approved) return
+    inFlight.current = true
     submit.mutate(
       { event: "APPROVE", body: "" },
       { onError: () => onOpenReview("APPROVE") }
     )
+  }
   const canSubmit = !submit.isPending && (!needsBody || body.trim().length > 0)
   const submitLabel = submit.isPending
     ? "Submitting…"
@@ -180,6 +217,11 @@ export function ReviewButton({
   const pendingLabel =
     pendingCount > 0 ? `, ${plural(pendingCount, "pending comment")}` : ""
   const pendingTag = pendingCount > 0 ? String(pendingCount) : undefined
+  const approveAriaLabel = (() => {
+    if (approving) return "Approving…"
+    if (approved) return "Approved"
+    return `${approveLabel}${pendingLabel}`
+  })()
 
   return (
     <Popover
@@ -230,10 +272,9 @@ export function ReviewButton({
           <Button
             leftDecorator={approved ? CheckIcon : undefined}
             tagText={approved ? undefined : pendingTag}
+            loading={approving}
             disabled={approved || submit.isPending}
-            aria-label={
-              approved ? "Approved" : `${approveLabel}${pendingLabel}`
-            }
+            aria-label={approveAriaLabel}
             aria-live="polite"
             onClick={approve}
             className={cn(
@@ -248,10 +289,11 @@ export function ReviewButton({
             <IconButton
               icon={CaretDownIcon}
               label="Comment or request changes"
+              disabled={submit.isPending}
               tooltipProps={{ disabled: true }}
               className={cn(
                 approved
-                  ? "border-success! bg-success! text-success-secondary! hover:brightness-110"
+                  ? "border-success! bg-success! text-success-secondary! enabled:hover:brightness-110"
                   : [
                       approveColors,
                       "border-l! border-l-white/30! dark:border-l-black/20!",
