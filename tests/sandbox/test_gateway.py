@@ -149,12 +149,12 @@ async def test_gemini_sdk_uses_allowlisted_gateway_path(
     services: list[str | None] = []
     routes: list[str | None] = []
     expected_path = f"/gemini/v1beta/models/{model_name}:streamGenerateContent"
-    thinking_levels: list[str] = []
+    thinking_configs: list[dict[str, object]] = []
 
     async def handler(request: web.Request) -> web.Response:
         paths.append(request.path)
         body = await request.json()
-        thinking_levels.append(body["generationConfig"]["thinkingConfig"]["thinking_level"])
+        thinking_configs.append(body["generationConfig"]["thinkingConfig"])
         services.append(request.headers.get(model.GATEWAY_SERVICE_HEADER))
         routes.append(request.headers.get(model.GATEWAY_MODEL_ROUTE_HEADER))
         if request.path != expected_path:
@@ -176,7 +176,8 @@ async def test_gemini_sdk_uses_allowlisted_gateway_path(
     assert "".join(str(chunk.content) for chunk in chunks) == "ok"
     assert paths == [expected_path]
     expected_effort = "high" if model_name == "gemini-4-carbon" and effort == "xhigh" else effort
-    assert [level.lower() for level in thinking_levels] == [expected_effort]
+    assert [config["thinking_level"].lower() for config in thinking_configs] == [expected_effort]
+    assert [config.get("include_thoughts") for config in thinking_configs] == [True]
     assert services == ["robin"]
     assert routes == ["default"]
 

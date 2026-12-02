@@ -206,14 +206,17 @@ def _chat_model(model: object) -> object:
     return model
 
 
-def _replayable(block: object, model: object, *, drop_reasoning: bool = False) -> bool:
+def _replayable(
+    block: object, model: object, *, drop_reasoning: bool = False, drop_thinking: bool = False
+) -> bool:
     if not isinstance(block, dict):
         return True
     if drop_reasoning and block.get("type") == "reasoning":
         return False
-    if isinstance(model, ChatAnthropic):
-        # Anthropic rejects an empty thinking block.
-        return not (block.get("type") == "thinking" and not block.get("thinking"))
+    if isinstance(model, ChatAnthropic) and block.get("type") == "thinking":
+        # Anthropic rejects an empty thinking block, one without a signature, and
+        # another provider's, such as Gemini's thoughts.
+        return not drop_thinking and bool(block.get("thinking") and block.get("signature"))
     return True
 
 
@@ -233,10 +236,12 @@ def _for_provider(message: AnyMessage, model: object) -> AnyMessage:
                 ).rstrip("/").endswith("/xai/v1")
                 # OpenAI and xAI both use ChatOpenAI Responses API, but each rejects the other's encrypted reasoning.
                 drop_reasoning = source_model.startswith("grok-") != target_is_xai
+        source_provider = message.response_metadata.get("model_provider")
+        drop_thinking = source_provider not in (None, "anthropic")
         content = [
             block
             for block in message.content
-            if _replayable(block, model, drop_reasoning=drop_reasoning)
+            if _replayable(block, model, drop_reasoning=drop_reasoning, drop_thinking=drop_thinking)
         ]
         if len(content) != len(message.content):
             update["content"] = content

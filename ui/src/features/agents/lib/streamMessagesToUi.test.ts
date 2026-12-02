@@ -42,6 +42,28 @@ describe("streamMessagesToUi", () => {
     ])
   })
 
+  it("shows Gemini's thoughts, which keep their raw thinking blocks", () => {
+    const messages = streamMessagesToUi([
+      new AIMessage({
+        id: "gemini-reply",
+        content: [
+          {
+            type: "thinking",
+            thinking: "**Planning**\nCheck the tests.",
+            index: 0,
+          },
+          { type: "text", text: "Done." },
+        ],
+        response_metadata: { model_provider: "google_genai" },
+      }),
+    ])
+
+    expect(messages[0]?.chunks).toEqual([
+      { kind: "reasoning", text: "**Planning**\nCheck the tests." },
+      expect.objectContaining({ kind: "text", text: "Done." }),
+    ])
+  })
+
   it("shows an image the state read links to from its stored copy, beside inline ones", () => {
     const messages = streamMessagesToUi([
       new HumanMessage({

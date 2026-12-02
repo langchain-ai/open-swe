@@ -125,6 +125,7 @@ class ModelKwargs(TypedDict, total=False):
     thinking: AnthropicThinking | None
     effort: AnthropicEffort | None
     thinking_level: GoogleThinkingLevel | None
+    include_thoughts: bool | None
     temperature: float | None
     max_retries: int | None
     timeout: float | None
@@ -264,6 +265,9 @@ def provider_model_kwargs(
         thinking_level = google_thinking_level_for(profile_effort, model_id=model_id)
         if thinking_level is not None:
             kwargs["thinking_level"] = thinking_level
+        # Without thought summaries Gemini streams nothing until it has finished
+        # thinking, often a minute on high effort.
+        kwargs["include_thoughts"] = True
     elif model_id.startswith("fireworks:"):
         effort = fireworks_reasoning_effort_for(profile_effort)
         if effort is not None:

@@ -7,7 +7,7 @@ import {
   parseStructuredInput,
 } from "./structuredInputMessages"
 import { humanizeToolName } from "./toolNames"
-import type { BaseMessage, ContentBlock } from "@langchain/core/messages"
+import type { BaseMessage } from "@langchain/core/messages"
 import type { AssembledToolCall } from "@langchain/react"
 
 import { dashboardApiUrl } from "@/lib/dashboard-fetch"
@@ -153,10 +153,11 @@ function messageTimestamp(
  * `@langchain/core` v1 normalizes provider-specific reasoning (Anthropic
  * `thinking`, OpenAI reasoning, …) into `{ type: "reasoning", reasoning }`
  * blocks via the `contentBlocks` getter, so we don't have to parse each
- * provider's raw shape ourselves.
+ * provider's raw shape ourselves. Gemini's thoughts stay raw `thinking`
+ * blocks: Python labels its messages `google_genai`, which has no translator.
  */
 function reasoningText(raw: BaseMessage): string {
-  let blocks: Array<ContentBlock.Standard>
+  let blocks: ReadonlyArray<{ type: string; [key: string]: unknown }>
   try {
     blocks = raw.contentBlocks
   } catch {
@@ -164,12 +165,16 @@ function reasoningText(raw: BaseMessage): string {
   }
   let text = ""
   for (const block of blocks) {
-    if (block.type !== "reasoning") continue
     // Reasoning blocks can arrive without a summary (e.g. OpenAI reasoning
     // models emit `{ type: "reasoning", extras: { content: [] } }` with no
     // `reasoning` field) — skip those so we don't render a "Thought" block
     // whose body is the literal string "undefined".
-    const reasoning: unknown = block.reasoning
+    const reasoning: unknown =
+      block.type === "reasoning"
+        ? block.reasoning
+        : block.type === "thinking"
+          ? block.thinking
+          : undefined
     if (typeof reasoning === "string") text += reasoning
   }
   return text.trim()

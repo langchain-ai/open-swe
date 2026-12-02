@@ -195,7 +195,22 @@ async def test_personal_context_follows_shared_context_without_crossing_conversa
     assert replayed.messages == forwarded.messages
 
 
-async def test_empty_thinking_blocks_are_dropped_only_for_anthropic() -> None:
+async def test_unreplayable_thinking_blocks_are_dropped_only_for_anthropic() -> None:
+    gemini = AIMessage(
+        content=[
+            {"type": "thinking", "thinking": "unsigned thought", "index": 0},
+            {"type": "thinking", "thinking": "signed thought", "signature": "g", "index": 1},
+            {"type": "text", "text": "ok"},
+        ],
+        response_metadata={"model_provider": "google_genai"},
+    )
+    assert (await _forwarded(ReplayableHistoryMiddleware(), [gemini], _ANTHROPIC)).messages[
+        0
+    ].content == [{"type": "text", "text": "ok"}]
+    assert (await _forwarded(ReplayableHistoryMiddleware(), [gemini], _OPENAI)).messages[
+        0
+    ] is gemini
+
     reply = AIMessage(
         content=[
             {"type": "thinking", "signature": "s", "thinking": ""},
