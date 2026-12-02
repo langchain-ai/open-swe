@@ -72,6 +72,11 @@ TOOL_CALL_SLACK_SECONDS: Final = 300.0
 # backend rollout takes; which calls are sent again is each endpoint's ``delivery``.
 _RETRY_SECONDS: Final = (1.0, 2.0, 4.0, 8.0, 15.0, 30.0, 30.0, 30.0, 30.0, 30.0)
 _GATEWAY_STATUSES: Final = frozenset({502, 503, 504})
+# How long a call waits to open a connection to the backend, whatever its own timeout.
+# A connection attempt nothing answers otherwise waits out the kernel's SYN retries
+# (about two minutes) before it is sent again; one that never opened sent nothing, so
+# every call can go again.
+_CONNECT_SECONDS: Final = 10.0
 # The firewall between the runtime and the backend forgets a connection after about ten
 # idle minutes and drops the reply to a call held open longer, so a probe goes out
 # every minute while one waits.
@@ -85,6 +90,13 @@ _KEEPALIVE: Final = (
         _KEEPALIVE_SECONDS,
     ),
     (socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, _KEEPALIVE_SECONDS),
+)
+# How long an idle connection stays open for the next call. httpx2's default of 5s is
+# shorter than most gaps between a run's calls, so nearly every call would open a new
+# connection, and each new one is another chance at a connection attempt nothing answers.
+_IDLE_SECONDS: Final = 30.0
+_LIMITS: Final = httpx2.Limits(
+    max_connections=100, max_keepalive_connections=20, keepalive_expiry=_IDLE_SECONDS
 )
 _json = TypeAdapter(JsonValue)
 _json_object = TypeAdapter(dict[str, JsonValue])
@@ -232,7 +244,7 @@ class _Connections:
         client = self._clients.get(loop)
         if client is None or client.is_closed:
             client = httpx2.AsyncClient(
-                transport=httpx2.AsyncHTTPTransport(socket_options=_KEEPALIVE)
+                transport=httpx2.AsyncHTTPTransport(socket_options=_KEEPALIVE, limits=_LIMITS)
             )
             self._clients[loop] = client
         return client
@@ -578,21 +590,24 @@ class OpenSweBackend:
                     f"{self._base}{path}",
                     headers=headers,
                     json=dict(body),
-                    timeout=seconds,
+                    timeout=httpx2.Timeout(seconds, connect=min(seconds, _CONNECT_SECONDS)),
                 )
                 response.raise_for_status()
                 break
-            except httpx2.TimeoutException as exc:
-                logger.warning(
-                    "Backend call timed out",
-                    extra={
-                        "endpoint": label,
-                        "error_type": type(exc).__name__,
-                        "elapsed_seconds": asyncio.get_running_loop().time() - started,
-                    },
-                )
-                raise BackendTimeoutError(f"{label} failed ({type(exc).__name__})") from exc
             except httpx2.HTTPError as exc:
+                elapsed = asyncio.get_running_loop().time() - started
+                if isinstance(exc, httpx2.TimeoutException) and not isinstance(
+                    exc, httpx2.ConnectTimeout
+                ):
+                    logger.warning(
+                        "Backend call timed out",
+                        extra={
+                            "endpoint": label,
+                            "error_type": type(exc).__name__,
+                            "elapsed_seconds": elapsed,
+                        },
+                    )
+                    raise BackendTimeoutError(f"{label} failed ({type(exc).__name__})") from exc
                 status = (
                     exc.response.status_code if isinstance(exc, httpx2.HTTPStatusError) else None
                 )
@@ -602,14 +617,21 @@ class OpenSweBackend:
                     # What the backend itself raised, so the run fails with the cause, as in-process.
                     raise BackendCallError(f"{label} failed: {failure.describe()}") from exc
                 unreached = (
-                    isinstance(exc, httpx2.ConnectError)
+                    isinstance(exc, (httpx2.ConnectError, httpx2.ConnectTimeout))
                     or (status == 503 and delivery != "once")
                     or (status == 502 and delivery == "idempotent")
                 )
                 if unreached and (wait := next(waits, None)) is not None:
+                    # The error type is in the message too: some log views keep only the message.
                     logger.warning(
-                        "Backend unavailable; retrying",
-                        extra={"endpoint": label, "status_code": status, "wait_seconds": wait},
+                        f"Backend unavailable ({type(exc).__name__}); retrying",
+                        extra={
+                            "endpoint": label,
+                            "error_type": type(exc).__name__,
+                            "status_code": status,
+                            "elapsed_seconds": elapsed,
+                            "wait_seconds": wait,
+                        },
                     )
                     await asyncio.sleep(wait)
                     continue
@@ -624,7 +646,7 @@ class OpenSweBackend:
                         "endpoint": label,
                         "error_type": type(exc).__name__,
                         "status_code": status,
-                        "elapsed_seconds": asyncio.get_running_loop().time() - started,
+                        "elapsed_seconds": elapsed,
                     },
                 )
                 raise error(f"{label} failed ({type(exc).__name__})") from exc

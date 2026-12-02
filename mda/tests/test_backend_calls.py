@@ -223,27 +223,44 @@ async def test_calls_to_the_backend_keep_their_connection_alive(
     from rt.backend import _Connections
 
     made: list[list[tuple[int, int, int]]] = []
+    limited: list[httpx2.Limits] = []
     real = httpx2.AsyncHTTPTransport
 
-    def transport(*, socket_options: list[tuple[int, int, int]]) -> httpx2.AsyncHTTPTransport:
+    def transport(
+        *, socket_options: list[tuple[int, int, int]], limits: httpx2.Limits
+    ) -> httpx2.AsyncHTTPTransport:
         made.append(list(socket_options))
-        return real(socket_options=socket_options)
+        limited.append(limits)
+        return real(socket_options=socket_options, limits=limits)
 
     monkeypatch.setattr(httpx2, "AsyncHTTPTransport", transport)
 
     _Connections().client()
 
     [options] = made
+    [limits] = limited
+    # Long enough that a run's next call reuses the connection rather than opening one.
+    assert limits.keepalive_expiry is not None and limits.keepalive_expiry >= 30
     assert (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1) in options
     assert all(seconds <= 60 for level, name, seconds in options if level == socket.IPPROTO_TCP)
 
 
 @pytest.mark.parametrize(
     ("failure", "failures", "attempts"),
-    [("connect", 10, 11), ("connect", 11, 11), (503, 1, 1), (504, 1, 1)],
+    [
+        ("connect", 10, 11),
+        ("connect", 11, 11),
+        # A connection that never opened sent nothing, so even a call made once goes again.
+        ("connect_timeout", 10, 11),
+        (503, 1, 1),
+        (504, 1, 1),
+    ],
 )
 async def test_a_tool_call_the_backend_never_answered(
-    monkeypatch: pytest.MonkeyPatch, failure: Literal["connect"] | int, failures: int, attempts: int
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Literal["connect", "connect_timeout"] | int,
+    failures: int,
+    attempts: int,
 ) -> None:
     monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
     monkeypatch.setattr("rt.tools.run_id", lambda: "run-1")
@@ -255,6 +272,8 @@ async def test_a_tool_call_the_backend_never_answered(
     failure_result = (
         httpx2.ConnectError("secret-token")
         if failure == "connect"
+        else httpx2.ConnectTimeout("secret-token")
+        if failure == "connect_timeout"
         else httpx2.Response(failure, request=request)
     )
     client = MagicMock(is_closed=False)
@@ -381,8 +400,9 @@ async def test_a_quick_operation_deadline_yields_to_a_requested_timeout(
     monkeypatch.setattr("rt.tools.run_id", lambda: "run-1")
     request = httpx2.Request("POST", "https://backend.invalid")
 
-    async def post(*args: object, timeout: float, **kwargs: object) -> httpx2.Response:
-        if takes > timeout:
+    async def post(*args: object, timeout: httpx2.Timeout, **kwargs: object) -> httpx2.Response:
+        assert timeout.read is not None
+        if takes > timeout.read:
             raise httpx2.ReadTimeout("stalled backend")
         return httpx2.Response(200, request=request, json={"content": "done"})
 
@@ -453,7 +473,11 @@ async def test_a_run_waits_out_a_backend_rollout(
     monkeypatch.setattr("rt.backend.asyncio.sleep", sleep)
     request = httpx2.Request("POST", "https://backend.invalid")
     # Only a call the backend could not have run is resent, or one that is safe to repeat.
-    unavailable = [httpx2.Response(503, request=request), httpx2.ConnectError("secret-token")]
+    unavailable = [
+        httpx2.Response(503, request=request),
+        httpx2.ConnectError("secret-token"),
+        httpx2.ConnectTimeout("secret-token"),
+    ]
     if endpoint.delivery == "idempotent":
         unavailable.append(httpx2.Response(502, request=request))
     client = MagicMock(is_closed=False)
