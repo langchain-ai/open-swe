@@ -18,12 +18,13 @@ async function controlJson<T>(response: Promise<APIResponse>): Promise<T> {
   return (await answered.json()) as T;
 }
 
-// While a run works, what is sent to its thread waits in the thread's inbox, and
-// the run takes it before its next model call. The scripted model starts a
-// monitor, then holds a model call on the harness's gate; meanwhile the spec
-// steers the run with a dashboard follow-up and reads the monitor's event, as
-// the per-minute poll would. Released, the run's next call must see both, in
-// the same run.
+// While a run works, a steering follow-up waits as a queued run that MDA's
+// steering takes, and a monitor's event waits in the thread's inbox; the run
+// takes both before its next model call. The scripted model starts a monitor,
+// then holds a model call on the harness's gate; meanwhile the spec steers the
+// run with a dashboard follow-up and reads the monitor's event, as the
+// per-minute poll would. Released, the run's next call must see both, in the
+// same run.
 test("a busy run takes a queued follow-up and a monitor event before its next model call", async ({
   page,
 }) => {
@@ -62,10 +63,10 @@ test("a busy run takes a queued follow-up and a monitor event before its next mo
     .poll(
       async () =>
         (
-          await controlJson<{ queued_count: number }>(
-            page.request.get(`/control/queued?thread_id=${threadId}`),
+          await controlJson<{ pending: number }>(
+            page.request.get(`/control/thread-idle?thread_id=${threadId}`),
           )
-        ).queued_count,
+        ).pending,
       { timeout: 30_000 },
     )
     .toBe(1);
@@ -91,8 +92,9 @@ test("a busy run takes a queued follow-up and a monitor event before its next mo
       .locator(".msg.bot")
       .filter({ hasText: "Inbox check: follow-up seen, monitor events 1." }),
   ).toBeVisible({ timeout: 60_000 });
-  const { runs } = await controlJson<{ runs: number }>(
+  // The follow-up's own run never ran: the live run took its message.
+  const { runs, taken } = await controlJson<{ runs: number; taken: number }>(
     page.request.get(`/control/thread-idle?thread_id=${threadId}`),
   );
-  expect(runs).toBe(1);
+  expect({ runs, taken }).toEqual({ runs: 2, taken: 1 });
 });

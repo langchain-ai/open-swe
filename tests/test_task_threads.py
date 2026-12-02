@@ -795,7 +795,7 @@ async def test_finished_worker_can_receive_follow_up_and_gain_a_sibling(
     assert follow_up_run["config"]["configurable"]["github_login"] == OWNER
     assert await TaskMessage.pending_threads([worker_id]) == {worker_id}
     inbox = ThreadInbox(worker_id)
-    taken = await inbox.read(follow_up_run["run_id"], InboxSpec(events=True))
+    taken = await inbox.read(InboxSpec(events=True))
     assert taken.events == [follow_up.id]
     await inbox.receive(events=taken.events)
     assert await TaskMessage.pending_threads([worker_id]) == set()

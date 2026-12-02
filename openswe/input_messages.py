@@ -413,11 +413,12 @@ def human_input(content: str | list[dict[str, Any]], context: InputMessageContex
     return {
         "role": "user",
         "content": _structured_content(content, context),
-        "additional_kwargs": Provenance(
-            kind=context["kind"],
-            sender=context["sender_id"],
-            surface=context["surface"],
+        "additional_kwargs": Provenance.received(
+            context["kind"],
+            context["sender_id"],
+            context["surface"],
             channel=context.get("channel_id"),
+            data=context.get("data"),
         ).stamp(),
     }
 
@@ -433,11 +434,12 @@ def system_input(content: str | list[dict[str, Any]], context: InputMessageConte
     return {
         "role": "user",
         "content": structured,
-        "additional_kwargs": Provenance(
-            kind=context["kind"],
-            sender=context["sender_id"],
-            surface=context["surface"],
+        "additional_kwargs": Provenance.received(
+            context["kind"],
+            context["sender_id"],
+            context["surface"],
             channel=context.get("channel_id"),
+            data=context.get("data"),
         ).stamp(message.additional_kwargs),
     }
 

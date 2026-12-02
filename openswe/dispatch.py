@@ -134,8 +134,6 @@ class RunMetadata(BaseModel):
 
 # The server's legacy-named marker for the v3 stream path, which every run turns off.
 V3_STREAMING_CONFIG_KEY = "__event_streaming_v2"
-# Run metadata ``kind`` of a run started only to deliver store leftovers.
-FOLLOW_UP_PICKUP_KIND = "follow_up_pickup"
 #: Names the MDA channel (``linear``, ``github``, ...) that owns a thread or started a
 #: run, in run metadata and in the thread index's metadata alike. The channel answers
 #: in its conversation, failures included, and starts every run on its threads, so the

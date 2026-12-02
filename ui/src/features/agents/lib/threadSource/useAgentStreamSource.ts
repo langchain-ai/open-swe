@@ -104,6 +104,11 @@ export function useAgentStreamSource(threadId: string): StreamThreadSource {
     runTranscriptBuilt(threadId, elapsed)
     return built
   }, [clock, live, stream.messages, stream.toolCalls, threadId])
+  // A follow-up the live run took into its conversation (MDA's steering) shows
+  // there, where it was sent. Its run, cancelled as taken, stays in the
+  // queue's store until the next run starts.
+  const shown = new Set(messages.map((message) => message.id))
+  const waiting = queued.filter((turn) => !shown.has(turn.message.id))
 
   const startRun = useCallback(
     async ({
@@ -230,7 +235,7 @@ export function useAgentStreamSource(threadId: string): StreamThreadSource {
     threadId,
     messages,
     shownFrom,
-    queued,
+    queued: waiting,
     cancelQueued: cancelSubmission,
     settleQueue,
     forgetQueued,

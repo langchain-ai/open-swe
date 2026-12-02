@@ -2,8 +2,8 @@ const tails = new Map<string, Promise<unknown>>()
 
 /**
  * Send a thread's run starts one at a time, each once the server has answered
- * the one before, so it handles them in the order they were sent.
- * See docs/tla/SteerRace.tla.
+ * the one before, so it handles them in the order they were sent: a follow-up
+ * queued behind the live run waits in the order it was typed.
  */
 export function inSendOrder<T>(
   threadId: string,

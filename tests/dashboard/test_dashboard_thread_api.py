@@ -18,16 +18,14 @@ from langgraph_sdk.errors import APIStatusError
 from pydantic import JsonValue
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from openswe.agent_api.connections import SENDER_USER_KEY
+from openswe.agent_api.connections import ACTING_USER_KEY, SENDER_USER_KEY
 from openswe.dashboard import deps, oauth, profiles
 from openswe.dashboard.settings import (
     Settings,
     SettingsUpdate,
     upsert_instance_settings,
 )
-from openswe.dispatch import dispatch_agent_run
 from openswe.input_messages import dynamic_context_hash, person_introduction
-from openswe.message_queue import QueuedMessage
 from openswe.sandboxes.errors import SandboxDeletedError
 from openswe.tasks.store import SidebarTaskMembership
 from openswe.threads import diffs as thread_diffs
@@ -41,8 +39,7 @@ from openswe.threads import store as thread_store
 from openswe.threads.attachments import PendingAttachment
 from openswe.threads.index import Runtime
 from openswe.threads.principals import STARTED_BY_ID, Principal, require_principal
-from openswe.threads.read_state import THREAD_READ_STATES
-from openswe.threads.runtimes import RUNTIMES
+from openswe.threads.runtimes import RUNTIMES, MdaRun
 from openswe.threads.start_request import RunRefused, SentRun, StartRequest
 from openswe.threads.store import SANDBOX_DELETED
 from openswe.trace_metadata import RunOrigin
@@ -733,10 +730,9 @@ async def test_queued_web_follow_up_notifies_slack_only_for_a_person(
     }
     created: dict[str, object] = {"metadata": dict(metadata)}
     _patch_new_thread_deps(monkeypatch, profile={})
-    create = AsyncMock(return_value={"run_id": "queued-run"})
     client = _new_thread_client(created)
-    monkeypatch.setattr(client, "runs", SimpleNamespace(create=create), raising=False)
     gets = 0
+    follow_ups: list[StartRequest] = []
 
     class Threads(ThreadStoreOverClient):
         async def get(self, thread_id: str) -> thread_index.IndexedThread | None:
@@ -756,8 +752,11 @@ async def test_queued_web_follow_up_notifies_slack_only_for_a_person(
             trace_headers: Mapping[str, str] | None = None,
         ) -> str:
             assert start.metadata["origin"] == origin
-            # The run begun since the busy check holds the thread.
-            raise RunRefused(409, "thread is busy", code="unknown_error")
+            if start.follow_up is None:
+                # The run begun since the busy check holds the thread.
+                raise RunRefused(409, "thread is busy", code="unknown_error")
+            follow_ups.append(start)
+            return "queued-run"
 
     patch_thread_module(monkeypatch, "THREADS", Threads())
     patch_thread_module(monkeypatch, "langgraph_client", lambda: client)
@@ -783,19 +782,77 @@ async def test_queued_web_follow_up_notifies_slack_only_for_a_person(
 
     assert status == 200
     assert json.loads(body)["result"]["queued"] is True
-    run = create.await_args.kwargs
-    queued = str(run["input"]["messages"][-1]["content"])
+    [run] = follow_ups
+    assert run.follow_up == "wait"
+    assert isinstance(run.input, dict) and isinstance(messages := run.input["messages"], list)
+    queued = str(cast(dict[str, object], messages[-1])["content"])
     assert queued.count("Also fix this") == 1 and "&lt;input-message" not in queued, queued
-    assert run["metadata"]["origin"] == origin
-    assert run["config"]["metadata"]["origin"] == origin
-    assert run["config"]["configurable"]["origin"] == origin
-    assert (SENDER_USER_KEY in run["metadata"]) is not relayed
+    assert run.metadata["origin"] == origin
+    assert run.configurable["origin"] == origin
+    assert (SENDER_USER_KEY in run.metadata) is not relayed
     if relayed:
         posted.assert_not_awaited()
     elif not race:
         posted.assert_awaited_once()
         assert posted.call_args.args[:2] == ("C1", "1.0")
         assert "https://dashboard.example/agents/tid" in posted.call_args.args[2]
+
+
+@pytest.mark.parametrize(
+    ("live_acts_as", "follow_up"),
+    [("user-ada", "steer"), ("user-ben", "wait"), (None, "wait")],
+)
+async def test_a_follow_up_on_a_channels_thread_steers_only_into_its_senders_own_run(
+    monkeypatch: pytest.MonkeyPatch, live_acts_as: str | None, follow_up: str
+) -> None:
+    """MDA takes a queued run only from the live run's own principal, and on a channel's
+    thread each person's runs have their own: anyone else's follow-up waits as a run of
+    its own, with a turn of its own that its sender can withdraw."""
+    metadata = {"source": "slack", "channel": "slack"}
+    created: dict[str, object] = {"metadata": dict(metadata)}
+    _patch_new_thread_deps(monkeypatch, profile={})
+    client = _new_thread_client(created)
+    started: list[StartRequest] = []
+
+    class Threads(ThreadStoreOverClient):
+        async def get(self, thread_id: str) -> thread_index.IndexedThread | None:
+            thread = await super().get(thread_id)
+            assert thread is not None
+            thread.status = "busy"
+            return thread
+
+        async def start_run(
+            self,
+            thread_id: str,
+            start: StartRequest,
+            *,
+            user_id: str | None = None,
+            trace_headers: Mapping[str, str] | None = None,
+        ) -> str:
+            started.append(start)
+            return "queued-run"
+
+    live = MdaRun(
+        run_id="live",
+        status="running",
+        created_at=datetime.now(UTC),
+        metadata={ACTING_USER_KEY: live_acts_as} if live_acts_as else {},
+    )
+    monkeypatch.setenv("MDA_RUNTIME_URL", "http://127.0.0.1:2025")
+    monkeypatch.setenv("REMOTE_RUNTIME_TOKEN_SECRET", "test-runtime-secret")
+    monkeypatch.setattr(runtimes._MdaThreads, "latest_run", AsyncMock(return_value=live))
+    monkeypatch.setattr(thread_proxy, "_sender_user_id", AsyncMock(return_value="user-ada"))
+    patch_thread_module(monkeypatch, "THREADS", Threads())
+    patch_thread_module(monkeypatch, "langgraph_client", lambda: client)
+    params = {"input": {"messages": [{"type": "human", "content": "Also check logout"}]}}
+
+    status, _, _ = await thread_proxy.proxy_dashboard_thread_commands(
+        "tid", "octocat", json.dumps({"method": "run.start", "params": params}).encode()
+    )
+
+    assert status == 200
+    [run] = started
+    assert run.follow_up == follow_up
 
 
 @pytest.mark.parametrize("selection_changed", [False, True])
@@ -1298,8 +1355,7 @@ async def test_proxy_commands_preserves_admin_writes_and_owner_reads(monkeypatch
     ]
 
 
-async def test_proxy_commands_steers_into_the_live_run(monkeypatch) -> None:
-
+async def test_proxy_commands_sends_a_busy_threads_message_as_a_follow_up(monkeypatch) -> None:
     class BusyThreads:
         async def get(self, thread_id: str) -> dict[str, object]:
             return {
@@ -1315,20 +1371,15 @@ async def test_proxy_commands_steers_into_the_live_run(monkeypatch) -> None:
     class BusyClient:
         threads = BusyThreads()
 
-    handled: list[str] = []
+    handled: list[bool] = []
 
-    async def fake_steer(*args: object, **kwargs: object) -> SentRun:
-        handled.append("steer")
+    async def follow_up(self: object, *args: object, enqueue: bool, **kwargs: object) -> SentRun:
+        handled.append(enqueue)
         return SentRun(run_id="run-1", steered=True)
-
-    async def fake_queue(*args: object, **kwargs: object) -> SentRun:
-        handled.append("queue")
-        return SentRun(run_id="run-2", queued=True)
 
     mentioned_as: list[str] = []
     patch_thread_module(monkeypatch, "langgraph_client", lambda: BusyClient())
-    monkeypatch.setattr(thread_proxy, "steer_running_thread", fake_steer)
-    monkeypatch.setattr(thread_proxy, "queue_follow_up_run", fake_queue)
+    monkeypatch.setattr(thread_proxy.ThreadSend, "_follow_up", follow_up)
     monkeypatch.setattr(
         thread_proxy.ThreadMentions,
         "dispatch",
@@ -1348,7 +1399,7 @@ async def test_proxy_commands_steers_into_the_live_run(monkeypatch) -> None:
     )
 
     assert status_code == 200
-    assert handled == ["steer"]
+    assert handled == [False]
     assert mentioned_as == ["queued-1"]
 
 
@@ -2334,106 +2385,6 @@ def test_admin_cancel_thread_dependency_rejects_non_admin(monkeypatch) -> None:
         deps.require_admin({"sub": "not-admin", "email": "user@example.com"})
 
     assert exc_info.value.status_code == 403
-
-
-@pytest.mark.parametrize(
-    ("relayed", "relayed_origin", "origin"),
-    [(False, None, "dashboard"), (True, RunOrigin.SLACK, "slack"), (True, None, "automation")],
-)
-async def test_steer_running_thread_records_and_delivers_the_follow_up(
-    monkeypatch, registry_db: None, relayed: bool, relayed_origin: RunOrigin | None, origin: str
-) -> None:
-    updates: list[dict[str, object]] = []
-    create = AsyncMock(return_value={"run_id": "pickup"})
-
-    class FakeThreads:
-        async def update(self, *, thread_id: str, metadata: dict[str, object]) -> None:
-            assert thread_id == "tid"
-            updates.append(metadata)
-
-        async def get_state(self, thread_id: str) -> dict[str, object]:
-            return {"values": {"messages": []}}
-
-    class FakeRuns:
-        async def get(self, thread_id: str, run_id: str) -> dict[str, str]:
-            return {"run_id": run_id, "status": "running"}
-
-    monkeypatch.setattr(FakeRuns, "create", create, raising=False)
-
-    class FakeClient:
-        threads = FakeThreads()
-        runs = FakeRuns()
-
-    patch_thread_module(monkeypatch, "langgraph_client", lambda: FakeClient())
-    monkeypatch.setattr("openswe.utils.thread_ops.langgraph_client", lambda: FakeClient())
-    monkeypatch.setenv("ALLOWED_GITHUB_USERS", "teammate,owner")
-    await User.sign_in("github", "4242", login="teammate")
-
-    result = await thread_runs.steer_running_thread(
-        "tid",
-        "teammate",
-        {
-            "id": 7,
-            "method": "run.start",
-            "params": {
-                "input": {
-                    "messages": [{"role": "user", "content": "also check the tests", "id": "msg-1"}]
-                },
-                **({thread_runs.RELAYED_FROM_KEY: "coordinator"} if relayed else {}),
-            },
-        },
-        metadata={
-            "source": "dashboard",
-            "latest_run_id": "run-1",
-            "model": "openai:gpt-5",
-        },
-        email="teammate@example.com",
-        relayed_origin=relayed_origin,
-    )
-
-    assert result.reply() == {
-        "thread_id": "tid",
-        "run_id": "run-1",
-        "message_id": "msg-1",
-        "steered": True,
-    }
-    # The running agent finds the message before its next model call.
-    [queued] = await QueuedMessage.for_thread("tid")
-    assert isinstance(queued.content, dict)
-    assert queued.content["queue_id"] == "msg-1"
-    assert queued.content["text"] == "also check the tests"
-    assert queued.content["sender"]["github_login"] == "teammate"
-    assert "source" not in queued.content
-    assert updates[-1]["participant_logins"] == {"teammate": True}
-    create.assert_not_awaited()
-
-    async def fake_configurable(thread_id: str, login: str, *args: object) -> dict[str, object]:
-        return {"login": login}
-
-    dispatch = AsyncMock(wraps=dispatch_agent_run)
-    patch_thread_module(monkeypatch, "_build_dashboard_configurable", fake_configurable)
-    patch_thread_module(monkeypatch, "dispatch_agent_run", dispatch)
-    monkeypatch.setattr("openswe.slack.thinking.sync_slack_background_status", AsyncMock())
-    await thread_runs.dispatch_pending_follow_ups("tid", "owner", {}, client=FakeClient())
-    # The pickup answers the web sender's message, so its reply is theirs to read.
-    asked = await THREAD_READ_STATES.saved("teammate", "tid")
-    assert (asked or {}).get("asked_run_id") == (None if relayed else "pickup")
-    # A Slack edit queued after it is no one's own web message: the pickup acts as no one.
-    await QueuedMessage.put("tid", [{"type": "text", "text": "edited in Slack"}])
-    await thread_runs.dispatch_pending_follow_ups("tid", "owner", {}, client=FakeClient())
-
-    assert [(call.args[2], call.kwargs["as_sender"]) for call in dispatch.await_args_list] == [
-        ({"login": "owner" if relayed else "teammate"}, not relayed),
-        ({"login": "owner"}, False),
-    ]
-    assert [call.kwargs["metadata"]["origin"] for call in create.await_args_list] == [
-        origin,
-        "automation",
-    ]
-    assert [call.kwargs["config"]["configurable"]["origin"] for call in create.await_args_list] == [
-        origin,
-        "automation",
-    ]
 
 
 async def test_proxy_commands_leaves_a_sends_timing_for_the_run_it_started(monkeypatch) -> None:

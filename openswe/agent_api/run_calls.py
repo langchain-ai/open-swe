@@ -29,7 +29,7 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from functools import partial
 from typing import Final, cast
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from langchain.agents.middleware.types import (
     AgentMiddleware,
@@ -318,10 +318,9 @@ class TokenRun:
         if request.spec is None:
             return Inbox()
         await self._inbox.receive(request.received.queued, request.received.events)
-        taken = await self._inbox.read(request.run_id or str(uuid4()), request.spec)
+        taken = await self._inbox.read(request.spec)
         return Inbox(
             messages=dump_messages(as_messages(taken.messages)),
-            update=taken.state_update(request.run_id),
             items=InboxItems(queued=taken.queued, events=taken.events),
         )
 

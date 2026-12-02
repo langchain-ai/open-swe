@@ -1,4 +1,5 @@
-"""Follow-ups held for a running agent's next model call.
+"""Notes held for a running agent's next model call: a Slack edit or note, or what
+background work tells the thread. A person's own follow-up is a queued run instead.
 
 Each message is its own row: writers only insert and the run only deletes the
 rows it consumed, so no update can overwrite another.
@@ -7,9 +8,9 @@ rows it consumed, so no update can overwrite another.
 import logging
 from collections.abc import Collection
 from datetime import datetime
-from typing import Self, cast
+from typing import Any, Self, cast
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from runtime_api.provenance import Provenance
 from sqlalchemy import BigInteger, Identity, delete, select
 from sqlalchemy.dialects.postgresql import JSONB, insert
@@ -18,9 +19,14 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from openswe.database import postgres
 from openswe.database.orm import NOW, Base
-from openswe.input_messages import RunMessage
-from openswe.trace_metadata import RunOrigin
+from openswe.input_messages import RunMessage, human_input, system_input
 from openswe.ui_invalidations.topics import Topic
+from openswe.utils.dashboard_handoff import (
+    RELAYED_FROM_KEY,
+    REPLIES_KEY,
+    dashboard_input_context,
+    passage_replies,
+)
 from openswe.utils.json_types import JsonObject
 
 logger = logging.getLogger(__name__)
@@ -117,6 +123,43 @@ class QueuedMessage(Base):
         return None
 
     @property
+    def delivered(self) -> RunMessage | None:
+        """What the run reads for this row: the message its writer built. A row from before
+        each person's follow-up became a queued run of its own holds the follow-up's raw
+        payload instead, which becomes that person's message; ``None`` for an empty row."""
+        if (message := self.run_message) is not None:
+            return message
+        raw = self.content if isinstance(self.content, dict) else {"content": self.content}
+        payload = _QueuedPayload.model_validate(raw)
+        images = raw.get("images")
+        blocks: list[dict[str, Any]] = (
+            [{"type": "text", "text": text}] if (text := payload.preview_text()) else []
+        )
+        if isinstance(images, list):
+            blocks.extend(image for image in images if isinstance(image, dict))
+        if not blocks:
+            return None
+        sender = payload.sender.id if payload.sender else None
+        if sender is None:
+            return system_input(
+                blocks,
+                {"sender_id": "system:thread-queue", "surface": "automation", "kind": "system"},
+            )
+        relayed = raw.get(RELAYED_FROM_KEY)
+        try:
+            replies = passage_replies(raw.get(REPLIES_KEY))
+        except ValidationError:
+            replies = []
+        message = human_input(
+            blocks,
+            dashboard_input_context(sender, relayed if isinstance(relayed, str) else None, replies),
+        )
+        # Under the id it was sent with, so the client's copy and the run's match.
+        if isinstance(queue_id := raw.get("queue_id"), str) and queue_id:
+            message["id"] = queue_id
+        return message
+
+    @property
     def hidden(self) -> bool:
         message = self.run_message
         return (
@@ -125,28 +168,6 @@ class QueuedMessage(Base):
             and provenance.kind == "system"
             and provenance.sender == "system:slack-note"
         )
-
-    @property
-    def web_sender(self) -> str | None:
-        """The dashboard login of the person who sent this from the web themselves."""
-        if self.run_message is not None or not isinstance(self.content, dict):
-            return None
-        payload = _QueuedPayload.model_validate(self.content)
-        if payload.surface != "web" or payload.sender is None:
-            return None
-        return payload.sender.dashboard_login
-
-    @property
-    def origin(self) -> RunOrigin:
-        """The captured cause of a follow-up that needs a new run."""
-        if message := self.run_message:
-            provenance = Provenance.of(message)
-            return RunOrigin.resolve(provenance.surface if provenance else None)
-        if isinstance(self.content, dict):
-            return RunOrigin.resolve(
-                self.content.get("origin"), fallback=self.content.get("surface")
-            )
-        return RunOrigin.AUTOMATION
 
     async def preview(self) -> QueuedPreview:
         """What a person sees of this message while it waits for the agent."""
@@ -174,14 +195,6 @@ class _QueuedSender(BaseModel):
     id: str | None = None
     github_login: str | None = None
     platform: str | None = None
-
-    @property
-    def dashboard_login(self) -> str | None:
-        """The login a dashboard session has (``ThreadIdentity``), from the sender id it wrote."""
-        platform, _, subject = (self.id or "").partition(":")
-        if platform == "user":
-            return self.id
-        return subject if platform == "github" and subject else None
 
     async def login(self) -> str | None:
         """The sender's GitHub login; a Slack member nobody linked stays anonymous."""

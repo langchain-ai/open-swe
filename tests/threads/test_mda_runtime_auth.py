@@ -129,6 +129,39 @@ async def test_latest_work_run_keeps_the_live_run_ahead_of_a_queued_follow_up(
     assert selected == [list(runtimes.MdaRun.model_fields)] * 2
 
 
+async def test_a_follow_up_the_run_took_never_stands_for_how_the_thread_ended(
+    mda: runtimes.MdaRuntime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime.now(UTC)
+    taken = [
+        runtimes.MdaRun(
+            run_id=f"taken-{index}",
+            status="interrupted",
+            created_at=now,
+            cancel_reason="taken: input absorbed for steering",
+        )
+        for index in range(2)
+    ]
+    ended = runtimes.MdaRun(run_id="ended", status="error", created_at=now)
+
+    def runs(request: httpx2.Request) -> httpx2.Response:
+        listed = [] if request.url.params.get("status") == "running" else [*taken, ended]
+        return httpx2.Response(200, json=[run.model_dump(mode="json") for run in listed])
+
+    threads = runtimes._MdaThreads(mda)
+    monkeypatch.setattr(
+        runtimes.MdaRuntime,
+        "read_http",
+        property(
+            lambda self: httpx2.AsyncClient(base_url=mda.url, transport=httpx2.MockTransport(runs))
+        ),
+    )
+
+    run = await threads.latest_run("work")
+
+    assert run is not None and (run.run_id, run.status) == ("ended", "error")
+
+
 @pytest.mark.parametrize(
     ("pending", "queued"),
     [

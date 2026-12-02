@@ -14,6 +14,9 @@ from openswe.invocation import INVOCATION_ID_KEY, LEGACY_INVOCATION_ID_KEY
 from openswe.utils.dashboard_handoff import RELAYED_FROM_KEY
 
 MultitaskStrategy = Literal["reject", "interrupt", "rollback", "enqueue"]
+# How a message sent while a run is live waits behind it: ``steer``, for the live run to
+# take it into its next model call (MDA's steering), or ``wait``, for that run to end.
+type FollowUp = Literal["steer", "wait"]
 
 # The client's configurable key naming the queued message a steer sends again.
 PROMOTED_MESSAGE_KEY = "promoted_message_id"
@@ -35,8 +38,8 @@ class RunRefused(HTTPException):
 
 
 class SentRun(BaseModel):
-    """The run a message ended up in: its own, the live run it steered into, or one queued
-    behind that.
+    """The run a message ended up in: its own, or one queued behind the live run, which
+    that run may take into its conversation (``steered``) or must wait for (``queued``).
 
     Only the fields that say which are set; :meth:`reply` is what ``/commands`` answers
     a ``run.start`` with.
@@ -67,6 +70,7 @@ class StartRequest:
     multitask_strategy: MultitaskStrategy | None = None
     command: dict[str, JsonValue] | None = None
     run_format: RunFormat = SERVER_STREAM
+    follow_up: FollowUp | None = None
 
     @classmethod
     def of_command(cls, params: Mapping[str, JsonValue]) -> StartRequest:
@@ -176,4 +180,36 @@ class StartRequest:
             multitask_strategy=self.multitask_strategy,
             command=self.command,
             run_format=self.run_format,
+            follow_up=self.follow_up,
+        )
+
+    @property
+    def message_id(self) -> str | None:
+        """The id of the message the run sends: the last of its input's."""
+        messages = self.input.get("messages") if isinstance(self.input, dict) else None
+        last = messages[-1] if isinstance(messages, list) and messages else None
+        message_id = last.get("id") if isinstance(last, dict) else None
+        return message_id if isinstance(message_id, str) else None
+
+    @property
+    def takeable(self) -> bool:
+        """Whether the live run may take this follow-up into its own conversation.
+
+        MDA's ``SteeringMiddleware`` takes only a run whose input is user messages alone,
+        so a follow-up carrying anything else, such as a plugin's tool results, waits for
+        its own run.
+        """
+        if self.follow_up != "steer" or self.command is not None:
+            return False
+        if not isinstance(self.input, dict) or set(self.input) != {"messages"}:
+            return False
+        messages = self.input["messages"]
+        return (
+            isinstance(messages, list)
+            and bool(messages)
+            and all(
+                isinstance(message, dict)
+                and (message.get("role") or message.get("type")) in {"user", "human"}
+                for message in messages
+            )
         )

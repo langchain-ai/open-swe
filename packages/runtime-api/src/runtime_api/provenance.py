@@ -14,7 +14,7 @@ Clients never set it: the backend rebuilds every message a client sends before a
 receives it, so a human message's provenance is the backend's word that a person wrote it.
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Final, Literal, Protocol, Self
 from xml.etree import ElementTree
 
@@ -55,6 +55,31 @@ class Provenance(BaseModel):
     surface: str | None = None
     # The conversation it arrived in, by its entity id.
     channel: str | None = None
+    # The agent thread that relayed a person's message on their behalf, by its id. Only
+    # ever read from the provenance the backend stamped, never from a message's text,
+    # since it lets the message's run reach that thread.
+    relayed_from: str | None = None
+
+    @classmethod
+    def received(
+        cls,
+        kind: ProvenanceKind,
+        sender: str,
+        surface: str,
+        *,
+        channel: str | None = None,
+        data: Mapping[str, object] | None = None,
+    ) -> Self:
+        """A human or system message as its envelope describes it, with the envelope's
+        ``data`` naming the thread that relayed it, if one did."""
+        relayed = (data or {}).get("relayed_from_thread")
+        return cls(
+            kind=kind,
+            sender=sender,
+            surface=surface,
+            channel=channel,
+            relayed_from=relayed if isinstance(relayed, str) else None,
+        )
 
     @classmethod
     def harness(cls, source: str) -> Self:
@@ -96,6 +121,14 @@ class Provenance(BaseModel):
         if stamped is not None:
             return cls.model_validate(stamped)
         return cls._rendered(content)
+
+    @classmethod
+    def latest_human(cls, messages: Sequence[_Message | Mapping[str, object]]) -> Self | None:
+        """What the newest message a person wrote in ``messages`` is, if any."""
+        for message in reversed(messages):
+            if (provenance := cls.of(message)) is not None and provenance.human:
+                return provenance
+        return None
 
     @classmethod
     def _rendered(cls, content: object) -> Self | None:

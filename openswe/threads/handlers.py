@@ -37,7 +37,6 @@ from openswe.threads.read_state import THREAD_READ_STATES
 from openswe.threads.runs import (
     _ASSISTANT_ID,
     QUEUED_BY_KEY,
-    dispatch_pending_follow_ups,
 )
 from openswe.threads.store import THREADS
 from openswe.threads.summary import (
@@ -165,15 +164,13 @@ async def get_dashboard_thread_queued_messages(
 
 async def _cancel_active_thread_runs(
     client: Any, thread_id: str, *, stopped_by: str | None = None
-) -> tuple[list[str], bool]:
+) -> list[str]:
     """Interrupt every live run on the thread, and report which ones those were.
 
     With ``stopped_by``, a follow-up someone else queued is left to run: their
     message would otherwise vanish, since only the stopper gets theirs back.
-    Also reports whether any such run was kept.
     """
     run_ids: set[str] = set()
-    kept = False
     for status in ("pending", "running"):
         offset = 0
         while True:
@@ -184,7 +181,6 @@ async def _cancel_active_thread_runs(
                     continue
                 queued_by = (run.get("metadata") or {}).get(QUEUED_BY_KEY)
                 if stopped_by is not None and queued_by not in {None, stopped_by}:
-                    kept = True
                     continue
                 run_ids.add(run_id)
             if len(runs) < 100:
@@ -197,7 +193,7 @@ async def _cancel_active_thread_runs(
             run_ids=cancelled,
             action="interrupt",
         )
-    return cancelled, kept
+    return cancelled
 
 
 def _stopped_metadata() -> dict[str, Any]:
@@ -235,30 +231,14 @@ async def cancel_dashboard_thread(
         await _assert_thread_postable(metadata, login, email)
 
     try:
-        cancelled_run_ids, kept_queued = await _cancel_active_thread_runs(
-            client, thread_id, stopped_by=login
-        )
+        await _cancel_active_thread_runs(client, thread_id, stopped_by=login)
     except Exception as exc:  # noqa: BLE001
         logger.exception("Failed to cancel active runs for thread %s", thread_id)
         raise HTTPException(502, "failed to request thread cancellation") from exc
     if on_interrupted is not None:
         await on_interrupted()
 
-    metadata_update: dict[str, Any] = _stopped_metadata()
-    await client.threads.update(thread_id=thread_id, metadata=metadata_update)
-    # A follow-up left queued picks the leftovers up with its first model call.
-    try:
-        run_id = (
-            None
-            if kept_queued or bot_triggered
-            else await dispatch_pending_follow_ups(thread_id, login, metadata, client=client)
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.exception("Failed to submit queued follow-up for thread %s", thread_id)
-        raise HTTPException(502, "stopped run but failed to submit queued follow-up") from exc
-    if run_id is not None:
-        metadata_update.update(latest_run_status="pending", latest_run_id=run_id)
-        await client.threads.update(thread_id=thread_id, metadata=metadata_update)
+    await client.threads.update(thread_id=thread_id, metadata=_stopped_metadata())
     thread = await client.threads.get(thread_id)
     return await _thread_summary(thread, viewer_login=login)
 
@@ -272,7 +252,7 @@ async def cancel_machine_thread(thread_id: str, principal: Principal) -> JsonObj
         raise HTTPException(404, "thread not found") from exc
     await principal.assert_can_post(thread_metadata(thread))
     try:
-        cancelled_run_ids, _ = await _cancel_active_thread_runs(client, thread_id)
+        await _cancel_active_thread_runs(client, thread_id)
     except Exception as exc:  # noqa: BLE001
         logger.exception(
             "Failed to cancel a machine thread's runs", extra={"agent_thread_id": thread_id}
@@ -301,7 +281,7 @@ async def admin_cancel_dashboard_thread(
         assert_thread_readable(thread_metadata(thread), login, email)
 
     try:
-        cancelled_run_ids, _ = await _cancel_active_thread_runs(client, thread_id)
+        await _cancel_active_thread_runs(client, thread_id)
     except Exception as exc:  # noqa: BLE001
         logger.exception("Failed to cancel active runs for thread %s", thread_id)
         raise HTTPException(502, "failed to request thread cancellation") from exc

@@ -7,12 +7,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
+from langchain_core.messages import HumanMessage
 
 from openswe import run_config
 from openswe.input_messages import human_input, person_introduction
 from openswe.message_queue import QueuedMessage
 from openswe.slack import allowed_bots
 from openswe.threads.index import IndexedThread
+from openswe.utils.dashboard_handoff import dashboard_input_context
 
 threads_tool = importlib.import_module("openswe.tools.threads")
 slack_channels = importlib.import_module("openswe.slack.tools.channels")
@@ -1371,8 +1373,22 @@ async def test_manage_thread_starts_idle_message_with_fixed_command(
     assert isinstance(command["id"], int)
     assert command["method"] == "run.start"
     assert "plan_mode" not in command["params"]["config"]["configurable"]
+    # A busy thread may take it into its live run.
+    assert "multitask_strategy" not in command["params"]
     assert awaited.kwargs["relayed_from"] == "coordinator"
     assert awaited.kwargs["relayed_origin"] == origin
+
+    # One that picks its model waits for a run of its own, which answers on that model.
+    await threads_tool.manage_thread(
+        "thread-1",
+        "send_message",
+        message="Continue",
+        model_id="anthropic:claude-fable-5-2",
+        effort="high",
+    )
+    awaited = proxy.await_args
+    assert awaited is not None
+    assert json.loads(awaited.args[2])["params"]["multitask_strategy"] == "enqueue"
 
 
 async def test_manage_thread_reports_run_start_error_envelope(
@@ -1423,16 +1439,32 @@ async def test_manage_thread_rejects_plan_format_conversion(
     update.assert_not_awaited()
 
 
+def _taken(relayed_from: str | None, *, kwargs: bool) -> HumanMessage:
+    """A person's web message as a run holds it once it took the message in: with its
+    provenance, or with only its envelope, as a message whose provenance was lost reads."""
+    built = human_input("Pushed the fix", dashboard_input_context("github:octocat", relayed_from))
+    return HumanMessage.model_validate(
+        {
+            "content": built["content"],
+            "additional_kwargs": built.get("additional_kwargs", {}) if kwargs else {},
+        }
+    )
+
+
 @pytest.mark.parametrize(
-    ("login", "relayed_from", "action", "queued_run_id", "allowed"),
+    ("login", "relayed_from", "action", "taken", "allowed"),
     [
         ("octocat", "coordinator", "send_message", None, True),
         ("other-user", "coordinator", "send_message", None, False),
         ("octocat", "unrelated", "send_message", None, False),
         ("octocat", "coordinator", "cancel", None, False),
-        ("octocat", "coordinator", "send_message", "worker-run", True),
-        ("octocat", "coordinator", "send_message", "previous-run", False),
-        ("octocat", None, "send_message", "worker-run", False),
+        # Relayed into a run that was already going, which took the message in.
+        ("octocat", "coordinator", "send_message", ["coordinator"], True),
+        # Text alone never vouches for a relay: a message can say anything.
+        ("octocat", "coordinator", "send_message", ["envelope:coordinator"], False),
+        # A person wrote since: the turn is theirs, no longer the relay's.
+        ("octocat", "coordinator", "send_message", ["coordinator", None], False),
+        ("octocat", None, "send_message", [None], False),
     ],
 )
 async def test_public_worker_can_only_reply_to_its_owners_relaying_private_thread(
@@ -1440,7 +1472,7 @@ async def test_public_worker_can_only_reply_to_its_owners_relaying_private_threa
     login: str,
     relayed_from: str | None,
     action: str,
-    queued_run_id: str | None,
+    taken: list[str | None] | None,
     allowed: bool,
 ) -> None:
     monkeypatch.setattr(threads_tool, "_actor", AsyncMock(return_value=_actor(login=login)))
@@ -1451,7 +1483,7 @@ async def test_public_worker_can_only_reply_to_its_owners_relaying_private_threa
             "configurable": {
                 "thread_id": "worker",
                 "run_id": "worker-run",
-                "relayed_from_thread_id": relayed_from if queued_run_id is None else None,
+                "relayed_from_thread_id": relayed_from if taken is None else None,
             }
         },
     )
@@ -1472,8 +1504,16 @@ async def test_public_worker_can_only_reply_to_its_owners_relaying_private_threa
     proxy = AsyncMock(return_value=(200, b'{"result":{"run_id":"report-run"}}', "application/json"))
     monkeypatch.setattr(threads_tool, "proxy_dashboard_thread_commands", proxy)
     state = (
-        {"relay_run_id": queued_run_id, "relayed_from_thread_id": relayed_from}
-        if queued_run_id is not None
+        {
+            "messages": [
+                _taken(
+                    entry.removeprefix("envelope:") if entry else None,
+                    kwargs=not (entry or "").startswith("envelope:"),
+                )
+                for entry in taken
+            ]
+        }
+        if taken is not None
         else None
     )
 

@@ -84,6 +84,7 @@ from langgraph_sdk.errors import NotFoundError  # noqa: E402
 from openswe.api.app import app  # noqa: E402
 from openswe.dashboard.oauth import COOKIE_NAME, issue_session  # noqa: E402
 from openswe.slack.records import lookup_slack_thread_id  # noqa: E402
+from openswe.threads.runtimes import MdaRun  # noqa: E402
 from openswe.users import User  # noqa: E402
 from openswe.utils.dashboard_ui import keep_dashboard_ui_last  # noqa: E402
 
@@ -414,11 +415,14 @@ async def control_github_event(request: Request) -> JSONResponse:
 
 @app.get("/control/thread-idle")
 async def control_thread_idle(thread_id: str) -> JSONResponse:
-    """How many runs an agent thread has had and whether none is queued or running."""
+    """How many runs an agent thread has had, how many are queued, how many a live run
+    took (MDA's steering), and whether none is queued or running."""
     runs = await get_client(url=BASE_URL).runs.list(thread_id, limit=100)
     return JSONResponse(
         {
             "runs": len(runs),
+            "pending": sum(run["status"] == "pending" for run in runs),
+            "taken": sum(MdaRun.model_validate(run).taken for run in runs),
             "idle": all(run["status"] not in {"pending", "running"} for run in runs),
         }
     )

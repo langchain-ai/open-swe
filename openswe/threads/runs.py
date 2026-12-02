@@ -36,10 +36,7 @@ from openswe.dashboard.settings import (
 )
 from openswe.dashboard.user_preferences import get_user_preferences
 from openswe.dispatch import (
-    FOLLOW_UP_PICKUP_KIND,
-    SERVER_STREAM,
     TURN_ATTRIBUTION_FIELDS,
-    RunFormat,
     _run_user_metadata,
     create_durable_run,
     dispatch_agent_run,
@@ -55,7 +52,6 @@ from openswe.input_messages import (
     injected_dynamic_context_hashes_from_metadata,
 )
 from openswe.invocation import new_invocation_id, with_invocation_id
-from openswe.message_queue import QueuedMessage
 from openswe.page_commands.offers import PageSession
 from openswe.plugins.records import PluginChat
 from openswe.projects.store import PROJECT_ID_KEY, PROJECTS, ProjectError
@@ -81,8 +77,7 @@ from openswe.threads.attachments import PendingAttachment
 from openswe.threads.creation import create_thread
 from openswe.threads.identity import ThreadIdentity
 from openswe.threads.principals import STARTED_BY_ID, STARTED_BY_NAME, Principal, ThreadType
-from openswe.threads.read_state import THREAD_READ_STATES
-from openswe.threads.start_request import SentRun, StartRequest
+from openswe.threads.start_request import StartRequest
 from openswe.threads.store import MAC_THREAD, THREADS
 from openswe.threads.summary import (
     DASHBOARD_SOURCE,
@@ -108,7 +103,7 @@ from openswe.utils.dashboard_handoff import (
 )
 from openswe.utils.dashboard_links import dashboard_thread_url
 from openswe.utils.json_types import as_json_object, as_thread_dict, thread_metadata
-from openswe.utils.thread_ops import langgraph_client, queue_message_for_thread
+from openswe.utils.thread_ops import langgraph_client
 from openswe.utils.thread_participants import participant_metadata
 from openswe.utils.thread_settings import thread_model_choice
 
@@ -1268,260 +1263,6 @@ def offload_requested(params: dict[str, Any]) -> bool:
     return (
         isinstance(configurable, dict) and configurable.get("offload_conversation") is True
     ) or (isinstance(content, str) and content.strip() == "/offload")
-
-
-async def steer_running_thread(
-    thread_id: str,
-    login: str,
-    command: dict[str, Any],
-    *,
-    metadata: dict[str, Any],
-    email: str | None = None,
-    relayed_origin: RunOrigin | None = None,
-    run_format: RunFormat = SERVER_STREAM,
-) -> SentRun:
-    """Deliver a ``run.start`` sent while a run is live into that run.
-
-    The message is left for the run to pick up before its next model call. A run
-    started for the message because the live one ended meanwhile streams in
-    ``run_format``.
-    """
-    params = command.get("params")
-    if not isinstance(params, dict):
-        params = {}
-    content = _command_message_content(params)
-    replies = _command_message_replies(params)
-    relayed_from = _relayed_from(params)
-    command_images = _dashboard_images_from_content(content)
-    if DashboardImageBody.files_in(content):
-        raise HTTPException(409, "files can be attached once the agent has finished its run")
-    if not _command_prompt_text(content) and not command_images and not replies:
-        raise HTTPException(422, "a follow-up needs a message")
-
-    client = langgraph_client()
-    latest_run_id = metadata.get("latest_run_id")
-    live_run_id = latest_run_id if isinstance(latest_run_id, str) and latest_run_id else None
-    # The run keeps the model it started with, so images are held to it. Thread
-    # metadata may already name the model of a follow-up queued behind it.
-    live_run_metadata, history = await asyncio.gather(
-        _run_metadata(client, thread_id, live_run_id), _ThreadHistory.of(thread_id)
-    )
-    run_model = live_run_metadata.get(RUN_MODEL_KEY)
-    image_blocks = _image_blocks(
-        command_images,
-        model_id=run_model if isinstance(run_model, str) else thread_model_choice(metadata)[0],
-    )
-
-    structured, _ = await _attributed_run_messages(
-        login,
-        metadata=metadata,
-        history=history,
-        content=content,
-        email=email,
-        relayed_from=relayed_from,
-        replies=replies,
-    )
-    client_message_id = _command_message_id(params)
-    message_id = (
-        client_message_id
-        if client_message_id and client_message_id not in history.message_ids
-        else str(uuid.uuid7())
-    )
-    structured[-1]["id"] = message_id
-
-    await PendingAttachment.store(thread_id, _pending_attachments(command_images, message_id))
-
-    payload: dict[str, Any] = {
-        "text": _command_prompt_text(content),
-        "images": list(image_blocks),
-        "sender": {
-            **ThreadIdentity(login).person,
-            "platform": "langsmith" if ThreadIdentity(login).user_id else "github",
-            **({"email": email} if email else {}),
-        },
-        "queue_id": message_id,
-        REPLIES_KEY: [reply.model_dump() for reply in replies],
-        "surface": "automation" if relayed_from else "web",
-        "created_at_ms": _now_ms(),
-    }
-    if relayed_from:
-        payload[RELAYED_FROM_KEY] = relayed_from
-        payload["origin"] = RunOrigin.resolve(relayed_origin).value
-    elif metadata.get("source") == "slack":
-        payload["source"] = DASHBOARD_SOURCE
-    if not await queue_message_for_thread(thread_id, payload):
-        raise HTTPException(502, "failed to deliver the follow-up to the running agent")
-    # The run may have ended between the busy check and the store write, past
-    # the completion hook's own look at the store. ``reject`` keeps the two
-    # from racing each other into a second run.
-    if not await _run_is_live(client, thread_id, live_run_id):
-        try:
-            dispatched = await dispatch_pending_follow_ups(
-                thread_id,
-                login,
-                metadata,
-                client=client,
-                multitask_strategy="reject",
-                run_format=run_format,
-            )
-        except Exception:  # noqa: BLE001
-            logger.warning(
-                "Could not start a run for a follow-up steered after the run ended",
-                exc_info=True,
-                extra={"steer": {"thread_id": thread_id, "message_id": message_id}},
-            )
-        else:
-            live_run_id = dispatched or live_run_id
-
-    now_ms = _now_ms()
-    await client.threads.update(
-        thread_id=thread_id,
-        metadata={
-            "updated_at_ms": now_ms,
-            **await participant_metadata(metadata, login=login, email=email),
-        },
-    )
-    if not relayed_from:
-        await _SlackWebHandoff(thread_id, metadata).notify()
-    return SentRun(thread_id=thread_id, run_id=live_run_id, message_id=message_id, steered=True)
-
-
-async def _run_is_live(client: Any, thread_id: str, run_id: str | None) -> bool:
-    if run_id is None:
-        return False
-    try:
-        run = await client.runs.get(thread_id, run_id)
-    except Exception:  # noqa: BLE001
-        logger.debug("Could not read run %s after steering", run_id, exc_info=True)
-        return False
-    status = run.get("status") if isinstance(run, Mapping) else getattr(run, "status", None)
-    return status in {"pending", "running"}
-
-
-async def _run_metadata(client: Any, thread_id: str, run_id: str | None) -> Mapping[str, Any]:
-    if run_id is None:
-        return {}
-    try:
-        run = await client.runs.get(thread_id, run_id)
-    except Exception:  # noqa: BLE001
-        logger.debug("Could not read run %s before steering", run_id, exc_info=True)
-        return {}
-    metadata = run.get("metadata") if isinstance(run, Mapping) else None
-    return metadata if isinstance(metadata, Mapping) else {}
-
-
-async def queue_follow_up_run(
-    thread_id: str,
-    login: str,
-    command: dict[str, Any],
-    *,
-    metadata: dict[str, Any],
-    email: str | None = None,
-    relayed_origin: RunOrigin | None = None,
-    run_format: RunFormat = SERVER_STREAM,
-) -> SentRun:
-    """Hold a ``run.start`` sent while a run is live until that run ends.
-
-    The message gets its own run, created with LangGraph's ``enqueue`` strategy
-    so the platform starts it when the thread goes idle, from any client and
-    with this browser long gone. The run streams in ``run_format``.
-    """
-    params = command.get("params")
-    # An agent's relayed message is not its sender's own: it acts as no one.
-    relayed = isinstance(params, dict) and bool(params.get(RELAYED_FROM_KEY))
-    handoff = _SlackWebHandoff(thread_id, metadata)
-    enriched = await _enrich_run_start_command(
-        thread_id,
-        login,
-        command,
-        metadata=metadata,
-        email=email,
-        relayed_origin=relayed_origin,
-    )
-    enriched_params: dict[str, Any] = enriched["params"]
-    configurable: dict[str, Any] = enriched_params["config"]["configurable"]
-    run_input = enriched_params.get("input")
-    try:
-        run = await create_durable_run(
-            thread_id,
-            _ASSISTANT_ID,
-            input=run_input if isinstance(run_input, dict) else {},
-            config={"configurable": configurable},
-            # Only its sender may withdraw it (``proxy_dashboard_thread_run_cancel``).
-            metadata={**enriched_params["metadata"], QUEUED_BY_KEY: login},
-            source=DASHBOARD_SOURCE,
-            origin=configurable["origin"],
-            thread_title=None,
-            client=langgraph_client(),
-            multitask_strategy="enqueue",
-            # On a channel's thread it starts as its sender, as their message would.
-            as_sender=not relayed,
-            run_format=run_format,
-        )
-        run_id = run.get("run_id") if isinstance(run, dict) else None
-        if not isinstance(run_id, str) or not run_id:
-            raise HTTPException(502, "LangGraph did not return a run id for the queued follow-up")
-    except Exception:
-        logger.warning(
-            "Could not queue a follow-up", exc_info=True, extra={"queue": {"thread_id": thread_id}}
-        )
-        raise
-
-    if chats_beside_plugin(metadata):
-        user = await User.for_person(ThreadIdentity(login).person)
-        if user:
-            await PluginChat.deliver_input(thread_id, user.id, run_input)
-
-    if not relayed:
-        await handoff.notify()
-    return SentRun(thread_id=thread_id, run_id=run_id, queued=True)
-
-
-async def dispatch_pending_follow_ups(
-    thread_id: str,
-    login: str,
-    metadata: Mapping[str, Any],
-    *,
-    client: Any,
-    multitask_strategy: str = "interrupt",
-    run_format: RunFormat = SERVER_STREAM,
-) -> str | None:
-    """Start a run for follow-ups a finished run never got to.
-
-    A message steered into a run after its last model call is still waiting in
-    the store; the new run's first model call picks it up. Returns the run id,
-    or ``None`` when nothing was waiting. The run answers, and acts as, the person
-    who sent the newest of them from the web; otherwise it is ``login``'s and acts
-    as no one.
-    """
-    queued = await QueuedMessage.for_thread(thread_id)
-    if not queued:
-        return None
-    sender = queued[-1].web_sender
-    configurable = await _build_dashboard_configurable(thread_id, sender or login, metadata)
-    run = await dispatch_agent_run(
-        thread_id,
-        None,
-        configurable,
-        source=DASHBOARD_SOURCE,
-        origin=queued[-1].origin.value,
-        thread_title=None,
-        input={"messages": []},
-        metadata={"kind": FOLLOW_UP_PICKUP_KIND},
-        client=client,
-        multitask_strategy=multitask_strategy,
-        as_sender=sender is not None,
-        run_format=run_format,
-    )
-    run_id = run.get("run_id") if isinstance(run, dict) else None
-    if not isinstance(run_id, str):
-        return None
-    # The run starts with no message of its own, so its start can't name who asked: the
-    # web sender's reply is theirs to read.
-    person = await ThreadIdentity(sender).user() if sender is not None else None
-    if person is not None:
-        await THREAD_READ_STATES.asked(thread_id, person.id, run_id)
-    return run_id
 
 
 class _SlackWebHandoff:

@@ -1,10 +1,10 @@
-"""Shared LangGraph thread helpers for the dashboard.
+"""Shared LangGraph thread helpers.
 
 The webhook triggers (Slack / Linear / GitHub) dispatch through
 ``openswe.dispatch.dispatch_agent_run`` with ``multitask_strategy="interrupt"``,
-so they no longer need a busy-check or an in-process lock. The follow-up queue
-(``openswe.message_queue``) is retained for the dashboard's deliberate "inject a
-follow-up into a run that's already in flight" path.
+so they no longer need a busy-check or an in-process lock. The message queue
+(``openswe.message_queue``) holds the notes Slack and background work leave for a
+run already in flight.
 """
 
 import logging
@@ -35,16 +35,9 @@ async def queue_system_note_for_thread(thread_id: str, note: str) -> bool:
 
 
 async def queue_message_for_thread(thread_id: str, message_content: QueuedContent) -> bool:
-    """Queue a follow-up message for a busy thread's next model call.
-
-    Used by the dashboard to inject a follow-up into a run that's already in
-    flight; webhook triggers use ``multitask_strategy="interrupt"`` instead.
-    """
-    queue_id = message_content.get("queue_id") if isinstance(message_content, dict) else None
+    """Queue a message, as its writer built it, for a busy thread's next model call."""
     try:
-        await QueuedMessage.put(
-            thread_id, message_content, queue_id=queue_id if isinstance(queue_id, str) else None
-        )
+        await QueuedMessage.put(thread_id, message_content)
         logger.info("Queued message for thread %s", thread_id)
         return True
     except Exception:

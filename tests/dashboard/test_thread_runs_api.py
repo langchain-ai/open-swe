@@ -11,8 +11,9 @@ import pytest
 from fastapi import FastAPI
 from pydantic import JsonValue
 
+from openswe import dispatch
 from openswe.dashboard.oauth import require_session
-from openswe.dispatch import SERVER_STREAM, RunFormat
+from openswe.dispatch import SERVER_STREAM
 from openswe.threads import index, proxy, routes, runtimes
 from openswe.threads.principals import Principal, require_principal
 from openswe.threads.start_request import SentRun
@@ -436,7 +437,7 @@ async def test_a_reader_joining_a_run_never_gets_its_token(mda: Mda, dashboard: 
     ]
 
 
-async def test_a_message_steered_into_someone_elses_run_never_gets_its_token(
+async def test_a_message_answered_with_someone_elses_run_never_gets_its_token(
     monkeypatch: pytest.MonkeyPatch, mda: Mda, dashboard: Dashboard
 ) -> None:
     await _thread({**SHARED, "latest_run_id": RUN}, status="busy")
@@ -450,10 +451,10 @@ async def test_a_message_steered_into_someone_elses_run_never_gets_its_token(
         },
     )
 
-    async def steer(*args: object, **kwargs: object) -> SentRun:
+    async def follow_up(*args: object, **kwargs: object) -> SentRun:
         return SentRun(run_id=RUN, steered=True)
 
-    monkeypatch.setattr(proxy, "steer_running_thread", steer)
+    monkeypatch.setattr(proxy.ThreadSend, "_follow_up", follow_up)
     dashboard.login = "bob"
 
     response = await dashboard.request(
@@ -660,42 +661,33 @@ async def test_a_message_starts_an_old_format_run_and_streams_it_from_its_first_
 
 
 @pytest.mark.parametrize(
-    ("strategy", "handled", "streamed"),
+    ("strategy", "takeable"),
     [
-        pytest.param("interrupt", "steered", RUN, id="steers-into-the-live-run"),
-        pytest.param("enqueue", "queued", "queued-run", id="queues-when-asked"),
+        pytest.param(None, True, id="steers-by-default"),
+        pytest.param("interrupt", True, id="steers-whatever-else-it-asks"),
+        pytest.param("enqueue", False, id="waits-when-asked"),
     ],
 )
-async def test_a_message_on_a_busy_thread_streams_the_run_it_joined_or_waits_for(
+async def test_a_message_on_a_busy_thread_waits_as_a_run_the_live_one_may_take(
     monkeypatch: pytest.MonkeyPatch,
     mda: Mda,
     dashboard: Dashboard,
+    people: None,
     strategy: str | None,
-    handled: str,
-    streamed: str,
+    takeable: bool,
 ) -> None:
-    """As ``/commands`` does: busy and not ``enqueue`` steers into the live run."""
+    """A follow-up is a queued run of its own. Unless its sender asked it to wait, MDA's
+    steering may take it into the live run; it carries the webhook the live run has."""
+    monkeypatch.setattr(dispatch, "COMPLETION_WEBHOOK_URL", "https://backend.test/run-complete")
     await _thread({**SHARED, "latest_run_id": RUN}, status="busy")
-    mda.answers[("GET", f"/threads/{THREAD}/runs/queued-run")] = lambda _: httpx2.Response(
+    mda.answers[("POST", f"/threads/{THREAD}/runs")] = lambda _: httpx2.Response(
         200, json={"run_id": "queued-run", "thread_id": THREAD, "status": "pending"}
     )
     mda.answers[("GET", f"/threads/{THREAD}/runs/queued-run/stream")] = lambda request: mda.sse(
         request, f"/threads/{THREAD}/runs/queued-run"
     )
-    follow_ups: list[tuple[str, object]] = []
-
-    async def steer(*args: object, run_format: object, **kwargs: object) -> SentRun:
-        follow_ups.append(("steered", run_format))
-        return SentRun(run_id=RUN, steered=True)
-
-    async def queue(*args: object, run_format: object, **kwargs: object) -> SentRun:
-        follow_ups.append(("queued", run_format))
-        return SentRun(run_id="queued-run", queued=True)
-
-    monkeypatch.setattr(proxy, "steer_running_thread", steer)
-    monkeypatch.setattr(proxy, "queue_follow_up_run", queue)
     run: dict[str, JsonValue] = {
-        "input": {"messages": [{"type": "human", "content": "and this"}]},
+        "input": {"messages": [{"type": "human", "content": "and this", "id": "m-2"}]},
         "stream_mode": ["values"],
         "on_disconnect": "cancel",
     }
@@ -705,16 +697,19 @@ async def test_a_message_on_a_busy_thread_streams_the_run_it_joined_or_waits_for
     response = await dashboard.request("POST", f"/threads/{THREAD}/runs/stream", json=run)
 
     assert response.status_code == 200
-    assert response.headers["content-location"] == f"/threads/{THREAD}/runs/{streamed}"
-    assert response.headers.get("x-robin-steered") == ("true" if handled == "steered" else None)
-    [(how, run_format)] = follow_ups
-    assert how == handled
-    # A run started for the message streams as its client asked.
-    assert run_format == RunFormat.of({"stream_mode": ["values"], "stream_resumable": True})
-    assert mda.sent("POST", f"/threads/{THREAD}/runs") == []
-    [(_, joined)] = mda.sent("GET", f"/threads/{THREAD}/runs/{streamed}/stream")
-    # Leaving stops the message's own run, never the one it steered into.
-    cancels = "0" if handled == "steered" else "1"
+    assert response.headers["content-location"] == f"/threads/{THREAD}/runs/queued-run"
+    assert response.headers.get("x-robin-steered") == ("true" if takeable else None)
+    started = mda.started()
+    assert started["multitask_strategy"] == "enqueue"
+    # Its sender alone may withdraw it.
+    assert started["metadata"]["queued_by"] == "ada"
+    assert started["metadata"].get("mda_takeable") is (True if takeable else None)
+    assert started["webhook"] == "https://backend.test/run-complete"
+    [message] = started["input"]["messages"]
+    assert set(started["input"]) == {"messages"} and message["id"] == "m-2"
+    [(_, joined)] = mda.sent("GET", f"/threads/{THREAD}/runs/queued-run/stream")
+    # Leaving stops the message's own run only while it waits on its own.
+    cancels = "0" if takeable else "1"
     assert joined.url.query.decode() == f"cancel_on_disconnect={cancels}"
 
 
@@ -1014,50 +1009,6 @@ async def test_a_run_created_without_stream_fields_streams_as_the_servers_runs_d
     assert response.status_code == 200
     started = mda.started()
     assert {key: started.get(key) for key in SERVER_STREAM.fields} == SERVER_STREAM.run_fields()
-
-
-@pytest.mark.parametrize(
-    ("strategy", "handled", "answered"),
-    [
-        pytest.param("enqueue", "queued", "queued-run", id="queues-on-enqueue"),
-        pytest.param(None, "steered", RUN, id="steers-otherwise"),
-    ],
-)
-async def test_a_run_created_on_a_busy_thread_queues_or_steers_as_commands_do(
-    monkeypatch: pytest.MonkeyPatch,
-    mda: Mda,
-    dashboard: Dashboard,
-    strategy: str | None,
-    handled: str,
-    answered: str,
-) -> None:
-    await _thread({**SHARED, "latest_run_id": RUN}, status="busy")
-    mda.answers[("GET", f"/threads/{THREAD}/runs/queued-run")] = lambda _: httpx2.Response(
-        200, json={"run_id": "queued-run", "thread_id": THREAD, "status": "pending"}
-    )
-    follow_ups: list[str] = []
-
-    async def steer(*args: object, **kwargs: object) -> SentRun:
-        follow_ups.append("steered")
-        return SentRun(run_id=RUN, steered=True)
-
-    async def queue(*args: object, **kwargs: object) -> SentRun:
-        follow_ups.append("queued")
-        return SentRun(run_id="queued-run", queued=True)
-
-    monkeypatch.setattr(proxy, "steer_running_thread", steer)
-    monkeypatch.setattr(proxy, "queue_follow_up_run", queue)
-    run: dict[str, JsonValue] = {"input": {"messages": [{"type": "human", "content": "and"}]}}
-    if strategy is not None:
-        run["multitask_strategy"] = strategy
-
-    response = await dashboard.request("POST", f"/threads/{THREAD}/runs", json=run)
-
-    assert response.status_code == 200
-    assert follow_ups == [handled]
-    assert response.json()["run_id"] == answered
-    assert response.headers.get("x-robin-steered") == ("true" if handled == "steered" else None)
-    assert mda.sent("POST", f"/threads/{THREAD}/runs") == []
 
 
 async def test_a_run_created_with_a_command_answers_the_interrupt(

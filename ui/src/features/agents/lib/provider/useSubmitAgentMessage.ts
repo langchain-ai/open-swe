@@ -42,6 +42,19 @@ function setPendingMessage(
   }
 }
 
+// Once the server holds a message, it no longer reads as sending, even while it
+// waits for the live run to take it. A row already dropped stays dropped.
+function markPendingMessageSent(thread: AgentThread, id: string): AgentThread {
+  return {
+    ...thread,
+    pendingMessages: thread.pendingMessages?.map((item) =>
+      item.id === id && item.status === "sending"
+        ? { ...item, status: "sent" }
+        : item
+    ),
+  }
+}
+
 /** Human-readable reason a send failed, shown under the failed bubble. */
 export function describeSendError(error: unknown): string {
   if (error instanceof AgentsApiError) {
@@ -160,7 +173,10 @@ export function useSubmitAgentMessage(threadId: string) {
 
         void source
           .startRun({
-            onAccepted: () => action.accepted(),
+            onAccepted: () => {
+              action.accepted()
+              updateThread((thread) => markPendingMessageSent(thread, id))
+            },
             onRejected: (error: unknown) => action.failed(error),
             message: {
               id,

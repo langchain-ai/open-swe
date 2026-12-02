@@ -65,7 +65,7 @@ from openswe.threads.workflow_approval import (
 from openswe.tools.mcp_exposure import expose_mcp
 from openswe.trace_metadata import RunOrigin
 from openswe.users import User
-from openswe.utils.dashboard_handoff import RELAY_RUN_ID_KEY, RELAYED_FROM_KEY
+from openswe.utils.dashboard_handoff import RELAYED_FROM_KEY
 from openswe.utils.dashboard_links import (
     dashboard_plan_url,
     dashboard_thread_id,
@@ -1137,20 +1137,19 @@ async def _send_message(
     model_id: str | None,
     effort: str | None,
 ) -> dict[str, Any]:
-    # The dashboard's own send: a busy thread gets the message steered into its
-    # open turn or queued as a follow-up run, both shown on the transcript at once.
+    # The dashboard's own send: a busy thread gets the message as a follow-up run queued
+    # behind the live one, which the live run may take into its conversation.
     # Marked as relayed so it never moves the recipient's conversation to Web.
     configurable: dict[str, Any] = {}
+    params: dict[str, Any] = {
+        "input": {"messages": [{"type": "human", "content": message}]},
+        "config": {"configurable": configurable},
+    }
     if model_id and effort:
         configurable.update(agent_model_id=model_id, agent_effort=effort)
-    command = {
-        "id": 1,
-        "method": "run.start",
-        "params": {
-            "input": {"messages": [{"type": "human", "content": message}]},
-            "config": {"configurable": configurable},
-        },
-    }
+        # A run that took it would answer on its own model: it waits for a run of its own.
+        params["multitask_strategy"] = "enqueue"
+    command = {"id": 1, "method": "run.start", "params": params}
     caller = RunConfig.from_config(_config())
     caller_thread_id = caller.thread_id
     status_code, content, _ = await proxy_dashboard_thread_commands(
@@ -1352,13 +1351,11 @@ async def manage_thread(
         admin_override = action == "admin_cancel" and actor.admin
         configurable = as_json_object(_config().get("configurable"))
         relayed_from = configurable.get(RELAYED_FROM_KEY)
-        # Queued provenance is checkpointed, so only the run its inbox read it for may use it.
-        if (
-            state
-            and configurable.get("run_id")
-            and state.get(RELAY_RUN_ID_KEY) == configurable["run_id"]
-        ):
-            relayed_from = state.get(RELAYED_FROM_KEY)
+        # The newest message a person wrote says whether the turn was relayed: a run may
+        # have taken it in after it started (MDA's steering), with its run config left behind.
+        messages = state.get("messages") if state else None
+        if isinstance(messages, list) and (asker := Provenance.latest_human(messages)):
+            relayed_from = asker.relayed_from
         resolved = await _authorized_locator(
             thread_id,
             actor,

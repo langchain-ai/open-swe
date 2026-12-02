@@ -16,7 +16,6 @@ from openswe.sandboxes.tool_runtime import ModelChoice, SurfaceModels, ToolSurfa
 from openswe.schedules.policy import AutomationPolicy
 from openswe.server import PrepareAgentRunMiddleware, _registered_tool_name, agent_catalog
 from openswe.threads import index
-from openswe.threads.inbox import ThreadInbox
 from openswe.threads.index import IndexedThread
 from openswe.utils import thread_reads
 from tests.conftest import ThreadStoreOverClient
@@ -891,33 +890,6 @@ async def test_slack_question_joins_the_experiment_after_dashboard_handoff(
         captured = await _agent_catalog(config, profile={"model_routing_enabled": True})
         # A Slack question is in the experiment like any other message.
         assert cast(ToolSurface, captured["surface"]).loop.model_experiment == "performance"
-
-
-async def test_queued_images_reach_vision_fallback_for_text_only_main_model(
-    text_only_model: str,
-    registry_db: None,
-) -> None:
-    from langchain_core.messages import convert_to_messages
-
-    from openswe.message_queue import QueuedMessage
-
-    config = _base_config()
-    planned = await _agent_catalog(
-        config,
-        thread_settings={"model_id": text_only_model},
-    )
-    url = "https://example.com/image.png"
-    image = {"type": "image_url", "image_url": {"url": url}}
-    await QueuedMessage.put("thread-ctx", {"text": "Explain this", "image_urls": [url]})
-    surface = cast(ToolSurface, planned["surface"])
-    assert surface.inbox is not None
-    with patch("openswe.threads.inbox.fetch_image_block", return_value=image):
-        taken = await ThreadInbox("thread-ctx").read("run-1", surface.inbox)
-    messages = convert_to_messages(taken.messages)
-    content = messages[-1].content
-    assert isinstance(content, list) and image in content
-    models = _models(planned)
-    assert models.vision is not None and models.vision.model_id != models.main.model_id
 
 
 @pytest.mark.asyncio

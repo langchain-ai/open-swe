@@ -1,7 +1,6 @@
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -10,14 +9,12 @@ import pytest
 from openswe import completion, session_cost
 from openswe.github import webhook
 from openswe.jobs import queue
-from openswe.message_queue import QueuedMessage
 from openswe.review import model_access, run_failure
 from openswe.review.model_access import BlockedReview
 from openswe.review_scout.launch import ReviewScoutTarget
 from openswe.run_config import RunConfig
 from openswe.slack import thinking as slack_thinking
-from openswe.tasks import events, store
-from openswe.threads import index, runs
+from openswe.threads import index
 from openswe.webhooks import common as webhook_common
 from tests.conftest import MemoryEventClaims, serve_runs_from
 
@@ -483,82 +480,6 @@ async def test_a_channel_run_leaves_its_failure_to_the_channel(
     # A run the backend started on the same thread still goes to its failure reply.
     await completion.handle_run_completion({"thread_id": "t1", "run_id": "run-2", "status": status})
     notify.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("status", "metadata", "worker", "cancelled", "picks_up"),
-    [
-        ("success", {}, False, False, True),
-        ("error", {}, False, False, False),
-        ("success", {"kind": "follow_up_pickup"}, False, False, False),
-        ("success", {}, True, False, True),
-        ("success", {}, True, True, False),
-        # The backend starts the pickup on an MDA channel's thread through its ingress.
-        ("success", {"channel": "linear"}, False, False, True),
-        ("success", {"channel": "linear", "kind": "follow_up_pickup"}, False, False, False),
-    ],
-)
-async def test_leftover_follow_ups_get_one_pickup_run(
-    monkeypatch: pytest.MonkeyPatch,
-    registry_db: None,
-    status: str,
-    metadata: dict[str, object],
-    worker: bool,
-    cancelled: bool,
-    picks_up: bool,
-) -> None:
-    pending = {"text": "Check logout too", "source": "dashboard"}
-    await QueuedMessage.put("t1", pending)
-    client = SimpleNamespace(
-        threads=_FakeThreads({"source": "dashboard", "owner_login": "owner"}),
-        runs=SimpleNamespace(list=AsyncMock(return_value=[])),
-    )
-    dispatched: list[dict[str, object]] = []
-
-    async def dispatch(
-        thread_id: str, content: object, configurable: dict[str, object], **kwargs: object
-    ) -> dict[str, str]:
-        dispatched.append(
-            {
-                "thread_id": thread_id,
-                "input": kwargs["input"],
-                "metadata": kwargs["metadata"],
-                "strategy": kwargs["multitask_strategy"],
-            }
-        )
-        return {"run_id": "pickup-run"}
-
-    monkeypatch.setattr(completion, "langgraph_client", lambda: client)
-    monkeypatch.setattr(events, "worker_finished", AsyncMock(return_value=worker))
-    monkeypatch.setattr(
-        store.TaskDelegation, "get", AsyncMock(return_value=SimpleNamespace(cancelled=cancelled))
-    )
-    monkeypatch.setattr(
-        runs, "_build_dashboard_configurable", AsyncMock(return_value={"github_login": "owner"})
-    )
-    monkeypatch.setattr(runs, "dispatch_agent_run", dispatch)
-    monkeypatch.setattr(
-        completion.ReviewOutcomes, "completed", AsyncMock(side_effect=RuntimeError("storage down"))
-    )
-
-    await completion.handle_run_completion(
-        {"thread_id": "t1", "run_id": "run-1", "status": status, "metadata": metadata}
-    )
-
-    assert dispatched == (
-        [
-            {
-                "thread_id": "t1",
-                "input": {"messages": []},
-                "metadata": {"kind": completion.FOLLOW_UP_PICKUP_KIND},
-                "strategy": "reject",
-            }
-        ]
-        if picks_up
-        else []
-    )
-    assert [message.content for message in await QueuedMessage.for_thread("t1")] == [pending]
 
 
 @pytest.mark.asyncio

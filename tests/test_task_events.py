@@ -385,7 +385,6 @@ async def test_duplicate_completion_delivers_one_durable_result_to_idle_or_busy_
     if busy:
         client.threads.get.return_value = {"status": "idle"}
         monkeypatch.setattr(completion, "_finalize_agent_usage_telemetry", AsyncMock())
-        monkeypatch.setattr(completion, "_start_run_for_pending_follow_ups", AsyncMock())
         monkeypatch.setattr(completion, "_handle_successful_run", AsyncMock())
         subscriptions = AsyncMock()
         monkeypatch.setattr(events.EventSubscription, "deliver_to", subscriptions)
@@ -562,11 +561,11 @@ async def test_repaired_task_thread_checkpoints_owed_messages_once(
     inbox = ThreadInbox(thread_id)
     spec = InboxSpec(events=True)
 
-    taken = await inbox.read("run-1", spec)
+    taken = await inbox.read(spec)
     assert taken.messages[-1]["id"] == f"event-match:{message.id}"
     assert "Check logout too" in taken.messages[-1]["content"]
     await inbox.receive(events=taken.events)
-    assert (await inbox.read("run-1", spec)).messages == []
+    assert (await inbox.read(spec)).messages == []
     async with postgres.session() as session:
         saved = await session.get_one(TaskMessage, message.id)
         assert saved.delivered_at is not None

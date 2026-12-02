@@ -196,6 +196,8 @@ class _Turn:
 
     def __init__(self, messages: Sequence[AnyMessage], guards: Collection[str]) -> None:
         self.messages = list(messages)
+        # What the message that opened the turn is, when the loop can tell.
+        self.opened_by: Provenance | None = None
         for index in range(len(self.messages) - 1, -1, -1):
             message = self.messages[index]
             provenance = Provenance.of(message)
@@ -204,8 +206,16 @@ class _Turn:
                 or provenance.human
                 or (provenance.kind == "system" and provenance.sender not in guards)
             ):
+                self.opened_by = provenance
                 self.messages = self.messages[index + 1 :]
                 break
+
+    @property
+    def asked_on_web(self) -> bool:
+        """Whether a person opened the turn from the web, where its answer goes."""
+        return (
+            self.opened_by is not None and self.opened_by.human and self.opened_by.surface == "web"
+        )
 
     def calls(self) -> list[Mapping[str, object]]:
         return [
@@ -579,6 +589,16 @@ class RunLoop:
         ]
         return _json_dicts.validate_python(messages_to_dict(added))
 
+    def moved_to_web(self, state: Mapping[str, object]) -> dict[str, JsonValue] | None:
+        """The held state that sends a Slack run's answers to the web once a person asked
+        there: a follow-up the run took while it ran (MDA's steering), as the handoff notice
+        sent with it says. ``None`` when they stay where they are."""
+        if self.rules.reply is None or _held(state).get("reply_surface") != "slack":
+            return None
+        if not _Turn(_messages(state), self._guards).asked_on_web:
+            return None
+        return {"reply_surface": "web", "reply_nudges": 0}
+
     async def _reply(
         self,
         rules: ReplyRules,
@@ -588,6 +608,8 @@ class RunLoop:
     ) -> PhaseResult:
         if held.get("reply_surface") != "slack":
             return PhaseResult(update=update)
+        if (moved := self.moved_to_web(state)) is not None:
+            return PhaseResult(update={**update, **moved})
         turn = _Turn(_messages(state), self._guards)
         if self._replied(rules, turn):
             return PhaseResult(update={**update, "reply_nudges": 0})

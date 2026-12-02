@@ -123,6 +123,26 @@ it("drops only the viewer's own queued runs after a stop when the runs can't be 
   expect(queue.cancel.mock.calls).toEqual([["mine"]])
 })
 
+it("shows a follow-up the live run took in the conversation only, not also as queued", () => {
+  const queued = (id: string) => ({
+    id,
+    runId: id,
+    createdAt: new Date(2_000),
+    values: { messages: [{ id: `${id}-message`, content: "Also X" }] },
+  })
+  queue.entries = [queued("taken"), queued("waiting")]
+  stream.messages = [
+    new HumanMessage({ id: "ask", content: "Fix it" }),
+    new HumanMessage({ id: "taken-message", content: "Also X" }),
+  ]
+  const { result } = renderHook(() => useAgentStreamSource("thread-1"))
+
+  expect(result.current.queued.map((turn) => turn.turnId)).toEqual(["waiting"])
+  expect(
+    result.current.messages.filter((message) => message.id === "taken-message")
+  ).toHaveLength(1)
+})
+
 const error = new Error("Run failed")
 const refusal = new AgentsApiError(410, "This thread is read-only.")
 

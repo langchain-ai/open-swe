@@ -34,6 +34,7 @@ from managed_deepagents._connections import (
     TRUSTED_BACKEND_PROVIDER,
     resolve_agent_auth_base_url,
 )
+from managed_deepagents._steering import TAKEABLE_METADATA_KEY
 from pydantic import BaseModel, JsonValue, TypeAdapter
 from runtime_api.provenance import Provenance
 
@@ -156,10 +157,17 @@ class MdaRun(BaseModel):
     # When its status last changed: when it ended, once it has.
     updated_at: datetime | None = None
     metadata: dict[str, JsonValue] = {}
+    cancel_reason: str | None = None
 
     @property
     def active(self) -> bool:
         return self.status in ("pending", "running")
+
+    @property
+    def taken(self) -> bool:
+        """Whether a live run took this queued run's messages into its own (MDA's
+        steering), so this one never ran."""
+        return self.status == "interrupted" and (self.cancel_reason or "").startswith("taken")
 
     @staticmethod
     def client_view(run: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
@@ -180,6 +188,8 @@ class MdaRun(BaseModel):
 
 
 _runs = TypeAdapter(list[MdaRun])
+# Enough newest runs to see past the follow-ups a live run took (MDA's steering).
+_LATEST_RUN_LOOKBACK: Final = 20
 # Without a select MDA lists each run whole, its kwargs (input, config, context) included.
 _RUN_FIELDS: Final = tuple(("select", field) for field in MdaRun.model_fields)
 
@@ -851,12 +861,17 @@ class MdaRuntime:
             **start.run_format.run_fields(),
             "on_completion": "keep",
             "if_not_exists": "create",
-            # A run begun since the caller found the thread idle is never stopped or
-            # queued behind here: the start is refused, and the caller steers or queues.
-            "multitask_strategy": "reject",
+            # A follow-up waits behind the live run. Any other run begun since the caller
+            # found the thread idle is never stopped or queued behind here: the start is
+            # refused, and the caller sends it as a follow-up instead.
+            "multitask_strategy": "enqueue" if start.follow_up is not None else "reject",
         }
         if start.command is not None:
             payload["command"] = start.command
+        if start.takeable:
+            # MDA's steering takes only a run marked so, and one with the live run's own
+            # webhook, which reports the taken message's work when that run ends.
+            payload["metadata"] = {**write.acting(start.metadata), TAKEABLE_METADATA_KEY: True}
         # As on dispatched runs: the run-complete webhook settles the thread in the index.
         if dispatch.COMPLETION_WEBHOOK_URL:
             payload["webhook"] = dispatch.COMPLETION_WEBHOOK_URL
@@ -929,14 +944,17 @@ class _MdaThreads(_SdkThreads):
         )
 
     async def latest_run(self, thread_id: str) -> MdaRun | None:
+        """The thread's newest run that ran or will run: a queued run a live one took never
+        did, and the run that took it is the one that says how the thread ended."""
         async with self.runtime.read_http as client:
             response = await client.get(
-                f"/threads/{thread_id}/runs", params=(("limit", "1"), *_RUN_FIELDS)
+                f"/threads/{thread_id}/runs",
+                params=(("limit", str(_LATEST_RUN_LOOKBACK)), *_RUN_FIELDS),
             )
         if response.status_code == httpx2.codes.NOT_FOUND:
             return None
         response.raise_for_status()
-        runs = _runs.validate_python(response.json())
+        runs = [run for run in _runs.validate_python(response.json()) if not run.taken][:1]
         if runs and runs[0].status in {"pending", "interrupted"}:
             async with self.runtime.read_http as client:
                 response = await client.get(

@@ -621,6 +621,16 @@ async def test_an_answer_that_owes_a_slack_reply_is_asked_again_then_posted_for_
         _state(asked, answer, reply_surface="slack", reply_nudges=_REPLY.max_nudges)
     )
     on_the_web = await loop.after_model(_state(asked, answer, reply_surface="web"))
+    # A web follow-up MDA's steering took into the run keeps only its envelope.
+    steered = HumanMessage(
+        content='<input-message sender="user:a" surface="web" kind="human">\nAlso X\n'
+        "</input-message>",
+        id="human-2",
+    )
+    moved = await loop.after_model(_state(asked, answer, steered, answer, reply_surface="slack"))
+    # Already at the model call that first sees it, before any tool reads where replies go.
+    calling = AIMessage(content="", tool_calls=[{"name": "x", "args": {}, "id": "c"}], id="ai-2")
+    early = loop.moved_to_web(_state(asked, answer, steered, calling, reply_surface="slack"))
 
     assert nudged.jump_to == "model"
     assert nudged.update == {"reply_nudges": 1}
@@ -630,6 +640,9 @@ async def test_an_answer_that_owes_a_slack_reply_is_asked_again_then_posted_for_
         ("reply_on_behalf", "Fixed the login.")
     ]
     assert on_the_web == PhaseResult()
+    assert moved == PhaseResult(update={"reply_surface": "web", "reply_nudges": 0})
+    assert early == {"reply_surface": "web", "reply_nudges": 0}
+    assert loop.moved_to_web(_state(asked, answer, reply_surface="slack")) is None
 
 
 @pytest.mark.parametrize("surface", ["slack", "web"])

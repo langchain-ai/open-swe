@@ -667,6 +667,7 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
         with self._labeled():
             response, attempted = await self._call_model(request, handler)
         update: dict[str, object] = {}
+        held_update: dict[str, JsonValue] = {}
         rules = self._loop.rules.routing
         held = request.state.get(STATE_KEY)
         held = held if isinstance(held, Mapping) else {}
@@ -681,9 +682,15 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
                 if attempted is None
                 else (await RoutingCache.observe(response.result, attempted, time.time()))
             )
-            update[STATE_KEY] = {"routing_cache": observed, "routing_cache_inflight": False}
-        carried = self._backend.outbox.carried(request.state)
-        if carried is not None:
+            held_update |= {"routing_cache": observed, "routing_cache_inflight": False}
+        # A web follow-up the run took just now moves its answers there before any tool the
+        # reply calls, or a reply posted for the model, reads where they go.
+        if (moved := self._loop.moved_to_web(request.state)) is not None:
+            held_update |= moved
+        if held_update:
+            update[STATE_KEY] = held_update
+        # The reply's report rides with the reply into the run's checkpoint.
+        if (carried := self._backend.outbox.carried(request.state)) is not None:
             update[OUTBOX_KEY] = carried
         if not update:
             return response

@@ -214,6 +214,11 @@ describe("useSubmitAgentMessage", () => {
     expect(outcome.accepted).not.toHaveBeenCalled()
     source.startRun.mock.calls[0]?.[0].onAccepted?.()
     expect(outcome.accepted).toHaveBeenCalledOnce()
+    // Accepted, a steer waits for the live run to take it, no longer sending.
+    expect(pendingMessages(client)?.[0]).toMatchObject({
+      id: optimisticId,
+      status: "sent",
+    })
   })
 
   it("marks the optimistic message failed with the reason when the start rejects", async () => {
