@@ -17,7 +17,9 @@ Gather information and suggest; don't act until they say yes.
    Don't repeat a suggestion they already saw unless something changed, and never one they said no to.
 
 Then write one short message: what changed, as a few lines with links, then numbered suggestions they can answer by number.
-If nothing needs them, reply with one line saying so.
+Before replying, call `record_proactive_offer` once for each numbered suggestion you will include, using its number as `position` and `automation` or `one_off` as `kind`.
+Do not record status updates or suggestions you are not showing.
+If nothing needs them, reply with one line saying so and do not call the tool.
 {% if signals.pull_requests or signals.review_requests or signals.mentions %}
 
 What Robin recorded since {{ since }} UTC.

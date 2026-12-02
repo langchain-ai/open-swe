@@ -1,11 +1,14 @@
+import json
 from datetime import UTC, datetime, timedelta
 from typing import cast
 from uuid import UUID, uuid4, uuid7
 from zoneinfo import ZoneInfo
 
+import httpx2
 import pytest
 from fastapi import HTTPException
 
+from openswe.analytics import posthog
 from openswe.github.pull_requests import PullRequest
 from openswe.jobs.queue import Job
 from openswe.proactivity import heartbeat as heartbeat_module
@@ -20,7 +23,9 @@ from openswe.slack.thread_mentions import SlackThreadMention
 from openswe.threads.index import IndexedThread, ThreadSearch
 from openswe.threads.read_state import THREAD_READ_STATES
 from openswe.threads.store import THREADS
-from openswe.tools.access import direct_user_run
+from openswe.tools import access as access_module
+from openswe.tools import proactivity as proactivity_tools
+from openswe.tools.access import Access, direct_user_run
 from openswe.users import User, UserPreferencesPatch
 from openswe.webhooks.event_log import EventLog, LoggedEvent
 
@@ -175,6 +180,88 @@ async def test_check_ins_happen_in_one_thread_when_something_changed(
     )
     assert check_ins.notified == [thread_id, thread_id]
     assert check_ins.saved[-1].proactive_checked_at == (NOW + timedelta(hours=1)).isoformat()
+
+
+async def test_posthog_correlates_check_in_engagement_without_sending_private_content(
+    monkeypatch: pytest.MonkeyPatch, registry_db: None
+) -> None:
+    thread = _thread(NOW)
+    _CheckIns(monkeypatch, {thread.thread_id: thread})
+    user = User(
+        id=uuid7(),
+        preferences={
+            "experimental_proactivity": True,
+            "proactive_thread_id": thread.thread_id,
+            "proactive_checked_at": NOW.isoformat(),
+        },
+    )
+    monkeypatch.setattr(User, "github_login", property(lambda _: "alice"))
+    monkeypatch.setenv("POSTHOG_API_KEY", "test-key")
+    configurable = {"github_login": "alice", "proactive_check_in": False}
+    config = {
+        "configurable": configurable,
+        "metadata": {
+            "proactive_check_in_id": posthog.ProactivityAnalytics.check_in_id(
+                user.id, NOW.isoformat()
+            )
+        },
+    }
+
+    async def person(_cls: type[User], _provider: str, _login: str) -> User:
+        return user
+
+    async def authorized() -> Access:
+        return Access(private=True, owner=True)
+
+    monkeypatch.setattr(User, "for_login", classmethod(person))
+    monkeypatch.setattr(access_module, "resolve_access", authorized)
+    monkeypatch.setattr(proactivity_tools, "get_config", lambda: config)
+    requests: list[dict[str, object]] = []
+
+    async def respond(request: httpx2.Request) -> httpx2.Response:
+        requests.append(json.loads(request.content))
+        return httpx2.Response(200)
+
+    monkeypatch.setattr(posthog, "pooled_transport", lambda **_: httpx2.MockTransport(respond))
+    await ProactiveHeartbeat._record_beat(
+        user.id, NOW, manual=False, outcome="started", pull_requests=1
+    )
+    assert not (await proactivity_tools.record_proactive_offer("one_off", 1))["ok"]
+    configurable["proactive_check_in"] = True
+    for position in (1, 1, 2):
+        assert (await proactivity_tools.record_proactive_offer("one_off", position))["ok"]
+    for _ in range(2):
+        await ProactivityEngine.record_engagement(
+            user, thread.thread_id, "Proactive Check-in Viewed"
+        )
+    thread.metadata["visibility"] = "public"
+    await ProactivityEngine.record_engagement(user, thread.thread_id, "Proactive Check-in Replied")
+    assert len(requests) == 4
+    thread.metadata["visibility"] = "private"
+    for _ in range(2):
+        await ProactivityEngine.record_engagement(
+            user, thread.thread_id, "Proactive Check-in Replied"
+        )
+
+    beat, first_offer, second_offer, viewed, replied = requests
+    beat_properties = cast(dict[str, object], beat["properties"])
+    assert beat["event"] == "Proactive Beat"
+    assert viewed["event"] == "Proactive Check-in Viewed"
+    assert replied["event"] == "Proactive Check-in Replied"
+    for offer in (first_offer, second_offer):
+        assert offer["event"] == "Proactive Offer Recorded"
+        assert cast(dict[str, object], offer["properties"])["offer_kind"] == "one_off"
+    assert beat_properties["outcome"] == "started"
+    assert beat_properties["pull_requests"] == 1
+    assert beat["timestamp"] == NOW.isoformat()
+    for event in (first_offer, second_offer, viewed, replied):
+        assert (
+            cast(dict[str, object], event["properties"])["check_in_id"]
+            == (beat_properties["check_in_id"])
+        )
+        assert datetime.fromisoformat(cast(str, event["timestamp"])) > NOW
+    assert thread.thread_id not in json.dumps(requests)
+    assert "Billing PR" not in json.dumps(requests)
 
 
 async def test_quiet_check_ins_wait_until_a_day_has_passed(

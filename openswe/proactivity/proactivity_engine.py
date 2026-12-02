@@ -6,10 +6,15 @@ which every check-in reads before suggesting anything again.
 
 import logging
 from dataclasses import dataclass
-from typing import Self
+from typing import Literal, Self
+from uuid import UUID
 
+from openswe.analytics.capture import fail_soft
+from openswe.analytics.posthog import ProactivityAnalytics
 from openswe.prompts import prompt
 from openswe.schedules import store as schedules
+from openswe.threads.store import THREADS
+from openswe.threads.summary import DASHBOARD_SOURCE, thread_is_owner, thread_source
 from openswe.users import User
 
 logger = logging.getLogger(__name__)
@@ -45,6 +50,42 @@ class ProactivityEngine:
     @classmethod
     def for_user(cls, user: User) -> Self:
         return cls(user, user.github_login or f"user:{user.id}")
+
+    @classmethod
+    @fail_soft
+    async def record_view(cls, user_id: UUID, thread_id: str, check_in_id: str) -> None:
+        if (user := await User.get(user_id)) is not None:
+            await cls.record_engagement(
+                user, thread_id, "Proactive Check-in Viewed", check_in_id=check_in_id
+            )
+
+    @classmethod
+    @fail_soft
+    async def record_engagement(
+        cls,
+        user: User,
+        thread_id: str,
+        event: Literal["Proactive Check-in Viewed", "Proactive Check-in Replied"],
+        *,
+        check_in_id: str | None = None,
+    ) -> None:
+        preferences = user.typed_preferences
+        if not (
+            preferences.experimental_proactivity
+            and preferences.proactive_thread_id == thread_id
+            and preferences.proactive_checked_at
+        ):
+            return
+        thread = await THREADS.get(thread_id)
+        if thread is None or not (
+            thread.metadata.get("visibility") == "private"
+            and thread_source(thread.metadata) == DASHBOARD_SOURCE
+            and thread_is_owner(thread.metadata, cls.for_user(user).login)
+        ):
+            return
+        current = ProactivityAnalytics.check_in_id(user.id, preferences.proactive_checked_at)
+        if check_in_id is None or check_in_id == current:
+            await ProactivityAnalytics.record(user.id, event, check_in_id=current)
 
     async def accepted(
         self, *, subject: str, details: str, triggers: list[schedules.TriggerConfig]

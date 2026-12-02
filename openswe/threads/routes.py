@@ -16,12 +16,13 @@ from pydantic import BaseModel, Field
 
 from openswe.audit_logs.middleware import audit_endpoint
 from openswe.dashboard.deps import ADMIN_DEP, SESSION_DEP, DashboardRead, session_is_admin
-from openswe.dashboard.oauth import bind_audit_session, decode_upload_ticket
+from openswe.dashboard.oauth import bind_audit_session, decode_upload_ticket, session_user_id
 from openswe.dashboard.ttft import SUBMITTED_AT_HEADER, DashboardClient
 from openswe.github.pull_request_checks import PullRequestState
 from openswe.github.pull_request_context import PullRequestFixScope
 from openswe.github.token_auth import bearer_github_token
 from openswe.message_queue import QueuedPreview
+from openswe.proactivity.proactivity_engine import ProactivityEngine
 from openswe.threads import attachments, browser, terminal
 from openswe.threads.background_work import (
     BackgroundOutput,
@@ -450,6 +451,10 @@ async def api_set_thread_read_state(
         session["sub"],
         run_id,
     )
+    if body.viewed and position.viewed and latest is not None and latest.status == "success":
+        check_in_id = latest.metadata.get("proactive_check_in_id")
+        if isinstance(check_in_id, str) and (user_id := session_user_id(session)) is not None:
+            await ProactivityEngine.record_view(user_id, thread_id, check_in_id)
     return ThreadReadState(viewed=position.viewed)
 
 

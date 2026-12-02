@@ -216,6 +216,7 @@ from openswe.tools import (
     read_usage,
     read_user_settings,
     recheck_pr_approval,
+    record_proactive_offer,
     reorder_sidebar_threads,
     reorder_thread_pins,
     report_platform_issue,
@@ -653,6 +654,7 @@ def _is_subagent_excluded_tool(name: str) -> bool:
         "discover_managed_tools",
         "save_user_settings",
         "accept_proactive_offer",
+        "record_proactive_offer",
         "list_projects",
         "create_project",
         "update_project",
@@ -722,6 +724,7 @@ AGENT_TOOLS: Final = (
     save_user_instructions,
     save_user_settings,
     accept_proactive_offer,
+    record_proactive_offer,
     list_projects,
     create_project,
     update_project,
@@ -2036,6 +2039,7 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
     )
     withheld = [
         *(() if recovery_thread else MERGE_QUEUE_RECOVERY_TOOLS),
+        *(() if cfg.proactive_check_in else (record_proactive_offer,)),
         *((start_thread,) if task_coordination.is_worker else ()),
         *(
             ()

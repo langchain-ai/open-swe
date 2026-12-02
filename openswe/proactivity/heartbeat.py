@@ -20,6 +20,7 @@ from uuid import UUID
 
 from sqlalchemy import select
 
+from openswe.analytics.posthog import ProactivityAnalytics
 from openswe.database import postgres
 from openswe.dispatch import dispatch_agent_run, follow_up_configurable
 from openswe.input_messages import InputMessageContext, SystemIdentity
@@ -62,8 +63,6 @@ _SYSTEM: Final[SystemIdentity] = {
     "display_name": "Robin check-in",
     "platform": "open-swe",
 }
-# Not a run the person started: tools that need their own say-so refuse in it.
-_CHECK_IN_RUN: Final = {"proactive_check_in": True}
 
 # How a beat ended for one person.
 type BeatOutcome = Literal["started", "checking_in", "nothing_changed", "busy", "away"]
@@ -80,8 +79,9 @@ class ProactiveHeartbeat:
     manual: bool = False
 
     @classmethod
-    async def run(cls, _job: Job) -> None:
+    async def run(cls, job: Job) -> None:
         """Beat once for every person who opted into proactivity."""
+        logger.info("Proactive heartbeat tick started", extra={"job_id": str(job.id)})
         async with postgres.session() as session:
             user_ids = list(
                 await session.scalars(
@@ -92,12 +92,11 @@ class ProactiveHeartbeat:
             )
         now = datetime.now(UTC)
         for user_id in user_ids:
-            try:
-                user = await User.get(user_id)
-                if user is not None:
-                    await cls(ProactivityEngine.for_user(user), now).beat()
-            except Exception:
-                logger.exception("Proactive heartbeat failed", extra={"user_id": str(user_id)})
+            await cls._run_person(user_id, now, manual=False)
+        logger.info(
+            "Proactive heartbeat tick finished",
+            extra={"job_id": str(job.id), "opted_in_count": len(user_ids)},
+        )
 
     @classmethod
     async def trigger(cls, user: User) -> None:
@@ -113,9 +112,46 @@ class ProactiveHeartbeat:
     @classmethod
     async def run_for(cls, job: Job) -> None:
         """Beat once for the one person who asked for it from their settings."""
-        user = await User.get(UUID(str(job.payload["user_id"])))
-        if user is not None and user.typed_preferences.experimental_proactivity:
-            await cls(ProactivityEngine.for_user(user), datetime.now(UTC), manual=True).beat()
+        await cls._run_person(UUID(str(job.payload["user_id"])), datetime.now(UTC), manual=True)
+
+    @classmethod
+    async def _run_person(cls, user_id: UUID, now: datetime, *, manual: bool) -> None:
+        try:
+            user = await User.get(user_id)
+            if user is not None and user.typed_preferences.experimental_proactivity:
+                await cls(ProactivityEngine.for_user(user), now, manual=manual).beat()
+        except Exception:
+            logger.exception(
+                "Proactive heartbeat failed",
+                extra={
+                    "user_id": str(user_id),
+                    "manual": manual,
+                    "check_in_id": ProactivityAnalytics.check_in_id(user_id, now.isoformat()),
+                },
+            )
+            await cls._record_beat(user_id, now, manual=manual, outcome="failed")
+            if manual:
+                raise
+
+    @staticmethod
+    async def _record_beat(
+        user_id: UUID,
+        now: datetime,
+        *,
+        manual: bool,
+        outcome: BeatOutcome | Literal["failed"],
+        **counts: int,
+    ) -> None:
+        at = now.isoformat()
+        await ProactivityAnalytics.record(
+            user_id,
+            "Proactive Beat",
+            check_in_id=ProactivityAnalytics.check_in_id(user_id, at),
+            timestamp=at,
+            outcome=outcome,
+            source="manual" if manual else "scheduled",
+            **counts,
+        )
 
     async def beat(self) -> BeatOutcome:
         """Check in with this person when something changed, or a day went by, while they work."""
@@ -130,8 +166,14 @@ class ProactiveHeartbeat:
                 "user_id": str(self.engine.user.id),
                 "outcome": outcome,
                 "manual": self.manual,
+                "check_in_id": ProactivityAnalytics.check_in_id(
+                    self.engine.user.id, self.now.isoformat()
+                ),
                 **counts,
             },
+        )
+        await self._record_beat(
+            self.engine.user.id, self.now, manual=self.manual, outcome=outcome, **counts
         )
         return outcome
 
@@ -202,17 +244,19 @@ class ProactiveHeartbeat:
             "kind": "system",
         }
         checked_at = self.now.isoformat()
+        check_in_run = {"proactive_check_in": True}
+        check_in_id = ProactivityAnalytics.check_in_id(self.engine.user.id, checked_at)
         now_ms = int(datetime.now(UTC).timestamp() * 1000)
         if thread is not None:
             await dispatch_agent_run(
                 thread.thread_id,
                 check_in,
-                {**follow_up_configurable(thread.metadata, thread.thread_id), **_CHECK_IN_RUN},
+                {**follow_up_configurable(thread.metadata, thread.thread_id), **check_in_run},
                 source=thread_source(thread.metadata),
                 thread_title=None,
                 context=context,
                 systems=[_SYSTEM],
-                metadata={"proactive_review": "checking_in"},
+                metadata={"proactive_review": "checking_in", "proactive_check_in_id": check_in_id},
                 multitask_strategy="enqueue",
             )
             # A system run leaves the thread's activity time alone; the check-in should surface it.
@@ -230,8 +274,8 @@ class ProactiveHeartbeat:
                 visibility="private",
                 context=context,
                 systems=[_SYSTEM],
-                run_metadata={"proactive_review": "started"},
-                run_configurable=_CHECK_IN_RUN,
+                run_metadata={"proactive_review": "started", "proactive_check_in_id": check_in_id},
+                run_configurable=check_in_run,
             )
             outcome = "started"
             patch = UserPreferencesPatch(

@@ -75,6 +75,7 @@ _TOKEN_METADATA_KEYS: Final = (
     "human_input",
     "origin",
     "event_match_ids",
+    "proactive_check_in_id",
     "ls_attribution_identifier",
     ACTING_USER_KEY,
     SENDER_USER_KEY,

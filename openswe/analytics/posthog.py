@@ -2,12 +2,15 @@
 
 import asyncio
 import logging
+from datetime import UTC, datetime, timedelta
 from typing import Literal, Self
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 import httpx2
 from langgraph.config import get_config
 from pydantic import BaseModel, ValidationError
 
+from openswe import event_claims
 from openswe.config import ENV
 from openswe.github.pull_requests import PullRequest
 from openswe.run_config import RunConfig
@@ -48,6 +51,14 @@ async def _capture(
                     "pull_request_author_id",
                     "sender_type",
                     "visibility",
+                    "check_in_id",
+                    "outcome",
+                    "offer_kind",
+                    "pull_requests",
+                    "pull_request_updates",
+                    "review_requests",
+                    "mentions",
+                    "active_threads",
                 }
             },
             "product": "open-swe",
@@ -76,6 +87,48 @@ async def _capture(
             response.raise_for_status()
     except Exception:
         logger.warning("PostHog usage delivery failed", exc_info=True)
+
+
+class ProactivityAnalytics:
+    @staticmethod
+    def check_in_id(user_id: UUID, checked_at: str) -> str:
+        return str(uuid5(NAMESPACE_URL, f"robin:check-in:{user_id}:{checked_at}"))
+
+    @staticmethod
+    async def record(
+        user_id: UUID,
+        event: Literal[
+            "Proactive Beat",
+            "Proactive Offer Recorded",
+            "Proactive Check-in Viewed",
+            "Proactive Check-in Replied",
+            "Proactive Offer Accepted",
+        ],
+        *,
+        check_in_id: str | None = None,
+        offer_position: int = 0,
+        timestamp: str | None = None,
+        **properties: str | int,
+    ) -> None:
+        if not ENV.POSTHOG_API_KEY.get():
+            return
+        occurred_at = timestamp or datetime.now(UTC).isoformat()
+        if check_in_id:
+            try:
+                if not await event_claims.claim(
+                    "proactivity_analytics",
+                    f"{user_id}:{event}:{check_in_id}:{offer_position}",
+                    ttl=timedelta(days=30),
+                ):
+                    return
+            except Exception:
+                logger.warning("PostHog proactivity claim failed", exc_info=True)
+                return
+        await _capture(
+            event,
+            {"distinct_id": str(user_id), "check_in_id": check_in_id, **properties},
+            timestamp=occurred_at,
+        )
 
 
 async def record_usage(
