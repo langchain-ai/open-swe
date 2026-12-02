@@ -14,7 +14,15 @@ import { ArrowRightIcon } from "@phosphor-icons/react/dist/ssr/ArrowRight"
 import { IconButton } from "@langchain/macaw-components/IconButton"
 import { SidebarSimpleIcon } from "@phosphor-icons/react/dist/ssr/SidebarSimple"
 
-import { shortcutPlatform, useShortcutLabel } from "@/lib/hotkeys"
+import {
+  DesktopShortcutKey,
+  isHotkeySuppressed,
+  isTypingContext,
+  isTypingSafeShortcut,
+  shortcutPlatform,
+  useShortcutLabel,
+} from "@/lib/hotkeys"
+import { useDesktopShortcutOverride } from "@/lib/desktopShortcuts"
 import { cn } from "@/lib/utils"
 
 const STORAGE_WIDTH = "open-swe.sidebar.width"
@@ -511,8 +519,10 @@ function WindowControls({
     () => window.navigation?.canGoForward ?? true,
     () => false
   )
-  const backShortcut = useShortcutLabel("mod+[")
-  const forwardShortcut = useShortcutLabel("mod+]")
+  const backOverride = useDesktopShortcutOverride("history-back")
+  const forwardOverride = useDesktopShortcutOverride("history-forward")
+  const backShortcut = useShortcutLabel(backOverride ?? "mod+[")
+  const forwardShortcut = useShortcutLabel(forwardOverride ?? "mod+]")
 
   useEffect(() => {
     const keyboard = (
@@ -529,18 +539,40 @@ function WindowControls({
     void readLayout()
     const onKeyDown = (event: KeyboardEvent) => {
       void readLayout()
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        isHotkeySuppressed(event.target)
+      )
+        return
+      const allows = (shortcut: string | undefined) =>
+        shortcut &&
+        (!isTypingContext(event.target) || isTypingSafeShortcut(shortcut)) &&
+        DesktopShortcutKey.matches(event, shortcut)
+      if (allows(backOverride)) {
+        event.preventDefault()
+        window.history.back()
+        return
+      }
+      if (allows(forwardOverride)) {
+        event.preventDefault()
+        window.history.forward()
+        return
+      }
       const mod = shortcutPlatform() === "mac" ? event.metaKey : event.ctrlKey
       if (!mod || event.altKey || event.shiftKey) return
       const byCode = physical ?? /[^\x20-\x7e]/.test(event.key)
       const key = byCode ? event.code : event.key
-      if (key === "[" || key === "BracketLeft") window.history.back()
-      else if (key === "]" || key === "BracketRight") window.history.forward()
+      if (!backOverride && (key === "[" || key === "BracketLeft"))
+        window.history.back()
+      else if (!forwardOverride && (key === "]" || key === "BracketRight"))
+        window.history.forward()
       else return
       event.preventDefault()
     }
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
-  }, [])
+  }, [backOverride, forwardOverride])
 
   if (!toggle && !historyControls) return null
 

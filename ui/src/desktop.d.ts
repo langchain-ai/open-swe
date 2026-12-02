@@ -26,6 +26,11 @@ export interface DesktopMenuCommand {
   shortcut?: string
 }
 
+export interface DesktopShortcutSettings {
+  bindings: Record<string, string>
+  native: Array<{ id: string; label: string; shortcuts: Array<string> }>
+}
+
 export type DesktopUpdateState = {
   status: "idle" | "downloading" | "ready" | "installing"
   version?: string
@@ -64,6 +69,18 @@ declare global {
       onMenuCommand?: (
         callback: (commandId: string, viaShortcut: boolean) => void
       ) => () => void
+      getKeyboardShortcuts?: () => Promise<DesktopShortcutSettings>
+      setKeyboardShortcut?: (
+        id: string,
+        shortcut: string | null
+      ) => Promise<
+        | { ok: true; bindings: Record<string, string> }
+        | { ok: false; error: string }
+      >
+      onKeyboardShortcutsChanged?: (
+        callback: (bindings: Record<string, string>) => void
+      ) => () => void
+      setKeyboardShortcutCapture?: (capturing: boolean) => Promise<void>
       getVersion: () => Promise<string>
       getUpdateState: () => Promise<DesktopUpdateState>
       installUpdate: () => Promise<boolean>

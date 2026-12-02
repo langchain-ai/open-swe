@@ -8,7 +8,7 @@ import { Text } from "@langchain/macaw-components/Text"
 import { Textarea } from "@langchain/macaw-components/Textarea"
 import { useState, type ReactElement } from "react"
 
-import { SubmitShortcut } from "@/components/SubmitShortcut"
+import { SubmitShortcut, useSubmitShortcut } from "@/components/SubmitShortcut"
 
 /**
  * A trigger that opens an anchored popover asking for optional text before acting.
@@ -29,6 +29,7 @@ export function TextPopover({
   submitLabel: string
   onSubmit: (text: string) => Promise<unknown>
 }) {
+  const submitShortcut = useSubmitShortcut()
   const [open, setOpen] = useState(false)
   const [text, setText] = useState("")
   const submit = () => {
@@ -60,7 +61,7 @@ export function TextPopover({
           value={text}
           onChange={setText}
           onKeyDown={(event) => {
-            if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+            if (submitShortcut.matches(event.nativeEvent)) {
               event.preventDefault()
               submit()
             }
@@ -82,7 +83,7 @@ export function TextPopover({
           <Button
             size="xs"
             aria-label={submitLabel}
-            aria-keyshortcuts="Meta+Enter Control+Enter"
+            aria-keyshortcuts={submitShortcut.aria}
             onClick={submit}
           >
             {submitLabel}

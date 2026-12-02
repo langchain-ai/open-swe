@@ -20,7 +20,7 @@ import { ReviewChatActionsContext } from "@/features/reviews/components/ReviewCh
 import type { DiffRange } from "@/features/reviews/lib/chatDiffActions"
 import { useReviewChat } from "@/features/reviews/lib/reviewKeys"
 import { PILL_TAB_CLASS } from "@/features/reviews/lib/styles"
-import { useShortcutLabel } from "@/lib/hotkeys"
+import { useCommandShortcutLabel } from "@/lib/desktopShortcuts"
 import { AgentMark } from "./AgentMark"
 import { Discussion } from "./Discussion"
 import { openFindingCounts } from "./findings"
@@ -126,7 +126,10 @@ function ChatStarters({ pr }: { pr: PullRequestRef }) {
   const status = useReviewStatus(pr).data
   const open = useOpenConversations(pr)?.threads.length ?? 0
   const askInChat = useReviewPage((state) => state.askInChat)
-  const askShortcut = useShortcutLabel(ASK_SELECTION_SHORTCUT)
+  const askShortcut = useCommandShortcutLabel(
+    "review-ask-selection",
+    ASK_SELECTION_SHORTCUT
+  )
   const bugs = detail ? openFindingCounts(detail.findings).bugs : 0
   const starters = [
     "Walk me through this pull request: what changed, and why?",

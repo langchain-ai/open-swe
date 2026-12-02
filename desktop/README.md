@@ -23,6 +23,16 @@ It uses the shared `bridge-client` package.
 Commands run with your login shell's environment, minus anything secret-shaped except `GITHUB_TOKEN` and `GH_TOKEN`, so `git` and `gh` use your own identity and credentials.
 A thread can ask only while this app is open and signed in as the thread's owner; otherwise the run continues in the cloud without local actions.
 
+## Keyboard shortcuts
+
+Open **Settings → Keyboard Shortcuts** to change Robin’s shortcuts, including tab navigation and commands for threads and pull requests.
+A custom shortcut replaces the defaults for that command.
+Reset the command to restore its defaults.
+
+Robin saves these choices in the desktop app’s local profile, not in your account.
+They apply to all Robin tabs on this computer.
+Operating system shortcuts and standard text editing shortcuts are unchanged.
+
 ## How it connects
 
 The UI runs at `robin://app`, with native IPC for menus, sign-in, updates and approved local actions.

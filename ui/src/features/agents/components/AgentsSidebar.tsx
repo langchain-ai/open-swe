@@ -1,5 +1,5 @@
 import { Kbd } from "@langchain/macaw-components/Kbd"
-import { useShortcutLabel } from "@/lib/hotkeys"
+import { useCommandShortcutLabel } from "@/lib/desktopShortcuts"
 import {
   CaretDownIcon,
   CaretRightIcon,
@@ -234,7 +234,8 @@ export function AgentsSidebar({
     setView,
   } = useSidebarPrefs()
   const isDesktop = Boolean(desktop)
-  const newThreadShortcut = useShortcutLabel(
+  const newThreadShortcut = useCommandShortcutLabel(
+    "new-thread",
     isDesktop ? "mod+n" : "mod+shift+o"
   )
   const repoMode = prefs.organize === "repo"

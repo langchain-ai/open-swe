@@ -60,7 +60,12 @@ import {
   useSlackChannelDirectory,
 } from "@/lib/slack-channels"
 import { cn } from "@/lib/utils"
-import { useSubmitShortcutLabel } from "@/components/SubmitShortcut"
+import {
+  useCommandShortcutLabel,
+  useDesktopShortcutOverride,
+  useDesktopShortcuts,
+} from "@/lib/desktopShortcuts"
+import { DesktopShortcutKey } from "@/lib/hotkeys"
 
 export type { ActiveRun }
 
@@ -445,6 +450,8 @@ export const ChatComposer = memo(function ChatComposer({
   )
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
   const [composerError, setComposerError] = useState<string | null>(null)
+  const hasDesktopShortcutSettings =
+    useDesktopShortcuts().status !== "unavailable"
   const composerShortcuts = useMemo(
     () => [
       {
@@ -461,6 +468,17 @@ export const ChatComposer = memo(function ChatComposer({
         group: "Composer",
         showInPalette: false,
       },
+      ...(hasDesktopShortcutSettings
+        ? [
+            {
+              id: "composer-alternate-send",
+              label: "Switch follow-up behavior for one message",
+              shortcuts: ["mod+enter"],
+              group: "Composer",
+              showInPalette: false,
+            },
+          ]
+        : []),
       ...(modelSelectionEnabled && models.length > 0
         ? [
             {
@@ -485,7 +503,12 @@ export const ChatComposer = memo(function ChatComposer({
           ]
         : []),
     ],
-    [activeRun?.running, modelSelectionEnabled, models.length]
+    [
+      activeRun?.running,
+      hasDesktopShortcutSettings,
+      modelSelectionEnabled,
+      models.length,
+    ]
   )
   useRegisterAppCommands(composerShortcuts)
 
@@ -599,7 +622,15 @@ export const ChatComposer = memo(function ChatComposer({
     selectedModelSupportsImages &&
     !filesWhileBusy &&
     !composerEmpty
-  const alternateShortcut = useSubmitShortcutLabel()
+  const sendOverride = useDesktopShortcutOverride("composer-send")
+  const alternateOverride = useDesktopShortcutOverride(
+    "composer-alternate-send"
+  )
+  const newLineOverride = useDesktopShortcutOverride("composer-new-line")
+  const alternateShortcut = useCommandShortcutLabel(
+    "composer-alternate-send",
+    "mod+enter"
+  ).replace("Enter", "↵")
   const run = useComposerRun({
     activeRun,
     canSubmit: readyToSubmit,
@@ -825,6 +856,7 @@ export const ChatComposer = memo(function ChatComposer({
 
       if (key === "Enter" && !event.shiftKey) {
         const alternate = event.metaKey || event.ctrlKey
+        if (alternate ? alternateOverride : sendOverride) return false
         if (canSubmit) {
           void handleSubmit({ alternate })
         } else if (alternate && composerEmpty && onSteerQueued) {
@@ -848,8 +880,39 @@ export const ChatComposer = memo(function ChatComposer({
       menuOpen,
       selectCommandItem,
       triggerKey,
+      alternateOverride,
+      sendOverride,
     ]
   )
+
+  const handleCustomKeyDown = (event: KeyboardEvent): "new-line" | boolean => {
+    if (
+      menuOpen &&
+      ["Enter", "Tab", "Escape", "ArrowUp", "ArrowDown"].includes(event.key)
+    )
+      return false
+    if (newLineOverride && DesktopShortcutKey.matches(event, newLineOverride))
+      return "new-line"
+    const alternate = Boolean(
+      alternateOverride && DesktopShortcutKey.matches(event, alternateOverride)
+    )
+    if (
+      alternate ||
+      (sendOverride && DesktopShortcutKey.matches(event, sendOverride))
+    ) {
+      if (canSubmit) void handleSubmit({ alternate })
+      else if (alternate && composerEmpty) onSteerQueued?.()
+      return true
+    }
+    return Boolean(
+      newLineOverride &&
+      event.key === "Enter" &&
+      event.shiftKey &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey
+    )
+  }
 
   const addFiles = useCallback(async (files: FileList | Array<File>) => {
     const nextImages = await Promise.all(
@@ -1106,6 +1169,9 @@ export const ChatComposer = memo(function ChatComposer({
             setCursor(nextCursor)
           }}
           onCommandKeyDown={handleCommandKeyDown}
+          {...(hasDesktopShortcutSettings
+            ? { onCustomKeyDown: handleCustomKeyDown }
+            : {})}
           placeholder={
             busy && !disabled
               ? followUpBehavior === "steer"

@@ -61,7 +61,7 @@ describe("ConversationFind", () => {
       </TooltipProvider>
     )
     fireEvent.click(
-      screen.getByRole("button", { name: "Find in conversation (⌘F / Ctrl+F)" })
+      screen.getByRole("button", { name: "Find in conversation (Ctrl F)" })
     )
     const input = screen.getByRole("textbox", { name: "Find in conversation" })
     for (const value of ["ob", "clipped"]) {
@@ -134,7 +134,7 @@ describe("ConversationFind", () => {
     expect(highlights.size).toBe(0)
     await waitFor(() => expect(document.activeElement).toBe(previous))
     const button = screen.getByRole("button", {
-      name: "Find in conversation (⌘F / Ctrl+F)",
+      name: "Find in conversation (Ctrl F)",
     })
     button.focus()
     fireEvent.click(button)
@@ -142,7 +142,7 @@ describe("ConversationFind", () => {
     await waitFor(() =>
       expect(document.activeElement).toBe(
         screen.getByRole("button", {
-          name: "Find in conversation (⌘F / Ctrl+F)",
+          name: "Find in conversation (Ctrl F)",
         })
       )
     )

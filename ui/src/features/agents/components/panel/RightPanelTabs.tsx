@@ -39,6 +39,12 @@ import type { RightPanelSurface } from "@/features/agents/lib/rightPanelStore"
 import type { RightPanelMode } from "@/features/agents/components/panel/RightPanelShell"
 import { RightPanelShell } from "@/features/agents/components/panel/RightPanelShell"
 import { cn } from "@/lib/utils"
+import { useDesktopShortcuts } from "@/lib/desktopShortcuts"
+import {
+  DesktopShortcutKey,
+  formatShortcut,
+  isHotkeySuppressed,
+} from "@/lib/hotkeys"
 
 interface RightPanelTabsProps {
   mode: RightPanelMode
@@ -112,6 +118,8 @@ interface SurfaceLauncher {
   description: string
   icon: typeof TerminalWindowIcon
   shortcut?: string
+  shortcutId?: string
+  customShortcut?: string
   available: boolean
   /** Why it is unavailable, as the add menu's tooltip says it. */
   disabledReason: string
@@ -152,6 +160,7 @@ function surfaceLaunchers(props: SurfaceLauncherProps): Array<SurfaceLauncher> {
       description: "Browse files in this workspace.",
       icon: FilesIcon,
       shortcut: "F",
+      shortcutId: "panel-open-files",
       available: props.terminalAvailable,
       disabledReason: "Files are only available from a running workspace.",
       unavailableHint: "Available once the workspace is running.",
@@ -168,6 +177,7 @@ function surfaceLaunchers(props: SurfaceLauncherProps): Array<SurfaceLauncher> {
               "Browse alongside the agent, or take its browser over.",
             icon: GlobeIcon,
             shortcut: "B",
+            shortcutId: "panel-open-browser",
             available: props.browserAvailable ?? false,
             disabledReason:
               "The browser is available once this thread's agent has started.",
@@ -203,6 +213,7 @@ function surfaceLaunchers(props: SurfaceLauncherProps): Array<SurfaceLauncher> {
             description: "Use the app the agent is building.",
             icon: PuzzlePieceIcon,
             shortcut: "A",
+            shortcutId: "panel-open-app",
             available: true,
             disabledReason: "",
             unavailableHint: "",
@@ -219,21 +230,30 @@ function surfaceLaunchers(props: SurfaceLauncherProps): Array<SurfaceLauncher> {
 type SurfaceShortcutEvent = Pick<
   KeyboardEvent,
   "altKey" | "ctrlKey" | "defaultPrevented" | "isComposing" | "key" | "metaKey"
->
+> &
+  Partial<Pick<KeyboardEvent, "code" | "shiftKey" | "repeat">>
 
 export function surfaceShortcutActionForKey<
-  const TAction extends { available: boolean; shortcut?: string },
+  const TAction extends {
+    available: boolean
+    shortcut?: string
+    customShortcut?: string
+  },
 >(
   actions: ReadonlyArray<TAction>,
   event: SurfaceShortcutEvent
 ): TAction | null {
   if (event.defaultPrevented || event.isComposing) return null
-  if (event.metaKey || event.ctrlKey || event.altKey) return null
   return (
     actions.find(
       (action) =>
         action.available &&
-        action.shortcut?.toLowerCase() === event.key.toLowerCase()
+        (action.customShortcut
+          ? DesktopShortcutKey.matches(event, action.customShortcut)
+          : !event.metaKey &&
+            !event.ctrlKey &&
+            !event.altKey &&
+            action.shortcut?.toLowerCase() === event.key.toLowerCase())
     ) ?? null
   )
 }
@@ -242,6 +262,7 @@ function SurfaceMenuItem(props: {
   available: boolean
   disabledReason?: string
   shortcut?: string
+  shortcutAria?: string
   onSelect: () => void
   children: ReactNode
 }) {
@@ -255,7 +276,7 @@ function SurfaceMenuItem(props: {
         className="text-xs data-[disabled]:pointer-events-auto"
         onSelect={props.onSelect}
         disabled={!props.available}
-        aria-keyshortcuts={props.shortcut}
+        aria-keyshortcuts={props.shortcutAria ?? props.shortcut}
         size="sm"
       >
         {props.children}
@@ -301,7 +322,11 @@ function RightPanelEmptyState({
         shortcutActionsRef.current,
         event
       )
-      if (!action) return
+      if (
+        !action ||
+        (action.customShortcut && isHotkeySuppressed(event.target))
+      )
+        return
       if (hasLayerAbove(launcherRef.current)) return
       const target = event.target
       if (target instanceof HTMLElement) {
@@ -427,7 +452,9 @@ function RightPanelEmptyState({
               >
                 {action.shortcut && (
                   <Kbd className="absolute top-3 right-3">
-                    {action.shortcut}
+                    {action.customShortcut
+                      ? formatShortcut(action.customShortcut)
+                      : action.shortcut}
                   </Kbd>
                 )}
                 <span className="flex items-center gap-space-2 pe-space-6">
@@ -448,7 +475,9 @@ function RightPanelEmptyState({
               >
                 {action.shortcut && (
                   <Kbd className="absolute top-3 right-3">
-                    {action.shortcut}
+                    {action.customShortcut
+                      ? formatShortcut(action.customShortcut)
+                      : action.shortcut}
                   </Kbd>
                 )}
                 <span className="flex items-center gap-space-2 pe-space-6">
@@ -513,7 +542,15 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
   const tabListRef = useRef<HTMLDivElement>(null)
   const [addSurfaceMenuOpen, setAddSurfaceMenuOpen] = useState(false)
 
-  const addSurfaceActions = surfaceLaunchers(props)
+  const shortcutSettings = useDesktopShortcuts()
+  const bindings =
+    shortcutSettings.status === "ready"
+      ? shortcutSettings.settings.bindings
+      : undefined
+  const addSurfaceActions = surfaceLaunchers(props).map((action) => {
+    const customShortcut = action.shortcutId && bindings?.[action.shortcutId]
+    return customShortcut ? { ...action, customShortcut } : action
+  })
 
   const handleAddSurfaceMenuKeyDown = (
     event: ReactKeyboardEvent<HTMLDivElement>
@@ -714,7 +751,16 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
                     key={action.label}
                     available={action.available}
                     disabledReason={action.disabledReason}
-                    shortcut={action.shortcut}
+                    shortcut={
+                      action.customShortcut
+                        ? formatShortcut(action.customShortcut)
+                        : action.shortcut
+                    }
+                    shortcutAria={
+                      action.customShortcut
+                        ? DesktopShortcutKey.ariaLabel(action.customShortcut)
+                        : undefined
+                    }
                     onSelect={action.onClick}
                   >
                     <Icon

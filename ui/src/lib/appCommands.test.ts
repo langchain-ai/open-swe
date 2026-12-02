@@ -94,6 +94,59 @@ describe("app commands", () => {
     cleanup()
   })
 
+  it("uses only the saved desktop shortcut and restores both aliases after reset", async () => {
+    const newThread = vi.fn()
+    let updateBindings: (bindings: Record<string, string>) => void = () =>
+      undefined
+    window.openSweDesktop = {
+      isDesktop: true,
+      onCommand: () => () => undefined,
+      getKeyboardShortcuts: async () => ({
+        bindings: { "new-thread": "mod+alt+9" },
+        native: [],
+      }),
+      setKeyboardShortcut: vi.fn(),
+      onKeyboardShortcutsChanged: (listener: typeof updateBindings) => {
+        updateBindings = listener
+        return () => undefined
+      },
+    } as unknown as NonNullable<typeof window.openSweDesktop>
+    try {
+      const view = renderCommands([createNewThreadCommand(newThread)])
+      await act(async () => undefined)
+      fireEvent.keyDown(window, { key: "n", ...modifier() })
+      fireEvent.keyDown(window, { key: "o", shiftKey: true, ...modifier() })
+      expect(newThread).not.toHaveBeenCalled()
+      fireEvent.keyDown(window, {
+        key: "9",
+        code: "Digit9",
+        altKey: true,
+        ...modifier(),
+      })
+      expect(newThread).toHaveBeenCalledOnce()
+
+      act(() => updateBindings({ "new-thread": "f4" }))
+      fireEvent.keyDown(view.getByRole("textbox", { name: "Composer" }), {
+        key: "F4",
+      })
+      expect(newThread).toHaveBeenCalledTimes(2)
+
+      act(() => updateBindings({}))
+      fireEvent.keyDown(window, {
+        key: "9",
+        code: "Digit9",
+        altKey: true,
+        ...modifier(),
+      })
+      fireEvent.keyDown(window, { key: "n", ...modifier() })
+      fireEvent.keyDown(window, { key: "o", shiftKey: true, ...modifier() })
+      expect(newThread).toHaveBeenCalledTimes(4)
+    } finally {
+      cleanup()
+      delete window.openSweDesktop
+    }
+  })
+
   it("leaves shortcuts the desktop menu registered to it", async () => {
     const newThread = vi.fn()
     const pin = vi.fn()

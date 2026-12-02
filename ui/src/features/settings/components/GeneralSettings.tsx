@@ -12,6 +12,8 @@ import { Switch } from "@langchain/macaw-components/Switch"
 import type { Theme } from "@/lib/theme"
 import { SettingsRow, SettingsSection } from "@/components/AppShell"
 import { ThreadTitleSettings } from "./ThreadTitleSettings"
+import { useDesktopShortcutOverride } from "@/lib/desktopShortcuts"
+import { useShortcutLabel } from "@/lib/hotkeys"
 import {
   notificationsEnabled,
   notificationsSupported,
@@ -50,6 +52,12 @@ const SAVE_PREFERENCES_KEY = ["saveMyPreferences"]
 
 export function GeneralSettings() {
   const { theme, setTheme } = useTheme()
+  const alternateSendOverride = useDesktopShortcutOverride(
+    "composer-alternate-send"
+  )
+  const alternateSendLabel = useShortcutLabel(
+    alternateSendOverride ?? "mod+enter"
+  ).replace("Enter", "↵")
   const qc = useQueryClient()
   const pendingPreferences = useMutationState({
     filters: {
@@ -155,7 +163,7 @@ export function GeneralSettings() {
         />
         <SettingsRow
           label="Follow-up behavior"
-          description="Queue follow-ups until the run ends, or steer the current run with them. ⌘↵ does the opposite for one message."
+          description={`Queue follow-ups until the run ends, or steer the current run with them. ${alternateSendOverride ? alternateSendLabel : "⌘↵"} does the opposite for one message.`}
           control={
             <Select
               aria-label="Follow-up behavior"

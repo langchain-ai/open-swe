@@ -16,7 +16,11 @@ import {
   type RefObject,
 } from "react"
 import { useAppCommand, useRegisterAppCommands } from "@/lib/appCommands"
-import { eventMatchesShortcut } from "@/lib/hotkeys"
+import { DesktopShortcutKey, eventMatchesShortcut } from "@/lib/hotkeys"
+import {
+  useCommandShortcutLabel,
+  useDesktopShortcutMatcher,
+} from "@/lib/desktopShortcuts"
 
 class ConversationSearch {
   ranges: Range[] = []
@@ -189,6 +193,9 @@ export function ConversationFind({
   }
 
   const reviewFind = Boolean(useAppCommand("review-find"))
+  const findLabel = useCommandShortcutLabel("conversation-find", "mod+f")
+  const nextShortcut = useDesktopShortcutMatcher("review-find-next")
+  const previousShortcut = useDesktopShortcutMatcher("review-find-previous")
   const commands = useMemo(
     () => [
       {
@@ -249,15 +256,27 @@ export function ConversationFind({
           <div
             className="flex items-center gap-space-1"
             onKeyDown={(event) => {
-              if (event.key === "Escape") {
+              if (DesktopShortcutKey.isBareEscape(event.nativeEvent)) {
                 event.preventDefault()
                 event.stopPropagation()
                 close()
               } else if (
-                event.key === "Enter" ||
-                eventMatchesShortcut(event.nativeEvent, "mod+g") ||
-                eventMatchesShortcut(event.nativeEvent, "mod+shift+g")
+                previousShortcut.matches(
+                  event.nativeEvent,
+                  eventMatchesShortcut(event.nativeEvent, "mod+shift+g")
+                )
               ) {
+                event.preventDefault()
+                step(-1)
+              } else if (
+                nextShortcut.matches(
+                  event.nativeEvent,
+                  eventMatchesShortcut(event.nativeEvent, "mod+g")
+                )
+              ) {
+                event.preventDefault()
+                step(1)
+              } else if (event.key === "Enter") {
                 event.preventDefault()
                 step(event.shiftKey ? -1 : 1)
               }
@@ -322,7 +341,7 @@ export function ConversationFind({
           <IconButton
             ref={toggle}
             icon={MagnifyingGlassIcon}
-            label="Find in conversation (⌘F / Ctrl+F)"
+            label={`Find in conversation (${findLabel})`}
             size="xs"
             variant="plain"
             color="secondary"

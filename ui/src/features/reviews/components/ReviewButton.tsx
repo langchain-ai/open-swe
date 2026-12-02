@@ -17,7 +17,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { useRef, useState } from "react"
 import { toast } from "sonner"
 
-import { SubmitShortcut } from "@/components/SubmitShortcut"
+import { SubmitShortcut, useSubmitShortcut } from "@/components/SubmitShortcut"
 import type { OpenPullRequest, PullRequestReviewEvent } from "@/lib/api"
 import { api, ApiError } from "@/lib/api"
 import { useSession } from "@/lib/session"
@@ -95,6 +95,7 @@ export function ReviewButton({
   /** Runs once GitHub accepts an approval, e.g. to open the next pull request. */
   onApproved?: () => void
 }) {
+  const submitShortcut = useSubmitShortcut()
   const queryClient = useQueryClient()
   const session = useSession()
   const login = session.data?.login
@@ -319,7 +320,7 @@ export function ReviewButton({
               e.target.closest('a, button:not([role="radio"])')
             )
               return
-            if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+            if (submitShortcut.matches(e.nativeEvent)) {
               e.preventDefault()
               e.currentTarget.requestSubmit()
             }
@@ -438,7 +439,7 @@ export function ReviewButton({
               type="submit"
               size="xs"
               aria-label={submitLabel}
-              aria-keyshortcuts="Meta+Enter Control+Enter"
+              aria-keyshortcuts={submitShortcut.aria}
               disabled={!canSubmit}
             >
               {submitLabel}

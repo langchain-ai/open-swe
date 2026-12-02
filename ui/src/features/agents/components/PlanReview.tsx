@@ -11,8 +11,9 @@ import {
 } from "react"
 import type { KeyboardEvent } from "react"
 
+import { DesktopShortcutKey } from "@/lib/hotkeys"
 import { cn } from "@/lib/utils"
-import { SubmitShortcut } from "@/components/SubmitShortcut"
+import { SubmitShortcut, useSubmitShortcut } from "@/components/SubmitShortcut"
 import type { PlanComment, PlanData, PlanTextAnchor } from "@/lib/plan"
 import {
   addPlanComment,
@@ -184,7 +185,7 @@ export function PlanReview({
       }
     }
     const dismissOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (DesktopShortcutKey.isBareEscape(event)) {
         event.preventDefault()
         event.stopPropagation()
         dismissPopover()
@@ -290,13 +291,14 @@ export function PlanReview({
     plan.user.login,
   ])
 
+  const submitShortcut = useSubmitShortcut()
   const handleCommentKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>) => {
-      if (event.key !== "Enter" || (!event.metaKey && !event.ctrlKey)) return
+      if (!submitShortcut.matches(event.nativeEvent)) return
       event.preventDefault()
       if (!posting && draft.trim()) void submitComment()
     },
-    [draft, posting, submitComment]
+    [draft, posting, submitComment, submitShortcut]
   )
 
   const submitComments = useCallback(async () => {
@@ -409,7 +411,7 @@ export function PlanReview({
         </Button>
         <Button
           data-testid="comment-submit"
-          aria-keyshortcuts="Meta+Enter Control+Enter"
+          aria-keyshortcuts={submitShortcut.aria}
           aria-label={posting ? "Posting…" : replyTo ? "Reply" : "Comment"}
           size="xs"
           disabled={posting || replyParentMissing || !draft.trim()}

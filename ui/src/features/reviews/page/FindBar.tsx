@@ -6,6 +6,8 @@ import {
 } from "@langchain/macaw-components/icons"
 import { IconButton } from "@langchain/macaw-components/IconButton"
 import { useEffect, useMemo, useRef } from "react"
+import { DesktopShortcutKey } from "@/lib/hotkeys"
+import { useDesktopShortcutMatcher } from "@/lib/desktopShortcuts"
 
 import { findEntry } from "./diffEntries"
 import { FILE_HEADER_HEIGHT } from "./FileHeader"
@@ -57,6 +59,9 @@ function nearestMatch(matches: ReadonlyArray<FindMatch>): number {
 
 /** Find in the diff: file names and changed lines, whichever reading order is showing. */
 export function FindBar() {
+  const findShortcut = useDesktopShortcutMatcher("review-find")
+  const nextShortcut = useDesktopShortcutMatcher("review-find-next")
+  const previousShortcut = useDesktopShortcutMatcher("review-find-previous")
   const open = useReviewPage((state) => state.findOpen)
   const query = useReviewPage((state) => state.findQuery)
   const index = useReviewPage((state) => state.findIndex)
@@ -115,15 +120,33 @@ export function FindBar() {
         onChange={setFindQuery}
         onKeyDown={(event) => {
           const mod = event.metaKey || event.ctrlKey
-          if (event.key === "Escape") {
+          if (DesktopShortcutKey.isBareEscape(event.nativeEvent)) {
             event.preventDefault()
             setFindOpen(false)
-          } else if (event.key === "Enter" || (mod && event.key === "g")) {
+          } else if (
+            previousShortcut.matches(
+              event.nativeEvent,
+              mod && event.key === "g" && event.shiftKey
+            )
+          ) {
             event.preventDefault()
-            stepFind(matches, event.shiftKey ? -1 : 1)
-          } else if (mod && event.key === "f") {
+            stepFind(matches, -1)
+          } else if (
+            nextShortcut.matches(
+              event.nativeEvent,
+              mod && event.key === "g" && !event.shiftKey
+            )
+          ) {
+            event.preventDefault()
+            stepFind(matches, 1)
+          } else if (
+            findShortcut.matches(event.nativeEvent, mod && event.key === "f")
+          ) {
             event.preventDefault()
             focusFindInput()
+          } else if (event.key === "Enter") {
+            event.preventDefault()
+            stepFind(matches, event.shiftKey ? -1 : 1)
           }
         }}
         className="w-56 max-sm:w-36"

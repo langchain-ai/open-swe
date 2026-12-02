@@ -40,6 +40,7 @@ import { Route as MySettingsExperimentsRouteImport } from './routes/my-settings_
 import { Route as MySettingsFeatureFlagsRouteImport } from './routes/my-settings_.feature-flags'
 import { Route as MySettingsGitRouteImport } from './routes/my-settings_.git'
 import { Route as MySettingsInstructionsRouteImport } from './routes/my-settings_.instructions'
+import { Route as MySettingsKeyboardShortcutsRouteImport } from './routes/my-settings_.keyboard-shortcuts'
 import { Route as MySettingsPluginsRouteImport } from './routes/my-settings_.plugins'
 import { Route as ReviewStylesRouteImport } from './routes/review_.styles'
 import { Route as AgentsThreadIdPlanRouteImport } from './routes/agents/$threadId_.plan'
@@ -208,6 +209,12 @@ const MySettingsInstructionsRoute = MySettingsInstructionsRouteImport.update({
   path: '/my-settings/instructions',
   getParentRoute: () => rootRouteImport,
 } as any)
+const MySettingsKeyboardShortcutsRoute =
+  MySettingsKeyboardShortcutsRouteImport.update({
+    id: '/my-settings_/keyboard-shortcuts',
+    path: '/my-settings/keyboard-shortcuts',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const MySettingsPluginsRoute = MySettingsPluginsRouteImport.update({
   id: '/my-settings_/plugins',
   path: '/my-settings/plugins',
@@ -301,6 +308,7 @@ export interface FileRoutesByFullPath {
   '/my-settings/feature-flags': typeof MySettingsFeatureFlagsRoute
   '/my-settings/git': typeof MySettingsGitRoute
   '/my-settings/instructions': typeof MySettingsInstructionsRoute
+  '/my-settings/keyboard-shortcuts': typeof MySettingsKeyboardShortcutsRoute
   '/my-settings/plugins': typeof MySettingsPluginsRoute
   '/review/styles': typeof ReviewStylesRoute
   '/agents/': typeof AgentsIndexRoute
@@ -344,6 +352,7 @@ export interface FileRoutesByTo {
   '/my-settings/feature-flags': typeof MySettingsFeatureFlagsRoute
   '/my-settings/git': typeof MySettingsGitRoute
   '/my-settings/instructions': typeof MySettingsInstructionsRoute
+  '/my-settings/keyboard-shortcuts': typeof MySettingsKeyboardShortcutsRoute
   '/my-settings/plugins': typeof MySettingsPluginsRoute
   '/review/styles': typeof ReviewStylesRoute
   '/agents': typeof AgentsIndexRoute
@@ -390,6 +399,7 @@ export interface FileRoutesById {
   '/my-settings_/feature-flags': typeof MySettingsFeatureFlagsRoute
   '/my-settings_/git': typeof MySettingsGitRoute
   '/my-settings_/instructions': typeof MySettingsInstructionsRoute
+  '/my-settings_/keyboard-shortcuts': typeof MySettingsKeyboardShortcutsRoute
   '/my-settings_/plugins': typeof MySettingsPluginsRoute
   '/review_/styles': typeof ReviewStylesRoute
   '/agents/': typeof AgentsIndexRoute
@@ -437,6 +447,7 @@ export interface FileRouteTypes {
     | '/my-settings/feature-flags'
     | '/my-settings/git'
     | '/my-settings/instructions'
+    | '/my-settings/keyboard-shortcuts'
     | '/my-settings/plugins'
     | '/review/styles'
     | '/agents/'
@@ -480,6 +491,7 @@ export interface FileRouteTypes {
     | '/my-settings/feature-flags'
     | '/my-settings/git'
     | '/my-settings/instructions'
+    | '/my-settings/keyboard-shortcuts'
     | '/my-settings/plugins'
     | '/review/styles'
     | '/agents'
@@ -525,6 +537,7 @@ export interface FileRouteTypes {
     | '/my-settings_/feature-flags'
     | '/my-settings_/git'
     | '/my-settings_/instructions'
+    | '/my-settings_/keyboard-shortcuts'
     | '/my-settings_/plugins'
     | '/review_/styles'
     | '/agents/'
@@ -566,6 +579,7 @@ export interface RootRouteChildren {
   MySettingsFeatureFlagsRoute: typeof MySettingsFeatureFlagsRoute
   MySettingsGitRoute: typeof MySettingsGitRoute
   MySettingsInstructionsRoute: typeof MySettingsInstructionsRoute
+  MySettingsKeyboardShortcutsRoute: typeof MySettingsKeyboardShortcutsRoute
   MySettingsPluginsRoute: typeof MySettingsPluginsRoute
   ReviewStylesRoute: typeof ReviewStylesRoute
   ReviewRepositoriesOwnerRoute: typeof ReviewRepositoriesOwnerRoute
@@ -791,6 +805,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MySettingsInstructionsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/my-settings_/keyboard-shortcuts': {
+      id: '/my-settings_/keyboard-shortcuts'
+      path: '/my-settings/keyboard-shortcuts'
+      fullPath: '/my-settings/keyboard-shortcuts'
+      preLoaderRoute: typeof MySettingsKeyboardShortcutsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/my-settings_/plugins': {
       id: '/my-settings_/plugins'
       path: '/my-settings/plugins'
@@ -952,6 +973,7 @@ const rootRouteChildren: RootRouteChildren = {
   MySettingsFeatureFlagsRoute: MySettingsFeatureFlagsRoute,
   MySettingsGitRoute: MySettingsGitRoute,
   MySettingsInstructionsRoute: MySettingsInstructionsRoute,
+  MySettingsKeyboardShortcutsRoute: MySettingsKeyboardShortcutsRoute,
   MySettingsPluginsRoute: MySettingsPluginsRoute,
   ReviewStylesRoute: ReviewStylesRoute,
   ReviewRepositoriesOwnerRoute: ReviewRepositoriesOwnerRoute,

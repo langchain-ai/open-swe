@@ -193,6 +193,27 @@ describe("PlanReview", () => {
     expect(screen.getByTestId("plan-comments").style.top).toBe("12px")
   })
 
+  it("submits an embedded draft with a modified Escape shortcut", async () => {
+    vi.stubGlobal("openSweDesktop", {
+      getKeyboardShortcuts: async () => ({
+        bindings: { "submit-comment": "ctrl+shift+escape" },
+        native: [],
+      }),
+      setKeyboardShortcut: vi.fn(),
+    })
+    render(<PlanReview plan={plan} embedded />)
+    fireEvent.click(screen.getByRole("button", { name: "Select text" }))
+    const input = screen.getByTestId("comment-input")
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("comment-submit").getAttribute("aria-keyshortcuts")
+      ).toBe("Control+Shift+Escape")
+    )
+    fireEvent.change(input, { target: { value: "Clarify this step" } })
+    fireEvent.keyDown(input, { key: "Escape", ctrlKey: true, shiftKey: true })
+    await waitFor(() => expect(mocks.addPlanComment).toHaveBeenCalledOnce())
+  })
+
   it("keeps selection comments separate and dismisses them on Cancel, Escape, or an outside click", async () => {
     mocks.getPlanComments.mockResolvedValue([comment])
     render(<PlanReview plan={plan} embedded />)

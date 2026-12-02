@@ -3,6 +3,7 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  DesktopShortcutKey,
   eventMatchesShortcut,
   formatShortcut,
   isHotkeySuppressed,
@@ -97,4 +98,35 @@ describe("keyboard shortcut utilities", () => {
     expect(isTypingSafeShortcut("c")).toBe(false)
     expect(isTypingSafeShortcut("?")).toBe(false)
   })
+})
+
+it("records the base US key for shifted or Option punctuation", () => {
+  expect(
+    DesktopShortcutKey.capture(
+      new KeyboardEvent("keydown", {
+        key: "?",
+        code: "Slash",
+        shiftKey: true,
+      })
+    )
+  ).toBe("shift+/")
+  expect(
+    DesktopShortcutKey.capture(
+      new KeyboardEvent("keydown", {
+        key: "Dead",
+        code: "KeyE",
+        altKey: true,
+      })
+    )
+  ).toBe("alt+e")
+  expect(
+    DesktopShortcutKey.capture(
+      new KeyboardEvent("keydown", {
+        key: "=",
+        code: "Minus",
+        altKey: true,
+      })
+    )
+  ).toBe("alt+-")
+  expect(DesktopShortcutKey.ariaLabel("alt+arrowright")).toBe("Alt+ArrowRight")
 })

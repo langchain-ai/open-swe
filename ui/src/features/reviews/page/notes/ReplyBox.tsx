@@ -2,7 +2,7 @@ import { Button } from "@langchain/macaw-components/Button"
 import { Textarea } from "@langchain/macaw-components/Textarea"
 import { useRef } from "react"
 
-import { SubmitShortcut } from "@/components/SubmitShortcut"
+import { SubmitShortcut, useSubmitShortcut } from "@/components/SubmitShortcut"
 import { useReviewPage } from "@/features/reviews/page/store"
 
 /**
@@ -22,6 +22,7 @@ export function ReplyBox({
   }
   placeholder?: string
 }) {
+  const submitShortcut = useSubmitShortcut()
   const body = useReviewPage((state) => state.replyDrafts.get(threadId))
   const setDraft = useReviewPage((state) => state.setReplyDraft)
   // Only the click that opens the box takes focus; remounting on scroll doesn't.
@@ -67,7 +68,7 @@ export function ReplyBox({
         value={body}
         onChange={(text) => setDraft(threadId, text)}
         onKeyDown={(event) => {
-          if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+          if (submitShortcut.matches(event.nativeEvent)) {
             event.preventDefault()
             send()
           }
@@ -85,7 +86,7 @@ export function ReplyBox({
         <Button
           size="sm"
           aria-label="Reply"
-          aria-keyshortcuts="Meta+Enter Control+Enter"
+          aria-keyshortcuts={submitShortcut.aria}
           disabled={!body.trim() || pending}
           onClick={send}
         >

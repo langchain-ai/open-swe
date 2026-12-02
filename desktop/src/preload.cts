@@ -23,6 +23,21 @@ contextBridge.exposeInMainWorld("openSweDesktop", {
   },
   setMenuCommands: (commands) =>
     ipcRenderer.invoke("desktop:set-menu-commands", commands),
+  getKeyboardShortcuts: () =>
+    ipcRenderer.invoke("desktop:get-keyboard-shortcuts"),
+  setKeyboardShortcut: (id, shortcut) =>
+    ipcRenderer.invoke("desktop:set-keyboard-shortcut", id, shortcut),
+  setKeyboardShortcutCapture: (capturing) =>
+    ipcRenderer.invoke("desktop:set-keyboard-shortcut-capture", capturing),
+  onKeyboardShortcutsChanged: (callback) => {
+    const listener = (_event, bindings) => callback(bindings);
+    ipcRenderer.on("desktop:keyboard-shortcuts-changed", listener);
+    return () =>
+      ipcRenderer.removeListener(
+        "desktop:keyboard-shortcuts-changed",
+        listener,
+      );
+  },
   onMenuCommand: (callback) => {
     const listener = (_event, commandId, viaShortcut) => {
       if (typeof commandId === "string")

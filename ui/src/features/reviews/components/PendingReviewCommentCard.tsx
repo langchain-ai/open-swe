@@ -3,7 +3,7 @@ import { Button } from "@langchain/macaw-components/Button"
 import { Textarea } from "@langchain/macaw-components/Textarea"
 import { useRef } from "react"
 
-import { SubmitShortcut } from "@/components/SubmitShortcut"
+import { SubmitShortcut, useSubmitShortcut } from "@/components/SubmitShortcut"
 import type { PendingReviewComment } from "@/lib/api"
 import { Markdown } from "@/features/agents/components/chat/Markdown"
 import { usePendingReview } from "@/features/reviews/lib/usePendingReview"
@@ -28,6 +28,7 @@ export function PendingReviewCommentCard({
   edit: string | null
   onEdit: (text: string | null) => void
 }) {
+  const submitShortcut = useSubmitShortcut()
   const pending = usePendingReview(owner, repo, number)
   // Only the click on Edit takes focus; remounting mid-edit doesn't.
   const focusNext = useRef(false)
@@ -89,7 +90,7 @@ export function PendingReviewCommentCard({
               value={edit}
               onChange={onEdit}
               onKeyDown={(event) => {
-                if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                if (submitShortcut.matches(event.nativeEvent)) {
                   event.preventDefault()
                   save()
                 } else if (event.key === "Escape") {
@@ -111,7 +112,7 @@ export function PendingReviewCommentCard({
               <Button
                 size="xs"
                 aria-label={pending.update.isPending ? "Saving…" : "Save"}
-                aria-keyshortcuts="Meta+Enter Control+Enter"
+                aria-keyshortcuts={submitShortcut.aria}
                 disabled={busy || !edit.trim()}
                 onClick={save}
               >

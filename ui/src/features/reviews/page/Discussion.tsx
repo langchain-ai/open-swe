@@ -11,7 +11,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useMemo, useRef, useState } from "react"
 import { GitCommitIcon } from "@phosphor-icons/react/dist/ssr/GitCommit"
 
-import { SubmitShortcut } from "@/components/SubmitShortcut"
+import { SubmitShortcut, useSubmitShortcut } from "@/components/SubmitShortcut"
 import {
   postReviewConversationComment,
   type Conversation,
@@ -657,6 +657,7 @@ function ItemBlock({
 }
 
 function CommentBox({ pr }: { pr: PullRequestRef }) {
+  const submitShortcut = useSubmitShortcut()
   const queryClient = useQueryClient()
   const [body, setBody] = useState("")
   const key = reviewQueries.conversation(pr).queryKey
@@ -687,7 +688,7 @@ function CommentBox({ pr }: { pr: PullRequestRef }) {
         value={body}
         onChange={setBody}
         onKeyDown={(event) => {
-          if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+          if (submitShortcut.matches(event.nativeEvent)) {
             event.preventDefault()
             send()
           }
@@ -702,7 +703,7 @@ function CommentBox({ pr }: { pr: PullRequestRef }) {
         <Button
           size="sm"
           aria-label={post.isPending ? "Commenting…" : "Comment"}
-          aria-keyshortcuts="Meta+Enter Control+Enter"
+          aria-keyshortcuts={submitShortcut.aria}
           disabled={!body.trim() || post.isPending}
           onClick={send}
         >

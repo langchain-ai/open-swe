@@ -17,7 +17,9 @@ import type {
 import { AppCommandPalette } from "@/components/AppCommandPalette"
 import { AppShortcutReference } from "@/components/AppShortcutReference"
 import { useSession } from "@/lib/session"
+import { useDesktopShortcuts } from "@/lib/desktopShortcuts"
 import {
+  DesktopShortcutKey,
   eventMatchesShortcut,
   isHotkeySuppressed,
   isTypingContext,
@@ -31,6 +33,7 @@ export interface AppCommand {
   aliases?: ReadonlyArray<string>
   shortcuts?: ReadonlyArray<string>
   enableInFormFields?: boolean
+  customShortcut?: boolean
   group: string
   run?: () => void | Promise<void>
   runShortcut?: () => void | Promise<void>
@@ -95,6 +98,7 @@ const MENU_LOWERCASE_WORDS = new Set([
  */
 export class DesktopMenuCommands {
   private nativeIds = new Set<string>()
+  private publication = 0
 
   /** The shortcut the shell registers natively for a command: its first modifier combo. */
   static shortcut(command: AppCommand): string | undefined {
@@ -134,17 +138,18 @@ export class DesktopMenuCommands {
   async publish(entries: ReadonlyArray<DesktopMenuCommand>): Promise<void> {
     const setMenuCommands = window.openSweDesktop?.setMenuCommands
     if (!setMenuCommands) return
+    const publication = ++this.publication
     try {
-      this.nativeIds = new Set(await setMenuCommands(entries))
+      const nativeIds = await setMenuCommands(entries)
+      if (publication === this.publication) this.nativeIds = new Set(nativeIds)
     } catch {
-      this.nativeIds = new Set()
+      if (publication === this.publication) this.nativeIds = new Set()
     }
   }
 
   /**
-   * Whether `shortcut` may run `command` with focus on `target`: text fields
-   * only take modifier shortcuts of commands that opt in, and ignore zones such
-   * as the terminal take none unless an app dialog is open.
+   * Text fields take modifier shortcuts or custom function keys only for commands that opt in.
+   * Ignore zones such as the terminal take none unless an app dialog is open.
    */
   static allows(
     command: AppCommand,
@@ -155,7 +160,12 @@ export class DesktopMenuCommands {
     if (!dialogOpen && isHotkeySuppressed(target)) return false
     const typing = isTypingContext(target)
     if (typing && !command.enableInFormFields) return false
-    return !(typing || dialogOpen) || isTypingSafeShortcut(shortcut)
+    return (
+      !(typing || dialogOpen) ||
+      isTypingSafeShortcut(shortcut) ||
+      (command.customShortcut === true &&
+        DesktopShortcutKey.isFunctionKey(shortcut))
+    )
   }
 
   /** Whether the shell's menu, not the page, answers `shortcut` for `command`. */
@@ -319,9 +329,19 @@ export function AppCommandProvider({
     }
   }, [])
 
+  const shortcutSnapshot = useDesktopShortcuts()
+  const settings =
+    shortcutSnapshot.status === "ready" ? shortcutSnapshot.settings : undefined
+  const bindings = settings?.bindings
   const commands = useMemo(
-    () => resolveAppCommands(globalCommands, registrations),
-    [globalCommands, registrations]
+    () =>
+      resolveAppCommands(globalCommands, registrations).map((command) => {
+        const custom = bindings?.[command.id]
+        return custom
+          ? { ...command, shortcuts: [custom], customShortcut: true }
+          : command
+      }),
+    [globalCommands, registrations, bindings]
   )
   const dialogOpen = paletteOpen || shortcutReferenceOpen
   const commandsRef = useRef(commands)
@@ -332,6 +352,14 @@ export function AppCommandProvider({
     enabledRef.current = enabled
     dialogOpenRef.current = dialogOpen
   }, [commands, dialogOpen, enabled])
+
+  const nativeShortcutCommands =
+    settings?.native.map(({ id, label, shortcuts }) => ({
+      id,
+      label,
+      group: "Desktop",
+      shortcuts: settings.bindings[id] ? [settings.bindings[id]] : shortcuts,
+    })) ?? []
 
   const [desktopMenu] = useState(() => new DesktopMenuCommands())
   const runCommand = useCallback(
@@ -357,7 +385,9 @@ export function AppCommandProvider({
         shortcut = candidate.shortcuts?.find(
           (value) =>
             !desktopMenu.handles(candidate, value) &&
-            eventMatchesShortcut(event, value)
+            (candidate.customShortcut
+              ? DesktopShortcutKey.matches(event, value)
+              : eventMatchesShortcut(event, value))
         )
         if (shortcut) {
           command = candidate
@@ -442,7 +472,7 @@ export function AppCommandProvider({
             onOpenChange={setPaletteOpen}
           />
           <AppShortcutReference
-            commands={commands}
+            commands={[...commands, ...nativeShortcutCommands]}
             open={shortcutReferenceOpen}
             onOpenChange={setShortcutReferenceOpen}
           />

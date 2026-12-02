@@ -1,5 +1,10 @@
 import { ChatComposerAction } from "@langchain/macaw-components/ChatComposer"
 import { useEffect, useRef, useState } from "react"
+import {
+  useCommandShortcutLabel,
+  useDesktopShortcutOverride,
+} from "@/lib/desktopShortcuts"
+import { DesktopShortcutKey, isHotkeySuppressed } from "@/lib/hotkeys"
 
 import { useIsInAgentThreadStream } from "@/features/agents/lib/provider/useIsInAgentThreadStream"
 import { useOptionalThreadSource } from "@/features/agents/lib/threadSource/ThreadSourceProvider"
@@ -37,7 +42,8 @@ export interface ComposerRun {
   stopping: boolean
 }
 
-function useEscapeToStop(enabled: boolean, onStop: () => void) {
+function useStopShortcut(enabled: boolean, onStop: () => void) {
+  const custom = useDesktopShortcutOverride("composer-stop-run")
   const onStopRef = useRef(onStop)
   useEffect(() => {
     onStopRef.current = onStop
@@ -46,7 +52,14 @@ function useEscapeToStop(enabled: boolean, onStop: () => void) {
   useEffect(() => {
     if (!enabled) return
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing)
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        (custom
+          ? !DesktopShortcutKey.matches(event, custom) ||
+            isHotkeySuppressed(event.target)
+          : event.key !== "Escape")
+      )
         return
       // Escape belongs to whatever overlay is open and focused; only a bare
       // Escape on the page reaches the run.
@@ -63,7 +76,7 @@ function useEscapeToStop(enabled: boolean, onStop: () => void) {
     }
     document.addEventListener("keydown", handleKeyDown)
     return () => document.removeEventListener("keydown", handleKeyDown)
-  }, [enabled])
+  }, [enabled, custom])
 }
 
 export function useComposerRun({
@@ -97,7 +110,7 @@ export function useComposerRun({
     }
   }
 
-  useEscapeToStop(running && !stopping && stopOnEscape, () => void stop())
+  useStopShortcut(running && !stopping && stopOnEscape, () => void stop())
 
   if (stopping)
     return { composer: { action: "stopping" }, label: "Stopping run", stopping }
@@ -117,11 +130,14 @@ export function useComposerRun({
 }
 
 export function ComposerPrimaryAction({ run }: { run: ComposerRun }) {
+  const shortcut = useCommandShortcutLabel("composer-stop-run", "escape")
   return (
     <ChatComposerAction
       label={run.label}
       tooltipProps={
-        run.composer.action === "stop" ? { title: "Stop run (Esc)" } : undefined
+        run.composer.action === "stop"
+          ? { title: `Stop run (${shortcut})` }
+          : undefined
       }
     />
   )

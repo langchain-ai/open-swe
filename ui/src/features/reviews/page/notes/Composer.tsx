@@ -2,6 +2,7 @@ import { Button } from "@langchain/macaw-components/Button"
 import { Kbd } from "@langchain/macaw-components/Kbd"
 import { Textarea } from "@langchain/macaw-components/Textarea"
 
+import { useDesktopShortcutMatcher } from "@/lib/desktopShortcuts"
 import { useShortcutLabel } from "@/lib/hotkeys"
 import {
   buildCommentPayload,
@@ -37,8 +38,10 @@ export function Composer({
   const body = useReviewPage((state) => state.composerText)
   const setBody = useReviewPage((state) => state.setComposerText)
   const askAboutLines = useAskAboutLines(pr)
-  const askKey = useShortcutLabel("mod+enter")
-  const addKey = useShortcutLabel("mod+shift+enter")
+  const askShortcut = useDesktopShortcutMatcher("review-ask-lines")
+  const addShortcut = useDesktopShortcutMatcher("review-add-line-comment")
+  const askKey = useShortcutLabel(askShortcut.custom ?? "mod+enter")
+  const addKey = useShortcutLabel(addShortcut.custom ?? "mod+shift+enter")
   const close = () => setComposer(null)
   const addToReview = () => {
     const text = body.trim()
@@ -78,10 +81,24 @@ export function Composer({
           placeholder="Leave a comment, or ask Robin about these lines"
           onChange={setBody}
           onKeyDown={(event) => {
-            if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+            const defaultAction =
+              (event.metaKey || event.ctrlKey) && event.key === "Enter"
+            if (
+              addShortcut.matches(
+                event.nativeEvent,
+                defaultAction && event.shiftKey
+              )
+            ) {
               event.preventDefault()
-              if (event.shiftKey) addToReview()
-              else ask()
+              addToReview()
+            } else if (
+              askShortcut.matches(
+                event.nativeEvent,
+                defaultAction && !event.shiftKey
+              )
+            ) {
+              event.preventDefault()
+              ask()
             }
             if (event.key === "Escape") {
               event.stopPropagation()

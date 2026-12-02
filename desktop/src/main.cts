@@ -36,6 +36,7 @@ const { DesktopUi } = require("./desktop-ui.cjs");
 const { getUserShellEnv } = require("./shell-env.cjs");
 const { beginLogin } = require("./login-server.cjs");
 const { MenuCommands, isDesktopCommandId } = require("./commands.cjs");
+const { KeyboardShortcuts } = require("./keyboard-shortcuts.cjs");
 const { FramePolicy } = require("./frame-policy.cjs");
 const { DesktopLinks } = require("./desktop-links.cjs");
 const { DesktopEnvironments } = require("./desktop-environments.cjs");
@@ -149,16 +150,51 @@ const desktopUi = {
     return this.instance;
   },
 };
+const keyboardShortcuts = new KeyboardShortcuts(
+  path.join(app.getPath("userData"), "keyboard-shortcuts.json"),
+);
+
+let shortcutCapture: {
+  contents: Electron.WebContents;
+  timeout: NodeJS.Timeout;
+} | null = null;
+const keyboardShortcutCapture = {
+  clear(contents?: Electron.WebContents) {
+    if (!shortcutCapture || (contents && shortcutCapture.contents !== contents))
+      return;
+    const capture = shortcutCapture;
+    shortcutCapture = null;
+    clearTimeout(capture.timeout);
+    if (!capture.contents.isDestroyed())
+      capture.contents.setIgnoreMenuShortcuts(false);
+  },
+  start(contents: Electron.WebContents) {
+    this.clear();
+    contents.setIgnoreMenuShortcuts(true);
+    shortcutCapture = {
+      contents,
+      timeout: setTimeout(() => this.clear(contents), 60_000),
+    };
+  },
+};
+
 type Tab = Electron.WebContentsView;
 let mainWindow: Electron.BaseWindow | null = null;
 let appTabs: InstanceType<typeof AppTabs> | null = null;
 let activeTab: Tab | null = null;
 const tabMenuCommands = new WeakMap<Tab, unknown>();
 const tabThreadScopes = new WeakMap<Tab, Map<string, unknown>>();
-const menuCommands = new MenuCommands((commandId, viaShortcut) => {
-  if (activeTab && !activeTab.webContents.isDestroyed())
-    activeTab.webContents.send("desktop:menu-command", commandId, viaShortcut);
-});
+const menuCommands = new MenuCommands(
+  (commandId, viaShortcut) => {
+    if (activeTab && !activeTab.webContents.isDestroyed())
+      activeTab.webContents.send(
+        "desktop:menu-command",
+        commandId,
+        viaShortcut,
+      );
+  },
+  (accelerator: string) => keyboardShortcuts.isNativeAccelerator(accelerator),
+);
 
 function sendToTabs(channel: string, ...args: unknown[]) {
   for (const tab of appTabs?.tabs ?? [])
@@ -166,6 +202,7 @@ function sendToTabs(channel: string, ...args: unknown[]) {
 }
 
 function onTabActivated(tab: Tab | null) {
+  keyboardShortcutCapture.clear();
   activeTab = tab;
   menuCommands.reset();
   const commands = tab && tabMenuCommands.get(tab);
@@ -384,7 +421,46 @@ async function sendBridgeRequest(method, apiPath, { body, signal }) {
   return text ? JSON.parse(text) : null;
 }
 
+const keyboardShortcutIpc = {
+  requireTab(event: Electron.IpcMainInvokeEvent, active = false) {
+    requireTrustedDesktopIpc(event);
+    const tab = appTabs?.tabFor(event.sender);
+    if (
+      !tab ||
+      (active && tab !== activeTab) ||
+      event.senderFrame !== event.sender.mainFrame
+    )
+      throw new Error("Forbidden");
+  },
+};
+
 function configureDesktopIpc() {
+  ipcMain.handle("desktop:get-keyboard-shortcuts", (event) => {
+    keyboardShortcutIpc.requireTab(event);
+    return keyboardShortcuts.snapshot();
+  });
+  ipcMain.handle(
+    "desktop:set-keyboard-shortcut",
+    (event, id: unknown, shortcut: unknown) => {
+      keyboardShortcutIpc.requireTab(event, true);
+      const result = keyboardShortcuts.set(id, shortcut);
+      if (result.ok) {
+        const commands = activeTab && tabMenuCommands.get(activeTab);
+        if (commands) menuCommands.publish(commands);
+        createMenu();
+        sendToTabs("desktop:keyboard-shortcuts-changed", result.bindings);
+      }
+      return result;
+    },
+  );
+  ipcMain.handle(
+    "desktop:set-keyboard-shortcut-capture",
+    (event, capturing: unknown) => {
+      keyboardShortcutIpc.requireTab(event, capturing === true);
+      if (capturing === true) keyboardShortcutCapture.start(event.sender);
+      else if (capturing === false) keyboardShortcutCapture.clear(event.sender);
+    },
+  );
   ipcMain.handle("desktop:set-menu-commands", (event, commands) => {
     requireTrustedDesktopIpc(event);
     const tab = appTabs?.tabFor(event.sender);
@@ -392,7 +468,11 @@ function configureDesktopIpc() {
     tabMenuCommands.set(tab, commands);
     if (tab !== activeTab) {
       // A background tab's menu shows once it comes to the front.
-      const pending = new MenuCommands(() => {});
+      const pending = new MenuCommands(
+        () => {},
+        (accelerator: string) =>
+          keyboardShortcuts.isNativeAccelerator(accelerator),
+      );
       pending.publish(commands);
       return pending.nativeShortcutIds();
     }
@@ -979,7 +1059,7 @@ function createMenu() {
               { type: "separator" },
               {
                 label: `Quit ${app.name}`,
-                accelerator: "Command+Q",
+                accelerator: keyboardShortcuts.accelerators("quit")[0],
                 click: () =>
                   void closeConfirmation.request(
                     "quit",
@@ -1022,7 +1102,7 @@ function createMenu() {
                   ),
               },
             ]
-          : [{ role: "quit" }]),
+          : [keyboardShortcuts.role("quit", "quit")]),
       ],
     },
     {
@@ -1053,7 +1133,7 @@ function createMenu() {
         { type: "separator" },
         {
           label: "Reload",
-          accelerator: "CmdOrCtrl+R",
+          accelerator: keyboardShortcuts.accelerators("reload")[0],
           click: () => {
             if (!activeTab || activeTab.webContents.isDestroyed()) return;
             if (isAppUrl(activeTab.webContents.getURL()))
@@ -1063,13 +1143,13 @@ function createMenu() {
           },
         },
         // Installed builds too: the renderer is sandboxed with no Node access.
-        { role: "toggleDevTools" },
+        keyboardShortcuts.role("developer-tools", "toggleDevTools"),
         { type: "separator" },
-        { role: "resetZoom" },
-        { role: "zoomIn" },
-        { role: "zoomOut" },
+        keyboardShortcuts.role("reset-zoom", "resetZoom"),
+        keyboardShortcuts.role("zoom-in", "zoomIn"),
+        keyboardShortcuts.role("zoom-out", "zoomOut"),
         { type: "separator" },
-        { role: "togglefullscreen" },
+        keyboardShortcuts.role("fullscreen", "togglefullscreen"),
       ],
     },
     ...menuCommands.commandMenus(),
@@ -1465,21 +1545,25 @@ function tabMenuItems() {
   return [
     {
       label: "New Tab",
-      accelerator: "CmdOrCtrl+T",
+      accelerator: keyboardShortcuts.accelerators("new-tab")[0],
       enabled: Boolean(backendUrl),
       click: () => openTab(APP_URL),
     },
     {
       label: "Close Tab",
       // Only with another tab left: closing the last tab closes the window.
-      ...(count > 1 ? { accelerator: "CmdOrCtrl+W" } : {}),
+      ...(count > 1
+        ? {
+            accelerator: keyboardShortcuts.accelerators("close-tab")[0],
+          }
+        : {}),
       enabled: count > 1,
       click: (_: unknown, window?: Electron.BaseWindow) =>
         window === mainWindow && activeTab && appTabs?.close(activeTab),
     },
     {
       label: "Close Other Tabs",
-      accelerator: "CmdOrCtrl+Alt+W",
+      accelerator: keyboardShortcuts.accelerators("close-other-tabs")[0],
       enabled: count > 1,
       // The app menu also fires from other windows, such as settings.
       click: (_: unknown, window?: Electron.BaseWindow) =>
@@ -1488,11 +1572,11 @@ function tabMenuItems() {
     { type: "separator" },
     ...(
       [
-        ["Show Next Tab", 1, "CmdOrCtrl+Alt+Right", "Ctrl+Tab"],
-        ["Show Previous Tab", -1, "CmdOrCtrl+Alt+Left", "Ctrl+Shift+Tab"],
+        ["next-tab", "Show Next Tab", 1],
+        ["previous-tab", "Show Previous Tab", -1],
       ] as const
-    ).flatMap(([label, step, accelerator, alias]) =>
-      [accelerator, alias].map((key, index) => ({
+    ).flatMap(([id, label, step]) =>
+      keyboardShortcuts.accelerators(id).map((key, index) => ({
         label,
         accelerator: key,
         visible: index === 0,
@@ -1502,7 +1586,7 @@ function tabMenuItems() {
     ),
     ...Array.from({ length: 9 }, (_, index) => ({
       label: index === 8 ? "Show Last Tab" : `Show Tab ${index + 1}`,
-      accelerator: `CmdOrCtrl+${index + 1}`,
+      accelerator: keyboardShortcuts.accelerators(`tab-${index + 1}`)[0],
       visible: false,
       enabled: count > 1,
       click: () => appTabs?.select(index === 8 ? -1 : index),
@@ -1550,6 +1634,7 @@ function createTabView(): Tab {
   });
   contents.on("will-attach-webview", (event) => event.preventDefault());
   contents.on("did-navigate", () => {
+    keyboardShortcutCapture.clear(contents);
     tabMenuCommands.delete(tab);
     tabThreadScopes.delete(tab);
     if (activeTab === tab) {
@@ -1626,6 +1711,7 @@ function createWindow(initialUrl = APP_URL) {
     if (menuCommands.reset()) createMenu();
   });
   window.on("focus", () => activeTab?.webContents.focus());
+  window.on("blur", () => keyboardShortcutCapture.clear());
   window.on("resize", () => approvalPanel.sync());
   window.on("enter-full-screen", () =>
     sendToTabs("desktop:fullscreen-change", true),

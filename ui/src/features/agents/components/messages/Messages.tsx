@@ -36,7 +36,7 @@ import { useTranscriptScroll } from "./useTranscriptScroll"
 import { turnCosts } from "@/features/agents/lib/contextUsage"
 import type { MessagesProps } from "./types"
 import { cn, formatElapsed } from "@/lib/utils"
-import { useSubmitShortcutLabel } from "@/components/SubmitShortcut"
+import { useCommandShortcutLabel } from "@/lib/desktopShortcuts"
 import { SelectionReply } from "@/features/agents/components/SelectionReply"
 import { InlinePlanArtifact } from "@/features/agents/components/InlinePlanArtifact"
 import { WorkflowApprovalCard } from "@/features/agents/components/WorkflowApprovalCard"
@@ -63,7 +63,10 @@ function QueuedMessages({
   onSteer?: (id: string) => void
   steerShortcutId?: string
 }) {
-  const steerShortcut = useSubmitShortcutLabel()
+  const steerShortcut = useCommandShortcutLabel(
+    "composer-alternate-send",
+    "mod+enter"
+  ).replace("Enter", "↵")
   if (queuedMessages.length === 0) return null
 
   return (

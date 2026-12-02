@@ -125,10 +125,11 @@ class MenuCommands {
 
   constructor(
     private readonly run: (commandId: string, viaShortcut: boolean) => void,
+    private readonly isNativeAccelerator?: (accelerator: string) => boolean,
   ) {}
 
   /** Electron accelerator for an app shortcut such as `mod+shift+p`; null for bare keys. */
-  static accelerator(shortcut: unknown): string | null {
+  static accelerator(shortcut: unknown, allowReserved = false): string | null {
     if (typeof shortcut !== "string" || shortcut.length > 40) return null;
     const parts = shortcut.toLowerCase().split("+");
     const key = parts.pop();
@@ -145,9 +146,10 @@ class MenuCommands {
         : null);
     if (
       !keyCode ||
-      !(["mod", "meta", "ctrl", "alt"] as const).some((modifier) =>
+      (!(["mod", "meta", "ctrl", "alt"] as const).some((modifier) =>
         modifiers.has(modifier),
-      )
+      ) &&
+        !(allowReserved && /^F\d+$/.test(keyCode)))
     )
       return null;
     const accelerator = [
@@ -156,10 +158,12 @@ class MenuCommands {
         .map((modifier) => MODIFIERS[modifier]),
       keyCode,
     ].join("+");
-    return RESERVED_ACCELERATORS.has(accelerator) ? null : accelerator;
+    return !allowReserved && RESERVED_ACCELERATORS.has(accelerator)
+      ? null
+      : accelerator;
   }
 
-  private static parse(value: unknown): MenuCommand | null {
+  private parse(value: unknown): MenuCommand | null {
     if (!value || typeof value !== "object") return null;
     const { id, label, group, menu, shortcut } = value as Record<
       string,
@@ -183,7 +187,10 @@ class MenuCommands {
       label,
       group,
       menu: menu as MenuSlot,
-      accelerator: MenuCommands.accelerator(shortcut),
+      accelerator: MenuCommands.accelerator(
+        shortcut,
+        Boolean(this.isNativeAccelerator),
+      ),
     };
   }
 
@@ -192,10 +199,14 @@ class MenuCommands {
     if (!Array.isArray(value)) return false;
     const accelerators = new Set<string>();
     const commands = value.slice(0, MAX_COMMANDS).flatMap((entry) => {
-      const command = MenuCommands.parse(entry);
+      const command = this.parse(entry);
       if (!command) return [];
       // Electron fires only one item per accelerator; the dashboard runs the first too.
-      if (command.accelerator && accelerators.has(command.accelerator))
+      if (
+        command.accelerator &&
+        (accelerators.has(command.accelerator) ||
+          this.isNativeAccelerator?.(command.accelerator))
+      )
         return [{ ...command, accelerator: null }];
       if (command.accelerator) accelerators.add(command.accelerator);
       return [command];

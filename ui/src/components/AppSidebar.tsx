@@ -12,6 +12,7 @@ import { FileTextIcon } from "@phosphor-icons/react/dist/ssr/FileText"
 import { FlaskIcon } from "@phosphor-icons/react/dist/ssr/Flask"
 import { GitBranchIcon } from "@phosphor-icons/react/dist/ssr/GitBranch"
 import { GitPullRequestIcon } from "@phosphor-icons/react/dist/ssr/GitPullRequest"
+import { KeyboardIcon } from "@phosphor-icons/react/dist/ssr/Keyboard"
 import { LinkIcon } from "@phosphor-icons/react/dist/ssr/Link"
 import { ListBulletsIcon } from "@phosphor-icons/react/dist/ssr/ListBullets"
 import { PaintBrushIcon } from "@phosphor-icons/react/dist/ssr/PaintBrush"
@@ -32,11 +33,13 @@ import {
 } from "@/components/sidebar-layout"
 import { cn } from "@/lib/utils"
 import { useContextReturn } from "@/lib/contextNavigation"
+import { useIsHydrated } from "@/lib/hydration"
 
 interface NavItem {
   to: string
   label: string
   icon: IconComponent
+  requiresShortcutEditor?: boolean
   /** Child pages that also highlight this item. */
   childPrefix?: string
 }
@@ -52,6 +55,12 @@ const NAV: Array<NavGroup> = [
     heading: "Personal",
     items: [
       { to: "/my-settings", label: "General", icon: GearRegularIcon },
+      {
+        to: "/my-settings/keyboard-shortcuts",
+        label: "Keyboard Shortcuts",
+        icon: KeyboardIcon,
+        requiresShortcutEditor: true,
+      },
       { to: "/my-settings/agent", label: "Agent", icon: SparkleIcon },
       { to: "/my-settings/git", label: "Git", icon: GitBranchIcon },
       {
@@ -142,6 +151,8 @@ export function AppSidebar({ user }: { user: SessionUser }) {
   const layout = useSidebarLayout()
   const settings = useContextReturn("settings")
   const pathname = useRouterState({ select: (s) => s.location.pathname })
+  const hasShortcutEditor =
+    useIsHydrated() && Boolean(window.openSweDesktop?.getKeyboardShortcuts)
   const isDesktop =
     typeof window !== "undefined" && Boolean(window.openSweDesktop)
 
@@ -181,24 +192,29 @@ export function AppSidebar({ user }: { user: SessionUser }) {
               <span className="px-space-2 pb-space-1 text-xs font-medium text-quaternary">
                 {group.heading}
               </span>
-              {group.items.map((item) => {
-                const Icon = item.icon
-                return (
-                  <Fragment key={item.to}>
-                    <Link
-                      to={item.to}
-                      onClick={layout.closeOnMobile}
-                      className={cn(
-                        LINK_CLASS,
-                        isActive(item, pathname) && ACTIVE_LINK_PROPS.className
-                      )}
-                    >
-                      <Icon size={16} weight="regular" />
-                      <span>{item.label}</span>
-                    </Link>
-                  </Fragment>
+              {group.items
+                .filter(
+                  (item) => !item.requiresShortcutEditor || hasShortcutEditor
                 )
-              })}
+                .map((item) => {
+                  const Icon = item.icon
+                  return (
+                    <Fragment key={item.to}>
+                      <Link
+                        to={item.to}
+                        onClick={layout.closeOnMobile}
+                        className={cn(
+                          LINK_CLASS,
+                          isActive(item, pathname) &&
+                            ACTIVE_LINK_PROPS.className
+                        )}
+                      >
+                        <Icon size={16} weight="regular" />
+                        <span>{item.label}</span>
+                      </Link>
+                    </Fragment>
+                  )
+                })}
             </div>
           )
         )}
