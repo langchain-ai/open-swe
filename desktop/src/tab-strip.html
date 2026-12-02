@@ -54,6 +54,7 @@
         -webkit-app-region: drag;
       }
       #tabs {
+        counter-reset: tab-position;
         display: flex;
         align-items: center;
         gap: 4px;
@@ -73,6 +74,7 @@
           color 120ms ease;
       }
       .tab {
+        counter-increment: tab-position;
         position: relative;
         display: flex;
         align-items: center;
@@ -120,6 +122,18 @@
         white-space: nowrap;
         text-overflow: ellipsis;
         text-align: left;
+      }
+      .tab-number {
+        display: none;
+        flex: none;
+        color: var(--text-secondary);
+        font-variant-numeric: tabular-nums;
+      }
+      [data-show-tab-numbers] .tab-number {
+        display: block;
+      }
+      .tab-number::before {
+        content: counter(tab-position);
       }
       .close,
       .new {
@@ -336,7 +350,10 @@
             close.innerHTML =
               '<svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" /></svg>';
             close.addEventListener("click", () => send("close", tab.id));
-            item.append(title, close);
+            const number = document.createElement("span");
+            number.className = "tab-number";
+            number.setAttribute("aria-hidden", "true");
+            item.append(title, number, close);
             return item;
           }),
         );

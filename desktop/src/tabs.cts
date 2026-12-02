@@ -43,6 +43,7 @@ class AppTabs {
   private opening: Tab | null = null;
   private strip: Tab | null = null;
   private stripReady = false;
+  private showTabNumbers = false;
   /** Where the pages start now; it trails `top` while the strip draws first. */
   private placedTop = 0;
   private readonly themes = new WeakMap<Tab, Record<string, string>>();
@@ -58,6 +59,8 @@ class AppTabs {
     window.on("resize", () => this.layout());
     window.on("enter-full-screen", () => this.layout());
     window.on("leave-full-screen", () => this.layout());
+    if (this.platform === "darwin")
+      window.on("blur", () => this.setTabNumbers(false));
     window.on("closed", () => {
       for (const tab of this.tabs.splice(0))
         if (!tab.webContents.isDestroyed()) tab.webContents.close();
@@ -78,6 +81,7 @@ class AppTabs {
     // Beneath every other tab, so it loads and draws out of sight.
     this.window.contentView.addChildView(tab, this.strip ? 1 : 0);
     if (!this.strip) this.createStrip();
+    this.watchCommandKey(tab);
     tab.webContents.on("page-title-updated", () => this.render());
     tab.webContents.on("did-finish-load", () => this.sendTabbed(tab, true));
     this.layout();
@@ -319,6 +323,7 @@ class AppTabs {
       this.color("--strip-background") ??
         (this.options.dark() ? "#15171c" : "#f4f5f7"),
     );
+    this.watchCommandKey(strip);
     strip.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     strip.webContents.on("will-navigate", (event, url) => {
       event.preventDefault();
@@ -326,12 +331,36 @@ class AppTabs {
     });
     strip.webContents.on("did-finish-load", () => {
       this.stripReady = true;
+      this.updateTabNumbers();
       this.render();
     });
     this.window.contentView.addChildView(strip, 0);
     void strip.webContents.loadFile(
       path.join(__dirname, "../src/tab-strip.html"),
     );
+  }
+
+  private watchCommandKey(view: Tab): void {
+    if (this.platform !== "darwin") return;
+    view.webContents.on("before-input-event", (_event, input) => {
+      if (input.key === "Meta") this.setTabNumbers(input.type === "keyDown");
+    });
+  }
+
+  private setTabNumbers(visible: boolean): void {
+    if (this.showTabNumbers === visible) return;
+    this.showTabNumbers = visible;
+    this.updateTabNumbers();
+  }
+
+  private updateTabNumbers(): void {
+    const strip = this.strip;
+    if (!strip || !this.stripReady || strip.webContents.isDestroyed()) return;
+    void strip.webContents
+      .executeJavaScript(
+        `document.body.toggleAttribute("data-show-tab-numbers", ${this.showTabNumbers})`,
+      )
+      .catch(() => {});
   }
 
   private act(url: string): void {
