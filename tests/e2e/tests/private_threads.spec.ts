@@ -41,12 +41,13 @@ test("private threads require owner confirmation to expose the entire thread", a
 
     // Alice starts a new thread; the composer defaults to private and the
     // server records an immutable owner.
+    // A private thread's visibility button offers to share it.
     await page.request.post("/control/login", { data: { login: "alice" } });
     await page.goto("/agents");
     await dismissOnboardingIfShown(page);
     await expect(
       page.getByRole("button", { name: "Thread visibility" }),
-    ).toHaveText(/Private/);
+    ).toHaveText("Share");
     const editor = page.getByTestId("composer-editor");
     await editor.fill("Private planning notes");
     await editor.press("Enter");
@@ -141,7 +142,7 @@ test("private threads require owner confirmation to expose the entire thread", a
     await page.goto(`/agents/${createdId}`);
     await expect(
       page.getByRole("button", { name: "Thread visibility" }),
-    ).toHaveText(/Private/);
+    ).toHaveText("Share");
     await expect
       .poll(
         async () =>

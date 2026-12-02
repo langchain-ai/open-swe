@@ -39,10 +39,10 @@ import {
   useSidebarRepos,
 } from "@/features/agents/lib/queries"
 import { threadProject, useProjects } from "@/features/projects/lib/projects"
-import { copyPageLink } from "@/features/reviews/lib/copyText"
 import type { ThreadVisibility } from "@/lib/api"
 import { useSession } from "@/lib/session"
 import { cn } from "@/lib/utils"
+import { copyPageLink } from "@/lib/copyText"
 
 /** The folder the sidebar files the thread under: its project, else its repository. */
 function useThreadFolder(thread?: AgentThread) {
@@ -172,9 +172,13 @@ export function AgentThreadHeader({
     editingRef.current = true
     setDraft(title)
   }
-  // A rename started from the menu owns focus; don't hand it back to the trigger.
-  const keepRenameFocus = (event: Event) => {
-    if (editingRef.current) event.preventDefault()
+  const [visibilityOpen, setVisibilityOpen] = useState(false)
+  const sharingRef = useRef(false)
+  // A rename or the visibility menu started from the thread menu owns focus;
+  // don't hand it back to the trigger.
+  const keepMenuFocus = (event: Event) => {
+    if (editingRef.current || sharingRef.current) event.preventDefault()
+    sharingRef.current = false
   }
   const continueThreadPrivately = () => {
     if (!thread || continuePrivately.isPending) return
@@ -183,7 +187,9 @@ export function AgentThreadHeader({
   const visibilityMenu = thread ? (
     <ThreadVisibilityMenu
       value={thread.visibility ?? "public"}
-      onCopyLink={thread.visibility === "private" ? undefined : copyPageLink}
+      open={visibilityOpen}
+      onOpenChange={setVisibilityOpen}
+      onCopyLink={copyPageLink}
       onChange={(next) => {
         if (next === "private") continueThreadPrivately()
         else if (canShare) setShareOpen(true)
@@ -211,6 +217,11 @@ export function AgentThreadHeader({
       pinned={pinned}
       archived={archived}
       isDeleting={isDeleting}
+      onCopyLink={copyPageLink}
+      onShare={() => {
+        sharingRef.current = true
+        requestAnimationFrame(() => setVisibilityOpen(true))
+      }}
       onRename={
         onRename && savingTitle === null
           ? () => {
@@ -353,7 +364,7 @@ export function AgentThreadHeader({
                 <DropdownMenuContent
                   align="start"
                   sideOffset={4}
-                  onCloseAutoFocus={keepRenameFocus}
+                  onCloseAutoFocus={keepMenuFocus}
                   className="min-w-[10rem] border-default bg-elevated"
                 >
                   {menuItems("dropdown", thread)}
@@ -376,7 +387,7 @@ export function AgentThreadHeader({
       <ContextMenu>
         <ContextMenuTrigger asChild>{header}</ContextMenuTrigger>
         <ContextMenuContent
-          onCloseAutoFocus={keepRenameFocus}
+          onCloseAutoFocus={keepMenuFocus}
           className="min-w-[10rem] border-default bg-elevated"
         >
           {menuItems("context", thread)}

@@ -6,7 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useRef, useState } from "react"
 
 import { api } from "@/lib/api"
-import { copyText } from "@/features/reviews/lib/copyText"
+import { copyText } from "@/lib/copyText"
 import { RecentReviewPagesMenu } from "./RecentReviewPagesMenu"
 import { reviewQueries, type PullRequestRef } from "./queries"
 

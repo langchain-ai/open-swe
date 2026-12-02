@@ -61,6 +61,32 @@ afterEach(() => {
 })
 
 describe("AgentThreadHeader", () => {
+  it("opens the visibility menu from Share in the thread actions", async () => {
+    render(
+      <TooltipProvider>
+        <AgentThreadHeader
+          panelCollapsed={false}
+          thread={
+            {
+              id: "thread-1",
+              title,
+              repoFullName: "",
+              visibility: "private",
+            } as AgentThread
+          }
+        />
+      </TooltipProvider>
+    )
+    fireEvent.keyDown(screen.getByRole("button", { name: "Thread actions" }), {
+      key: "Enter",
+    })
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Share" }))
+    expect(
+      await screen.findByRole("menuitemradio", { name: "Shared" })
+    ).toBeTruthy()
+    expect(shareThread).not.toHaveBeenCalled()
+  })
+
   it("shares the thread without copying its link automatically", async () => {
     const copyPageLink = vi.fn().mockResolvedValue(undefined)
     vi.stubGlobal("openSweDesktop", { copyPageLink })
@@ -100,43 +126,36 @@ describe("AgentThreadHeader", () => {
     expect(screen.queryByRole("dialog")).toBeNull()
   })
 
-  it("offers a web link after a private thread is shared in desktop", async () => {
-    const copyPageLink = vi.fn().mockResolvedValue(undefined)
-    vi.stubGlobal("openSweDesktop", { copyPageLink })
-    const thread = {
-      id: "thread-1",
-      title,
-      repoFullName: "",
-      visibility: "private",
-    } as AgentThread
-    const { rerender } = render(
-      <TooltipProvider>
-        <AgentThreadHeader panelCollapsed={false} thread={thread} />
-      </TooltipProvider>
-    )
-    fireEvent.keyDown(
-      screen.getByRole("button", { name: "Thread visibility" }),
-      {
+  it.each(["Thread visibility", "Thread actions"])(
+    "copies a private thread's link from the %s menu in desktop",
+    async (menu) => {
+      const copyPageLink = vi.fn().mockResolvedValue(undefined)
+      vi.stubGlobal("openSweDesktop", { copyPageLink, openInBrowser: vi.fn() })
+      render(
+        <TooltipProvider>
+          <AgentThreadHeader
+            panelCollapsed={false}
+            thread={
+              {
+                id: "thread-1",
+                title,
+                repoFullName: "",
+                visibility: "private",
+              } as AgentThread
+            }
+          />
+        </TooltipProvider>
+      )
+      fireEvent.keyDown(screen.getByRole("button", { name: menu }), {
         key: "Enter",
-      }
-    )
-    await screen.findByRole("menuitemradio", { name: "Private" })
-    expect(
-      screen.queryByRole("menuitem", { name: "Copy thread link" })
-    ).toBeNull()
-    rerender(
-      <TooltipProvider>
-        <AgentThreadHeader
-          panelCollapsed={false}
-          thread={{ ...thread, visibility: "public" }}
-        />
-      </TooltipProvider>
-    )
-    fireEvent.click(
-      await screen.findByRole("menuitem", { name: "Copy thread link" })
-    )
-    await waitFor(() => expect(copyPageLink).toHaveBeenCalledOnce())
-  })
+      })
+      fireEvent.click(
+        await screen.findByRole("menuitem", { name: "Copy thread link" })
+      )
+      await waitFor(() => expect(copyPageLink).toHaveBeenCalledOnce())
+      expect(shareThread).not.toHaveBeenCalled()
+    }
+  )
 
   it("saves a trimmed title once on Enter then blur", async () => {
     const onRename = vi.fn().mockResolvedValue(undefined)
