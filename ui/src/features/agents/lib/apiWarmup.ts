@@ -7,6 +7,7 @@ import {
 } from "@/lib/threadSourcePreference"
 import { parsePullRequestSelection } from "@/features/reviews/search"
 import { agentsLangGraphApiUrl } from "./api"
+import { DEFAULT_SIDEBAR_FILTERS } from "./sidebarFilter"
 import { SIDEBAR_PREFS_STORAGE_KEY } from "./sidebarPrefs"
 import { SIDEBAR_PAGE_SIZE } from "./queries"
 
@@ -29,6 +30,7 @@ interface WarmupConfig {
   /** The session read, or empty where the page already holds the session. */
   session: string
   prefsKey: string
+  includeSlackDefault: boolean
   /** The thread-source setting's raw key: the script runs before the bundle can read it. */
   threadSourceKey: string
   threadSourceDefault: ThreadSourceKind
@@ -95,7 +97,7 @@ function warmApiRequests(
     let includeAutomations = false
     let includeResolved = false
     let owned = true
-    let includeSlack = true
+    let includeSlack = config.includeSlackDefault
     let repoMode = false
     let sortByActivity = true
     try {
@@ -111,7 +113,8 @@ function warmApiRequests(
             filters.sources.indexOf("schedule") !== -1)
         includeResolved = filters.includeResolved === true
         owned = filters.ownedOnly !== false
-        includeSlack = filters.includeSlack !== false
+        if (typeof filters.includeSlack === "boolean")
+          includeSlack = filters.includeSlack
       }
     } catch {
       // An unreadable preference just means the defaults.
@@ -335,6 +338,7 @@ export function apiWarmupScript(
     sidebar: "/threads/page",
     session: readsSession ? "/me" : "",
     prefsKey: SIDEBAR_PREFS_STORAGE_KEY,
+    includeSlackDefault: DEFAULT_SIDEBAR_FILTERS.includeSlack,
     threadSourceKey: THREAD_SOURCE_STORAGE_KEY,
     threadSourceDefault: THREAD_SOURCE_DEFAULT,
     pageSize: SIDEBAR_PAGE_SIZE,

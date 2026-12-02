@@ -433,6 +433,7 @@ test.describe("threads workspace", () => {
     });
     await expect(ownedOnly).toBeChecked();
     await ownedOnly.click();
+    await page.getByRole("menuitemcheckbox", { name: "Show Slack" }).click();
     await page.keyboard.press("Escape");
     await expect(row).toBeVisible();
     await row.click({ button: "right" });
@@ -450,6 +451,14 @@ test.describe("threads workspace", () => {
     const pinnedRow = pinned.getByRole("link", { name: TITLES.shared });
     await expect(pinnedRow).toBeVisible();
 
+    await page.getByRole("button", { name: "Projects options" }).click();
+    await ownedOnly.click();
+    await page.getByRole("menuitemcheckbox", { name: "Show Slack" }).click();
+    await page.keyboard.press("Escape");
+    await expect(pinnedRow).toBeVisible();
+    await page.reload();
+    await expect(pinnedRow).toBeVisible();
+
     await pinnedRow.press("Shift+F10");
     const unpinResponse = page.waitForResponse(
       (response) =>
@@ -460,6 +469,7 @@ test.describe("threads workspace", () => {
     await page.getByRole("menuitem", { name: "Unpin", exact: true }).click();
     expect((await unpinResponse).ok()).toBeTruthy();
     await expect(pinned).toHaveCount(0);
+    await expect(row).toHaveCount(0);
   });
 
   test("does not flash new-thread onboarding while a thread route loads", async ({
@@ -581,6 +591,11 @@ test.describe("threads workspace", () => {
     await dismissOnboardingIfShown(page);
 
     const sidebar = page.locator("[data-sidebar-frame]");
+    const slackThread = sidebar.getByRole("link", { name: TITLES.running });
+    await expect(
+      sidebar.getByRole("link", { name: TITLES.ready }),
+    ).toBeVisible();
+    await expect(slackThread).toHaveCount(0);
     await sidebar.getByRole("button", { name: "Projects options" }).click();
     await expect(
       page.getByRole("menuitemcheckbox", {
@@ -591,7 +606,15 @@ test.describe("threads workspace", () => {
     await expect(
       page.getByRole("menuitemradio", { name: "Last updated", exact: true }),
     ).toHaveCount(0);
+    const showSlack = page.getByRole("menuitemcheckbox", {
+      name: "Show Slack",
+    });
+    await expect(showSlack).not.toBeChecked();
+    await showSlack.click();
     await page.keyboard.press("Escape");
+    await expect(slackThread).toBeVisible();
+    await page.reload();
+    await expect(slackThread).toBeVisible();
     const workspaceLinks = sidebar.locator(
       `a[href^="/agents/"]:has-text("${WORKSPACE_QUERY}")`,
     );

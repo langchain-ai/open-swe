@@ -1,16 +1,10 @@
 import { test, expect, type Page } from "@playwright/test";
+import { loginAs, SAME_USER } from "./helpers/dashboard";
 
 // Exercises the sidebar's "Copy sandbox ID" action against the REAL dashboard
 // UI and a REAL (local-provider) sandbox: the Slack flow runs the agent, which
 // creates a sandbox and stamps its id into the thread metadata, and the UI
 // copies that same id. Only the LLM/GitHub/Slack boundaries are faked.
-const SAME_USER = { login: "alice", email: "alice@example.com" };
-
-async function loginAs(page: Page, user: { login: string; email: string }) {
-  const res = await page.request.post("/control/login", { data: user });
-  expect(res.ok()).toBeTruthy();
-}
-
 // Drive the Slack flow so the real agent creates a thread + sandbox, then follow
 // the bot's "Open in Web" link. Returns the created thread id.
 async function createThreadWithSandbox(page: Page): Promise<string> {
@@ -60,7 +54,7 @@ test.describe("thread sandbox id (real dashboard UI)", () => {
       .grantPermissions(["clipboard-read", "clipboard-write"], {
         origin: baseURL,
       });
-    await loginAs(page, SAME_USER);
+    await loginAs(page, SAME_USER, { showSlack: true });
     const threadId = await createThreadWithSandbox(page);
 
     const row = page.locator(`a[href$="/agents/${threadId}"]`).first();
@@ -113,7 +107,7 @@ test.describe("thread sandbox id (real dashboard UI)", () => {
       origin: baseURL,
     });
     const page = await context.newPage();
-    await loginAs(page, SAME_USER);
+    await loginAs(page, SAME_USER, { showSlack: true });
 
     // Two threads: we sit on B's page and act on A's sidebar row, so a stray
     // Link navigation would be observable as a URL change to A.

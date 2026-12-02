@@ -367,9 +367,10 @@ export function AgentsSidebar({
   const allItems = [...pinnedItems, ...threadItems]
   const filteredPinnedItems = filterThreads(
     pinnedItems,
-    { ...prefs.filters, includeResolved: true },
+    prefs.filters,
     activeThreadId,
-    user.user_id
+    user.user_id,
+    { keepTopLevel: true }
   )
   const hydrateRepoThreads = (threads: Array<AgentThread>) => {
     const items = threads

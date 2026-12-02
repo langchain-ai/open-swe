@@ -25,24 +25,29 @@ export const SAME_ORIGIN_HEADERS = {
 export async function loginAs(
   page: Page,
   user: { login: string; email: string },
+  options?: { showSlack?: boolean },
 ) {
   const res = await page.request.post("/control/login", { data: user });
   expect(res.ok()).toBeTruthy();
-  await seedRepoSidebar(page);
+  await seedRepoSidebar(page, options);
 }
 
 /** Suites written for the repository-grouped sidebar with its nav links shown. */
-export async function seedRepoSidebar(page: Page) {
-  await page.addInitScript(() => {
+export async function seedRepoSidebar(
+  page: Page,
+  { showSlack }: { showSlack?: boolean } = {},
+) {
+  await page.addInitScript((includeSlack) => {
     if (!localStorage.getItem("open-swe.agents.sidebar-prefs"))
       localStorage.setItem(
         "open-swe.agents.sidebar-prefs",
         JSON.stringify({
           organize: "repo",
           hiddenNavItems: ["/incidents"],
+          filters: { includeSlack },
         }),
       );
-  });
+  }, showSlack);
 }
 
 // What a message sent while a run is live does. It is the person's saved

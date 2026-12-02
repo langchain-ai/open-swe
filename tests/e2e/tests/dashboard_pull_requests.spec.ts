@@ -157,7 +157,7 @@ test.describe("thread pull requests", () => {
   test("shows live pull request health and submits actionable fixes", async ({
     page,
   }) => {
-    await loginAs(page, SAME_USER);
+    await loginAs(page, SAME_USER, { showSlack: true });
     await openThreadViaSlackLink(page);
     const threadId = threadIdFromUrl(page);
     await expectTranscriptVisible(page);
@@ -347,7 +347,7 @@ test.describe("thread pull requests", () => {
   test("exposes the originating Slack thread for private repos", async ({
     page,
   }) => {
-    await loginAs(page, SAME_USER);
+    await loginAs(page, SAME_USER, { showSlack: true });
     await openThreadViaSlackLink(page, { repoPrivate: true });
 
     await openThreadActionsMenu(page);

@@ -58,7 +58,7 @@ describe("filterThreads", () => {
     expect(
       filterThreads(
         [active, hidden, visible],
-        filters({ sources: ["github"] }),
+        filters({ sources: ["github"], includeSlack: true }),
         active.id,
         "alice-id"
       )
@@ -115,19 +115,15 @@ describe("filterThreads", () => {
     ).toEqual([automation])
   })
 
-  it("hides Slack threads even when actively viewed and running", () => {
+  it("hides Slack threads by default even when actively viewed and running", () => {
     const slack = makeThread({ source: "slack", status: "running" })
     const movedToWeb = makeThread({ source: "dashboard", status: "running" })
     const github = makeThread({ source: "github" })
     const threads = [slack, movedToWeb, github]
-    expect(
-      filterThreads(
-        threads,
-        filters({ includeSlack: false }),
-        slack.id,
-        "alice-id"
-      )
-    ).toEqual([movedToWeb, github])
+    expect(filterThreads(threads, filters(), slack.id, "alice-id")).toEqual([
+      movedToWeb,
+      github,
+    ])
     expect(
       filterThreads(
         threads,
@@ -226,7 +222,7 @@ it("retains a nonmatching coordinator as context for matching workers", () => {
   expect(
     filterThreads(
       [parent],
-      filters({ sources: ["dashboard"] }),
+      filters({ sources: ["dashboard"], includeSlack: true }),
       undefined,
       "alice-id"
     )
@@ -236,7 +232,10 @@ it("retains a nonmatching coordinator as context for matching workers", () => {
 describe("hasActiveFilters", () => {
   it("treats owned-only as filtering even when it is the default", () => {
     expect(hasActiveFilters(DEFAULT_SIDEBAR_FILTERS)).toBe(true)
-    expect(hasActiveFilters(filters({ ownedOnly: false }))).toBe(false)
+    expect(hasActiveFilters(filters({ includeSlack: true }))).toBe(true)
+    expect(
+      hasActiveFilters(filters({ ownedOnly: false, includeSlack: true }))
+    ).toBe(false)
   })
 
   it("still detects other filters when showing all owners", () => {
@@ -244,13 +243,23 @@ describe("hasActiveFilters", () => {
       hasActiveFilters(filters({ ownedOnly: false, includeSlack: false }))
     ).toBe(true)
     expect(
-      hasActiveFilters(filters({ ownedOnly: false, sources: ["github"] }))
+      hasActiveFilters(
+        filters({ ownedOnly: false, includeSlack: true, sources: ["github"] })
+      )
     ).toBe(true)
     expect(
-      hasActiveFilters(filters({ ownedOnly: false, includeAutomations: true }))
+      hasActiveFilters(
+        filters({
+          ownedOnly: false,
+          includeSlack: true,
+          includeAutomations: true,
+        })
+      )
     ).toBe(true)
     expect(
-      hasActiveFilters(filters({ ownedOnly: false, includeResolved: true }))
+      hasActiveFilters(
+        filters({ ownedOnly: false, includeSlack: true, includeResolved: true })
+      )
     ).toBe(true)
   })
 })

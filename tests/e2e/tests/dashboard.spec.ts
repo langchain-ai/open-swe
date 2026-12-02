@@ -247,7 +247,7 @@ test.describe("Slack → web handoff (real dashboard UI)", () => {
   test("keeps a starting chat reachable after leaving the new-chat page", async ({
     page,
   }) => {
-    await loginAs(page, SAME_USER);
+    await loginAs(page, SAME_USER, { showSlack: true });
     await openThreadViaSlackLink(page);
     const existingThreadId = threadIdFromUrl(page);
     await page.goto(`/agents/${existingThreadId}`);
@@ -889,7 +889,7 @@ test.describe("Slack → web handoff (real dashboard UI)", () => {
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.emulateMedia({ colorScheme: "dark" });
-    await loginAs(page, SAME_USER);
+    await loginAs(page, SAME_USER, { showSlack: true });
     await openThreadViaSlackLink(page);
     const existingId = threadIdFromUrl(page);
     const sidebar = page.getByRole("complementary");

@@ -125,7 +125,7 @@ function asSent([input, init]: Parameters<typeof window.fetch>) {
 async function requestSidebarPage({
   includeAutomations = false,
   includeResolved = false,
-  includeSlack = true,
+  includeSlack = false,
   owned = true,
   repoMode = false,
   sort = repoMode ? "created" : "updated",
@@ -483,6 +483,7 @@ describe("apiWarmupScript", () => {
         ...sidebarRecentsParams({
           owned: true,
           repoMode: false,
+          includeSlack: false,
           sort: "updated",
         }),
         limit: SIDEBAR_PAGE_SIZE,
@@ -518,6 +519,7 @@ describe("apiWarmupScript", () => {
         ...sidebarRecentsParams({
           owned: true,
           repoMode: false,
+          includeSlack: false,
           sort: "updated",
         }),
         limit: SIDEBAR_PAGE_SIZE,
@@ -638,9 +640,9 @@ describe("apiWarmupScript", () => {
       prefs: { organize: "repo", sortChats: "updated" },
     },
     {
-      name: "Slack threads hidden",
-      expected: { includeSlack: false },
-      prefs: { filters: { includeSlack: false } },
+      name: "Slack threads explicitly included",
+      expected: { includeSlack: true },
+      prefs: { filters: { includeSlack: true } },
     },
   ])(
     "hands the warmed sidebar page to the app's request ($name)",

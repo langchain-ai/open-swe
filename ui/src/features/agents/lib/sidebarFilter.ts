@@ -13,7 +13,7 @@ export const DEFAULT_SIDEBAR_FILTERS: SidebarFilters = {
   includeAutomations: false,
   includeResolved: false,
   ownedOnly: true,
-  includeSlack: true,
+  includeSlack: false,
 }
 
 interface FilterableThread {
@@ -41,7 +41,8 @@ export function filterThreads<T extends FilterableThread>(
   threads: Array<T>,
   filters: SidebarFilters,
   activeThreadId?: string,
-  viewerId?: string | null
+  viewerId?: string | null,
+  { keepTopLevel = false }: { keepTopLevel?: boolean } = {}
 ): Array<T> {
   const visible = (thread: FilterableThread) =>
     (filters.includeResolved || !thread.resolved) &&
@@ -55,12 +56,12 @@ export function filterThreads<T extends FilterableThread>(
     filters.sources.length === 0 ||
     filters.sources.includes(threadSource(thread))
   return threads.flatMap((thread) => {
-    if (!visible(thread)) return []
+    if (!keepTopLevel && !visible(thread)) return []
     const matches = matchesSource(thread)
     const taskWorkers = thread.taskWorkers?.filter(
       (worker) => visible(worker) && (matches || matchesSource(worker))
     )
-    return matches || taskWorkers?.length
+    return keepTopLevel || matches || taskWorkers?.length
       ? [taskWorkers ? { ...thread, taskWorkers } : thread]
       : []
   })
@@ -72,7 +73,7 @@ export function hasActiveFilters(filters: SidebarFilters): boolean {
     filters.sources.length > 0 ||
     filters.includeAutomations !== DEFAULT_SIDEBAR_FILTERS.includeAutomations ||
     filters.includeResolved !== DEFAULT_SIDEBAR_FILTERS.includeResolved ||
-    filters.includeSlack !== DEFAULT_SIDEBAR_FILTERS.includeSlack ||
+    !filters.includeSlack ||
     filters.ownedOnly
   )
 }
