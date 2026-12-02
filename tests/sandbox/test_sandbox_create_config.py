@@ -6,6 +6,7 @@ import pytest
 
 from openswe.dashboard.execution_defaults import EXECUTION_DEFAULTS, ExecutionDefaults
 from openswe.execution import ExecutionProfile
+from openswe.execution_images import EXECUTION_IMAGES, ImageState
 from openswe.sandboxes.lifecycle import SandboxCreateConfig
 
 
@@ -13,6 +14,9 @@ from openswe.sandboxes.lifecycle import SandboxCreateConfig
 def execution_defaults(monkeypatch: pytest.MonkeyPatch) -> ExecutionDefaults:
     defaults = ExecutionDefaults()
     monkeypatch.setattr(EXECUTION_DEFAULTS, "load", AsyncMock(return_value=defaults))
+    monkeypatch.setattr(
+        EXECUTION_IMAGES, "published", AsyncMock(return_value=(defaults, ImageState()))
+    )
     return defaults
 
 

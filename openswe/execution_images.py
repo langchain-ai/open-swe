@@ -195,6 +195,15 @@ class ExecutionImages:
     async def state(self, *, session: AsyncSession | None = None) -> ImageState:
         return ImageState.model_validate(await self.records.get("image", session=session) or {})
 
+    async def published(self) -> tuple[ExecutionDefaults, ImageState]:
+        """The defaults and the image state from one statement, so a publication can't split them."""
+        async with postgres.session() as session:
+            records = await self.records.for_keys(["", "image"], session=session)
+        return (
+            ExecutionDefaults.stored(records.get("")),
+            ImageState.model_validate(records.get("image") or {}),
+        )
+
     async def lock_state(self, *, session: AsyncSession) -> ImageState:
         await self.records.lock(session=session)
         return ImageState.model_validate(await self.records.lock("image", session=session))
