@@ -16,6 +16,7 @@ from openswe.human_review.requests import HumanReviewRequest
 from openswe.slack.client import GitHubPrRef
 from openswe.source_context import SourceContext
 from openswe.tasks.store import Task
+from openswe.utils.time import now_iso
 from tests.support.github_sdk import mock_github_sdk
 
 
@@ -377,7 +378,9 @@ async def test_green_webhook_keeps_watching_without_waking_for_draft_card(
     notify.assert_not_awaited()
     assert len(await baby_sit.WATCHES.list_active()) == 1
     dispatch.reset_mock()
-    assert await baby_sit.evaluate_watch("acme/repo#7") == "watching"
+    assert await baby_sit.evaluate_watch("acme/repo#7") == (
+        "watching" if card_state == "draft" else "resting"
+    )
     dispatch.assert_not_awaited()
 
     if card_state == "draft":
@@ -419,10 +422,28 @@ async def test_green_webhook_keeps_watching_without_waking_for_draft_card(
     assert await baby_sit.evaluate_watch("acme/repo#7") == "watching"
     dispatch.assert_awaited_once()
     dispatch.reset_mock()
-    assert await baby_sit.evaluate_watch("acme/repo#7") == "watching"
+    closed = _ci([], state="closed")
+    monkeypatch.setattr(PullRequestClient, "ci", closed)
+    assert await baby_sit.evaluate_watch("acme/repo#7") == "resting"
+    closed.assert_not_awaited()
     dispatch.assert_not_awaited()
 
-    monkeypatch.setattr(PullRequestClient, "ci", _ci([], state="closed"))
+    monkeypatch.setattr(
+        PullRequestClient,
+        "ci",
+        _ci(
+            [{"id": 4, "name": "tests", "status": "in_progress"}],
+            head_sha="head-2",
+            head_ref="feature",
+        ),
+    )
+    assert await baby_sit.handle_ci_webhook(payload, "check_run") == {
+        "matched": 1,
+        "dispatched": 0,
+    }
+    assert await baby_sit.evaluate_watch("acme/repo#7") == "pending"
+
+    monkeypatch.setattr(PullRequestClient, "ci", closed)
     assert await baby_sit.evaluate_watch("acme/repo#7") == "stopped"
     assert await baby_sit.WATCHES.get("acme/repo#7") is None
 
@@ -549,6 +570,36 @@ async def test_new_head_resets_retry_budget(
     assert watch is not None
     assert watch.head_sha == "head-2"
     assert watch.retry_count == 0
+
+
+@pytest.mark.parametrize("action", ["synchronize", "closed"])
+async def test_pull_request_webhooks_make_a_resting_watch_read_github(
+    registry_db: None, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    watch = await _start_watch()
+    watch.ready_head_sha = "head-1"
+    watch.green_at = now_iso()
+    await baby_sit.WATCHES.save(watch)
+    monkeypatch.setattr(
+        github_app, "get_github_app_installation_token", AsyncMock(return_value="t")
+    )
+    ci = _ci([{"id": 2, "name": "tests", "status": "in_progress"}], head_sha="head-2")
+    monkeypatch.setattr(PullRequestClient, "ci", ci)
+    payload = {
+        "action": action,
+        "repository": {"owner": {"login": "Acme"}, "name": "Repo"},
+        "pull_request": {"number": 7},
+    }
+
+    assert await baby_sit.evaluate_watch("acme/repo#7") == "resting"
+    # A delayed close of a pull request reopened since must not end the watch on its own.
+    assert await baby_sit.handle_pull_request_webhook(payload) == "watching"
+    ci.assert_not_awaited()
+    assert await baby_sit.evaluate_watch("acme/repo#7") == "pending"
+    ci.assert_awaited_once()
+    watch = await baby_sit.WATCHES.get("acme/repo#7")
+    assert watch is not None
+    assert watch.head_sha == "head-2"
 
 
 async def test_only_the_watching_task_can_take_over_stop_or_record_retries(

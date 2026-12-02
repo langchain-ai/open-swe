@@ -109,6 +109,8 @@ type GitHubWorkName = Literal[
     "delete_review_sandboxes_on_close",
     "settle_human_reviews",
     "update_reviewer_watch",
+    # A push or close: a ``/baby-sit`` watch follows the new commit or ends.
+    "update_baby_sit_watch",
     # The walkthrough plans an open pull request, drafts included, past the public-repo gate.
     "walkthrough_pull_request",
     # A review thread resolved or unresolved: the reviewer's findings follow it.

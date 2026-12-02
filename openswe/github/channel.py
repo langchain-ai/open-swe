@@ -47,6 +47,7 @@ from runtime_api.github import (
 )
 
 from openswe import event_claims
+from openswe.baby_sit import handle_pull_request_webhook
 from openswe.dispatch import CHANNEL_METADATA_KEY, COMPLETION_WEBHOOK_URL, prepare_durable_run
 from openswe.github import webhook as service
 from openswe.github.app import INSTALLATIONS
@@ -252,6 +253,7 @@ def _tasks(
         "delete_review_sandboxes_on_close": lambda: ReviewSandboxes.on_close(payload),
         "settle_human_reviews": lambda: service.settle_human_reviews(payload),
         "update_reviewer_watch": lambda: service.process_github_pr_close(payload),
+        "update_baby_sit_watch": lambda: handle_pull_request_webhook(payload),
         "review_pull_request": lambda: _review_pull_request(payload),
         # The gate let the sender in as the delivery was routed (``GitHubDeliveryFacts.gated``).
         "walkthrough_pull_request": lambda: service.process_github_pr_walkthrough(payload),
