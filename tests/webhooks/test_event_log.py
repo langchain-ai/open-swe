@@ -708,3 +708,74 @@ async def test_historical_internal_events_remain_admin_only_robin_history(
     )
     assert len(page.items) == 2
     assert {item.source for item in page.items} == {"robin"}
+
+
+async def test_check_in_reads_what_others_did_on_a_persons_pull_requests(
+    registry_db: None,
+) -> None:
+    ids = {name: uuid4() for name in ("user", "other", "repository", "pull_request")}
+    async with transaction() as conn:
+        for statement in (
+            "INSERT INTO users (id, display_name) VALUES (:user, 'Ada'), (:other, 'Bo')",
+            "INSERT INTO user_identity (user_id, provider, external_id, login) "
+            "VALUES (:user, 'github', '42', 'ada-gh')",
+            "INSERT INTO repository (id, key, full_name) "
+            "VALUES (:repository, 'acme/widgets', 'acme/widgets')",
+            "INSERT INTO pull_request (id, repository_id, number, owner, repo) "
+            "VALUES (:pull_request, :repository, 7, 'acme', 'widgets')",
+        ):
+            await conn.execute(text(statement), ids)
+    request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/mda/channel-api/record_github_delivery",
+            "query_string": b"",
+            "headers": [(b"content-type", b"application/json")],
+        }
+    )
+    since = datetime.now(UTC) - timedelta(minutes=1)
+
+    async def deliver(event_type: str, payload: dict[str, object], **kwargs: object) -> None:
+        body = json.dumps(
+            {"repository": {"full_name": "acme/widgets"}, "pull_request": {"number": 7}, **payload}
+        ).encode()
+        await EventLog.record(
+            request, body, "github", event_type=event_type, refs=EventRefs.github(body), **kwargs
+        )
+
+    await deliver("pull_request_review", {"action": "submitted", "sender": {"id": 99}})
+    await deliver("pull_request_review", {"action": "submitted", "sender": {"id": 42}})
+    await deliver(
+        "pull_request_review",
+        {"action": "dismissed", "sender": {"id": 99}},
+        visibility="private",
+        visible_to_user_id=ids["other"],
+    )
+    await deliver("issue_comment", {"action": "created", "sender": {"id": 7, "type": "Bot"}})
+    await deliver(
+        "pull_request",
+        {"action": "review_requested", "requested_reviewer": {"login": "Ada-GH"}},
+    )
+
+    events = await EventLog.on_pull_requests(
+        [ids["pull_request"]], viewer_id=ids["user"], since=since, per_pull_request=10, limit=10
+    )
+    assert sorted(event.event_type for event in events) == [
+        "pull_request.review_requested",
+        "pull_request_review.submitted",
+    ]
+    (newest,) = await EventLog.on_pull_requests(
+        [ids["pull_request"]], viewer_id=ids["user"], since=since, per_pull_request=1, limit=10
+    )
+    assert newest.event_type == "pull_request.review_requested"
+    (requested,) = await EventLog.review_requests(
+        "ada-gh", viewer_id=ids["user"], since=since, limit=10
+    )
+    assert requested.pull_request_id == ids["pull_request"]
+    assert (
+        await EventLog.on_pull_requests(
+            [], viewer_id=ids["user"], since=since, per_pull_request=10, limit=10
+        )
+        == []
+    )

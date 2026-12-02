@@ -66,7 +66,9 @@ from openswe.utils.thread_reads import read_thread, shared_thread_reads
 logger = logging.getLogger(__name__)
 
 # The model a person picked, which the planner records on the run's config.
-_ROUTING_TRACE_KEYS: Final = ("user_model_choice", "user_effort_choice")
+# Run metadata copied onto the trace: the model its person picked, and whether it is a
+# proactive check-in (``started`` or ``checking_in``).
+_RUN_TRACE_KEYS: Final = ("user_model_choice", "user_effort_choice", "proactive_review")
 # MDA's own deep agent runs subagents and code.
 _SYNC_SUBAGENT_TOOL: Final = "task"
 _MDA_TOOLS: Final = frozenset({_SYNC_SUBAGENT_TOOL, "eval"})
@@ -403,7 +405,7 @@ class RunCatalog:
                         if self.surface.tool_mode
                         else {}
                     ),
-                    **{key: metadata[key] for key in _ROUTING_TRACE_KEYS if key in metadata},
+                    **{key: metadata[key] for key in _RUN_TRACE_KEYS if key in metadata},
                     **({"visibility": self.visibility} if self.visibility else {}),
                     # The tags' values again, so traces group by them too.
                     "model_routing": catalog.loop.routing_arm,

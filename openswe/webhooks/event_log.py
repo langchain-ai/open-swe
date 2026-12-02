@@ -119,6 +119,44 @@ _LATEST_PAYLOAD = text(
 )
 _SHAPE_DEPTH = 6
 
+_EVENT_COLUMNS = """
+    source, event_type, delivery_id, received_at, user_id, repository_id,
+    pull_request_id, payload, visibility, visible_to_user_id
+"""
+
+# Bots and CI report on a pull request; they aren't someone else doing something on it.
+_PULL_REQUEST_EVENTS = text(
+    f"""
+    SELECT {_EVENT_COLUMNS}
+    FROM (
+        SELECT {_EVENT_COLUMNS},
+            row_number() OVER (PARTITION BY pull_request_id ORDER BY received_at DESC) AS recency
+        FROM {_TABLE}
+        WHERE {_VISIBLE} AND source = 'github' AND received_at >= :since
+          AND pull_request_id = ANY(CAST(:pull_request_ids AS uuid[]))
+          AND (user_id IS NULL OR user_id <> CAST(:viewer_id AS uuid))
+          AND split_part(event_type, '.', 1)
+              NOT IN ('check_run', 'check_suite', 'status', 'workflow_run')
+          AND coalesce(payload -> 'sender' ->> 'type', '') <> 'Bot'
+    ) AS ranked
+    WHERE recency <= :per_pull_request
+    ORDER BY received_at DESC
+    LIMIT :limit
+    """
+)
+
+_REVIEW_REQUESTS = text(
+    f"""
+    SELECT {_EVENT_COLUMNS}
+    FROM {_TABLE}
+    WHERE {_VISIBLE} AND source = 'github' AND received_at >= :since
+      AND event_type = 'pull_request.review_requested'
+      AND lower(payload -> 'requested_reviewer' ->> 'login') = lower(:login)
+    ORDER BY received_at DESC
+    LIMIT :limit
+    """
+)
+
 
 class EventSourceRecord(BaseModel):
     source: WebhookSource
@@ -583,6 +621,50 @@ class EventLog:
             else kind
             for kind in kinds
         ]
+
+    @classmethod
+    async def on_pull_requests(
+        cls,
+        pull_request_ids: list[UUID],
+        *,
+        viewer_id: UUID,
+        since: datetime,
+        per_pull_request: int,
+        limit: int,
+    ) -> list[LoggedEvent]:
+        """What people did on these pull requests since ``since`` that ``viewer_id`` may see,
+        newest first and at most ``per_pull_request`` each, leaving out their own activity."""
+        if not pull_request_ids:
+            return []
+        await cls.ensure_partitions()
+        params = {
+            "pull_request_ids": [str(id_) for id_ in pull_request_ids],
+            "viewer_id": viewer_id,
+            "admin": False,
+            "since": since,
+            "per_pull_request": per_pull_request,
+            "limit": limit,
+        }
+        async with transaction() as conn:
+            rows = await conn.execute(_PULL_REQUEST_EVENTS, params)
+            return [LoggedEvent.model_validate(dict(row)) for row in rows.mappings()]
+
+    @classmethod
+    async def review_requests(
+        cls, login: str, *, viewer_id: UUID, since: datetime, limit: int
+    ) -> list[LoggedEvent]:
+        """Reviews requested from GitHub user ``login`` since ``since``, newest first."""
+        await cls.ensure_partitions()
+        params = {
+            "login": login,
+            "viewer_id": viewer_id,
+            "admin": False,
+            "since": since,
+            "limit": limit,
+        }
+        async with transaction() as conn:
+            rows = await conn.execute(_REVIEW_REQUESTS, params)
+            return [LoggedEvent.model_validate(dict(row)) for row in rows.mappings()]
 
     @classmethod
     async def search(cls, query: EventLogQuery) -> EventLogPage:

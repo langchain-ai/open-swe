@@ -194,7 +194,7 @@ async def test_nonadmin_toggle_and_personal_scope(
     await patch_settings("user_preferences", {"concierge_mode": True})
     assert (await read_settings("user_preferences"))["values"]["concierge_mode"] is True
     with pytest.raises(ValueError, match="resource schema"):
-        await patch_settings("user_preferences", {"proactive_offered_at": {"p": "2026-01-01"}})
+        await patch_settings("user_preferences", {"proactive_thread_id": "t1"})
     await patch_settings("instructions", {"instructions": "My instructions"})
     assert (await read_settings("instructions"))["values"]["instructions"] == "My instructions"
     assert (await read_settings("profile", user_id=user.id))["ok"] is False

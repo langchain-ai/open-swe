@@ -1258,6 +1258,7 @@ async def test_mda_catalog_leaves_integrations_and_code_mode_to_mda(
                 **config.get("metadata", {}),
                 "user_model_choice": "anthropic:claude-opus-5-5",
                 "user_effort_choice": "high",
+                "proactive_review": "checking_in",
             }
             search = integration("mcp_search")
             search.metadata = {
@@ -1313,6 +1314,8 @@ async def test_mda_catalog_leaves_integrations_and_code_mode_to_mda(
         "anthropic:claude-opus-5-5",
         "high",
     )
+    # Proactive check-ins can be found in traces.
+    assert metadata["proactive_review"] == "checking_in"
     assert catalog["trace_tags"] == [
         "model_routing:inactive",
         "model_experiment:performance",

@@ -12,8 +12,9 @@ class UserPreferences(BaseModel):
     concierge_mode: bool = False
     thread_title_instructions: str = ""
     experimental_proactivity: bool = False
-    # When Robin's heartbeat last offered each automation or thread, so offers cool down.
-    proactive_offered_at: dict[str, str] = Field(default_factory=dict)
+    # The private thread Robin's proactive check-ins report in, and when one last started.
+    proactive_thread_id: str = ""
+    proactive_checked_at: str = ""
 
 
 class ThreadTitlePreference(BaseModel):
@@ -28,4 +29,5 @@ class UserPreferencesPatch(ThreadTitlePreference):
     experimental_proactivity: bool | None = Field(
         default=None, json_schema_extra={"agent_feature_flag": True}
     )
-    proactive_offered_at: dict[str, str] | None = None
+    proactive_thread_id: str | None = None
+    proactive_checked_at: str | None = None

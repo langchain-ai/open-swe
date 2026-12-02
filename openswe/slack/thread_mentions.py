@@ -3,6 +3,7 @@
 import logging
 import re
 from datetime import datetime, timedelta
+from typing import Self
 from uuid import UUID, uuid7
 
 from sqlalchemy import ForeignKey, Numeric, cast, func, select
@@ -101,6 +102,18 @@ class SlackThreadMention(Base):
                 },
                 exc_info=True,
             )
+
+    @classmethod
+    async def since(cls, user_id: UUID, since: datetime, *, limit: int) -> list[Self]:
+        """The observed Slack threads that mentioned this person since ``since``, latest first."""
+        async with postgres.session() as session:
+            rows = await session.scalars(
+                select(cls)
+                .where(cls.user_id == user_id, cls.updated_at >= since)
+                .order_by(cls.updated_at.desc())
+                .limit(limit)
+            )
+            return list(rows)
 
     @classmethod
     async def linked_pull_requests(

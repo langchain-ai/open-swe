@@ -111,8 +111,11 @@ class SettingsResource(StrEnum):
             case self.REPOSITORY_APPROVAL:
                 return frozenset(("approval_mode",))
             case self.USER_PREFERENCES:
-                # Robin's own proactive-offer bookkeeping, not a person's choice.
-                return frozenset(self.model.model_fields) - {"proactive_offered_at"}
+                # Robin's own check-in bookkeeping, not a person's choice.
+                return frozenset(self.model.model_fields) - {
+                    "proactive_thread_id",
+                    "proactive_checked_at",
+                }
             case _:
                 return frozenset(self.model.model_fields)
 

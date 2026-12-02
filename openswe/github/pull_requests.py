@@ -44,6 +44,7 @@ from sqlalchemy import (
     desc,
     func,
     inspect,
+    or_,
     select,
     text,
     tuple_,
@@ -503,6 +504,33 @@ class PullRequest(Base):
                     approval_note_id=note_id,
                 )
             )
+
+    @classmethod
+    async def open_for_person(
+        cls, user_id: UUID, login: str, thread_ids: Sequence[str], *, limit: int
+    ) -> list[Self]:
+        """Open pull requests ``user_id`` authored, asked Robin for, or worked on in one of
+        ``thread_ids``, most recently updated first."""
+        mine = [
+            cls.author_user_id == user_id,
+            cls.id.in_(select(Requester.pull_request_id).where(Requester.user_id == user_id)),
+        ]
+        if login:
+            mine.append(func.lower(cls.author) == login.lower())
+        if thread_ids:
+            mine.append(
+                cls.id.in_(
+                    select(ThreadLink.pull_request_id).where(ThreadLink.thread_id.in_(thread_ids))
+                )
+            )
+        async with postgres.session() as session:
+            rows = await session.scalars(
+                select(cls)
+                .where(cls.state.in_(("open", "draft")), or_(*mine))
+                .order_by(cls.updated_at.desc().nulls_last())
+                .limit(limit)
+            )
+            return list(rows.unique())
 
     @classmethod
     async def open_for_thread(cls, thread_id: str) -> list[Self]:

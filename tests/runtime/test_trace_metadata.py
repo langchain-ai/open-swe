@@ -187,7 +187,7 @@ async def test_catalog_snapshots_only_effective_feature_flags(
                 else {}
             ),
             "thread_title_instructions": "private-instructions",
-            "proactive_offered_at": {"private-playbook": "private-timestamp"},
+            "proactive_thread_id": "private-thread",
             "future_flag": True,
         },
     )

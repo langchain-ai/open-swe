@@ -44,7 +44,7 @@ function FeatureFlagsPage() {
         <ProfileSwitchRow
           field="experimental_proactivity"
           label="Proactive Robin"
-          description="Every few hours on weekdays Robin looks across your recent threads and, when your work shows a need, proposes recurring help such as a daily brief."
+          description="Every few hours on weekdays Robin checks what changed in your pull requests, reviews, Slack mentions and threads, and suggests what it could do, in a private “Robin check-ins” thread."
         />
         <RunProactivityRow />
       </SettingsSection>
@@ -58,15 +58,15 @@ function RunProactivityRow() {
     meta: { errorTitle: "Couldn't run Proactive Robin" },
     mutationFn: api.triggerProactivity,
     onSuccess: () =>
-      toast.success("Robin is looking at your threads", {
-        description: "You'll get a notification if it has a suggestion.",
+      toast.success("Robin is checking in", {
+        description: "It reports in your “Robin check-ins” thread.",
       }),
   })
   if (!profile.data?.experimental_proactivity) return null
   return (
     <SettingsRow
       label="Run Proactive Robin now"
-      description="Look across your recent threads once, without waiting for the next scheduled run."
+      description="Check in once now, without waiting for the next scheduled run."
       control={
         <Button
           size="xs"

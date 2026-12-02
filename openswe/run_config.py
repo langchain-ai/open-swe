@@ -237,6 +237,8 @@ class RunConfig(BaseModel):
     automation_invocation_id: str | None = None
     automation_slack_reply: AutomationSlackReply | None = None
     background_task_completion: bool | None = None
+    # A proactive check-in, which reads what others wrote and runs with nobody watching.
+    proactive_check_in: bool | None = None
     background_requester_id: UUID | None = None
 
     @model_validator(mode="before")

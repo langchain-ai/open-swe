@@ -560,10 +560,13 @@ async def start_dashboard_thread(
     unlisted: bool = False,
     context: InputMessageContext | None = None,
     systems: list[SystemIdentity] | None = None,
+    run_metadata: dict[str, str] | None = None,
+    run_configurable: dict[str, Any] | None = None,
 ) -> str:
     """Start a person's dashboard thread; the first repo is the one its sandbox opens in.
 
     ``context`` sends ``prompt`` as someone other than the person, such as a system.
+    ``run_metadata`` and ``run_configurable`` are added to the first run's.
     """
     identity = ThreadIdentity(login)
     if identity.user_id is not None and repos:
@@ -593,11 +596,15 @@ async def start_dashboard_thread(
     await dispatch_agent_run(
         thread_id,
         prompt,
-        await _build_dashboard_configurable(thread_id, login, thread_metadata(thread)),
+        {
+            **await _build_dashboard_configurable(thread_id, login, thread_metadata(thread)),
+            **(run_configurable or {}),
+        },
         source=DASHBOARD_SOURCE,
         thread_title=None,
         context=context,
         systems=systems,
+        metadata=run_metadata,
         client=client,
     )
     return thread_id
