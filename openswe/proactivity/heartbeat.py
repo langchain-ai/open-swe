@@ -32,7 +32,6 @@ from openswe.proactivity.signals import CheckInSignals
 from openswe.prompts import prompt
 from openswe.slack.availability import ReviewerAvailability
 from openswe.threads.index import IndexedThread, ThreadSearch
-from openswe.threads.proxy import with_current_run
 from openswe.threads.read_state import THREAD_READ_STATES
 from openswe.threads.runs import start_dashboard_thread
 from openswe.threads.store import THREADS
@@ -302,7 +301,7 @@ class ProactiveHeartbeat:
             or thread_is_unlisted(meta)
         ):
             return None
-        return await with_current_run(thread)
+        return await THREADS.with_current_run(thread)
 
     @staticmethod
     def _busy(thread: IndexedThread) -> bool:

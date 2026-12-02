@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import uuid7
 
 import pytest
@@ -11,9 +12,11 @@ from openswe.dashboard.langsmith_api_keys import LangSmithApiKey
 from openswe.dispatch import TURN_ATTRIBUTION_FIELDS
 from openswe.tasks import activity
 from openswe.tasks.routes import api_thread_workers
-from openswe.threads import index, runs
+from openswe.threads import index, runs, runtimes
+from openswe.threads.index import ThreadStatus
+from openswe.threads.machine_reads import machine_thread, machine_threads
 from openswe.threads.principals import STARTED_BY_ID, Principal
-from openswe.threads.runtimes import ChannelWrite, MdaRuntime
+from openswe.threads.runtimes import RUNTIMES, ChannelWrite, MdaRun, MdaRuntime, RunStatus
 from openswe.threads.start_request import StartRequest
 from tests.support.models import TestModels
 
@@ -295,15 +298,92 @@ def test_only_an_admin_may_ask_for_a_system_thread(monkeypatch: pytest.MonkeyPat
     assert refused.value.status_code == 403
 
 
-async def test_a_machine_reads_back_only_what_it_started(machine: _FakeClient) -> None:
+async def _machine_started_thread(principal: Principal, status: ThreadStatus) -> str:
+    thread_id = str(uuid7())
+    await index.create(
+        thread_id,
+        runtime="mda",
+        status=status,
+        metadata={
+            "source": "api",
+            STARTED_BY_ID: principal.started_by_id,
+            "latest_run_status": "pending",
+        },
+    )
+    return thread_id
+
+
+def _latest_run(monkeypatch: pytest.MonkeyPatch, status: RunStatus) -> AsyncMock:
+    monkeypatch.setenv("MDA_RUNTIME_URL", "http://127.0.0.1:2025")
+    monkeypatch.setenv("REMOTE_RUNTIME_TOKEN_SECRET", "test-runtime-secret")
+    latest = AsyncMock(
+        return_value=MdaRun(run_id="run-1", status=status, created_at=datetime.now(UTC))
+    )
+    monkeypatch.setattr(runtimes._MdaThreads, "latest_run", latest)
+    return latest
+
+
+async def test_a_machine_reads_back_only_what_it_started(
+    machine: _FakeClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(type(RUNTIMES.local), "indexed", AsyncMock(return_value=None))
     mine = _bot_caller()
     theirs = _bot_caller("other-ws")
+    thread_id = await _machine_started_thread(mine, "busy")
 
-    started = {"started_by_id": mine.started_by_id}
-    mine.assert_can_read(started)
-    with pytest.raises(HTTPException) as refused:
-        theirs.assert_can_read(started)
-    assert refused.value.status_code == 404
+    assert (await machine_thread(thread_id, mine))["thread_id"] == thread_id
+    for reader, read_id in ((theirs, thread_id), (mine, str(uuid7()))):
+        with pytest.raises(HTTPException) as refused:
+            await machine_thread(read_id, reader)
+        assert refused.value.status_code == 404
+
+
+async def test_a_machine_lists_only_the_threads_it_started(machine: _FakeClient) -> None:
+    mine = _bot_caller()
+    theirs = _bot_caller("other-ws")
+    started = await _machine_started_thread(mine, "idle")
+    await _machine_started_thread(theirs, "idle")
+
+    assert [view["thread_id"] for view in await machine_threads(mine)] == [started]
+
+
+@pytest.mark.parametrize(
+    ("run_status", "status"),
+    [("success", "finished"), ("error", "error"), ("interrupted", "interrupted")],
+)
+async def test_a_machine_reads_how_its_run_ended_though_no_one_opened_the_thread(
+    machine: _FakeClient, monkeypatch: pytest.MonkeyPatch, run_status: RunStatus, status: str
+) -> None:
+    # The run-complete webhook set the index idle but left the send's ``pending`` behind.
+    principal = _bot_caller()
+    thread_id = await _machine_started_thread(principal, "idle")
+    _latest_run(monkeypatch, run_status)
+
+    assert (await machine_thread(thread_id, principal))["status"] == status
+
+
+async def test_a_machine_reads_how_a_run_no_send_recorded_ended(
+    machine: _FakeClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A background command's continuation starts without a send, so the index keeps the
+    # earlier run's outcome.
+    principal = _bot_caller()
+    thread_id = await _machine_started_thread(principal, "idle")
+    await index.update(thread_id, {"latest_run_id": "run-0", "latest_run_status": "success"})
+    _latest_run(monkeypatch, "error")
+
+    assert (await machine_thread(thread_id, principal))["status"] == "error"
+
+
+async def test_a_machine_reads_a_busy_thread_as_running_without_asking_its_runtime(
+    machine: _FakeClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    principal = _bot_caller()
+    thread_id = await _machine_started_thread(principal, "busy")
+    latest = _latest_run(monkeypatch, "success")
+
+    assert (await machine_thread(thread_id, principal))["status"] == "running"
+    latest.assert_not_awaited()
 
 
 async def test_a_machine_reads_the_workers_of_only_the_thread_it_started(

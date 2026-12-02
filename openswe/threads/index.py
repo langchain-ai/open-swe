@@ -33,6 +33,7 @@ SelectField = Literal[
 
 # When someone last stopped the thread, in epoch milliseconds.
 STOPPED_AT_KEY: Final = "stopped_at_ms"
+_LIVE_RUN: Final = frozenset({"pending", "running"})
 # What the index keeps of an Agent Server thread; its values are its whole conversation.
 INDEXED_FIELDS: Final[list[ThreadSelectField]] = [
     "thread_id",
@@ -115,6 +116,11 @@ class IndexedThread(BaseModel):
     @classmethod
     def from_row(cls, row: RowMapping) -> Self:
         return cls.model_validate(dict(row))
+
+    @property
+    def latest_run_live(self) -> bool:
+        """Whether the latest run recorded in its metadata is still pending or running."""
+        return self.metadata.get("latest_run_status") in _LIVE_RUN
 
     @property
     def on_a_mac(self) -> bool:

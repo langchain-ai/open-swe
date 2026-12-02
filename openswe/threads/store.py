@@ -401,6 +401,18 @@ class ThreadStore:
                 stored.show_files(messages)
         return state
 
+    async def with_current_run(self, thread: IndexedThread) -> IndexedThread:
+        """The thread with its latest run's status as its runtime has it, when the index's is stale.
+
+        A send records ``pending`` in the metadata, and only a reader refreshes it from the
+        runtime; the run-complete webhook updates the index's own status, not that. So a thread
+        nobody has opened since its run (a machine's, a schedule's) still reads as running, which
+        refuses a machine's next message, since a machine cannot queue one.
+        """
+        if thread.status != "busy" and thread.latest_run_live:
+            return await self.with_latest_run(thread)
+        return thread
+
     async def with_latest_run(self, thread: IndexedThread) -> IndexedThread:
         """The thread with its latest run's id and status in its metadata, as its runtime reports them.
 

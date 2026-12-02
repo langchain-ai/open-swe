@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from openswe.threads import proxy
 from openswe.threads.index import IndexedThread, ThreadStatus
+from openswe.threads.store import THREADS
 
 
 def _thread(status: ThreadStatus, run_status: str) -> IndexedThread:
@@ -21,21 +21,6 @@ def _thread(status: ThreadStatus, run_status: str) -> IndexedThread:
     )
 
 
-async def test_an_idle_thread_still_marked_pending_reads_its_run_from_the_runtime(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # A machine's thread: the run ended and the webhook set the index idle, but no reader
-    # refreshed the metadata, so its next message would be refused as sent mid-run.
-    ended = _thread("idle", "success")
-    refresh = AsyncMock(return_value=ended)
-    monkeypatch.setattr(proxy.THREADS, "with_latest_run", refresh)
-
-    current = await proxy.with_current_run(_thread("idle", "pending"))
-
-    refresh.assert_awaited_once()
-    assert current.metadata["latest_run_status"] == "success"
-
-
 @pytest.mark.parametrize(
     ("status", "run_status"), [("busy", "running"), ("idle", "success"), ("error", "error")]
 )
@@ -43,8 +28,8 @@ async def test_a_thread_whose_index_agrees_is_not_read_again(
     monkeypatch: pytest.MonkeyPatch, status: ThreadStatus, run_status: str
 ) -> None:
     refresh = AsyncMock()
-    monkeypatch.setattr(proxy.THREADS, "with_latest_run", refresh)
+    monkeypatch.setattr(THREADS, "with_latest_run", refresh)
 
     thread = _thread(status, run_status)
-    assert await proxy.with_current_run(thread) is thread
+    assert await THREADS.with_current_run(thread) is thread
     refresh.assert_not_awaited()
