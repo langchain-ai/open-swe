@@ -401,7 +401,7 @@ class RunCatalog:
                     ).value,
                     **agent_version_metadata(),
                     **(
-                        {"tool_mode_experiment": "v1", "tool_mode": self.surface.tool_mode}
+                        {"tool_mode_experiment": "v2", "tool_mode": self.surface.tool_mode}
                         if self.surface.tool_mode
                         else {}
                     ),

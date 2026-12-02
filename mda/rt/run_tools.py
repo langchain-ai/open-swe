@@ -19,7 +19,6 @@ from langchain.agents.middleware import AgentMiddleware, ModelCallLimitMiddlewar
 from langchain.agents.middleware.types import AgentState, ModelRequest, ModelResponse
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
-    BaseMessage,
     SystemMessage,
     ToolMessage,
 )
@@ -34,14 +33,12 @@ from langchain_quickjs.middleware import PersistenceMode, REPLState
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.runtime import Runtime
 from langgraph.types import Command
-from pydantic import TypeAdapter, ValidationError
-from runtime_api.catalog import SEARCH_TOOLS, Catalog, SubagentSpec, ToolSpec
+from runtime_api.catalog import Catalog, SubagentSpec, ToolSpec
 from runtime_api.loop import ModelCall
 from runtime_api.provenance import Provenance
-from runtime_api.tool_search import ToolBrief, ToolMatch
 
 from rt.backend import BackendCallError, OpenSweBackend, Run, RunLocal, current_run, harness_message
-from rt.file_tools import FileToolsMiddleware
+from rt.file_tools import FILE_TOOLS, FileToolsMiddleware
 from rt.gateway import RUN_GATEWAY
 from rt.loop import latest_with_id, visible_messages
 from rt.mcp import McpTools
@@ -121,6 +118,9 @@ class RunTools:
             else []
         )
         self.by_name = {tool.name: tool for tool in (*tools, *searched)}
+        # What the model calls by name itself, so not through ``call_tool``: the run's own
+        # tools, and the graph's file, shell and Slack move tools.
+        self.called_directly = frozenset(self.by_name) | FILE_TOOLS | {MOVE_TOOL}
         # Every schema offered costs each call its context, and OpenAI answers some
         # requests carrying hundreds with nothing; the tools the model seldom needs are
         # called from code. A run with code mode calls its MCP servers' tools from code
@@ -224,26 +224,6 @@ class BackendTools:
             self._tools[name] = backend_tool(name, self._backend, self.resolve)
         return self._tools[name]
 
-    async def discovered(self, messages: Sequence[BaseMessage]) -> list[BaseTool]:
-        """Bind the latest search results after resolving their authorized schemas."""
-        for message in reversed(messages):
-            if not isinstance(message, ToolMessage) or message.name != SEARCH_TOOLS:
-                continue
-            if (
-                message.status == "error"
-                or not isinstance(message.content, str)
-                or not message.content.startswith("[")
-            ):
-                return []
-            try:
-                matches = TypeAdapter(list[ToolMatch | ToolBrief]).validate_json(message.content)
-            except ValidationError:
-                logger.warning("Invalid tool search results", exc_info=True)
-                return []
-            specs = await asyncio.gather(*(self.resolve(match.name) for match in matches))
-            return [operation_tool(spec, self._backend) for spec in specs if spec is not None]
-        return []
-
     async def resolve(self, name: str) -> ToolSpec | None:
         """The tool the calling run calls as ``name``, resolved once per run."""
         run = current_run()
@@ -297,11 +277,6 @@ class RunToolsMiddleware(AgentMiddleware):
             hidden = tools.excluded
             spec = tools.subagents.get(self._subagent)
             own = [] if spec is None else tools.subagent_tools(spec)
-        if tools.catalog.tool_mode == "traditional" and self._backend_tools is not None:
-            # A search also finds operations the run already offers; list each once.
-            known = {tool.name for tool in own}
-            found = await self._backend_tools.discovered(request.messages)
-            own = [*own, *(tool for tool in found if tool.name not in known)]
         planned = request.state.get("open_swe_call")
         if isinstance(planned, dict):
             hidden |= frozenset(ModelCall.model_validate(planned).hidden_tools)

@@ -44,6 +44,7 @@ from managed_deepagents.sandbox import SandboxDefinition
 from pydantic import BaseModel, ConfigDict
 from rt.backend import OpenSweBackend, RunContext
 from rt.browser import ReportedBrowserMiddleware
+from rt.call_tool import CallToolMiddleware
 from rt.factory_timing import FactoryTiming
 from rt.file_tools import FILE_TOOLS, FileToolsMiddleware
 from rt.gateway import RUN_GATEWAY
@@ -293,6 +294,8 @@ def _parts(graph: Graph) -> _Parts:
                 read_ahead=[RUN_GATEWAY.read_ahead],
             ),
             managed_sandbox,
+            # Outside the reports, so a call through `call_tool` is reported as the tool it runs.
+            CallToolMiddleware(toolsets, backend_tools),
             *reports,
             files,
             TaskErrorMiddleware(),

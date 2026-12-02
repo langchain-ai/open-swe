@@ -1,6 +1,7 @@
 Search every tool available in this run, including connected integrations (MCP servers).
 It returns up to 10 matches: the best 3 with their full description and JSON parameter schema, the rest with a one-line description.
-The latest search results become available as direct tools on your next call; call a tool by its exact `name`.
+Run a tool it finds with `call_tool`, passing the tool's exact `name` and its arguments as an object in `arguments`.
+Call a tool that is already in your tool list directly.
 There is no REPL or `eval` in this run.
 
 Use this before calling a tool whose arguments you do not know.

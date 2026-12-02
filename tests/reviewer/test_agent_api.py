@@ -1322,7 +1322,7 @@ async def test_mda_catalog_leaves_integrations_and_code_mode_to_mda(
         *([f"tool_mode:{tool_mode}"] if tool_mode else []),
     ]
     if tool_mode:
-        assert (metadata["tool_mode_experiment"], metadata["tool_mode"]) == ("v1", tool_mode)
+        assert (metadata["tool_mode_experiment"], metadata["tool_mode"]) == ("v2", tool_mode)
     else:
         assert "tool_mode_experiment" not in metadata
     assert (metadata["model_routing"], metadata["model_experiment"]) == ("inactive", "performance")

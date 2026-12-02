@@ -169,6 +169,15 @@ def _catalog(
     )
 
 
+# A tool the catalog leaves out whose one argument is required.
+_STRICT_LOOKUP: Final = ToolSpec(
+    name="strict_lookup",
+    description="Look up one record by its id.",
+    parameters={"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]},
+    grant="found-grant",
+)
+
+
 def _calling(*calls: ToolCall) -> GenericFakeChatModel:
     """A model that makes each call in turn, each followed by an answer."""
 
@@ -262,6 +271,8 @@ def backend_calls(
                     grant="found-grant",
                 )
                 if json["name"] in {"withheldLookup", "withheld_lookup"}
+                else _STRICT_LOOKUP
+                if json["name"] == "strict_lookup"
                 # An operation the catalog offers resolves too, as the backend's does.
                 else ToolSpec(
                     name="lookup", description="An operation.", parameters={}, grant="grant"
@@ -283,6 +294,7 @@ def backend_calls(
                         code_name="withheldLookup",
                     ),
                     ToolSpec(name="load_integration_tools", description="Load.", parameters={}),
+                    _STRICT_LOOKUP,
                 ],
                 excluded=["load_integration_tools"],
             )
@@ -1586,7 +1598,13 @@ async def test_code_only_search_and_files_are_hidden_but_callable(
                     ChatGeneration(
                         message=AIMessage(
                             content="",
-                            tool_calls=[ToolCall(name="withheld_lookup", args={}, id="found")],
+                            tool_calls=[
+                                ToolCall(
+                                    name="call_tool",
+                                    args={"name": "withheld_lookup", "arguments": {}},
+                                    id="found",
+                                )
+                            ],
                         )
                     )
                 ]
@@ -1626,15 +1644,17 @@ async def test_code_only_search_and_files_are_hidden_but_callable(
     )
     await _run(InMemoryStore(), "forced", _context("agent", "forced", catalog))
     assert offered
-    # A search that also finds an operation the run already offers lists it once.
+    # No tool is listed twice.
     assert all(len(names) == len(set(names)) for names in listed)
     if mode == "code":
         assert all(not names & {"lookup", "search_tools", "ls"} for names in offered)
     else:
-        assert all({"lookup", "search_tools", "ls"} <= names for names in offered)
-        assert "withheld_lookup" not in offered[0]
-        assert ("withheld_lookup" in offered[-1]) == (not wrong_mode)
+        assert all({"lookup", "search_tools", "ls", "call_tool"} <= names for names in offered)
+        # A search never changes the tool list: found tools run through `call_tool`.
+        assert len({tuple(names) for names in listed}) == 1
+        assert all("withheld_lookup" not in names for names in offered)
     assert all(("eval" in names) == (mode == "code") for names in offered)
+    assert all(("call_tool" in names) == (mode == "traditional") for names in offered)
     if wrong_mode:
         assert any("Error:" in output for output in outputs)
     elif mode == "traditional":
@@ -1646,6 +1666,77 @@ async def test_code_only_search_and_files_are_hidden_but_callable(
     assert outputs and not any(
         "TypeError" in output or "ReferenceError" in output for output in outputs
     )
+
+
+async def test_traditional_call_tool_runs_a_found_tool_and_explains_a_bad_call(
+    monkeypatch: pytest.MonkeyPatch, backend_calls: BackendCalls
+) -> None:
+    listed: list[list[str]] = []
+    outputs: dict[str, str] = {}
+    answered_as: dict[str, str | None] = {}
+
+    def bind(
+        model: GenericFakeChatModel, tools: list[BaseTool], **kwargs: object
+    ) -> GenericFakeChatModel:
+        listed.append([tool.name for tool in tools])
+        return model
+
+    original = GenericFakeChatModel._agenerate
+
+    async def generate(
+        model: GenericFakeChatModel, messages: list[BaseMessage], **kwargs: object
+    ) -> ChatResult:
+        answers = [m for m in messages if isinstance(m, ToolMessage)]
+        outputs.update({str(m.tool_call_id): m.text for m in answers})
+        answered_as.update({str(m.tool_call_id): m.name for m in answers})
+        return await original(model, messages)
+
+    def call(call_id: str, name: object, arguments: object = None) -> AIMessage:
+        args = {"name": name, **({} if arguments is None else {"arguments": arguments})}
+        return AIMessage(content="", tool_calls=[ToolCall(name="call_tool", args=args, id=call_id)])
+
+    monkeypatch.setattr(GenericFakeChatModel, "bind_tools", bind)
+    monkeypatch.setattr(GenericFakeChatModel, "_agenerate", generate)
+    monkeypatch.setattr(
+        agent,
+        "_DEFAULT_MODEL",
+        GenericFakeChatModel(
+            messages=iter(
+                [
+                    call("offered", "lookup", {}),
+                    call("file", "read_file", {"file_path": "/x"}),
+                    call("unknown", "not_a_tool", {}),
+                    call("strict", "strict_lookup", {}),
+                    call("not-object", "withheld_lookup", "[1]"),
+                    call("empty-list", "withheld_lookup", []),
+                    # Some models send the arguments object as a JSON string.
+                    call("found", "withheld_lookup", "{}"),
+                    AIMessage(content="done"),
+                ]
+            )
+        ),
+    )
+    catalog = _catalog("lookup", "grant").model_copy(
+        update={
+            "tool_mode": "traditional",
+            "tool_set": "tool-mode-traditional",
+            "search_tools": True,
+        }
+    )
+    await _run(InMemoryStore(), "dispatch", _context("agent", "dispatch", catalog))
+
+    assert "call it directly" in outputs["offered"]
+    assert "call it directly" in outputs["file"]
+    assert "no tool named `not_a_tool`" in outputs["unknown"]
+    assert f"needs id. Its parameters: {json.dumps(_STRICT_LOOKUP.parameters)}" in outputs["strict"]
+    assert "must be an object" in outputs["not-object"]
+    assert "must be an object" in outputs["empty-list"]
+    assert outputs["found"] == "found"
+    operations = [op for hook, _, op in backend_calls if hook == "operation"]
+    assert operations == ["withheld_lookup:found-grant"]
+    assert len({tuple(names) for names in listed}) == 1
+    # Every answer to the model's `call_tool` calls carries the name it called.
+    assert set(answered_as.values()) == {"call_tool"}
 
 
 async def test_sync_subagent_uses_its_runs_prompt_model_and_tools(
