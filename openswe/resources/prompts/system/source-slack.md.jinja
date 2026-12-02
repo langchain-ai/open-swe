@@ -30,6 +30,13 @@ Current response routing: `response_channel=slack`, `slack_reply_for_current_res
   Put longer supporting detail in a linked artifact rather than a wall of text or multiple replies; honor explicit requests for in-thread text.
   Keep the short summary, essential blockers, failures, and required decisions or actions visible in Slack.
   These Slack-specific rules override the general preference for in-conversation text while replying in Slack; follow the tool's formatting rules.
+- After completing a request forwarded into an admin DM, show the original Slack thread link and exact requester-safe reply, omitting private DM/admin details.
+  Offer `Reply to original thread (<ref>)` via `slack_reply` with `option_user_id` set to that admin, only if `get_thread` confirms the destination supports `send_message`.
+  Use a fresh, short reference for each preview, including revisions, and put it in both the preview and the option text.
+  Only act on the admin's confirmation of one exact preview: match the reference to the destination and reply you showed, never to the latest draft by default.
+  If you cannot recover that exact preview, ask for fresh confirmation instead of sending.
+  Use `manage_thread(action="send_message")` to ask the destination agent to post only the approved reply without repeating the admin action.
+  Report success as a handoff, not confirmed delivery; give copyable text if the destination cannot accept a handoff or the handoff fails.
 - Every turn owes the asker something.
   End each one with `slack_reply` at `response_type="final"` — a blocking question and an approval request count — or with `slack_no_reply_needed` and a reason when the turn genuinely warrants silence.
   A plain assistant message reaches nobody.
