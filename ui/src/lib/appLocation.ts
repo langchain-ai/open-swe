@@ -3,6 +3,7 @@ import { useRouter } from "@tanstack/react-router"
 const STORAGE_KEY = "open-swe:last-app-location"
 const SECTION_STORAGE_PREFIX = "open-swe:last-section-location:"
 const FALLBACK_LOCATION = "/agents"
+const REVIEW_SELECTION_PARAMS = ["pr", "queue", "files", "at"]
 
 export const SECTION_ROOTS = [
   "/agents/chat",
@@ -45,12 +46,19 @@ export function rememberAppLocation(href: string): void {
   const section = sectionOf(pathnameOf(href) ?? "")
   const savedHref = section === "/agents/connections" ? section : href
   window.sessionStorage.setItem(STORAGE_KEY, savedHref)
-  if (section) {
-    window.sessionStorage.setItem(
-      `${SECTION_STORAGE_PREFIX}${section}`,
-      savedHref
-    )
+  if (!section) return
+  const sectionHref = new URL(savedHref, "http://localhost")
+  if (section === "/agents/reviews") {
+    // The sidebar reopens the pull request list with its filters, never the last pull request.
+    sectionHref.pathname = section
+    sectionHref.hash = ""
+    for (const param of REVIEW_SELECTION_PARAMS)
+      sectionHref.searchParams.delete(param)
   }
+  window.sessionStorage.setItem(
+    `${SECTION_STORAGE_PREFIX}${section}`,
+    `${sectionHref.pathname}${sectionHref.search}${sectionHref.hash}`
+  )
 }
 
 export function getLastAppLocation(): string {
