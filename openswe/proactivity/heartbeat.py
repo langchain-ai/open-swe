@@ -35,6 +35,7 @@ from openswe.notifications.service import AppNotification
 from openswe.proactivity.proactivity_engine import ProactivityEngine, subject_of
 from openswe.prompts import prompt
 from openswe.threads.index import IndexedThread, ThreadSearch
+from openswe.threads.read_state import THREAD_READ_STATES
 from openswe.threads.runs import start_dashboard_thread
 from openswe.threads.state_messages import WrittenMessage
 from openswe.threads.store import THREADS
@@ -396,12 +397,13 @@ class ProactiveHeartbeat:
     async def _deliver(
         self, proposal: str, target: IndexedThread | None, *, title: str, since: datetime
     ) -> str:
-        """Start the run that makes the offer; the id of the thread it runs in."""
+        """Start the run that makes the offer, leaving its thread unread; the id of that thread."""
         context: InputMessageContext = {
             "sender_id": _SYSTEM["id"],
             "surface": "automation",
             "kind": "system",
         }
+        now_ms = int(datetime.now(UTC).timestamp() * 1000)
         if target is not None and self._can_host(target, since):
             await dispatch_agent_run(
                 target.thread_id,
@@ -414,20 +416,24 @@ class ProactiveHeartbeat:
                 multitask_strategy="enqueue",
             )
             # A system run leaves the thread's activity time alone; the offer should surface it.
-            await THREADS.update(
-                target.thread_id, {"updated_at_ms": int(datetime.now(UTC).timestamp() * 1000)}
+            await THREADS.update(target.thread_id, {"updated_at_ms": now_ms})
+            thread_id = target.thread_id
+        else:
+            thread_id = await start_dashboard_thread(
+                self.engine.login,
+                self.engine.user.email or None,
+                title=title,
+                prompt=proposal,
+                repos=[],
+                visibility="private",
+                context=context,
+                systems=[_SYSTEM],
             )
-            return target.thread_id
-        return await start_dashboard_thread(
-            self.engine.login,
-            self.engine.user.email or None,
-            title=title,
-            prompt=proposal,
-            repos=[],
-            visibility="private",
-            context=context,
-            systems=[_SYSTEM],
+        # Only a run the person asked for marks its reply unread, and no one asked for this one.
+        await THREAD_READ_STATES.set(
+            self.engine.login, thread_id, viewed=False, run_id=None, viewed_at_ms=now_ms
         )
+        return thread_id
 
     def _can_host(self, thread: IndexedThread, since: datetime) -> bool:
         """Only the person's own private dashboard thread, active ``since`` and not mid-run."""

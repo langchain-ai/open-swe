@@ -8,6 +8,7 @@ from openswe.proactivity.heartbeat import HeartbeatDecision, OneOffDecision, Pro
 from openswe.proactivity.proactivity_engine import OfferRefused, ProactivityEngine
 from openswe.prompts import prompt
 from openswe.threads.index import IndexedThread, ThreadSearch
+from openswe.threads.read_state import THREAD_READ_STATES
 from openswe.threads.store import THREADS
 from openswe.users import User, UserPreferencesPatch
 
@@ -112,30 +113,46 @@ async def test_heartbeat_offers_an_automation_once(monkeypatch: pytest.MonkeyPat
     assert "Subject: Billing watch" in proposals[0]
 
 
-async def test_an_offer_in_an_existing_thread_moves_it_to_the_top(
+async def test_an_offer_surfaces_its_thread_as_unread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     thread = _thread(NOW - timedelta(days=2))
     thread.metadata.update(visibility="private", owner_login="alice")
     updates: list[tuple[str, dict[str, int]]] = []
+    unread: list[tuple[str, str]] = []
 
     async def dispatch(*_: object, **__: object) -> None:
         return None
 
+    async def start(*_: object, **__: object) -> str:
+        return "suggestion"
+
     async def update(thread_id: str, metadata: dict[str, int]) -> None:
         updates.append((thread_id, metadata))
 
-    monkeypatch.setattr("openswe.proactivity.heartbeat.dispatch_agent_run", dispatch)
-    monkeypatch.setattr(THREADS, "update", update)
-    engine = ProactivityEngine(User(id=uuid7(), preferences={}), "alice")
+    async def mark(login: str, thread_id: str, *, viewed: bool, **_: object) -> None:
+        if not viewed:
+            unread.append((login, thread_id))
 
-    delivered = await ProactiveHeartbeat(engine, NOW)._deliver(
-        "Want help?", thread, title="Suggestion: Billing PR", since=NOW - timedelta(days=7)
+    monkeypatch.setattr("openswe.proactivity.heartbeat.dispatch_agent_run", dispatch)
+    monkeypatch.setattr("openswe.proactivity.heartbeat.start_dashboard_thread", start)
+    monkeypatch.setattr(THREADS, "update", update)
+    monkeypatch.setattr(THREAD_READ_STATES, "set", mark)
+    heartbeat = ProactiveHeartbeat(
+        ProactivityEngine(User(id=uuid7(), preferences={}), "alice"), NOW
     )
 
-    assert delivered == thread.thread_id
+    delivered = [
+        await heartbeat._deliver(
+            "Want help?", target, title="Suggestion: Billing PR", since=NOW - timedelta(days=7)
+        )
+        for target in (thread, None)
+    ]
+
+    assert delivered == [thread.thread_id, "suggestion"]
     assert [thread_id for thread_id, _ in updates] == [thread.thread_id]
     assert updates[0][1]["updated_at_ms"] > thread.updated_at.timestamp() * 1000
+    assert unread == [("alice", thread.thread_id), ("alice", "suggestion")]
 
 
 async def test_a_manual_run_beats_only_for_someone_opted_in(
