@@ -1887,8 +1887,8 @@ def test_queued_slack_edit_names_people_and_public_channels(
     monkeypatch.setattr(slack_webhooks, "queue_message_for_thread", fake_queue_message_for_thread)
     monkeypatch.setattr(slack_webhooks.SlackChannel, "load", fake_load)
 
-    asyncio.run(
-        slack_webhooks.process_slack_mention(
+    outcome = asyncio.run(
+        slack_webhooks.start_slack_run(
             SlackRequest.model_validate(
                 {
                     "channel_id": "C123",
@@ -1909,6 +1909,7 @@ def test_queued_slack_edit_names_people_and_public_channels(
         )
     )
 
+    assert outcome is slack_webhooks.SlackRunOutcome.FOLDED
     queued = captured["queued"]
     assert isinstance(queued, dict)
     delivered = convert_to_messages([queued])[0]

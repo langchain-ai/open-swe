@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from openswe.prompts import prompt
 from openswe.slack.client import post_slack_thread_reply_with_ts
 from openswe.slack.dm import DmOrigin, send_dm
-from openswe.slack.thread_owner import wake_thread_owner
+from openswe.slack.thread_owner import WakeWorkflow, wake_thread_owner
 from openswe.slack.tools.reply import build_workflow_approval_blocks
 from openswe.source_context import SourceContext
 from openswe.tasks.store import TaskMembership
@@ -133,6 +133,7 @@ async def propagate_workflow_approval(thread_id: str, record: Mapping[str, objec
                                 thread_id=thread_id,
                                 fingerprint=fingerprint,
                             ),
+                            workflow=WakeWorkflow.PUSH_APPROVAL,
                         )
                         return True
                     except Exception:

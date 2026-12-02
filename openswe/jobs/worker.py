@@ -10,6 +10,7 @@ from types import FrameType, TracebackType
 from typing import Final, Self
 
 from openswe.jobs.queue import Hold, Job, claim_due
+from openswe.utils.otlp_metrics import OtlpMetrics
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,13 @@ class JobWorker:
                 await self._release(job)
                 return
             replaced = state is Hold.REPLACED
+            attributes = {"kind": job.kind}
+            if job.claimed_at is not None:
+                eligible_at = max(job.due_at, job.lapsed_lease or job.due_at)
+                OtlpMetrics.record_latencies(
+                    {"open_swe_job_pickup_lag": (job.claimed_at - eligible_at).total_seconds()},
+                    attributes=attributes,
+                )
             work = asyncio.create_task(handler(job))
             while not (await asyncio.wait({work}, timeout=_HEARTBEAT_SECONDS))[0]:
                 state = await self._renew(job)
@@ -85,6 +93,7 @@ class JobWorker:
                 work.result()
             except Exception:
                 logger.exception("Job failed", extra=extra)
+                OtlpMetrics.count("open_swe_job_failures", attributes=attributes)
                 await job.retry_later()
                 return
             await job.finish()

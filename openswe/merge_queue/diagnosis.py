@@ -42,7 +42,7 @@ from openswe.slack.blocks import escape
 from openswe.slack.channels import SlackChannel
 from openswe.slack.http import SlackClient
 from openswe.slack.records import bind_slack_thread_id, lookup_slack_thread_id
-from openswe.slack.thread_owner import wake_thread_owner
+from openswe.slack.thread_owner import WakeWorkflow, wake_thread_owner
 from openswe.threads.runtimes import RUNTIMES
 from openswe.threads.store import THREADS
 from openswe.users.models import User
@@ -638,6 +638,7 @@ class QueueRecovery:
             state.thread_ts,
             operator.slack_user_id,
             prompt("merge-queue/recovery", batch_id=str(batch_id)),
+            workflow=WakeWorkflow.MERGE_QUEUE_RECOVERY,
             wait_for_completion=False,
         )
         async with self.leased() as lease:

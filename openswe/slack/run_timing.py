@@ -45,6 +45,7 @@ from openswe.dashboard.ttft import DashboardRunTimeline, DashboardSendTrace
 from openswe.input_messages import RunInput
 from openswe.invocation import resolve_invocation_id
 from openswe.threads.workflow_approval import WORKFLOW_PUSH_RETRY_KEY
+from openswe.utils.otlp_metrics import OtlpMetrics
 
 logger = logging.getLogger(__name__)
 
@@ -270,7 +271,7 @@ class SlackRunTimeline:
     @staticmethod
     def count_message() -> None:
         """Count a Slack message that starts a run as it arrives, whatever its run does next."""
-        DashboardRunTimeline.count(_SENDS_METRIC, attributes={"source": "slack"})
+        OtlpMetrics.count(_SENDS_METRIC, attributes={"source": "slack"})
 
     def read(self, messages: Sequence[object], *, invocation_id: str | None = None) -> None:
         """Mark this run's first output and its first reply in Slack.
@@ -418,13 +419,10 @@ class SlackRunTimeline:
         }
         if not seconds:
             return
-        try:
-            DashboardRunTimeline.record_latencies(
-                {_METRICS[name]: value for name, value in seconds.items()},
-                attributes={"source": "slack", "trigger": self.trigger},
-            )
-        except Exception:
-            logger.warning("Failed to record Slack run timing histograms", exc_info=True)
+        OtlpMetrics.record_latencies(
+            {_METRICS[name]: value for name, value in seconds.items()},
+            attributes={"source": "slack", "trigger": self.trigger},
+        )
         logger.info(
             "Slack run timing",
             extra={

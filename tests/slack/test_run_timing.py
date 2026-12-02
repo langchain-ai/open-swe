@@ -10,6 +10,7 @@ from openswe.dashboard import ttft
 from openswe.input_messages import RunMessage, human_input, system_input
 from openswe.slack import run_timing
 from openswe.slack.run_timing import SlackRunTimeline
+from openswe.utils.otlp_metrics import OtlpMetrics
 
 POSTED_TS = "1767225600.123456"  # 2026-01-01T00:00:00.123456Z
 POSTED_MS = 1_767_225_600_123
@@ -137,7 +138,7 @@ class _Recorded:
             claimed.add((source, run_id, mark))
             return first
 
-        monkeypatch.setattr(ttft.DashboardRunTimeline, "record_latencies", staticmethod(record))
+        monkeypatch.setattr(OtlpMetrics, "record_latencies", staticmethod(record))
         monkeypatch.setattr(ttft.DashboardRunTimeline, "thread_metadata", staticmethod(metadata))
         monkeypatch.setattr(ttft.DashboardRunTimeline, "first_report", staticmethod(first_report))
 

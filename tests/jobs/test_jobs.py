@@ -3,9 +3,11 @@ import signal
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import FrameType
+from unittest.mock import Mock, call
 from zoneinfo import ZoneInfo
 
 import pytest
+from langgraph_api import metrics_otlp
 from sqlalchemy import text
 
 from openswe.database.postgres import transaction
@@ -61,6 +63,8 @@ async def test_a_reclaimed_wakeup_does_not_launch_a_second_run(
 ) -> None:
     from openswe.jobs import kinds
 
+    reporter = Mock()
+    monkeypatch.setattr(metrics_otlp, "get_otlp_metrics_reporter", lambda: reporter)
     launched: list[str] = []
     started = asyncio.Event()
 
@@ -86,11 +90,24 @@ async def test_a_reclaimed_wakeup_does_not_launch_a_second_run(
         async with transaction() as conn:
             await conn.execute(
                 text("UPDATE job SET locked_until = :at WHERE id = :id"),
-                {"at": _PAST, "id": job.id},
+                {"at": _PAST + timedelta(hours=1), "id": job.id},
             )
 
+    [waiting] = await queue.find({})
+    assert waiting.locked_until is not None and waiting.locked_until > waiting.due_at
+    reporter.reset_mock()
+    before = datetime.now(UTC)
     assert await kinds.WORKER.run_due() == 1
+    after = datetime.now(UTC)
 
+    [measurement] = reporter.record_latency.call_args_list
+    metric, seconds = measurement.args
+    assert metric.name == "lg_api_open_swe_job_pickup_lag"
+    assert (
+        (before - waiting.locked_until).total_seconds()
+        <= seconds
+        <= (after - waiting.locked_until).total_seconds()
+    )
     assert launched == [str(job.id)]
     assert await queue.find({}) == []
 
@@ -158,7 +175,11 @@ def test_cron_next_fire_time(timezone: str, cron: str, start: str, expected: str
 
 
 @pytest.mark.usefixtures("registry_db")
-async def test_a_failing_one_shot_backs_off_then_gives_up() -> None:
+async def test_a_failing_one_shot_backs_off_then_gives_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reporter = Mock()
+    monkeypatch.setattr(metrics_otlp, "get_otlp_metrics_reporter", lambda: reporter)
     job = await queue.schedule("probe", due_at=_PAST)
     ran: list[Job] = []
     for attempt in range(1, queue.MAX_ATTEMPTS + 1):
@@ -172,6 +193,23 @@ async def test_a_failing_one_shot_backs_off_then_gives_up() -> None:
         else:
             assert remaining == []
     assert len(ran) == queue.MAX_ATTEMPTS
+    assert reporter.record_latency.call_count == queue.MAX_ATTEMPTS
+    for job, measurement in zip(ran, reporter.record_latency.call_args_list, strict=True):
+        metric, seconds = measurement.args
+        assert metric.name == "lg_api_open_swe_job_pickup_lag"
+        assert measurement.kwargs == {"attributes": {"kind": "probe"}}
+        assert job.claimed_at is not None and job.claimed_at > job.due_at
+        assert seconds == (job.claimed_at - _PAST).total_seconds()
+    assert (
+        reporter.inc_counter.call_args_list
+        == [
+            call(
+                metrics_otlp.def_counter("open_swe_job_failures", metrics_otlp.METRIC_TIER_INFO),
+                attributes={"kind": "probe"},
+            )
+        ]
+        * queue.MAX_ATTEMPTS
+    )
 
 
 @pytest.mark.usefixtures("registry_db")

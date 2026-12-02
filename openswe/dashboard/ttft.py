@@ -52,10 +52,10 @@ from openswe.utils.langsmith import (
     resolve_project_id_by_name,
     sync_langsmith_client,
 )
+from openswe.utils.otlp_metrics import OtlpMetrics
 from openswe.utils.tracing import tracing_project
 
 if TYPE_CHECKING:
-    from langgraph_api.metrics_otlp import MetricDef
     from langsmith import AsyncClient as AsyncLangSmithClient
 
 logger = logging.getLogger(__name__)
@@ -475,7 +475,6 @@ class DashboardRunTimeline:
         "ttft": "open_swe_dashboard_thread_ttft",
     }
     _SENDS_METRIC: Final = "open_swe_dashboard_thread_sends"
-    _definitions: ClassVar[dict[str, MetricDef]] = {}
     _settling: ClassVar[set[asyncio.Task[None]]] = set()
 
     # Each span of the send trace, named after the point it ends at.
@@ -774,10 +773,7 @@ class DashboardRunTimeline:
         }
         if not seconds:
             return
-        try:
-            self._record_histograms(seconds)
-        except Exception:
-            logger.warning("Failed to record dashboard run timing histograms", exc_info=True)
+        self._record_histograms(seconds)
         logger.info(
             "Dashboard run timing",
             extra={
@@ -789,7 +785,7 @@ class DashboardRunTimeline:
         )
 
     def _record_histograms(self, seconds: Mapping[str, float]) -> None:
-        self.record_latencies(
+        OtlpMetrics.record_latencies(
             {self._METRICS[name]: value for name, value in seconds.items()},
             attributes={
                 "source": "dashboard",
@@ -798,44 +794,11 @@ class DashboardRunTimeline:
         )
 
     @classmethod
-    def record_latencies(
-        cls, seconds: Mapping[str, float], *, attributes: Mapping[str, str]
-    ) -> None:
-        """Record each latency, in seconds, to the OTLP histogram its metric name names."""
-        from langgraph_api.metrics_otlp import (
-            METRIC_TIER_INFO,
-            def_latency,
-            get_otlp_metrics_reporter,
-        )
-
-        reporter = get_otlp_metrics_reporter()
-        for name, value in seconds.items():
-            metric = cls._definitions.get(name)
-            if metric is None:
-                metric = cls._definitions[name] = def_latency(name, METRIC_TIER_INFO)
-            reporter.record_latency(metric, value, attributes=dict(attributes))
-
-    @classmethod
     def count_send(cls, client: DashboardClient) -> None:
         """Count a send that starts a run as it arrives, whatever its run does next."""
-        cls.count(cls._SENDS_METRIC, attributes={"source": "dashboard", "client": client.value})
-
-    @classmethod
-    def count(cls, name: str, *, attributes: Mapping[str, str]) -> None:
-        """Add one to the OTLP counter ``name``; never raises."""
-        try:
-            from langgraph_api.metrics_otlp import (
-                METRIC_TIER_INFO,
-                def_counter,
-                get_otlp_metrics_reporter,
-            )
-
-            metric = cls._definitions.get(name)
-            if metric is None:
-                metric = cls._definitions[name] = def_counter(name, METRIC_TIER_INFO)
-            get_otlp_metrics_reporter().inc_counter(metric, attributes=dict(attributes))
-        except Exception:
-            logger.warning("Failed to count a send", extra={"metric": name}, exc_info=True)
+        OtlpMetrics.count(
+            cls._SENDS_METRIC, attributes={"source": "dashboard", "client": client.value}
+        )
 
     def _points(self) -> list[tuple[str, int]]:
         """The send's points in the order they happen, none earlier than the one before.

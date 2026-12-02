@@ -65,6 +65,7 @@ class Job(BaseModel):
     # When this claim took the job over from one whose lease ran out: its worker
     # died or stalled mid-run.
     lapsed_lease: datetime | None = None
+    claimed_at: datetime | None = None
 
     @classmethod
     def from_row(cls, row: RowMapping) -> Self:
@@ -442,7 +443,7 @@ async def claim_due(limit: int, *, kinds: list[str] | None = None) -> list[Job]:
                         claim_token = gen_random_uuid(), {_SYSTEM_WRITE}
                     FROM due WHERE job.id = due.id
                     RETURNING {", ".join(f"job.{c.strip()}" for c in _COLUMNS.split(","))},
-                        due.lapsed_lease
+                        due.lapsed_lease, job.updated_at AS claimed_at
                     """
                 ),
                 {"limit": limit, "ttl": CLAIM_TTL, "kinds": kinds},

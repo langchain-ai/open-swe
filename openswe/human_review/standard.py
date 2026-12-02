@@ -82,7 +82,7 @@ from openswe.slack.client import (
 )
 from openswe.slack.dm import send_dm, send_dm_with_location
 from openswe.slack.http import SlackRequestError
-from openswe.slack.thread_owner import wake_thread_owner
+from openswe.slack.thread_owner import WakeWorkflow, wake_thread_owner
 from openswe.threads import index
 from openswe.threads.runtimes import RUNTIMES
 from openswe.users import User
@@ -1477,6 +1477,7 @@ async def _wake_picker(
                 thread_ts,
                 requester.slack_user_id,
                 text,
+                workflow=WakeWorkflow.REVIEWER_PICK,
                 origin=origin or str(request.run_config.get("origin") or "automation"),
             )
         except Exception:

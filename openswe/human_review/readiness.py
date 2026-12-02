@@ -28,7 +28,7 @@ from openswe.slack.client import (
 from openswe.slack.dm import DmOrigin, note_for_concierge, send_dm_with_location
 from openswe.slack.payloads import SlackButtonValue, SlackInteraction, SlackMessage
 from openswe.slack.responses import WebhookResponse, accepted, ignored
-from openswe.slack.thread_owner import wake_thread_owner
+from openswe.slack.thread_owner import WakeWorkflow, wake_thread_owner
 from openswe.threads.store import THREADS
 from openswe.users import User
 from openswe.utils.dashboard_links import dashboard_review_url
@@ -99,7 +99,13 @@ class ReadinessCard(BaseModel):
     async def notify(self, slack_user_id: str) -> None:
         event = prompt("runs/human-review-ready", pr_url=self.pr_url)
         if self.origin_channel and self.origin_thread:
-            await wake_thread_owner(self.origin_channel, self.origin_thread, slack_user_id, event)
+            await wake_thread_owner(
+                self.origin_channel,
+                self.origin_thread,
+                slack_user_id,
+                event,
+                workflow=WakeWorkflow.PR_READINESS,
+            )
         elif self.thread_id:
             thread = await THREADS.get(self.thread_id)
             if thread is None:
