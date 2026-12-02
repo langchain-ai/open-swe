@@ -100,6 +100,8 @@ describe("Messages", () => {
         ],
         ["system:api_key/key-1", "Investigate the nightly job failure"],
         ["system:github_actions/org/repo", "Fix the deployment check"],
+        ["system:schedule:nightly-triage", "Triage yesterday's failed runs"],
+        ["system:bot/workspace-1", "Summarize open incidents"],
       ].map(
         ([sender, text]) =>
           new HumanMessage({
@@ -129,6 +131,8 @@ describe("Messages", () => {
     ).toBeTruthy()
     expect(screen.getByText("Investigate the nightly job failure")).toBeTruthy()
     expect(screen.getByText("Fix the deployment check")).toBeTruthy()
+    expect(screen.getByText("Triage yesterday's failed runs")).toBeTruthy()
+    expect(screen.getByText("Summarize open incidents")).toBeTruthy()
     expect(screen.queryByTestId("system-message-toggle")).toBeNull()
   })
 

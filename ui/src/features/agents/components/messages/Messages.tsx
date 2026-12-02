@@ -44,6 +44,14 @@ import { useLiveMarkdownMessageId } from "@/features/agents/lib/provider/useLive
 import { BackgroundEvent } from "@/features/agents/lib/backgroundEvent"
 import { WorkEntryRow } from "./timeline/WorkEntryRow"
 
+/** System senders whose message is the prompt that started the thread: an automation, the API bot or a workflow. */
+const PROMPT_SENDER_PREFIXES = [
+  "system:schedule:",
+  "system:bot/",
+  "system:api_key/",
+  "system:github_actions/",
+]
+
 function QueuedMessages({
   queuedMessages,
   onRemove,
@@ -248,8 +256,9 @@ export const Messages = memo(function MessagesComponent({
           message.taskEvent ||
           BackgroundEvent.fromMessage(message) ||
           message.structuredSenderId === "system:sandbox-handoff" ||
-          message.structuredSenderId?.startsWith("system:api_key/") ||
-          message.structuredSenderId?.startsWith("system:github_actions/")
+          PROMPT_SENDER_PREFIXES.some((prefix) =>
+            message.structuredSenderId?.startsWith(prefix)
+          )
       )
       .map((message) => message.id)
   )
