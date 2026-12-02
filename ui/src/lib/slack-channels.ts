@@ -135,17 +135,11 @@ export function rankSlackChannels<
     const index = recent.indexOf(channel.id)
     return index >= 0 ? index : recent.length + (channel.is_member ? 0 : 1)
   }
-  return channels
-    .map((channel) => ({
-      channel,
-      score: search.score(channel.name, channel.id),
-    }))
-    .filter(({ score }) => score > 0)
-    .sort(
-      (left, right) =>
-        right.score - left.score || rank(left.channel) - rank(right.channel)
-    )
-    .map(({ channel }) => channel)
+  return FuzzySearch.rankBy(
+    channels,
+    (channel) => search.score(channel.name, channel.id),
+    (left, right) => rank(left) - rank(right)
+  )
 }
 
 /** A cached channel name, with a readable fallback while names are unavailable. */

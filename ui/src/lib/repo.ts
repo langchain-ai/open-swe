@@ -11,15 +11,40 @@ export class RepositoryLabels {
   }
 
   matches(fullName: string, query: string): boolean {
-    const normalized = fullName.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "")
-    const needle = query.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "")
-    if (normalized.includes(needle)) return true
-    const [owner, name] = fullName.toLowerCase().split("/")
-    const ownerKey = owner?.replace(/[^\p{L}\p{N}]/gu, "") ?? ""
-    const repositoryQuery = needle.startsWith(ownerKey)
-      ? needle.slice(ownerKey.length)
-      : needle
-    return new FuzzySearch(repositoryQuery).matches(name ?? fullName)
+    return this.score(fullName, query) > 0
+  }
+
+  /** Keeps matching items, best first: the repository name, then the owner, then typos. */
+  rank<T>(
+    items: ReadonlyArray<T>,
+    query: string,
+    fullName: (item: T) => string
+  ): Array<T> {
+    return FuzzySearch.rankBy(items, (item) =>
+      this.score(fullName(item), query)
+    )
+  }
+
+  /** Scores the repository name ignoring punctuation; `owner/` in the query narrows to that owner. */
+  private score(fullName: string, query: string): number {
+    const [owner = "", name = fullName] = fullName.split("/")
+    const slash = query.indexOf("/")
+    const qualified =
+      slash >= 0 &&
+      RepositoryLabels.key(owner).startsWith(
+        RepositoryLabels.key(query.slice(0, slash))
+      )
+    const named = new FuzzySearch(
+      RepositoryLabels.key(qualified ? query.slice(slash + 1) : query)
+    ).score(RepositoryLabels.key(name))
+    const anywhere = RepositoryLabels.key(fullName).includes(
+      RepositoryLabels.key(query)
+    )
+    return Math.max(named, anywhere ? 150 : 0)
+  }
+
+  private static key(value: string): string {
+    return value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "")
   }
 
   label(fullName: string): string {

@@ -346,18 +346,15 @@ export function buildCommandItems(
       label: path.slice(path.lastIndexOf("/") + 1),
       description: path,
     }))
-  const people: Array<ComposerCommandItem> = slackUsers
-    .map((user) => ({
-      user,
-      score: Math.max(
+  const people: Array<ComposerCommandItem> = FuzzySearch.rankBy(
+    slackUsers,
+    (user) =>
+      Math.max(
         ...[user.name, user.display_name, user.real_name].map((name) =>
           search.score(name)
         )
-      ),
-    }))
-    .filter(({ score }) => score > 0)
-    .sort((left, right) => right.score - left.score)
-    .map(({ user }) => user)
+      )
+  )
     .slice(
       0,
       paths.length > 0 ? MAX_MENTION_SUGGESTIONS / 2 : MAX_MENTION_SUGGESTIONS

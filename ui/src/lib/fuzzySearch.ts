@@ -11,13 +11,24 @@ export class FuzzySearch {
     description: (item: T) => string = () => ""
   ): Array<T> {
     if (!this.query) return [...items]
+    return FuzzySearch.rankBy(items, (item) =>
+      this.score(label(item), description(item))
+    )
+  }
+
+  /** Keeps items scoring above zero, best first; ties fall to `tieBreak`, then input order. */
+  static rankBy<T>(
+    items: ReadonlyArray<T>,
+    scoreOf: (item: T) => number,
+    tieBreak: (left: T, right: T) => number = () => 0
+  ): Array<T> {
     return items
-      .map((item) => ({
-        item,
-        score: this.score(label(item), description(item)),
-      }))
+      .map((item) => ({ item, score: scoreOf(item) }))
       .filter(({ score }) => score > 0)
-      .sort((a, b) => b.score - a.score)
+      .sort(
+        (left, right) =>
+          right.score - left.score || tieBreak(left.item, right.item)
+      )
       .map(({ item }) => item)
   }
 
@@ -27,9 +38,13 @@ export class FuzzySearch {
 
   score(label: string, detail = ""): number {
     const name = label.replace(/^\//, "").toLowerCase()
+    const base = name.replace(/\/+$/, "").split("/").pop() ?? name
     const description = detail.toLowerCase()
     if (!this.query) return 200
-    if (name.startsWith(this.query)) return 200
+    if (name === this.query) return 250
+    if (base.startsWith(this.query)) return 200
+    if (base.includes(this.query)) return 175
+    if (name.startsWith(this.query)) return 160
     if (name.includes(this.query)) return 150
     if (this.query.length >= 2) {
       const index = description.indexOf(this.query)

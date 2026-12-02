@@ -95,11 +95,12 @@ export function ProjectSelector({
     ...(repos ?? []).map((repo) => repo.full_name),
     ...(selectedRepo ? [selectedRepo] : []),
   ])
-  const repoMatches = (repos ?? []).filter(
-    (repo) =>
-      !repo.archived &&
-      !bound.has(repo.full_name.toLowerCase()) &&
-      labels.matches(repo.full_name, query)
+  const repoMatches = labels.rank(
+    (repos ?? []).filter(
+      (repo) => !repo.archived && !bound.has(repo.full_name.toLowerCase())
+    ),
+    query,
+    (repo) => repo.full_name
   )
   const label =
     selected?.name ??

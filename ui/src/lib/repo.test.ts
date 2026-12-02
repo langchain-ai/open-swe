@@ -31,6 +31,53 @@ describe("RepositoryLabels search", () => {
     )
     expect(labels.matches("langchain-ai/langchainplus", "zzzzzz")).toBe(false)
   })
+
+  it("ranks literal name matches above owner and typo matches", () => {
+    const repos = [
+      "langchain-ai/react-agent",
+      "langchain-ai/context_engineering",
+      "content-org/docs",
+      "langchain-ai/studio-content",
+      "langchain-ai/content-studio",
+    ]
+    const labels = new RepositoryLabels(repos)
+    expect(labels.rank(repos, "content", (name) => name).slice(0, 3)).toEqual([
+      "langchain-ai/content-studio",
+      "langchain-ai/studio-content",
+      "content-org/docs",
+    ])
+  })
+
+  it.each([
+    [
+      "openai-python",
+      ["openai/python-sdk", "openai/openai-python"],
+      ["openai/openai-python", "openai/python-sdk"],
+    ],
+    [
+      "go-client",
+      ["tools/go-client-example", "go/go-client"],
+      ["go/go-client", "tools/go-client-example"],
+    ],
+    ["acme/c", ["acme/tools", "acme/client"], ["acme/client"]],
+  ])("ranks %s by repository name", (query, repos, expected) => {
+    expect(
+      new RepositoryLabels(repos).rank(repos, query, (name) => name)
+    ).toEqual(expected)
+  })
+})
+
+it("ranks file name matches above directory matches", () => {
+  expect(
+    new FuzzySearch("content").rank(
+      ["src/content/index.ts", "lib/my-content.ts", "docs/content-studio.md"],
+      (path) => path
+    )
+  ).toEqual([
+    "docs/content-studio.md",
+    "lib/my-content.ts",
+    "src/content/index.ts",
+  ])
 })
 
 it("keeps numeric and identifier searches literal", () => {

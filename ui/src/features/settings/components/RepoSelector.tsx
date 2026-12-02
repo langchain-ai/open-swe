@@ -66,10 +66,12 @@ export function RepoSelector({
       ? placeholder
       : (selectedLabel ??
         (selectedRepo ? labels.label(selectedRepo) : emptySelectionLabel))
-  const filteredRepos = (repos ?? []).filter(
-    (repo) =>
-      ((allowArchived && showArchived) || !repo.archived) &&
-      labels.matches(repo.full_name, query)
+  const filteredRepos = labels.rank(
+    (repos ?? []).filter(
+      (repo) => (allowArchived && showArchived) || !repo.archived
+    ),
+    query,
+    (repo) => repo.full_name
   )
 
   return (

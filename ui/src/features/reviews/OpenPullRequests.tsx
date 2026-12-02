@@ -364,7 +364,7 @@ export function OpenPullRequests({
               )
             }}
             filterOptions={(options, { inputValue }) =>
-              options.filter((name) => repoLabels.matches(name, inputValue))
+              repoLabels.rank(options, inputValue, (name) => name)
             }
             value={repo}
             onChange={(chosen) =>

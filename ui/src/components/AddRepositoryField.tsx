@@ -62,7 +62,7 @@ export function AddRepositoryField({
           options={suggestions.map((r) => r.full_name)}
           getOptionLabel={(name) => labels.label(name)}
           filterOptions={(options, { inputValue }) =>
-            options.filter((name) => labels.matches(name, inputValue))
+            labels.rank(options, inputValue, (name) => name)
           }
           placeholder="Search installed repos…"
           renderOption={(fullName) => (
