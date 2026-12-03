@@ -4,6 +4,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query"
+import { useNavigate } from "@tanstack/react-router"
 import { useState } from "react"
 import { Button } from "@langchain/macaw-components/Button"
 import { Select } from "@langchain/macaw-components/Select"
@@ -27,7 +28,8 @@ import type {
   ThreadVisibility,
   UserPreferences,
 } from "@/lib/api"
-import { sessionQueryOptions } from "@/lib/session"
+import { hasLinkedGitHub } from "@/lib/linkedGitHub"
+import { sessionQueryOptions, useSession } from "@/lib/session"
 import { useTheme } from "@/lib/theme"
 import { ConfirmDialog } from "@/components/ConfirmDialog"
 
@@ -102,6 +104,14 @@ export function GeneralSettings() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["agent-threads"] }),
     onSettled: () => setConfirmingArchive(false),
   })
+  const session = useSession()
+  // The import reads this machine through the desktop's local access and
+  // uploads sessions as the person's GitHub login.
+  const canImportSetup =
+    typeof window !== "undefined" &&
+    !!window.openSweDesktop?.ensureLocalAccessBridge &&
+    !!session.data &&
+    hasLinkedGitHub(session.data)
   const supported = notificationsSupported()
   const [enabled, setEnabled] = useState(() => notificationsEnabled())
   const [denied, setDenied] = useState(
@@ -215,6 +225,7 @@ export function GeneralSettings() {
       </SettingsSection>
 
       <SettingsSection title="Data">
+        {canImportSetup && <ImportSetupRow />}
         <SettingsRow
           label="Archive all threads"
           description={
@@ -246,5 +257,27 @@ export function GeneralSettings() {
         onConfirm={() => archiveThreads.mutate()}
       />
     </>
+  )
+}
+
+function ImportSetupRow() {
+  const navigate = useNavigate()
+  return (
+    <SettingsRow
+      label="Import from Claude Code or Codex"
+      description="Bring over your sessions, skills, instructions and MCP servers from this computer."
+      control={
+        <Button
+          size="xs"
+          color="secondary"
+          variant="outlined"
+          onClick={() =>
+            void navigate({ to: "/agents", search: { importSetup: true } })
+          }
+        >
+          Import
+        </Button>
+      }
+    />
   )
 }

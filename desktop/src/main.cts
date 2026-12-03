@@ -653,6 +653,21 @@ function configureDesktopIpc() {
     });
     return localAccessBridge.ensure();
   });
+  // Only whether each folder exists: the import itself reads it through
+  // approved local actions.
+  ipcMain.handle("desktop:detect-agent-setups", async (event) => {
+    requireTrustedDesktopIpc(event);
+    const home = require("node:os").homedir();
+    const [claude, codex] = await Promise.all(
+      [".claude", ".codex"].map((folder) =>
+        fs.promises.stat(path.join(home, folder)).then(
+          (stats) => stats.isDirectory(),
+          () => false,
+        ),
+      ),
+    );
+    return { claude, codex };
+  });
   ipcMain.handle("desktop:local-access-requests", (event, threadId) => {
     requireTrustedDesktopIpc(event);
     if (typeof threadId !== "string")

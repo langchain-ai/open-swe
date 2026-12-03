@@ -69,12 +69,15 @@ export function AgentsHome({
   initialProject,
   initialRepo,
   initialNoRepo,
+  initialImportSetup,
 }: {
   initialPrompt?: string
   /** A project the composer starts in, as from a sidebar folder's compose button. */
   initialProject?: string
   initialRepo?: string
   initialNoRepo?: boolean
+  /** Ask about importing a local Claude Code or Codex setup, as Settings does. */
+  initialImportSetup?: boolean
 }) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
@@ -101,7 +104,7 @@ export function AgentsHome({
   const [visibilityOverride, setVisibilityOverride] = useState<
     "public" | "private" | null
   >(null)
-  const visibility =
+  const composerVisibility =
     visibilityOverride ?? preferences.data?.default_visibility ?? "private"
   const { projects, isPending: projectsPending } = useProjects({
     enabled: cloudEnabled,
@@ -173,7 +176,7 @@ export function AgentsHome({
     defaultRepo,
     offered: repositories,
   })
-  const repo = gitHubLinkUser ? null : pickedRepo
+  const composerRepo = gitHubLinkUser ? null : pickedRepo
   const selectProject = (next: string | null) => {
     setProjectId(next)
     setRepoOverride(undefined)
@@ -216,7 +219,14 @@ export function AgentsHome({
     pendingThreadStarts.detach()
   }
 
-  const handleSubmit = async ({ text: prompt, images }: ComposerSubmission) => {
+  const startThread = (
+    { text: prompt, images }: Pick<ComposerSubmission, "text" | "images">,
+    target: {
+      repo: string | null
+      visibility: "public" | "private"
+    } = { repo: composerRepo, visibility: composerVisibility }
+  ) => {
+    const { repo, visibility } = target
     void requestNotificationPermission().then((perm) => {
       if (perm === "granted") setNotificationsPref(true)
     })
@@ -331,6 +341,22 @@ export function AgentsHome({
     })()
   }
 
+  // The migrate skill reads the person's machine, which only a private
+  // thread started here can reach, and uploads sessions as their GitHub login.
+  const importLocalSetup =
+    session.data &&
+    !gitHubLinkUser &&
+    typeof window !== "undefined" &&
+    window.openSweDesktop?.ensureLocalAccessBridge
+      ? () =>
+          startThread(
+            { text: "/migrate", images: [] },
+            { repo: null, visibility: "private" }
+          )
+      : undefined
+
+  const [importRequested, setImportRequested] = useState(initialImportSetup)
+
   const handlePanelCollapsedChange = (next: boolean) => {
     setPanelCollapsed(next)
     writeStoredPanelCollapsed(NEW_AGENT_PANEL_ID, next)
@@ -355,11 +381,21 @@ export function AgentsHome({
         data-chat-drop-zone
         className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
       >
-        {session.data && !routePending && <OnboardingDialog />}
+        {session.data && !routePending && (
+          <OnboardingDialog
+            importSetup={
+              importLocalSetup && {
+                onImport: importLocalSetup,
+                requested: importRequested,
+                onAnswer: () => setImportRequested(false),
+              }
+            }
+          />
+        )}
         <AgentThreadHeader
           startingThread={startingThread ?? undefined}
           panelCollapsed={panelCollapsed}
-          visibility={preferences.isPending ? undefined : visibility}
+          visibility={preferences.isPending ? undefined : composerVisibility}
           onVisibilityChange={
             startingThread ? undefined : setVisibilityOverride
           }
@@ -407,7 +443,7 @@ export function AgentsHome({
                 autoFocus
                 compact
                 placeholder="Describe a task or ask a question…"
-                onSubmit={handleSubmit}
+                onSubmit={(submission) => startThread(submission)}
                 onStop={startingThread ? stopPendingSubmit : undefined}
                 disabled={Boolean(startingThread) || modelsLoading}
                 busy={Boolean(startingThread)}
@@ -416,7 +452,7 @@ export function AgentsHome({
                 selection={activeSelection}
                 onSelectionChange={handleSelectionChange}
                 repos={repositories}
-                selectedRepo={repo}
+                selectedRepo={composerRepo}
                 targetPending={
                   (cloudEnabled &&
                     (projectsPending || preferences.isPending)) ||

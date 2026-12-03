@@ -2,15 +2,18 @@ import { Button } from "@langchain/macaw-components/Button"
 import { Dialog, DialogContent } from "@langchain/macaw-components/Dialog"
 import { SlackLogoIcon } from "@phosphor-icons/react/dist/ssr/SlackLogo"
 
-import { useState } from "react"
+import { useState, type ComponentProps } from "react"
 
 import { connectService, type SlackRecovery } from "@/lib/api"
+import { ImportSetupDialog } from "@/features/agents/components/ImportSetupDialog"
 import { SlackRecoveryDialog } from "@/features/settings/components/SlackRecoveryDialog"
 import { useDismissSlackOnboarding, useProfile } from "@/lib/profile"
 import { useSession } from "@/lib/session"
 
-/** Prompt unlinked users to connect Slack. */
-export function OnboardingDialog() {
+/** Prompt unlinked users to connect Slack, then offer `importSetup` if given. */
+export function OnboardingDialog(props: {
+  importSetup?: ComponentProps<typeof ImportSetupDialog>
+}) {
   const session = useSession()
   const profile = useProfile()
   const dismiss = useDismissSlackOnboarding()
@@ -19,13 +22,12 @@ export function OnboardingDialog() {
 
   const slackEnabled = session.data?.slack_oauth_enabled ?? false
   const slackConnected = !!session.data?.slack_user_id
+  const settled = profile.isSuccess && !session.isLoading && !session.isError
   const needsSlack =
+    settled &&
     slackEnabled &&
     !slackConnected &&
-    profile.isSuccess &&
-    !profile.data.slack_onboarding_dismissed &&
-    !session.isLoading &&
-    !session.isError
+    !profile.data.slack_onboarding_dismissed
   if (recovery) {
     return (
       <SlackRecoveryDialog
@@ -33,6 +35,9 @@ export function OnboardingDialog() {
         onCancel={() => setRecovery(null)}
       />
     )
+  }
+  if (settled && !needsSlack && props.importSetup) {
+    return <ImportSetupDialog {...props.importSetup} />
   }
   return (
     <Dialog

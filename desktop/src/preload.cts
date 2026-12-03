@@ -73,6 +73,7 @@ contextBridge.exposeInMainWorld("openSweDesktop", {
   openExternal: (url) => ipcRenderer.invoke("desktop:open-external", url),
   ensureLocalAccessBridge: () =>
     ipcRenderer.invoke("desktop:ensure-local-access-bridge"),
+  detectAgentSetups: () => ipcRenderer.invoke("desktop:detect-agent-setups"),
   localAccessGrants: (threadId) =>
     ipcRenderer.invoke("desktop:local-access-grants", threadId),
   revokeLocalAccessGrants: (threadId) =>

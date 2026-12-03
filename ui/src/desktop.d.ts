@@ -100,6 +100,8 @@ declare global {
        * names as `local_access_bridge_id`.
        */
       ensureLocalAccessBridge?: () => Promise<string>
+      /** Whether `~/.claude` and `~/.codex` exist on this machine; nothing in them is read. */
+      detectAgentSetups?: () => Promise<{ claude: boolean; codex: boolean }>
       /** Folders (`~/…` under home) this thread may act in without asking, and until when (ms, or null until revoked). */
       localAccessGrants?: (
         threadId: string

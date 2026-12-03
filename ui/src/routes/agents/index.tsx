@@ -9,6 +9,7 @@ interface AgentsIndexSearch {
   repo?: string
   noRepo?: boolean
   project?: string
+  importSetup?: boolean
 }
 
 export const Route = createFileRoute("/agents/")({
@@ -26,20 +27,27 @@ export const Route = createFileRoute("/agents/")({
     ...(typeof search.project === "string" && search.project.trim()
       ? { project: search.project.trim() }
       : {}),
+    ...(search.importSetup === true || search.importSetup === "true"
+      ? { importSetup: true }
+      : {}),
   }),
   component: AgentsIndexPage,
 })
 
 function AgentsIndexPage() {
-  const { prompt, repo, noRepo, project } = Route.useSearch()
+  const { prompt, repo, noRepo, project, importSetup } = Route.useSearch()
   const navigate = Route.useNavigate()
   useEffect(() => {
-    if (!prompt) return
+    if (!prompt && !importSetup) return
     void navigate({
-      search: (previous) => ({ ...previous, prompt: undefined }),
+      search: (previous) => ({
+        ...previous,
+        prompt: undefined,
+        importSetup: undefined,
+      }),
       replace: true,
     })
-  }, [navigate, prompt])
+  }, [navigate, prompt, importSetup])
   return (
     <AgentsHome
       key={`${repo ?? ""}:${noRepo ?? ""}:${project ?? ""}`}
@@ -47,6 +55,7 @@ function AgentsIndexPage() {
       initialProject={project}
       initialRepo={repo}
       initialNoRepo={noRepo}
+      initialImportSetup={importSetup}
     />
   )
 }
