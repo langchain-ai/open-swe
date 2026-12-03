@@ -75,13 +75,10 @@ async def slack_read_thread_messages(channel_id: str, message_ts: str) -> dict[s
     if not message_ts or not message_ts.strip():
         return {"success": False, "error": "message_ts is required"}
     channel_id = channel_id.strip()
-    current_access = await tool_access.resolve_access()
-    if not current_access.slack_context:
-        # Without a Slack thread of its own, the run reads as channel history does.
-        try:
-            await readable_public_channel(channel_id, current_access)
-        except ChannelNotReadable as exc:
-            return {"success": False, "error": str(exc)}
+    try:
+        await readable_public_channel(channel_id, await tool_access.resolve_access())
+    except ChannelNotReadable as exc:
+        return {"success": False, "error": str(exc)}
 
     result = await fetch_and_format_thread(channel_id, message_ts.strip())
     if not result.get("success") and "error" not in result:
