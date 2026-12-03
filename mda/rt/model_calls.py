@@ -4,7 +4,8 @@ happens when the provider fails it.
 A thread's history is replayed to the provider on every call, and to whichever
 provider routing or the fallback picks, so a block one provider wrote can break
 every later call on another. A provider stall that never raises would park the
-run with nothing for the retry or the fallback to react to. Anthropic's prompt
+run with nothing for the retry or the fallback to react to; an agent's attempt on
+Anthropic or OpenAI that hears nothing back within a minute fails like a timeout. Anthropic's prompt
 cache is marked here too, where the call's real model is known.
 
 A call the provider fails transiently goes again, alternating between the call's
@@ -31,7 +32,6 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import Any, Final
-from urllib.parse import urlsplit
 
 import anthropic
 import httpx2
@@ -62,6 +62,7 @@ from rt.gateway import RUN_GATEWAY
 from rt.input_messages import Fields
 from rt.message_times import MessageTimesMiddleware
 from rt.model_retries import ModelCallTimeoutError, ModelOutput, ModelRetriesMiddleware
+from rt.models import calls_openai
 from rt.prompts import prompt
 from rt.tracing import MIDDLEWARE_TRACE_POLICY, TurnTrace
 
@@ -74,6 +75,11 @@ MODEL_CALL_TIMEOUT_SECONDS: Final = 900.0
 # and the gateway would end it at ten minutes. Other providers' long replies are real,
 # so their attempts have no deadline of their own.
 OPENAI_ATTEMPT_TIMEOUT_SECONDS: Final = 300.0
+# How long each main-agent attempt on streaming Anthropic or OpenAI waits for anything
+# back, the empty start of its stream included. On prod it comes within 8s (Opus p99,
+# Dec 1) and 34s at the slowest; a provider that hangs instead would hold the turn until
+# the gateway's 10-minute request timeout.
+FIRST_OUTPUT_SECONDS: Final = 60.0
 # As the in-process graphs': a tool call can outlast the 5m default between model calls.
 PROMPT_CACHE_TTL: Final = "1h"
 # Bindings nest a few deep at most; the bound stops a self-referencing chain.
@@ -796,10 +802,7 @@ class LooseOpenAIToolsMiddleware(_ModelCallGuard):
     @staticmethod
     def to_openai(model: object) -> bool:
         """Whether ``model`` calls OpenAI itself, directly or through the gateway."""
-        if not isinstance(model, ChatOpenAI):
-            return False
-        base = urlsplit(model.openai_api_base or "https://api.openai.com/v1")
-        return base.hostname == "api.openai.com" or base.path.rstrip("/").endswith("/openai/v1")
+        return calls_openai(model)
 
     async def awrap_model_call(
         self,
@@ -883,7 +886,7 @@ def model_call_guards(
         ReplayableHistoryMiddleware(),
         LooseOpenAIToolsMiddleware(),
         ModelCallTimeoutMiddleware(timeout_seconds),
-        ModelRetriesMiddleware(),
+        ModelRetriesMiddleware(first_output_seconds=None if subagent else FIRST_OUTPUT_SECONDS),
         *([] if subagent else [OpenAIAttemptTimeoutMiddleware()]),
         (AnthropicPromptCachingMiddleware if subagent else _RunPromptCaching)(
             ttl=PROMPT_CACHE_TTL, unsupported_model_behavior="ignore"

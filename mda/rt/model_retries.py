@@ -4,8 +4,8 @@ import asyncio
 import logging
 import math
 import random
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from copy import copy
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -25,7 +25,7 @@ from langgraph.pregel._messages import StreamMessagesHandler  # noqa: PLC2701
 from langgraph.pregel.protocol import StreamChunk
 from runtime_api.gateway_auth import GatewayFailure
 
-from rt.models import middleware_retries
+from rt.models import middleware_retries, streams_promptly
 from rt.tracing import MIDDLEWARE_TRACE_POLICY
 
 logger = logging.getLogger(__name__)
@@ -45,6 +45,7 @@ class ModelOutput(AsyncCallbackHandler):
 
     def __init__(self) -> None:
         self.streamed = False
+        self._waiting: asyncio.Timeout | None = None
         self._messages: dict[str, tuple[StreamMessagesHandler, StreamChunk]] = {}
 
     def _forward(self, source: StreamMessagesHandler, chunk: StreamChunk) -> None:
@@ -78,11 +79,43 @@ class ModelOutput(AsyncCallbackHandler):
             )
         self._messages.clear()
 
-    async def on_llm_new_token(self, token: object, **kwargs: object) -> None:
+    def _heard(self) -> None:
         self.streamed = True
+        if self._waiting is not None and not self._waiting.expired():
+            self._waiting.reschedule(None)
+        self._waiting = None
+
+    async def on_llm_new_token(self, token: object, **kwargs: object) -> None:
+        self._heard()
 
     async def on_llm_end(self, response: object, **kwargs: object) -> None:
-        self.streamed = True
+        self._heard()
+
+    @asynccontextmanager
+    async def first_output(self, seconds: float | None) -> AsyncIterator[None]:
+        """Fail with ``ModelCallTimeoutError`` if the provider streams nothing within ``seconds``.
+
+        The empty start of a stream counts: a reasoning model can think a long time after it.
+        """
+        if seconds is None:
+            yield
+            return
+        waiting = asyncio.timeout(seconds)
+        try:
+            async with waiting:
+                self._waiting = waiting
+                yield
+        except TimeoutError as exc:
+            if not waiting.expired():
+                raise
+            logger.warning(
+                "Model call sent nothing back in time", extra={"first_output_seconds": seconds}
+            )
+            raise ModelCallTimeoutError(
+                f"The provider sent nothing back within {seconds:g}s"
+            ) from exc
+        finally:
+            self._waiting = None
 
     @contextmanager
     def tracking(self) -> Iterator[None]:
@@ -160,24 +193,32 @@ class ModelRetriesMiddleware(AgentMiddleware):
 
     trace_policy = MIDDLEWARE_TRACE_POLICY
 
+    def __init__(self, first_output_seconds: float | None = None) -> None:
+        """``first_output_seconds`` bounds each attempt's wait for its first chunk."""
+        super().__init__()
+        self._first_output_seconds = first_output_seconds
+
     async def awrap_model_call(
         self,
         request: ModelRequest,
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelResponse:
         retries = MAX_RETRIES if middleware_retries(request.model) else 0
+        first_output = self._first_output_seconds if streams_promptly(request.model) else None
         spent = 0.0
         timed_out = False
         for attempt in range(retries + 1):
             output = ModelOutput()
             try:
                 with output.tracking():
-                    return await handler(request)
+                    async with output.first_output(first_output):
+                        return await handler(request)
             except GraphBubbleUp:
                 raise
             except Exception as exc:
-                # A second attempt that also outlives its deadline goes to the fallback. A
-                # stalled stream's timeout is not that deadline, so it retries as before.
+                # A second attempt that also outlives its deadline, or again hears nothing
+                # back, goes to the fallback. A stalled stream's timeout is neither, so it
+                # retries as before.
                 deadline = isinstance(exc, ModelCallTimeoutError)
                 if attempt == retries or not _transient(exc) or (timed_out and deadline):
                     raise

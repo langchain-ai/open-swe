@@ -104,7 +104,7 @@ Every call is authenticated with the run token.
 - **MDA-native behaviour:** model-call shaping stays MDA's own: retries, the fallback model the backend names, call limits, caching, and automatic summarization.
   Innermost around every model call, subagents' included, `rt/model_calls.py` sends a history the provider accepts on replay (parallel tool results in call order, no empty Anthropic thinking blocks, no unresolvable OpenAI reasoning ids, no legacy Fireworks `function_call`) and fails an attempt that outlives 15 minutes, its retries included, with `ModelCallTimeoutError`.
   `rt/model_retries.py` owns up to five transient-error retries for OpenAI, Anthropic, Fireworks and Google GenAI; `rt/models.py` disables their SDK retries (Google counts total attempts, so receives one).
-  A main-agent attempt on OpenAI that outlives 5 minutes fails with `ModelCallTimeoutError` and is retried once; a second such attempt goes to the fallback.
+  A main-agent attempt on OpenAI that outlives 5 minutes, or one on streaming OpenAI or Anthropic that streams nothing back within 60 seconds, fails with `ModelCallTimeoutError` and is retried once; a second such attempt goes to the fallback.
   Other integrations keep SDK ownership and receive no extra middleware retries.
   Backoff uses jitter and honors `Retry-After`, with at most 60 seconds of total retry sleep per provider call; an excessive hint fails rather than retrying before the provider permits it.
   Structured logs and `model_retry` custom events report retry counts and waits without including provider error text.
