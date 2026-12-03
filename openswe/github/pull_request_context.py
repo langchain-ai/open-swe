@@ -473,7 +473,8 @@ def _stack_lines(context: Mapping[str, Any]) -> list[str]:
         lines.append(
             "This PR is part of a stack. Rebase onto its parent branch, not the default branch. "
             "Failures may originate in a parent layer; do not assume divergence from the default "
-            "branch. Merging a parent layer changes this PR's base."
+            "branch. Merging a parent layer changes this PR's base. GitHub reports conflicts against "
+            "the stack base too, so check this PR against both its parent and the stack base."
         )
     elif default_branch and base_branch and base_branch != default_branch:
         lines.append(

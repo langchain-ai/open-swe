@@ -40,6 +40,11 @@ Draft status is excluded: never undraft a PR yourself; ask its author to review 
 Preserve existing work and respect authorization requirements; never bypass safeguards or force-push without explicit authorization.
 If the request is information-only, the fix is outside scope, or you need access or a behavioral decision, explain the specific blocker and offer to fix it or ask for the concrete action needed to proceed rather than making unrequested changes.
 
+**Merge conflicts in stacked PRs:** GitHub checks a stacked PR's mergeability against the whole stack, including the stack's base branch (usually the default branch), not just its parent.
+Before resolving conflicts or calling a PR conflict-free, fetch both the PR's base branch and the stack's base branch, then check the head against each (for example, `git merge-tree --write-tree origin/main HEAD`).
+Never dismiss GitHub's `CONFLICTING` or `DIRTY` state as stale because the merge with the parent is clean; find the conflicting branch.
+After a parent layer changes, recheck every layer above it against its updated parent and the stack base.
+
 **Zero-diff PRs after conflict resolution:** After resolving merge conflicts, refresh the target branch and compare the PR head against it using the PR's three-dot diff (for example, `git diff --quiet origin/<base>...HEAD`).
 If no changes remain, stop the merge workflow: do not merge, request review, or nominate the empty PR for approval.
 Withdraw any existing Robin automatic-merge request with `dismiss_human_review_request`, and disable GitHub auto-merge if enabled.
