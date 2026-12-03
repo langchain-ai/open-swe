@@ -56,13 +56,6 @@ describe("agent run span", () => {
       serverTiming: [],
     })
     tracker.created()
-    recordRequestTiming({
-      kind: "stream_events",
-      threadId: THREAD_A,
-      status: 200,
-      ttfbMs: 120,
-      serverTiming: [],
-    })
     tracker.event(chunk("AIMessageChunk", "", 9_900))
     tracker.event(chunk("AIMessageChunk", "Hello", 9_950))
     tracker.event(
@@ -78,7 +71,6 @@ describe("agent run span", () => {
     expect(span?.status).toBe("ended")
     expect(span?.steps.map((step) => step.name)).toEqual([
       "accepted",
-      "stream_open",
       "first_event",
       "generation_start",
       "first_text",
@@ -87,7 +79,6 @@ describe("agent run span", () => {
       joined: false,
       thread_source: "stream",
       command_ttfb_ms: 88,
-      stream_ttfb_ms: 120,
       reason: "success",
       events: 4,
       text_deltas: 2,
@@ -180,13 +171,6 @@ describe("agent run span", () => {
       ttfbMs: 50,
       serverTiming: [],
     })
-    recordRequestTiming({
-      kind: "stream_events",
-      threadId: THREAD_B,
-      status: 200,
-      ttfbMs: 70,
-      serverTiming: [],
-    })
     runTranscriptBuilt(THREAD_B, 5)
     runTranscriptCommitted(THREAD_B, 8)
     runA.completed("success")
@@ -194,12 +178,10 @@ describe("agent run span", () => {
 
     const [spanA, spanB] = getPerfSpans()
     expect(spanA?.attributes).not.toHaveProperty("command_ttfb_ms")
-    expect(spanA?.steps.map((step) => step.name)).toEqual([])
     expect(spanA?.attributes).toMatchObject({ builds: 0, build_ms: 0 })
     expect(spanA?.attributes).not.toHaveProperty("commits")
     expect(spanB?.attributes).toMatchObject({
       command_ttfb_ms: 50,
-      stream_ttfb_ms: 70,
       builds: 1,
       build_ms: 5,
       commits: 1,

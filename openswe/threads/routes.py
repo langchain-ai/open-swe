@@ -11,7 +11,7 @@ import httpx
 import httpx2
 import orjson
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from openswe.audit_logs.middleware import audit_endpoint
@@ -84,7 +84,6 @@ from openswe.threads.proxy import (
     proxy_dashboard_thread_commands,
     proxy_dashboard_thread_history,
     proxy_dashboard_thread_run_cancel,
-    proxy_dashboard_thread_stream_events,
 )
 from openswe.threads.read_state import THREAD_READ_STATES
 from openswe.threads.runs import (
@@ -887,28 +886,6 @@ async def api_get_thread_state(
     header = server_timing_header(timings)
     logger.info("thread state timings thread_id=%s %s", thread_id, header)
     return Response(body, media_type="application/json", headers={"Server-Timing": header})
-
-
-@router.post("/threads/{thread_id}/stream/events")
-async def api_thread_stream_events(
-    thread_id: str,
-    request: Request,
-    principal: PrincipalDep,
-) -> StreamingResponse:
-    body = await request.body()
-    stream = await proxy_dashboard_thread_stream_events(
-        thread_id,
-        principal.login or "",
-        body,
-        email=principal.email,
-        content_type=request.headers.get("content-type", "application/json"),
-        principal=principal,
-    )
-    return StreamingResponse(
-        stream,
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
-    )
 
 
 @router.post("/threads/{thread_id}/commands")

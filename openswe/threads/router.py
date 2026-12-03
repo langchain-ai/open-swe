@@ -124,9 +124,9 @@ def _started(thread_id: str, starting_ms: int) -> Callable[[Headers], Awaitable[
 
 
 # Thread routes that read though they are POSTs.
-_POST_READS: Final = frozenset({"/history", "/state/checkpoint", "/stream/events"})
+_POST_READS: Final = frozenset({"/history", "/state/checkpoint"})
 # Reads held open until a run ends or the caller leaves.
-_HELD_READS: Final = re.compile(r"^/(?:stream(?:/events)?|runs/[^/]+/(?:join|stream))$")
+_HELD_READS: Final = re.compile(r"^/(?:stream|runs/[^/]+/(?:join|stream))$")
 
 
 async def adopt_channel_run(

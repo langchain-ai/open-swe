@@ -26946,47 +26946,6 @@
         ]
       }
     },
-    "/dashboard/api/threads/{thread_id}/stream/events": {
-      "post": {
-        "operationId": "api_thread_stream_events_dashboard_api_threads__thread_id__stream_events_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "thread_id",
-            "required": true,
-            "schema": {
-              "title": "Thread Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Api Thread Stream Events",
-        "tags": [
-          "dashboard",
-          "threads"
-        ]
-      }
-    },
     "/dashboard/api/threads/{thread_id}/terminal/connect": {
       "post": {
         "operationId": "api_thread_terminal_connection_dashboard_api_threads__thread_id__terminal_connect_post",

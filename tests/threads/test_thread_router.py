@@ -1022,7 +1022,7 @@ async def test_without_the_service_secret_a_channel_thread_refuses_writes(
         ("POST", "/history", {"limit": 10}, False),
         # Held open while someone watches, so kept off the pool runs start and stop on.
         ("GET", "/runs/run-1/join", None, True),
-        ("POST", "/stream/events", {"channels": ["lifecycle"]}, True),
+        ("GET", "/stream", None, True),
     ],
 )
 async def test_reads_reach_mda_as_studio_for_channel_and_own_threads(

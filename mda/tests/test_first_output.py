@@ -58,20 +58,6 @@ def test_a_reply_without_text_marks_only_its_output() -> None:
 
 
 @pytest.mark.usefixtures("clock")
-async def test_a_tool_call_streamed_before_the_text_marks_the_output_first() -> None:
-    first = FirstOutput()
-    await first.on_llm_new_token("", chunk=None, run_id=RUN)
-    await first.on_stream_event(
-        {"event": "content-block-delta", "delta": {"type": "text-delta", "text": "Hi"}},
-        run_id=RUN,
-    )
-    reply = AIMessage(content="Hi")
-    first.stamp([reply])
-
-    assert reply.response_metadata == {FIRST_OUTPUT_AT_KEY: 1_000, FIRST_TEXT_AT_KEY: 1_100}
-
-
-@pytest.mark.usefixtures("clock")
 async def test_hidden_model_calls_are_not_the_agents_output() -> None:
     first = FirstOutput()
     await first.on_llm_new_token(

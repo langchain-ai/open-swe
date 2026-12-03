@@ -16,7 +16,6 @@ export interface ServerTimingEntry {
 export type TimedRequestKind =
   | "thread_detail"
   | "thread_state"
-  | "stream_events"
   | "command"
   /** The SDK's lookups for a run to join or queue when it opens a thread. */
   | "running_lookup"
@@ -48,7 +47,6 @@ const THREAD_REQUEST_RE =
 const KINDS_BY_SUFFIX: Record<string, TimedRequestKind> = {
   "": "thread_detail",
   "/state": "thread_state",
-  "/stream/events": "stream_events",
   "/commands": "command",
   // `@langchain/react` 2.0 starts a run and streams it in one request.
   "/runs/stream": "command",

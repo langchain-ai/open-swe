@@ -190,7 +190,7 @@ async function robin(
 const THREAD_URL = /^http:\/\/127\.0\.0\.1:\d+\/agents\/[0-9a-f-]{36}\n$/
 
 describe("robin run", () => {
-  test("prints the thread's URL and exits 0 once its run completes, reading no event stream", async () => {
+  test("prints the thread's URL and exits 0 once its run completes", async () => {
     const backend = backendFor()
 
     const run = await robin(backend)
@@ -204,9 +204,6 @@ describe("robin run", () => {
     expect(backend.calls).toContainEqual(
       expect.stringMatching(/^GET \/threads\/[^/]+\/workers\?after=run-1$/)
     )
-    expect(
-      backend.calls.filter((call) => call.includes("/stream/events"))
-    ).toEqual([])
   })
 
   test("waits for its workers and notes each one as it changes", async () => {

@@ -1,8 +1,7 @@
 /**
  * The `agent_run` span: one run as the browser experiences it.
  *
- *   submit ─▶ accepted ─▶ stream_open ─▶ first_event ─▶ generation_start
- *          ─▶ first_text ─▶ end
+ *   submit ─▶ accepted ─▶ first_event ─▶ generation_start ─▶ first_text ─▶ end
  *
  * `generation_start` is the first assistant message the model opens, so it is
  * the time until the run visibly produces something — thinking or a tool call
@@ -75,10 +74,6 @@ subscribeRequestTimings((timing) => {
   for (const run of openRunsFor(timing.threadId)) {
     if (timing.kind === "command") {
       run.state?.span.set({ command_ttfb_ms: Math.round(timing.ttfbMs) })
-    } else if (timing.kind === "stream_events") {
-      run.state?.span.mark("stream_open", {
-        stream_ttfb_ms: Math.round(timing.ttfbMs),
-      })
     }
   }
 })

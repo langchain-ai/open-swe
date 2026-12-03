@@ -3,7 +3,7 @@
 import json
 import logging
 import uuid
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import Mapping
 from contextlib import nullcontext
 
 import httpx
@@ -21,11 +21,9 @@ from openswe.threads.access import (
     _authorized_thread_metadata,
     _ensure_dashboard_github_token,
     _readable_thread,
-    _readable_thread_metadata,
     agent_version_metadata,
 )
 from openswe.threads.identity import ThreadIdentity
-from openswe.threads.machine_reads import machine_thread
 from openswe.threads.mentions import ThreadMentions
 from openswe.threads.principals import Principal
 from openswe.threads.runs import (
@@ -59,7 +57,6 @@ from openswe.utils.timing import phase
 logger = logging.getLogger(__name__)
 
 _PROXY_REQUEST_TIMEOUT = httpx2.Timeout(30.0, connect=5.0)
-_PROXY_STREAM_TIMEOUT = httpx2.Timeout(None)
 _DISCOVERY_HISTORY_LIMIT = 5
 
 
@@ -69,62 +66,12 @@ def require_json_content_type(content_type: str) -> None:
         raise HTTPException(415, "Content-Type must be application/json")
 
 
-def langgraph_proxy_headers(
-    *, content_type: str = "application/json", accept: str | None = None
-) -> dict[str, str]:
+def langgraph_proxy_headers(*, content_type: str = "application/json") -> dict[str, str]:
     headers = {"Content-Type": content_type}
-    if accept:
-        headers["Accept"] = accept
     api_key = ENV.LANGSMITH_API_KEY.optional()
     if api_key:
         headers["X-API-Key"] = api_key
     return headers
-
-
-async def proxy_dashboard_thread_stream_events(
-    thread_id: str,
-    login: str,
-    body: bytes,
-    *,
-    email: str | None = None,
-    content_type: str = "application/json",
-    principal: Principal | None = None,
-) -> AsyncIterator[bytes]:
-    # Preflight here (not in the generator) so auth/content-type failures
-    # surface as real HTTP errors before the SSE response starts streaming.
-    require_json_content_type(content_type)
-    if principal is not None and principal.machine:
-        await machine_thread(thread_id, principal)
-    else:
-        await _readable_thread_metadata(thread_id, login=login, email=email)
-    return stream_thread_events(thread_id, body, content_type)
-
-
-async def stream_thread_events(
-    thread_id: str,
-    body: bytes,
-    content_type: str,
-) -> AsyncIterator[bytes]:
-    url = f"{langgraph_url().rstrip('/')}/threads/{thread_id}/stream/events"
-    headers = langgraph_proxy_headers(content_type=content_type, accept="text/event-stream")
-
-    try:
-        # Its own client, not the shared pool: the stream stays open for as long as
-        # a tab watches the thread, and open tabs must not starve other requests.
-        async with httpx2.AsyncClient(timeout=_PROXY_STREAM_TIMEOUT) as client:
-            async with client.stream("POST", url, content=body, headers=headers) as response:
-                if response.status_code >= 400:
-                    error_body = await response.aread()
-                    payload = {
-                        "status": response.status_code,
-                        "detail": error_body.decode(errors="replace") or response.reason_phrase,
-                    }
-                    yield f"event: error\ndata: {json.dumps(payload)}\n\n".encode()
-                    return
-                async for chunk in response.aiter_bytes():
-                    yield chunk
-    except Exception:
-        logger.warning("LangGraph stream/events proxy closed for %s", thread_id, exc_info=True)
 
 
 async def proxy_dashboard_thread_commands(

@@ -430,7 +430,7 @@ To keep an environment on the backend, leave its `MDA_SLACK_*_<ENV>` secrets out
 
 Each deployment's runtime logs (its API and queue replicas) are in LangSmith: the deployment's **Logs** tab, or the LangSmith MCP tools `list_deployments` (find the deployment by name) and `get_deployment_logs`, which filter by `run_id`, a text `query` such as a thread id, time range and level (`sort_order: asc` reads a run in order).
 The `langsmith` CLI has no command for them yet.
-Filtering by `run_id` gives the run's own lines; a thread's `/state` and `/stream/events` requests carry no run id, so search for the thread id.
+Filtering by `run_id` gives the run's own lines; a thread's `/state` and `/stream` requests carry no run id, so search for the thread id.
 
 The lines worth knowing, each with its attributes (`run_id`, `thread_id`, `request_id`, `langgraph_node`, …):
 

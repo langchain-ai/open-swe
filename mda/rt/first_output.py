@@ -6,7 +6,7 @@ messages to its thread, and the transcript only hears of a reply once it is whol
 """
 
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from typing import Final
 from uuid import UUID
@@ -24,9 +24,9 @@ _HIDDEN_TAGS: Final = frozenset({"nostream", "langsmith:hidden"})
 class FirstOutput(AsyncCallbackHandler):
     """When the model calls made for one reply first streamed: their opening, and text.
 
-    The opening is the first chunk or stream event, which a provider sends as it opens
-    its message, thinking or a tool call included. Marks are kept per model call: one
-    that fails, before a retry or a fallback, streamed nothing the reply keeps.
+    The opening is the first chunk, which a provider sends as it opens its message,
+    thinking or a tool call included. Marks are kept per model call: one that fails,
+    before a retry or a fallback, streamed nothing the reply keeps.
     """
 
     run_inline = True
@@ -66,19 +66,6 @@ class FirstOutput(AsyncCallbackHandler):
     ) -> None:
         message = getattr(chunk, "message", None)
         text = message.text if isinstance(message, BaseMessage) else token
-        self._saw(run_id, tags, text=isinstance(text, str) and bool(text))
-
-    async def on_stream_event(
-        self,
-        event: Mapping[str, object],
-        *,
-        run_id: UUID,
-        parent_run_id: UUID | None = None,
-        tags: list[str] | None = None,
-        **kwargs: object,
-    ) -> None:
-        delta = event.get("delta") if event.get("event") == "content-block-delta" else None
-        text = delta.get("text") if isinstance(delta, Mapping) else None
         self._saw(run_id, tags, text=isinstance(text, str) and bool(text))
 
     async def on_llm_error(

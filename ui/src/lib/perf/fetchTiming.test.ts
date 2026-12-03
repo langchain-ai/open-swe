@@ -45,10 +45,6 @@ describe("classifyDashboardRequest", () => {
       classifyDashboardRequest(`/dashboard/api/threads/${THREAD}/state`)?.kind
     ).toBe("thread_state")
     expect(
-      classifyDashboardRequest(`/dashboard/api/threads/${THREAD}/stream/events`)
-        ?.kind
-    ).toBe("stream_events")
-    expect(
       classifyDashboardRequest(`/dashboard/api/threads/${THREAD}/commands/`)
         ?.kind
     ).toBe("command")

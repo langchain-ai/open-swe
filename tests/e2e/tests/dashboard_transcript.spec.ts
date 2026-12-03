@@ -39,12 +39,13 @@ test.describe("finished transcript (shared fixture thread)", () => {
     await page.close();
   });
 
-  // A cold load of a finished thread must hydrate from `getState()` alone. The
-  // event stream is blocked so run replay can't stand in for that read: a
+  // A cold load of a finished thread must hydrate from `getState()` alone. Run
+  // joins are blocked so run replay can't stand in for that read: a
   // long-finished run has no replay left, which is what makes a broken hydrate
   // surface as a permanently empty transcript.
   test("a cold load renders the transcript without run replay", async () => {
-    await page.route("**/stream/events", (route) => route.abort());
+    const isRunJoin = (url: URL) => /\/runs\/[^/]+\/stream$/.test(url.pathname);
+    await page.route(isRunJoin, (route) => route.abort());
     await page.goto(`/agents/${threadId}`);
     await expect(
       page
@@ -55,7 +56,7 @@ test.describe("finished transcript (shared fixture thread)", () => {
     await expect(
       page.getByText("This thread has no messages yet."),
     ).toHaveCount(0);
-    await page.unroute("**/stream/events");
+    await page.unroute(isRunJoin);
   });
 
   test("folds the agent's work and expands an Edit into an inline diff", async () => {

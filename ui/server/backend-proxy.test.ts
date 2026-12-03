@@ -180,7 +180,7 @@ describe("backendProxy", () => {
 
     const response = await backendProxy({
       req: new Request(
-        "https://dashboard.example.com/dashboard/api/threads/thread-a/stream/events",
+        "https://dashboard.example.com/dashboard/api/threads/thread-a/runs/stream",
         { method: "POST" }
       ),
     })
@@ -211,7 +211,7 @@ describe("backendProxy", () => {
 
     const response = backendProxy({
       req: new Request(
-        "https://dashboard.example.com/dashboard/api/threads/thread-a/stream/events",
+        "https://dashboard.example.com/dashboard/api/threads/thread-a/runs/stream",
         { method: "POST", signal: client.signal }
       ),
     })
@@ -232,7 +232,7 @@ describe("backendProxy", () => {
 
     const response = await backendProxy({
       req: new Request(
-        "https://dashboard.example.com/dashboard/api/threads/thread-a/stream/events",
+        "https://dashboard.example.com/dashboard/api/threads/thread-a/runs/stream",
         { method: "POST" }
       ),
     })
