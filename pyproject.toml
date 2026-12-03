@@ -38,7 +38,7 @@ dependencies = [
     "croniter>=6.0.0",
     "sqlalchemy[asyncio]==2.1.8",
     "asyncpg==0.32.0",
-    "pillow>=12.1.0",
+    "pillow>=13",
     "Pygments>=2.21.0",
     "pyyaml>=6.0.3",
     "githubkit[auth-app]==0.17.1",

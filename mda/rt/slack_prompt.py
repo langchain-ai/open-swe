@@ -33,6 +33,7 @@ from managed_deepagents._channels.slack.api import (  # noqa: PLC2701
     slack_bot_token,
 )
 from managed_deepagents._channels.types import ChannelError  # noqa: PLC2701
+from runtime_api.images import ImageResizer
 from runtime_api.loop import VISIBLE_FROM
 from runtime_api.slack import SlackMessageOrigin, SlackNotice
 
@@ -1276,7 +1277,8 @@ async def _slack_image_block(url: str) -> ImageContentBlock | TextContentBlock |
         )
         return None
     return create_image_block(
-        base64=base64.b64encode(content).decode("ascii"), mime_type=content_type
+        base64=base64.b64encode(await ImageResizer.resize(content)).decode("ascii"),
+        mime_type=content_type,
     )
 
 

@@ -14,6 +14,7 @@ from langchain_core.messages.content import (
     create_image_block,
     create_text_block,
 )
+from runtime_api.images import ImageResizer
 
 from openswe.slack.http import SlackBotToken
 from openswe.utils.url_safety import request_with_safe_redirects
@@ -117,7 +118,7 @@ async def fetch_image_block(
                 "An attached image was skipped because it exceeded the 10 MiB size limit."
             )
 
-        encoded = base64.b64encode(response.content).decode("ascii")
+        encoded = base64.b64encode(await ImageResizer.resize(response.content)).decode("ascii")
         logger.info(
             "Fetched image %s (%s, %d bytes)",
             image_url,

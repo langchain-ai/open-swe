@@ -15,6 +15,7 @@ import httpx
 from fastapi import HTTPException
 from langchain_core.messages.content import ImageContentBlock, create_image_block
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, model_validator
+from runtime_api.images import ImageResizer
 from runtime_api.provenance import Provenance
 
 from openswe.agent_api.connections import SENDER_USER_KEY
@@ -1119,11 +1120,13 @@ async def _enrich_run_start_command(
             thread_id, command_attachments, message_id=_command_message_id(params)
         )
         if isinstance(content, list):
-            content = [
-                block
-                for block in content
-                if not (isinstance(block, dict) and block.get("type") == "file")
-            ]
+            content = await ImageResizer.bound_blocks(
+                [
+                    block
+                    for block in content
+                    if not (isinstance(block, dict) and block.get("type") == "file")
+                ]
+            )
     finally:
         reads = (profile_read,) if history is None else (history, profile_read)
         for read in reads:

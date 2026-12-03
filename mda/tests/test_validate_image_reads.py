@@ -1,7 +1,10 @@
 import base64
+from io import BytesIO
 
 from langchain_core.messages import ToolMessage
+from PIL import ExifTags, Image
 from rt.validate_image_reads import validate_read_file_message
+from runtime_api.images import ImageResizer
 
 PNG_HEAD = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
 
@@ -48,3 +51,19 @@ def test_text_reads_are_untouched() -> None:
     message = ToolMessage(content="1\thello", name="read_file", tool_call_id="call-2")
 
     assert validate_read_file_message(message) is message
+
+
+async def test_oversized_photo_is_bounded_upright_and_keeps_its_format() -> None:
+    # Production trace: a 3024px image in a many-image history failed every later turn.
+    photo = BytesIO()
+    exif = Image.Exif()
+    exif[ExifTags.Base.Orientation] = 6
+    Image.new("RGB", (3024, 1720)).save(photo, format="JPEG", exif=exif)
+    message = _read_file_image(photo.getvalue(), mime_type="image/jpeg")
+
+    (block,) = await ImageResizer.bound_blocks(message.content_blocks)
+
+    assert isinstance(block, dict)
+    with Image.open(BytesIO(base64.b64decode(block["base64"]))) as bounded:
+        assert bounded.format == "JPEG"
+        assert bounded.size == (1138, 2000)

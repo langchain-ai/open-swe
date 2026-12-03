@@ -2291,7 +2291,7 @@ requires-dist = [
     { name = "open-swe-runtime-api", editable = "packages/runtime-api" },
     { name = "openai", specifier = ">=3.10.0" },
     { name = "orjson", specifier = ">=3.12.0" },
-    { name = "pillow", specifier = ">=12.1.0" },
+    { name = "pillow", specifier = ">=13" },
     { name = "pygments", specifier = ">=2.21.0" },
     { name = "pyjwt", specifier = ">=2.13.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.1.1" },
@@ -2318,6 +2318,7 @@ dependencies = [
     { name = "langchain-openai" },
     { name = "langchain-typesafe" },
     { name = "markdownify" },
+    { name = "pillow" },
     { name = "pydantic" },
 ]
 
@@ -2328,6 +2329,7 @@ requires-dist = [
     { name = "langchain-openai", specifier = ">=1.7.4,<2.0.0" },
     { name = "langchain-typesafe", specifier = "==0.1.0" },
     { name = "markdownify", specifier = ">=1.2.3" },
+    { name = "pillow", specifier = ">=13" },
     { name = "pydantic", specifier = ">=2.11" },
 ]
 

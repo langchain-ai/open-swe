@@ -1,11 +1,12 @@
-"""Keep non-image bytes out of ``read_file`` image blocks.
+"""Keep ``read_file`` image blocks sendable: real images, within ``ImageResizer``'s bounds.
 
 ``read_file`` picks the content-block type from the file extension, so a
 ``.png`` holding something else (for example the JSON error body an expired
 download link returns) is sent to the model as an image. Providers reject the
 request with HTTP 400, and because the tool message is checkpointed, every
 later turn on the thread fails the same way. This middleware checks the magic
-bytes and downgrades a mismatch to a plain-text tool result.
+bytes and downgrades a mismatch to a plain-text tool result. An oversized screenshot
+fails the same way once a request carries many images, so each image is bounded too.
 """
 
 import base64
@@ -17,6 +18,7 @@ from langchain.agents.middleware.types import AgentState
 from langchain_core.messages import ToolMessage
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.types import Command
+from runtime_api.images import ImageResizer
 
 from rt.tracing import MIDDLEWARE_TRACE_POLICY
 
@@ -87,6 +89,11 @@ class ValidateImageReadsMiddleware(AgentMiddleware):
     ) -> ToolMessage | Command:
         result = await handler(request)
         tool_call = request.tool_call
-        if isinstance(result, ToolMessage) and tool_call.get("name") == "read_file":
-            return validate_read_file_message(result)
-        return result
+        if not isinstance(result, ToolMessage) or tool_call.get("name") != "read_file":
+            return result
+        message = validate_read_file_message(result)
+        if not isinstance(message.content, list):
+            return message
+        return message.model_copy(
+            update={"content": await ImageResizer.bound_blocks(message.content)}
+        )
