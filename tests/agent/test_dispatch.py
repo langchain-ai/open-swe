@@ -317,8 +317,32 @@ async def test_run_metadata_uses_users_id_across_slack_and_github(
         client=client,
     )
     completion = client.runs.created[-1]
+    assert completion["metadata"]["billing_bucket"] == "system"
+    assert "billed_robin_user_id" not in completion["metadata"]
     assert "user_id" not in completion["metadata"]
     assert "user_id" not in completion["config"]["configurable"]
+
+    monkeypatch.setattr(User, "get", AsyncMock(return_value=user))
+    await dispatch.create_durable_run(
+        "thread-1",
+        "agent",
+        input={"messages": []},
+        source="slack",
+        thread_title=None,
+        config={
+            "configurable": {
+                "background_task_completion": True,
+                "background_billed_user_id": str(user_id),
+            }
+        },
+        client=client,
+    )
+    attributed = client.runs.created[-1]
+    assert attributed["metadata"]["billing_bucket"] == "user"
+    assert attributed["metadata"]["billed_robin_user_id"] == str(user_id)
+    assert "user_id" not in attributed["metadata"]
+    assert ACTING_USER_KEY not in attributed["metadata"]
+    assert SENDER_USER_KEY not in attributed["metadata"]
 
 
 @pytest.mark.parametrize("channel", [None, "slack"])

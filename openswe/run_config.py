@@ -241,6 +241,7 @@ class RunConfig(BaseModel):
     # A proactive check-in, which reads what others wrote and runs with nobody watching.
     proactive_check_in: bool | None = None
     background_requester_id: UUID | None = None
+    background_billed_user_id: UUID | None = None
 
     @model_validator(mode="before")
     @classmethod

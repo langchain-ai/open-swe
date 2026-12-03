@@ -115,15 +115,21 @@ async def completion_configurable(
         from openswe.tasks.service import recipient_config
 
         configurable = await recipient_config(thread_id)
+        if background_task_completion and metadata.get("owner_type") == "user":
+            owner = await ThreadMetadata.model_validate(metadata).owner()
+            configurable["background_billed_user_id"] = str(owner.id)
     else:
         configurable = follow_up_configurable(metadata, thread_id)
         if work_id is not None:
             requester = await ThreadMetadata.model_validate(metadata).work_requester(key, work_id)
-            if requester is not None and requester.github_login:
-                for field in ("user_id", "github_linked", "auth_provider"):
-                    configurable.pop(field, None)
-                configurable["github_login"] = requester.github_login
-                configurable["background_requester_id"] = str(requester.id)
+            if requester is not None:
+                if background_task_completion:
+                    configurable["background_billed_user_id"] = str(requester.id)
+                if requester.github_login:
+                    for field in ("user_id", "github_linked", "auth_provider"):
+                        configurable.pop(field, None)
+                    configurable["github_login"] = requester.github_login
+                    configurable["background_requester_id"] = str(requester.id)
     if background_task_completion:
         configurable["background_task_completion"] = True
     return configurable

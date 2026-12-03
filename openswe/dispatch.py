@@ -418,10 +418,13 @@ async def _run_user_metadata(
     if not isinstance(configurable, Mapping):
         return metadata
     cfg = RunConfig.parse(dict(configurable))
-    if cfg.background_task_completion:
-        return metadata
     try:
-        if not cfg.github_linked and cfg.user_id:
+        if cfg.background_task_completion:
+            billed_id = cfg.background_billed_user_id or cfg.background_requester_id
+            if billed_id is None:
+                return metadata
+            user = await User.get(billed_id)
+        elif not cfg.github_linked and cfg.user_id:
             user = await User.get(UUID(cfg.user_id))
         elif (source or cfg.source) in {"dashboard", "web"} and cfg.github_login:
             user = await User.for_login("github", cfg.github_login)
@@ -442,9 +445,14 @@ async def _run_user_metadata(
                 metadata.update(billing)
             return metadata
         if user is not None:
-            metadata.update(user.billing_trace_metadata())
-            if user.email:
-                metadata["user_email"] = user.email
+            billing = user.billing_trace_metadata()
+            if cfg.background_task_completion:
+                billing.pop("user_id", None)
+                metadata.update(billing)
+            else:
+                metadata.update(billing)
+                if user.email:
+                    metadata["user_email"] = user.email
     except Exception:
         logger.warning("Could not resolve run user for trace metadata", exc_info=True)
     return metadata
