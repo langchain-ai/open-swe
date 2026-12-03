@@ -53,7 +53,6 @@ DROPPED_EVENTS: frozenset[str] = frozenset(
 
 _ROTATED_AT: float | None = None
 _ROTATION_LOCK = asyncio.Lock()
-_POSTHOG_TASKS: set[asyncio.Task[None]] = set()
 
 _INSERT = text(
     f"""
@@ -507,8 +506,7 @@ class EventLog:
                         .mappings()
                         .first()
                     )
-                inserted = row is None
-                if inserted:
+                if row is None:
                     result = await conn.execute(
                         _INSERT,
                         {
@@ -530,13 +528,7 @@ class EventLog:
                 exc_info=True,
             )
             return False
-        from openswe.analytics.posthog import record_webhook
-
         event = LoggedEvent.model_validate({"payload": payload, **row})
-        if inserted:
-            task = asyncio.create_task(record_webhook(event))
-            _POSTHOG_TASKS.add(task)
-            task.add_done_callback(_POSTHOG_TASKS.discard)
         if not once:
             await EventSubscription.deliver(event)
             return True

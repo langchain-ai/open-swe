@@ -1,7 +1,6 @@
 import type { Analytics, Context, Plugin } from "@segment/analytics-next"
 
 import type { SessionUser } from "./api"
-import { posthogAnalytics } from "./posthog"
 import { TelemetryConfig } from "./telemetry-config"
 
 const ACTIONS = [
@@ -123,11 +122,6 @@ export class ProductAnalytics {
   async #initialize(load: SegmentLoader): Promise<void> {
     try {
       const config = await TelemetryConfig.load()
-      void posthogAnalytics
-        .initialize(undefined, config)
-        .catch((error: unknown) => {
-          console.warn("PostHog initialization failed", error)
-        })
       if (!config.segmentWriteKey) {
         this.#enabled = false
         this.#queue = []
@@ -204,7 +198,6 @@ export class ProductAnalytics {
       )
     }
     this.#person = person
-    posthogAnalytics.identify(person)
     if (!this.#client) return
     try {
       if (!person.user_id) {
@@ -236,7 +229,6 @@ export class ProductAnalytics {
     this.#person = undefined
     this.#queue = []
     this.#lastPathname = undefined
-    posthogAnalytics.reset()
     try {
       this.#client?.reset()
     } catch (error) {

@@ -9,14 +9,6 @@ import { projectsApi } from "@/features/projects/lib/projects"
 import { agentsApi } from "@/features/agents/lib/api"
 import type { SessionUser } from "./api"
 
-vi.mock("./posthog", () => ({
-  posthogAnalytics: {
-    initialize: vi.fn(async () => {}),
-    identify: vi.fn(),
-    reset: vi.fn(),
-  },
-}))
-
 const alice: SessionUser = {
   login: "alice",
   user_id: "alice-uuid",

@@ -24,7 +24,6 @@ from runtime_api.mcp_secrets import HELD_SESSIONS, McpResult
 
 from mcp.shared.exceptions import MCPError
 from mcp.types import Tool
-from openswe.analytics.posthog import record_mcp_tool
 from openswe.mcp.models import MCPConnection, MCPScope, MCPToolProvenance
 from openswe.mcp.sealed import SealedListing
 from openswe.mcp.transport import MCPCredentialMissing, MCPDiscoveryError, mcp_http_client
@@ -351,7 +350,6 @@ def _wrap_tool(
     provenance: MCPToolProvenance,
 ) -> BaseTool:
     async def invoke(**arguments: Any) -> Any:
-        is_error = True
         try:
             for bound_source in sources:
                 if bound_source.namespace == namespace and bound_source.authorize is not None:
@@ -387,18 +385,12 @@ def _wrap_tool(
                     )
                 except ToolException as exc:
                     raise ToolException(McpResult.scrub(str(exc))) from None
-                protected = McpResult(content, artifact).withheld(HELD_SESSIONS.get())
-            is_error = False
-            return protected
+                return McpResult(content, artifact).withheld(HELD_SESSIONS.get())
         except ToolException:
-            is_error = True
             raise
         except Exception as exc:
-            is_error = True
             logger.warning("MCP call failed", extra={"mcp_name": name})
             raise ToolException(_call_failure(exc)) from None
-        finally:
-            await record_mcp_tool(definition.name, is_error)
 
     return _MCPTool.from_function(
         coroutine=invoke,

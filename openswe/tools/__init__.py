@@ -70,7 +70,6 @@ _TOOL_MODULES = {
     "save_user_instructions": ".save_user_instructions",
     "save_user_settings": ".save_user_settings",
     "accept_proactive_offer": ".proactivity",
-    "answer_proactive_offer": ".proactivity",
     "record_proactive_offer": ".proactivity",
     "save_user_skill": ".user_skills",
     "delete_user_skill": ".user_skills",
@@ -169,7 +168,6 @@ __all__ = [
     "save_user_instructions",
     "save_user_settings",
     "accept_proactive_offer",
-    "answer_proactive_offer",
     "record_proactive_offer",
     "list_projects",
     "create_project",
@@ -269,7 +267,6 @@ if TYPE_CHECKING:
     from openswe.tools.output_iframe import output_iframe
     from openswe.tools.proactivity import (
         accept_proactive_offer,
-        answer_proactive_offer,
         record_proactive_offer,
     )
     from openswe.tools.projects import (

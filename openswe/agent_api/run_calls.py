@@ -154,7 +154,6 @@ from openswe.middleware.record_run_usage import RecordRunUsageMiddleware
 from openswe.middleware.settle_review_check import settle_review_check
 from openswe.middleware.stale_execution import StaleExecutionReporter
 from openswe.middleware.task_coordination import TaskCoordinationMiddleware
-from openswe.proactivity.proactivity_engine import ProactivityEngine
 from openswe.review.model_access import BlockedReview
 from openswe.review_scout.graph import finish_scout_plan
 from openswe.run_config import RunConfig
@@ -533,9 +532,6 @@ class TokenRun:
         person = await identity.user() if identity is not None else None
         if person is not None:
             await THREAD_READ_STATES.asked(self.run.thread_id, person.id, run_id)
-            await ProactivityEngine.record_engagement(
-                person, self.run.thread_id, "Proactive Check-in Replied"
-            )
 
     async def tool_started(self, request: ToolCallReport) -> Done:
         if request.name == "task" and not request.namespace:

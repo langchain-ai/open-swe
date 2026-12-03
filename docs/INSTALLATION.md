@@ -64,26 +64,6 @@ GitHub and Slack are the two surfaces every deployment has; Linear is an optiona
 The backend refuses to start if any of the five required Slack app variables above are missing or blank.
 Every variable Robin reads is declared in `openswe/config.py` with its description and default; that file is the complete reference.
 
-### Optional PostHog usage tracking
-
-Set `POSTHOG_API_KEY` to your PostHog project API key.
-`POSTHOG_HOST` defaults to `https://us.i.posthog.com`; use `https://eu.i.posthog.com` for EU projects or your self-hosted ingestion host.
-Without a key, capture is disabled.
-The dashboard reads the same key from `/dashboard/api/analytics/config` and captures in the browser with posthog-js, so no frontend build setting is needed.
-
-The dashboard sends `$pageview` and `$pageleave` events grouped into PostHog sessions, with the page title, a normalized `page_name` and URLs whose ids and query strings are replaced by placeholders (`/agents/:threadId`); autocapture, heatmaps, session recording, exception capture and web vitals are off.
-`platform` is `web` or `desktop` (with `desktop_version`), so desktop app usage can be told apart.
-MCP executions send `MCP Tool Called` with tool name, `is_error`, and the run repository name; persisted webhook deliveries send `Webhook Received` with source, event type, action, resolved repository/PR IDs, and the repository name on GitHub events.
-`DD_ENV` identifies the deployment.
-Resolved users share the internal user UUID, with email and GitHub login traits on usage events.
-Signed-out dashboard visits create no person profiles; unresolved MCP usage is skipped.
-A webhook whose sender is no Robin user counts as that account (`github:<id>`, `slack:<id>`); bots get a person profile marked `is_bot`, people without an account get none, and events with no sender use `open-swe:webhook:<source>`.
-Webhooks on a pull request also carry `pull_request_author_id`, the author's user UUID, so bot activity on a PR can be credited to its author.
-Private events, such as a person's own threads, record only who acted, the source and event type, marked `visibility: private`; PRs they open are public and tracked in full.
-
-Delivery is best effort, not a durable export or historical backfill.
-Tool arguments/results, page URLs/query strings/thread identifiers, and raw webhook payloads are excluded; only allowlisted metadata properties are exported; IP geolocation is disabled.
-
 ### Optional Segment usage tracking
 
 Set the existing `SEGMENT_BROWSER_WRITE_KEY` on the connected backend to enable both web/desktop UI capture and queued backend lifecycle/runtime activity delivery into the same Segment source.
@@ -97,7 +77,7 @@ Use dedicated Robin sources and separate production from non-production deployme
 Configure cloud-mode destinations in Segment; no destination SDKs, remote plugins or Signals are loaded in the UI.
 For warehouse separation, map these sources to their own dataset rather than sharing another app's event tables.
 A backend and downloaded UI deployment enables this coverage; no native desktop shell release is required.
-Existing PostHog capture and PostgreSQL analytics, including `/usage`, keep their existing behavior and identity semantics.
+PostgreSQL analytics, including `/usage`, keep their existing behavior and identity semantics.
 
 #### Browser intent and feature use
 

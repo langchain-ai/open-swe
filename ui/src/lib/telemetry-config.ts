@@ -1,10 +1,5 @@
 import { dashboardApiBase } from "./api-base"
 
-export interface PostHogProject {
-  key: string
-  host: string
-}
-
 export interface DatadogRumConfig {
   applicationId: string
   clientToken: string
@@ -15,7 +10,6 @@ export interface DatadogRumConfig {
 export class TelemetryConfig {
   constructor(
     readonly environment: string,
-    readonly posthog: PostHogProject | null,
     readonly segmentWriteKey: string | null = null,
     readonly datadogRum: DatadogRumConfig | null = null
   ) {}
@@ -38,20 +32,9 @@ export class TelemetryConfig {
     ) {
       throw new Error("Telemetry environment is missing")
     }
-    const posthog = "posthog" in config ? config.posthog : null
     const rum = "datadog_rum" in config ? config.datadog_rum : null
     return new TelemetryConfig(
       config.environment,
-      typeof posthog === "object" &&
-        posthog !== null &&
-        "key" in posthog &&
-        typeof posthog.key === "string" &&
-        posthog.key &&
-        "host" in posthog &&
-        typeof posthog.host === "string" &&
-        posthog.host
-        ? { key: posthog.key, host: posthog.host }
-        : null,
       "segment_write_key" in config &&
         typeof config.segment_write_key === "string" &&
         config.segment_write_key.trim()

@@ -26,7 +26,6 @@ Give this introduction even when nothing needs them yet.
 Before replying, call `record_proactive_offer` once for each numbered suggestion you will include, using its number as `position` and `automation` or `one_off` as `kind`.
 Do not record status updates or suggestions you are not showing.
 If nothing needs them, say so in one line{% if first %} after the introduction{% endif %}, and do not call the tool.
-When they later accept or decline a suggestion, call `answer_proactive_offer` for it before acting on it.
 {% if signals.pull_requests or signals.review_requests or signals.mentions %}
 
 What Robin recorded since {{ since }} UTC.

@@ -492,13 +492,6 @@ ENV.var(
     "Directory of OPENSWE_SOURCE_REPO that holds Open SWE, when it is not the repository root.",
 )
 ENV.var(
-    "POSTHOG_API_KEY",
-    "Optional PostHog project API key; public by design, it is also served to the dashboard "
-    "for browser capture.",
-    default="",
-)
-ENV.var("POSTHOG_HOST", "PostHog ingestion host.", default="https://us.i.posthog.com")
-ENV.var(
     "SEGMENT_BROWSER_WRITE_KEY",
     "Optional public Segment source write key for browser and backend capture, served to "
     "the web and desktop UI. Unset disables Segment; use a separate source per environment.",

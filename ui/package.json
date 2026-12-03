@@ -42,7 +42,6 @@
     "monaco-editor": "^0.56.0",
     "nitro": "3.0.260903-beta",
     "papaparse": "5.7.0",
-    "posthog-js": "1.444.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "read-excel-file": "9.3.14",

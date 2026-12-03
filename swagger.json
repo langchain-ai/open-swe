@@ -5204,24 +5204,6 @@
         "title": "PluginSummary",
         "type": "object"
       },
-      "PostHogProject": {
-        "properties": {
-          "host": {
-            "title": "Host",
-            "type": "string"
-          },
-          "key": {
-            "title": "Key",
-            "type": "string"
-          }
-        },
-        "required": [
-          "key",
-          "host"
-        ],
-        "title": "PostHogProject",
-        "type": "object"
-      },
       "PostedReviewComment": {
         "properties": {
           "html_url": {
@@ -9654,16 +9636,6 @@
             "title": "Environment",
             "type": "string"
           },
-          "posthog": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/PostHogProject"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "segment_write_key": {
             "anyOf": [
               {
@@ -9678,7 +9650,6 @@
         },
         "required": [
           "environment",
-          "posthog",
           "segment_write_key",
           "datadog_rum"
         ],

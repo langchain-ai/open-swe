@@ -1,4 +1,4 @@
-"""Record proactive suggestions and the person's answers, and act on accepted automation offers."""
+"""Record proactive suggestions and act on accepted automation offers."""
 
 import logging
 from typing import Annotated, Literal
@@ -7,7 +7,6 @@ from fastapi import HTTPException
 from langgraph.config import get_config
 from pydantic import Field
 
-from openswe.analytics.posthog import ProactivityAnalytics
 from openswe.audit_logs.tools import audit_tool
 from openswe.dashboard.agent_overrides import resolve_github_login
 from openswe.proactivity.proactivity_engine import OfferRefused, ProactivityEngine
@@ -44,13 +43,6 @@ async def record_proactive_offer(
         "Proactive offer recorded",
         extra={"check_in_id": check_in_id, "offer_position": position, "offer_kind": kind},
     )
-    await ProactivityAnalytics.record(
-        person.id,
-        "Proactive Offer Recorded",
-        check_in_id=check_in_id,
-        offer_position=position,
-        offer_kind=kind,
-    )
     if cfg.thread_id:
         await ProactivityEngine.for_user(person).surface(
             cfg.thread_id, check_in_id, headline if isinstance(headline, str) else ""
@@ -79,24 +71,3 @@ async def accept_proactive_offer(
     except HTTPException as exc:
         return {"ok": False, "error": str(exc.detail)}
     return {"ok": True, "automation": automation}
-
-
-@access(Policy(trusted="private", actor="owner"))
-async def answer_proactive_offer(
-    position: Annotated[int, Field(ge=1, le=100)],
-    kind: Literal["automation", "one_off"],
-    answer: Literal["accepted", "declined"],
-) -> dict[str, object]:
-    """Record the person's answer to one numbered suggestion from their latest check-in."""
-    cfg = RunConfig.from_config(get_config())
-    subject = RunAuth.of(cfg).person.subject
-    person = await ThreadIdentity(subject).user() if subject else None
-    if person is None or not cfg.thread_id:
-        return {"ok": False, "error": "This is only available in your own check-in thread"}
-    try:
-        await ProactivityEngine.for_user(person).answered(
-            cfg.thread_id, position=position, kind=kind, answer=answer
-        )
-    except OfferRefused as exc:
-        return {"ok": False, "error": str(exc)}
-    return {"ok": True}

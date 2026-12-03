@@ -21,13 +21,12 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from openswe.analytics.posthog import ProactivityAnalytics
 from openswe.database import postgres
 from openswe.dispatch import dispatch_agent_run, follow_up_configurable
 from openswe.input_messages import InputMessageContext, SystemIdentity
 from openswe.jobs import queue
 from openswe.jobs.queue import Job
-from openswe.proactivity.proactivity_engine import ProactivityEngine
+from openswe.proactivity.proactivity_engine import ProactivityEngine, check_in_id
 from openswe.proactivity.signals import CheckInSignals
 from openswe.prompts import prompt
 from openswe.slack.availability import ReviewerAvailability
@@ -139,32 +138,11 @@ class ProactiveHeartbeat:
                 extra={
                     "user_id": str(user_id),
                     "manual": manual,
-                    "check_in_id": ProactivityAnalytics.check_in_id(user_id, now.isoformat()),
+                    "check_in_id": check_in_id(user_id, now.isoformat()),
                 },
             )
-            await cls._record_beat(user_id, now, manual=manual, outcome="failed")
             if manual:
                 raise
-
-    @staticmethod
-    async def _record_beat(
-        user_id: UUID,
-        now: datetime,
-        *,
-        manual: bool,
-        outcome: BeatOutcome | Literal["failed"],
-        **counts: int,
-    ) -> None:
-        at = now.isoformat()
-        await ProactivityAnalytics.record(
-            user_id,
-            "Proactive Beat",
-            check_in_id=ProactivityAnalytics.check_in_id(user_id, at),
-            timestamp=at,
-            outcome=outcome,
-            source="manual" if manual else "scheduled",
-            **counts,
-        )
 
     async def beat(self) -> BeatOutcome:
         """Check in with this person when something changed, or a day went by, while they work."""
@@ -179,14 +157,9 @@ class ProactiveHeartbeat:
                 "user_id": str(self.engine.user.id),
                 "outcome": outcome,
                 "manual": self.manual,
-                "check_in_id": ProactivityAnalytics.check_in_id(
-                    self.engine.user.id, self.now.isoformat()
-                ),
+                "check_in_id": check_in_id(self.engine.user.id, self.now.isoformat()),
                 **counts,
             },
-        )
-        await self._record_beat(
-            self.engine.user.id, self.now, manual=self.manual, outcome=outcome, **counts
         )
         return outcome
 
@@ -258,8 +231,10 @@ class ProactiveHeartbeat:
         }
         checked_at = self.now.isoformat()
         check_in_run = {"proactive_check_in": True}
-        check_in_id = ProactivityAnalytics.check_in_id(self.engine.user.id, checked_at)
-        metadata = {"proactive_check_in_id": check_in_id, "proactive_check_in_headline": headline}
+        metadata = {
+            "proactive_check_in_id": check_in_id(self.engine.user.id, checked_at),
+            "proactive_check_in_headline": headline,
+        }
         if thread is not None:
             await dispatch_agent_run(
                 thread.thread_id,

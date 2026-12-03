@@ -7,17 +7,14 @@ which every check-in reads before suggesting anything again.
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Literal, Self
-from uuid import UUID
+from typing import Self
+from uuid import NAMESPACE_URL, UUID, uuid5
 
-from openswe.analytics.capture import fail_soft
-from openswe.analytics.posthog import ProactivityAnalytics
 from openswe.notifications.service import AppNotification
 from openswe.prompts import prompt
 from openswe.schedules import store as schedules
 from openswe.threads.read_state import THREAD_READ_STATES
 from openswe.threads.store import THREADS
-from openswe.threads.summary import DASHBOARD_SOURCE, thread_is_owner, thread_source
 from openswe.users import User
 from openswe.utils.dashboard_links import dashboard_thread_url
 
@@ -38,6 +35,11 @@ def automation_name(subject: str) -> str:
     return f"Robin: {subject_of(subject)}"
 
 
+def check_in_id(user_id: UUID, checked_at: str) -> str:
+    """A stable id for one check-in, shared by its logs and run metadata."""
+    return str(uuid5(NAMESPACE_URL, f"robin:check-in:{user_id}:{checked_at}"))
+
+
 @dataclass(frozen=True)
 class ProactivityEngine:
     user: User
@@ -54,66 +56,6 @@ class ProactivityEngine:
     @classmethod
     def for_user(cls, user: User) -> Self:
         return cls(user, user.github_login or f"user:{user.id}")
-
-    @classmethod
-    @fail_soft
-    async def record_view(cls, user_id: UUID, thread_id: str, check_in_id: str) -> None:
-        if (user := await User.get(user_id)) is not None:
-            await cls.record_engagement(
-                user, thread_id, "Proactive Check-in Viewed", check_in_id=check_in_id
-            )
-
-    @classmethod
-    @fail_soft
-    async def record_engagement(
-        cls,
-        user: User,
-        thread_id: str,
-        event: Literal["Proactive Check-in Viewed", "Proactive Check-in Replied"],
-        *,
-        check_in_id: str | None = None,
-    ) -> None:
-        current = await cls.for_user(user).current_check_in(thread_id)
-        if current is not None and check_in_id in (None, current):
-            await ProactivityAnalytics.record(user.id, event, check_in_id=current)
-
-    async def current_check_in(self, thread_id: str) -> str | None:
-        """The latest check-in's id, when ``thread_id`` is the person's own private check-in thread."""
-        preferences = self.user.typed_preferences
-        if not (
-            preferences.experimental_proactivity
-            and preferences.proactive_thread_id == thread_id
-            and preferences.proactive_checked_at
-        ):
-            return None
-        thread = await THREADS.get(thread_id)
-        if thread is None or not (
-            thread.metadata.get("visibility") == "private"
-            and thread_source(thread.metadata) == DASHBOARD_SOURCE
-            and thread_is_owner(thread.metadata, self.login)
-        ):
-            return None
-        return ProactivityAnalytics.check_in_id(self.user.id, preferences.proactive_checked_at)
-
-    async def answered(
-        self,
-        thread_id: str,
-        *,
-        position: int,
-        kind: Literal["automation", "one_off"],
-        answer: Literal["accepted", "declined"],
-    ) -> None:
-        """Record the person's answer to a numbered suggestion from their latest check-in."""
-        check_in_id = await self.current_check_in(thread_id)
-        if check_in_id is None:
-            raise OfferRefused("this is only available in your own check-in thread")
-        await ProactivityAnalytics.record(
-            self.user.id,
-            "Proactive Offer Accepted" if answer == "accepted" else "Proactive Offer Declined",
-            check_in_id=check_in_id,
-            offer_position=position,
-            offer_kind=kind,
-        )
 
     async def surface(self, thread_id: str, check_in_id: str, headline: str = "") -> None:
         """Bring a check-in that has suggestions to the person: unread, on top and notified.
