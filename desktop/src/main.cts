@@ -502,6 +502,45 @@ function configureDesktopIpc() {
       await desktopEnvironments.dashboardPageUrl(backendUrl, pagePath),
     );
   });
+  ipcMain.handle("desktop:open-thread-tab", (event, href: unknown) => {
+    requireTrustedDesktopIpc(event);
+    const tabs = appTabs;
+    const source = tabs?.tabFor(event.sender);
+    if (!tabs || !source || event.senderFrame !== event.sender.mainFrame)
+      throw new Error("Forbidden");
+    if (
+      !backendUrl ||
+      typeof href !== "string" ||
+      href.length > 8192 ||
+      !isAppUrl(href)
+    )
+      throw new Error("Invalid thread URL");
+    const target = new URL(href);
+    if (!/^\/agents\/[a-z0-9_-]+\/?$/i.test(target.pathname))
+      throw new Error("Invalid thread path");
+    const threadPath = target.pathname.replace(/\/$/, "");
+    const existing = tabs.tabs.find((tab) => {
+      if (tab.webContents.isDestroyed()) return false;
+      const url = tab.webContents.getURL() || appNavigations.get(tab)?.url;
+      return (
+        url &&
+        isAppUrl(url) &&
+        new URL(url).pathname.replace(/\/$/, "") === threadPath
+      );
+    });
+    if (!existing) {
+      openTab(target.href, source);
+      return;
+    }
+    const existingUrl = existing.webContents.getURL();
+    if (
+      existingUrl &&
+      new URL(existingUrl).searchParams.get("subagent") &&
+      !target.searchParams.get("subagent")
+    )
+      existing.webContents.send("desktop:show-parent-thread", threadPath);
+    tabs.activateWhenLoaded(existing);
+  });
   ipcMain.handle("desktop:version", (event) => {
     requireTrustedDesktopIpc(event);
     return app.getVersion();

@@ -57,6 +57,8 @@ declare global {
       copyPageLink: () => Promise<void>
       /** Missing before desktop builds that open app pages in the system browser. */
       openInBrowser?: (path: string) => Promise<void>
+      openThreadTab?: (href: string) => Promise<void>
+      onShowParentThread?: (callback: (pathname: string) => void) => () => void
       onCommand: (callback: (commandId: DesktopCommandId) => void) => () => void
       /**
        * Missing before desktop builds that list the dashboard's commands in their

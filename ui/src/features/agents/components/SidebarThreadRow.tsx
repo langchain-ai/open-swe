@@ -35,6 +35,7 @@ import { RobotIcon } from "@phosphor-icons/react/dist/ssr/Robot"
 import { WarningCircleIcon } from "@phosphor-icons/react/dist/ssr/WarningCircle"
 import { Link, useSearch } from "@tanstack/react-router"
 import { useContext, useEffect, useRef, useState } from "react"
+import { toast } from "sonner"
 
 import type { PullRequestSnapshot } from "@/features/agents/lib/api"
 import type {
@@ -372,6 +373,31 @@ function TreeBranch() {
   )
 }
 
+function openDesktopThreadTab(event: React.MouseEvent<HTMLAnchorElement>) {
+  const openThreadTab = window.openSweDesktop?.openThreadTab
+  if (
+    !openThreadTab ||
+    event.defaultPrevented ||
+    event.button !== 0 ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.shiftKey ||
+    event.altKey
+  )
+    return
+  const target = new URL(event.currentTarget.href)
+  if (
+    target.pathname.replace(/\/$/, "") ===
+    window.location.pathname.replace(/\/$/, "")
+  )
+    return
+  event.preventDefault()
+  void openThreadTab(event.currentTarget.href).catch((error: unknown) => {
+    console.error("Could not open desktop thread tab", error)
+    toast.error("Could not open thread tab")
+  })
+}
+
 export function PendingSidebarThreadRow({
   item,
   isActive,
@@ -541,6 +567,7 @@ export function SidebarThreadRow({
     if (event.pointerType !== "mouse" || event.button !== 0) return
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     if (isActive || contextMenuOpen || moreMenuOpen) return
+    if (window.openSweDesktop?.openThreadTab) return
     const control =
       event.target instanceof Element &&
       event.target.closest("button, [role=button]")
@@ -562,6 +589,7 @@ export function SidebarThreadRow({
     if (selection?.click(event, item)) return
     markViewed()
     onNavigate?.()
+    if (!item.reviewPage) openDesktopThreadTab(event)
   }
 
   const saveTitle = () => {
@@ -1115,7 +1143,10 @@ function SidebarTaskWorkerRow({
         search={{}}
         aria-current={rowIsActive ? "page" : undefined}
         title={`${worker.title} — ${status}`}
-        onClick={onNavigate}
+        onClick={(event) => {
+          onNavigate?.()
+          openDesktopThreadTab(event)
+        }}
         {...sidebarRowProps({
           active: rowIsActive,
           archived: worker.resolved === true,

@@ -1,3 +1,5 @@
+import { useEffect } from "react"
+
 import { createFileRoute } from "@tanstack/react-router"
 
 import { AgentThreadPage } from "@/features/agents/components/AgentThreadPage"
@@ -15,5 +17,13 @@ export const Route = createFileRoute("/agents/$threadId")({
 function AgentThreadRoute() {
   const { threadId } = Route.useParams()
   const { subagent } = Route.useSearch()
+  const navigate = Route.useNavigate()
+  useEffect(() => {
+    if (!subagent) return
+    return window.openSweDesktop?.onShowParentThread?.((pathname) => {
+      if (window.location.pathname.replace(/\/$/, "") !== pathname) return
+      void navigate({ search: {} })
+    })
+  }, [navigate, subagent])
   return <AgentThreadPage threadId={threadId} subagentId={subagent} />
 }
