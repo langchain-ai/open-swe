@@ -391,7 +391,20 @@ async def test_resolves_linked_slack_messages(slack: Any) -> None:
                 "messages": [
                     {
                         "ts": "1776281321.762829",
-                        "text": "the bug",
+                        "text": "",
+                        "blocks": [
+                            {"type": "markdown", "text": "Replica offline"},
+                            {
+                                "type": "rich_text",
+                                "elements": [
+                                    {
+                                        "type": "rich_text_section",
+                                        "elements": [{"type": "text", "text": "Failover started"}],
+                                    }
+                                ],
+                            },
+                        ],
+                        "attachments": [{"text": "the bug"}],
                         "user": "U8",
                         "files": [
                             {
@@ -411,7 +424,8 @@ async def test_resolves_linked_slack_messages(slack: Any) -> None:
     )
 
     assert section == (
-        f"\n\n## Cross-posted Slack Messages\n**{link}**\n  Author: Cy\n  Message: the bug"
+        f"\n\n## Cross-posted Slack Messages\n**{link}**\n  Author: Cy\n"
+        "  Message: Replica offline\nFailover started\nthe bug"
     )
     assert images == ["https://files.slack.com/x.png"]
     assert await slack_prompt.resolved_links([{"text": "no links"}], {}, channel_id="C7") == (

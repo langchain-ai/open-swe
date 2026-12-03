@@ -317,40 +317,67 @@ def _list_of_dicts(value: object) -> list[dict[str, object]]:
     return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
 
 
-def _block_texts(blocks: object) -> list[str]:
+def _block_texts(blocks: object, *, linked: bool = False) -> list[str]:
     """Text of Block Kit blocks, skipping action buttons."""
     texts: list[str] = []
     for block in _list_of_dicts(blocks):
-        if block.get("type") == "actions":
+        kind = block.get("type")
+        if kind == "actions":
             continue
-        items = [block.get("text"), *_list_of_dicts(block.get("fields"))]
-        items += _list_of_dicts(block.get("elements"))
+        elements = _list_of_dicts(block.get("elements"))
+        if linked and kind == "markdown":
+            texts += _non_empty_strings([block.get("text")])
+            continue
+        if linked and kind == "rich_text":
+            sections = [
+                section
+                for element in elements
+                for section in (
+                    _list_of_dicts(element.get("elements"))
+                    if element.get("type") == "rich_text_list"
+                    else [element]
+                )
+            ]
+            texts += _non_empty_strings(
+                "".join(
+                    value
+                    for item in _list_of_dicts(section.get("elements"))
+                    if item.get("type") in ("text", "link")
+                    and isinstance(value := item.get("text"), str)
+                )
+                for section in sections
+                if section.get("type")
+                in ("rich_text_section", "rich_text_quote", "rich_text_preformatted")
+            )
+            continue
+        items = [block.get("text"), *_list_of_dicts(block.get("fields")), *elements]
         texts += _non_empty_strings(item.get("text") for item in items if isinstance(item, dict))
     return texts
 
 
-def _attachment_texts(attachment: dict[str, object]) -> list[str]:
+def _attachment_texts(attachment: dict[str, object], *, linked: bool) -> list[str]:
     values = [attachment.get(key) for key in ("pretext", "title", "title_link", "text")]
     for field in _list_of_dicts(attachment.get("fields")):
         values += [field.get("title"), field.get("value")]
-    texts = _non_empty_strings(values) + _block_texts(attachment.get("blocks"))
+    texts = _non_empty_strings(values) + _block_texts(attachment.get("blocks"), linked=linked)
     return texts or _non_empty_strings([attachment.get("fallback")])
 
 
-def card_text(message: Mapping[str, object]) -> str:
+def card_text(message: Mapping[str, object], *, linked: bool = False) -> str:
     """Readable text of an app message built from blocks or attachments instead of ``text``.
 
     Another message forwarded into it and a preview of a link, which carries the URL it
     came from, are someone else's words, so they are left out.
+    Linked messages can include more block types without affecting bot-mention detection.
     """
-    texts = _block_texts(message.get("blocks"))
+    texts = _block_texts(message.get("blocks"), linked=linked)
     for attachment in _list_of_dicts(message.get("attachments")):
         if not (
             _is_forwarded_attachment(attachment)
             or attachment.get("is_app_unfurl") is True
             or attachment.get("from_url")
         ):
-            texts += _attachment_texts(attachment)
+            texts += _attachment_texts(attachment, linked=linked)
     return "\n".join(texts)[:_FORWARDED_ATTACHMENT_TEXT_MAX_CHARS]
 
 
@@ -1070,10 +1097,11 @@ async def _linked_message(url: str, current_channel_id: str) -> SlackMessage | N
     if not isinstance(found, list) or not found or not isinstance(found[0], dict):
         return None
     message = found[0]
+    text = message.get("text")
     resolved: SlackMessage = {
         "channel_id": channel_id,
         "ts": message.get("ts", message_ts),
-        "text": message.get("text", ""),
+        "text": (text.strip() if isinstance(text, str) else "") or card_text(message, linked=True),
         "user": message.get("user", ""),
         "files": message.get("files", []),
     }
@@ -1174,7 +1202,7 @@ async def resolved_links(
                 author = user_names_by_id.get(author_id, author_id)
                 if author_id and author == author_id:
                     author = (await user_names([author_id])).get(author_id, author_id)
-                text = resolved.get("text", "(empty message)")
+                text = resolved.get("text") or "(empty message)"
                 parts.append(f"**{link}**\n  Author: {author}\n  Message: {text}")
                 linked_images.extend(slack_image_file_urls(resolved))
             elif _message_url(link) not in shown:
