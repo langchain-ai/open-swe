@@ -734,6 +734,11 @@ class SlackAuthorization:
     def github_login(self) -> str | None:
         return self.identity.github_login if self.identity and self.github_available else None
 
+    @property
+    def linked_github_login(self) -> str | None:
+        """The person's linked GitHub login, even when Robin holds no usable token for it."""
+        return self.identity.github_login if self.identity else None
+
     def subject_for(self, metadata: Mapping[str, object]) -> str:
         if self.identity is None or self.user is None:
             raise HTTPException(401, "LangSmith sign-in required")

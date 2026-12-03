@@ -29,7 +29,7 @@ from openswe.mda_channels import api as channel_api
 from openswe.routing.store import INTEGRATIONS, SlackChannelBinding
 from openswe.routing.store import is_listening_channel as real_is_listening_channel
 from openswe.slack import ask as slack_ask
-from openswe.slack import bot_triggers, forks, mda_forwarding
+from openswe.slack import bot_triggers, forks, mda_forwarding, workflow_approval
 from openswe.slack import channel as slack_channel
 from openswe.slack import events as slack_events
 from openswe.slack import failures as slack_failures
@@ -1670,6 +1670,7 @@ async def test_an_option_click_is_the_persons_message_and_is_acted_on_once(
         "acted": False,
         "backend": False,
         "workflow_push": None,
+        "refusal": None,
     }
     request = prepare.await_args_list[0].args[0]
     assert request.option_selection is True
@@ -1899,6 +1900,16 @@ async def test_the_channel_picker_trigger_server_opened_sends_the_card(
     )
 
 
+def _approver(
+    monkeypatch: pytest.MonkeyPatch, thread_id: str = _MDA_THREAD
+) -> workflow_approval.PushApprover:
+    approver = workflow_approval.PushApprover(thread_id=thread_id, login="owner", metadata={})
+    monkeypatch.setattr(
+        workflow_approval.PushApprover, "for_click", AsyncMock(return_value=approver)
+    )
+    return approver
+
+
 @pytest.mark.parametrize(("approved", "status"), [(True, "approved"), (False, "rejected")])
 async def test_a_workflow_push_is_decided_under_the_backends_lock(
     monkeypatch: pytest.MonkeyPatch, approved: bool, status: str
@@ -1908,13 +1919,16 @@ async def test_a_workflow_push_is_decided_under_the_backends_lock(
     decide = AsyncMock(return_value=({"status": status}, True))
     monkeypatch.setattr(webhook_common, "decide_workflow_push_approval", decide)
     monkeypatch.setattr(MdaRuntime, "has_queued_run", AsyncMock(return_value=False))
+    _approver(monkeypatch)
 
     start = await _post_click(
         app, _plan_click({"kind": "workflow_push", "fingerprint": "f1", "approved": approved})
     )
 
     assert start["workflow_push"] == status
-    decide.assert_awaited_once_with(_MDA_THREAD, "f1", approved=approved, actor="U1")
+    decide.assert_awaited_once_with(
+        _MDA_THREAD, "f1", approved=approved, actor="owner", queue_worker_retry=False
+    )
     assert (start["run"] is not None) is approved
     if approved:
         assert "Retry the blocked git push" in prepare.await_args.args[0].text
@@ -1934,6 +1948,7 @@ async def test_an_approval_while_an_earlier_approvals_retry_is_queued_starts_not
     )
     queued = AsyncMock(return_value=True)
     monkeypatch.setattr(MdaRuntime, "has_queued_run", queued)
+    _approver(monkeypatch)
 
     start = await _post_click(
         app, _plan_click({"kind": "workflow_push", "fingerprint": "f2", "approved": True})
@@ -1955,6 +1970,7 @@ async def test_a_workflow_push_decided_before_starts_nothing_again(
         "decide_workflow_push_approval",
         AsyncMock(return_value=({"status": "approved"}, False)),
     )
+    _approver(monkeypatch)
 
     start = await _post_click(
         app, _plan_click({"kind": "workflow_push", "fingerprint": "f1", "approved": True})
@@ -1962,6 +1978,52 @@ async def test_a_workflow_push_decided_before_starts_nothing_again(
 
     assert (start["acted"], start["workflow_push"], start["run"]) == (False, "approved", None)
     prepare.assert_not_awaited()
+
+
+async def test_a_workers_push_card_is_decided_and_retried_on_the_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = _click_app(monkeypatch)
+    prepare = _prepared(monkeypatch)
+    worker = str(uuid.uuid4())
+    decide = AsyncMock(return_value=({"status": "approved"}, True))
+    monkeypatch.setattr(webhook_common, "decide_workflow_push_approval", decide)
+    _approver(monkeypatch, worker)
+    click = {"kind": "workflow_push", "fingerprint": "f1", "approved": True, "thread_id": worker}
+
+    start = await _post_click(app, _plan_click(click))
+
+    assert (start["acted"], start["workflow_push"], start["run"]) == (True, "approved", None)
+    decide.assert_awaited_once_with(
+        worker, "f1", approved=True, actor="owner", queue_worker_retry=True
+    )
+    prepare.assert_not_awaited()
+
+
+async def test_a_refused_push_click_leaves_the_card_for_its_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = _click_app(monkeypatch)
+    _prepared(monkeypatch)
+    decide = AsyncMock(return_value=({"status": "rejected"}, True))
+    monkeypatch.setattr(webhook_common, "decide_workflow_push_approval", decide)
+    approver = workflow_approval.PushApprover(thread_id=_MDA_THREAD, login="owner", metadata={})
+    refused = workflow_approval.PushApprovalRefused("Only the thread owner can answer.")
+    monkeypatch.setattr(
+        workflow_approval.PushApprover,
+        "for_click",
+        AsyncMock(side_effect=[refused, approver]),
+    )
+    body = _plan_click({"kind": "workflow_push", "fingerprint": "f1", "approved": False})
+
+    other = await _post_click(app, body)
+    owner = await _post_click(app, body | {"user_id": "U2"}, msg_id="msg_delivery-2")
+
+    assert (other["acted"], other["refusal"]) == (False, "Only the thread owner can answer.")
+    assert (owner["acted"], owner["workflow_push"]) == (True, "rejected")
+    decide.assert_awaited_once_with(
+        _MDA_THREAD, "f1", approved=False, actor="owner", queue_worker_retry=False
+    )
 
 
 async def test_a_retry_sends_the_requesters_message_again(

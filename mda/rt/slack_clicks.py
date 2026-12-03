@@ -165,9 +165,16 @@ class _Click:
         ):
             return None
         start = await self._plan(
-            WorkflowPushClick(fingerprint=fingerprint, approved=action == "approve")
+            WorkflowPushClick(
+                fingerprint=fingerprint,
+                approved=action == "approve",
+                thread_id=_text(self.value.get("thread_id")),
+            )
         )
         if start.backend:
+            return None
+        if start.refusal:
+            await self._tell_clicker(start.refusal)
             return None
         if start.workflow_push is None:
             await self._tell_clicker(_NO_WORKFLOW_PUSH)

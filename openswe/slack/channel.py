@@ -65,6 +65,7 @@ from openswe.slack.run_timing import TRIGGER_KEY, SlackRunTimeline
 from openswe.slack.solo_threads import allow_solo_thread_followup, track_explicit_mention
 from openswe.slack.tools.search import SlackSearchGrant
 from openswe.slack.webhook import SlackTurnRead
+from openswe.slack.workflow_approval import PushApprovalRefused, PushApprover
 from openswe.threads import index
 from openswe.threads.router import channel_run_metadata, channel_run_starting
 from openswe.threads.runtimes import RUNTIMES
@@ -557,18 +558,38 @@ async def plan_slack_click(call: ChannelCall, plan: PlanSlackClick) -> SlackClic
     channel_context = await common.resolve_slack_channel_context(plan.channel_id, use_cache=False)
     if not channel_context.allows_operations:
         return SlackClickStart(acted=False)
+    click = plan.click
+    approver: PushApprover | None = None
+    if isinstance(click, WorkflowPushClick):
+        # Before claiming the message, so someone else's click leaves the owner theirs.
+        try:
+            approver = await PushApprover.for_click(
+                slack_user_id=plan.user_id,
+                channel_id=plan.channel_id,
+                card_thread_id=click.thread_id,
+                conversation_thread_id=run_thread,
+                dm=is_dm_channel(channel_context),
+                approved=click.approved,
+            )
+        except PushApprovalRefused as refused:
+            return SlackClickStart(acted=False, refusal=str(refused))
     claimed = await _claim_click(plan, call.request.headers.get("webhook-id", ""))
-    if claimed is None:
+    if claimed is None and approver is None:
         _no_run("clicked before", **fields)
         return SlackClickStart(acted=False)
     concierge = plan.channel_id.startswith("D") and run_thread == (
         await mda_forwarding.owned_thread(plan.channel_id, CONCIERGE_TS)
     )
-    click = plan.click
     status: str | None = None
-    if isinstance(click, WorkflowPushClick):
+    if isinstance(click, WorkflowPushClick) and approver is not None:
+        # The approval's own lock, not the message's claim, decides it once.
+        worker = approver.thread_id != run_thread
         decision = await common.decide_workflow_push_approval(
-            run_thread, click.fingerprint, approved=click.approved, actor=plan.user_id
+            approver.thread_id,
+            click.fingerprint,
+            approved=click.approved,
+            actor=approver.login,
+            queue_worker_retry=worker,
         )
         if decision is None:
             return SlackClickStart(workflow_push=None)
@@ -576,12 +597,14 @@ async def plan_slack_click(call: ChannelCall, plan: PlanSlackClick) -> SlackClic
         status = str(record.get("status"))
         if status not in {"approved", "rejected"}:
             return SlackClickStart(workflow_push=None)
-        if not changed and claimed == "first":
-            # Decided before this message's buttons could: nothing to start again.
+        if worker:
+            return SlackClickStart(workflow_push=status)
+        if not changed and claimed != "again":
+            # Decided before this click could: nothing to start again.
             return SlackClickStart(acted=False, workflow_push=status)
         if status == "rejected":
             return SlackClickStart(workflow_push="rejected")
-        if await RUNTIMES.mda_runtime.has_queued_run(run_thread, marked=WORKFLOW_PUSH_RETRY_KEY):
+        if await approver.retry_queued():
             # A retry an earlier approval queued hasn't started yet, and pushes this one too.
             _no_run("a queued push retry covers it", **fields)
             return SlackClickStart(workflow_push="approved")

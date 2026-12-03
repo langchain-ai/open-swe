@@ -11,6 +11,9 @@ from openswe.slack import retry, workflow_approval
 from openswe.slack import routes as slack_routes
 from openswe.slack.blocks import option_actions
 from openswe.slack.payloads import SlackBlockAction, SlackChannelContext, SlackInteraction
+from openswe.slack.webhook import SlackAuthorization
+from openswe.threads.identity import ThreadIdentity
+from openswe.users import User
 from tests.conftest import MemoryEventClaims
 
 pytestmark = pytest.mark.usefixtures("registry_db")
@@ -307,6 +310,11 @@ async def test_retry_is_channel_scoped_and_dispatches_only_once(
         ("wrong-dm", "owner", "pending", False),
         ("coordinator", "other", "pending", False),
         ("coordinator", "unlinked", "pending", False),
+        ("coordinator", "revoked", "pending", False),
+        ("dm-reject", "revoked", "pending", False),
+        # Cancelling needs no GitHub token; approving still does.
+        ("dm-reject", "tokenless", "pending", False),
+        ("coordinator", "tokenless", "pending", False),
         ("bot", "owner", "pending", False),
         ("coordinator", "owner", "approved", False),
         ("coordinator", "owner", "rejected", False),
@@ -321,7 +329,7 @@ async def test_workflow_approval_requires_owner_and_authorized_card_location(
 ) -> None:
     payload = _option_payload()
     is_dm = location in {"dm", "dm-reject", "wrong-dm"}
-    target = "coordinator" if location == "legacy" else "worker"
+    target = "coordinator" if location in {"legacy", "queued"} else "worker"
     button = {
         "type": "workflow_push_approval",
         "action": "reject" if location == "dm-reject" else "approve",
@@ -348,13 +356,19 @@ async def test_workflow_approval_requires_owner_and_authorized_card_location(
             )
         ),
     )
+    monkeypatch.setattr(User, "concierge_mode_for_slack", AsyncMock(return_value=is_dm))
     monkeypatch.setattr(
-        workflow_approval.User, "concierge_mode_for_slack", AsyncMock(return_value=is_dm)
-    )
-    monkeypatch.setattr(
-        workflow_approval.User,
-        "login_for_slack",
-        AsyncMock(return_value=None if identity == "unlinked" else identity),
+        SlackAuthorization,
+        "resolve",
+        AsyncMock(
+            return_value=SlackAuthorization("U1", User(), None, "revoked")
+            if identity == "revoked"
+            else SlackAuthorization("U1", None, None, "unlinked")
+            if identity == "unlinked"
+            else SlackAuthorization("U1", User(), ThreadIdentity("owner"), github_available=False)
+            if identity == "tokenless"
+            else SlackAuthorization("U1", User(), ThreadIdentity(identity))
+        ),
     )
     monkeypatch.setattr(
         workflow_approval,
@@ -407,18 +421,21 @@ async def test_workflow_approval_requires_owner_and_authorized_card_location(
     result = await slack_routes.slack_interactivity(_request(payload), background)
     await background()
 
-    accepted = approved or location == "dm-reject"
+    accepted = approved or (location == "dm-reject" and identity in {"owner", "tokenless"})
     assert result["status"] == ("accepted" if accepted else "ignored")
     if not accepted:
         decide.assert_not_awaited()
         dispatch.assert_not_awaited()
         update.assert_not_awaited()
         return
-    decide.assert_awaited_once_with(target, "fp", approved=approved, actor="owner")
+    worker = target != "coordinator"
+    decide.assert_awaited_once_with(
+        target, "fp", approved=approved, actor="owner", queue_worker_retry=worker
+    )
     assert confirm.await_args.args[:2] == ("C1", "U1")
     if is_dm:
         note.assert_awaited_once()
-    if location == "queued":
+    if location == "queued" or worker:
         dispatch.assert_not_awaited()
     elif approved:
         assert dispatch.await_args.args[:2] == (target, metadata)

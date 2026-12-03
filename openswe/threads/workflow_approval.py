@@ -8,6 +8,8 @@ from langgraph_sdk import get_client
 from sqlalchemy import text
 
 from openswe.database.postgres import transaction
+from openswe.jobs import queue
+from openswe.prompts import prompt
 from openswe.utils.time import now_iso
 
 WORKFLOW_PUSH_APPROVALS_KEY = "workflow_push_approvals"
@@ -21,6 +23,8 @@ _TERMINAL_STATUSES = {WORKFLOW_APPROVAL_APPROVED, WORKFLOW_APPROVAL_REJECTED}
 # pushes whatever is approved before it starts, and a later approval needs no run of its
 # own. A run already working doesn't count: it may have tried the push before the approval.
 WORKFLOW_PUSH_RETRY_KEY = "workflow_push_retry"
+WORKFLOW_PUSH_FINGERPRINT_KEY = "workflow_push_fingerprint"
+WORKER_RETRY_JOB = "worker_push_retry"
 
 
 def _approvals_from_metadata(metadata: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
@@ -179,12 +183,26 @@ async def decide_workflow_push_approval(
     *,
     approved: bool,
     actor: str,
+    queue_worker_retry: bool = False,
 ) -> tuple[dict[str, object], bool] | None:
     async with _locked_approvals(thread_id) as approvals:
         record = approvals.get(fingerprint)
         if not record:
             return None
-        if record.get("status") in _TERMINAL_STATUSES:
+        decided = record.get("status") in _TERMINAL_STATUSES
+        if queue_worker_retry and (
+            (approved and not decided) or record.get("worker_retry_pending") is True
+        ):
+            # Commit the job before the verdict. Its handler takes this same lock and
+            # only delivers a saved approval, even if saving the decision fails.
+            await queue.schedule(
+                WORKER_RETRY_JOB,
+                {"thread_id": thread_id, "fingerprint": fingerprint},
+                key=f"{WORKER_RETRY_JOB}:{thread_id}:{fingerprint}",
+                replace=False,
+            )
+            record["worker_retry_pending"] = True
+        if decided:
             return record, False
         record["status"] = WORKFLOW_APPROVAL_APPROVED if approved else WORKFLOW_APPROVAL_REJECTED
         record["decided_at"] = now_iso()
@@ -192,6 +210,57 @@ async def decide_workflow_push_approval(
         approvals[fingerprint] = record
         await _save_approvals(thread_id, approvals)
         return record, True
+
+
+async def deliver_worker_retry(job: queue.Job) -> None:
+    from openswe.threads.plan_api import fetch_thread_metadata
+    from openswe.threads.runtimes import RUNTIMES
+    from openswe.threads.workflow_approval_api import dispatch_followup
+
+    thread_id, fingerprint = job.payload["thread_id"], job.payload["fingerprint"]
+    if not isinstance(thread_id, str) or not isinstance(fingerprint, str):
+        raise ValueError("Invalid worker push retry job")
+    async with _locked_approvals(thread_id) as approvals:
+        record = approvals.get(fingerprint)
+        if not record or record.get("worker_retry_pending") is not True:
+            return
+        actor = record["decided_by"]
+        if record["status"] != WORKFLOW_APPROVAL_APPROVED or not isinstance(actor, str):
+            raise ValueError("Worker push retry requires an approved decision")
+        # A prior create may have succeeded even if its response never arrived.
+        offset = 0
+        while True:
+            runs = await RUNTIMES.mda_runtime.recent_runs(thread_id, limit=50, offset=offset)
+            covering = next(
+                (
+                    run
+                    for run in runs
+                    if run.metadata.get(WORKFLOW_PUSH_FINGERPRINT_KEY) == fingerprint
+                    or (
+                        run.status == "pending"
+                        and run.metadata.get(WORKFLOW_PUSH_RETRY_KEY) is True
+                    )
+                ),
+                None,
+            )
+            if covering:
+                run_id = covering.run_id
+                break
+            if len(runs) < 50:
+                created = await dispatch_followup(
+                    thread_id,
+                    await fetch_thread_metadata(thread_id),
+                    prompt("runs/workflow-push-approved"),
+                    github_login=actor,
+                    multitask_strategy="enqueue",
+                    fingerprint=fingerprint,
+                )
+                run_id = created["run_id"]
+                break
+            offset += len(runs)
+        record["worker_retry_run_id"] = run_id
+        del record["worker_retry_pending"]
+        await _save_approvals(thread_id, approvals)
 
 
 @asynccontextmanager
@@ -206,7 +275,8 @@ async def _locked_approvals(thread_id: str) -> AsyncIterator[dict[str, dict[str,
 
 async def _save_approvals(thread_id: str, approvals: dict[str, dict[str, Any]]) -> None:
     ordered = sorted(approvals.values(), key=lambda r: str(r.get("requested_at", "")))
-    trimmed = ordered[-_MAX_APPROVAL_RECORDS:]
+    trimmed = [r for r in ordered[:-_MAX_APPROVAL_RECORDS] if r.get("worker_retry_pending")]
+    trimmed.extend(ordered[-_MAX_APPROVAL_RECORDS:])
     await get_client().threads.update(
         thread_id=thread_id,
         metadata={WORKFLOW_PUSH_APPROVALS_KEY: {str(r["fingerprint"]): r for r in trimmed}},

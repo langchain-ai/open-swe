@@ -249,21 +249,31 @@ def test_a_workflow_push_is_decided_and_an_approval_retries_the_push(
         "type": "workflow_push_approval",
         "action": action,
         "fingerprint": "f1",
+        "thread_id": "w1",
     }
 
     result = asyncio.run(clicks.start_click(_click(value, clicker="U9"), _THREAD))
 
     assert (result is not None) is starts
     [asked] = slack.asked
-    assert asked.click == WorkflowPushClick(fingerprint="f1", approved=action == "approve")
+    assert asked.click == WorkflowPushClick(
+        fingerprint="f1", approved=action == "approve", thread_id="w1"
+    )
     [replaced] = slack.posted
     assert replaced["blocks"][-1]["elements"][0]["text"].startswith(f"Push {status}")
 
 
-def test_a_workflow_push_the_backend_no_longer_has_tells_the_clicker(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("start", "told"),
+    [
+        (SlackClickStart(workflow_push=None), clicks._NO_WORKFLOW_PUSH),
+        (SlackClickStart(acted=False, refusal="Only the owner."), "Only the owner."),
+    ],
+)
+def test_a_workflow_push_click_that_changes_nothing_tells_only_the_clicker(
+    monkeypatch: pytest.MonkeyPatch, start: SlackClickStart, told: str
 ) -> None:
-    slack = _Slack(monkeypatch, SlackClickStart(workflow_push=None))
+    slack = _Slack(monkeypatch, start)
     value: dict[str, Any] = {
         "type": "workflow_push_approval",
         "action": "approve",
@@ -271,8 +281,9 @@ def test_a_workflow_push_the_backend_no_longer_has_tells_the_clicker(
     }
 
     assert asyncio.run(clicks.start_click(_click(value), _THREAD)) is None
-    [told] = slack.told
-    assert told["thread_ts"] == "171.1"
+    [note] = slack.told
+    assert (note["thread_ts"], note["text"]) == ("171.1", told)
+    assert slack.posted == []
 
 
 def _retry(user_id: str = "U1", **fields: object) -> dict[str, Any]:

@@ -20,6 +20,7 @@ from openswe.threads.summary import (
     thread_source,
 )
 from openswe.threads.workflow_approval import (
+    WORKFLOW_PUSH_FINGERPRINT_KEY,
     WORKFLOW_PUSH_RETRY_KEY,
     decide_workflow_push_approval,
     get_workflow_push_approvals,
@@ -114,6 +115,7 @@ async def dispatch_followup(
     github_login: str | None,
     user_email: str | None = None,
     multitask_strategy: str = "interrupt",
+    fingerprint: str | None = None,
 ) -> Run:
     """Continue the existing thread with the decision as a new instruction run."""
     bot_thread = thread_is_bot_triggered(metadata)
@@ -144,6 +146,9 @@ async def dispatch_followup(
             "kind": "system",
         },
         thread_title=None,
-        metadata={WORKFLOW_PUSH_RETRY_KEY: True},
+        metadata={
+            WORKFLOW_PUSH_RETRY_KEY: True,
+            **({WORKFLOW_PUSH_FINGERPRINT_KEY: fingerprint} if fingerprint else {}),
+        },
         multitask_strategy=multitask_strategy,
     )

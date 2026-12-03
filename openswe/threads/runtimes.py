@@ -593,11 +593,14 @@ class MdaRuntime:
         response.raise_for_status()
         return MdaRun.model_validate(response.json())
 
-    async def recent_runs(self, thread_id: str, *, limit: int = 10) -> list[MdaRun]:
+    async def recent_runs(
+        self, thread_id: str, *, limit: int = 10, offset: int = 0
+    ) -> list[MdaRun]:
         """The thread's newest runs, newest first; none for a thread MDA doesn't have."""
         async with self.read_http as client:
             response = await client.get(
-                f"/threads/{thread_id}/runs", params=(("limit", str(limit)), *_RUN_FIELDS)
+                f"/threads/{thread_id}/runs",
+                params=(("limit", str(limit)), ("offset", str(offset)), *_RUN_FIELDS),
             )
         if response.status_code == httpx2.codes.NOT_FOUND:
             return []

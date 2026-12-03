@@ -105,6 +105,7 @@ from openswe.threads.index_import import import_agent_server_threads
 from openswe.threads.stalls import fail_stalled_runs
 from openswe.threads.status import RECONCILE_JOB as THREAD_STATUS_RECONCILE
 from openswe.threads.status import RECONCILE_SCHEDULE, reconcile_busy_threads
+from openswe.threads.workflow_approval import WORKER_RETRY_JOB, deliver_worker_retry
 from openswe.tools.schedule_thread_wakeup import WAKE_THREAD_JOB, run_thread_wakeup
 from openswe.webhooks.event_subscriptions import EventSubscription
 
@@ -129,6 +130,7 @@ WORKER.register(ThreadSandbox.DELETE_JOB)(ThreadSandbox.delete_job)
 WORKER.register(ReviewSandboxes.JOB)(ReviewSandboxes.run)
 WORKER.register(ReviewScoutTarget.RETRY_JOB)(ReviewScoutTarget.retry)
 WORKER.register(BlockedReview.JOB)(BlockedReview.retry)
+WORKER.register(WORKER_RETRY_JOB)(deliver_worker_retry)
 WORKER.register(TASK_MESSAGE_DELIVERY)(TaskMessage.retry)
 WORKER.register(ProactiveHeartbeat.JOB)(ProactiveHeartbeat.run)
 WORKER.register(ProactiveHeartbeat.MANUAL_JOB)(ProactiveHeartbeat.run_for)

@@ -249,6 +249,9 @@ class WorkflowPushClick(BaseModel):
     kind: Literal["workflow_push"] = "workflow_push"
     fingerprint: str = Field(min_length=1, max_length=256)
     approved: bool
+    # The thread whose push it is, when its card was shared outside it, such as a task
+    # worker's card in its coordinator's Slack thread.
+    thread_id: str = Field(default="", max_length=64)
 
 
 class RetryClick(BaseModel):
@@ -291,6 +294,8 @@ class SlackClickStart(SlackTurnStart):
     # A workflow push's status once decided; ``None`` when the backend has no such
     # request any more.
     workflow_push: Literal["approved", "rejected"] | None = None
+    # Why the click changed nothing, which only the clicker hears.
+    refusal: str | None = None
 
 
 class ActOnSlackClick(BaseModel):

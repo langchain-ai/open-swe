@@ -1,6 +1,7 @@
 """Human decisions on protected-path pushes, including cards delivered outside their thread."""
 
 import logging
+from dataclasses import dataclass
 
 from fastapi import BackgroundTasks, HTTPException
 
@@ -10,6 +11,7 @@ from openswe.slack.dm import is_dm_channel, note_for_concierge, open_dm
 from openswe.slack.payloads import SlackButtonValue, SlackChannelContext, SlackInteraction
 from openswe.slack.records import lookup_slack_thread_id
 from openswe.slack.responses import WebhookResponse, accepted, ignored
+from openswe.slack.webhook import SlackAuthorization
 from openswe.tasks.store import TaskMembership
 from openswe.threads.plan_api import fetch_thread_metadata
 from openswe.threads.runtimes import RUNTIMES
@@ -21,10 +23,93 @@ from openswe.threads.workflow_approval import (
     get_workflow_push_approvals,
 )
 from openswe.threads.workflow_approval_api import dispatch_followup
-from openswe.users import User
 
 logger = logging.getLogger(__name__)
 BUTTON_TYPE = "workflow_push_approval"
+
+
+class PushApprovalRefused(Exception):
+    """Why a click on a push approval card changes nothing, told only to the clicker."""
+
+
+@dataclass(frozen=True)
+class PushApprover:
+    """The owner answering one thread's push approval from a Slack card."""
+
+    thread_id: str
+    login: str
+    metadata: dict[str, object]
+
+    @classmethod
+    async def for_click(
+        cls,
+        *,
+        slack_user_id: str,
+        channel_id: str,
+        card_thread_id: str,
+        conversation_thread_id: str | None,
+        dm: bool,
+        approved: bool,
+    ) -> PushApprover:
+        """Check the clicker owns the card's thread and the card belongs where it was clicked.
+
+        A card names its thread when it was shared outside it: a task worker's card in its
+        coordinator's Slack thread, or in the owner's DM.
+        """
+        authorization = await SlackAuthorization.resolve(slack_user_id)
+        if authorization.needed:
+            raise PushApprovalRefused("Sign in with LangSmith before answering a push approval.")
+        # Cancelling calls no GitHub API, so it needs the linked login but not a usable token.
+        login = authorization.github_login if approved else authorization.linked_github_login
+        if not login:
+            raise PushApprovalRefused("Link your GitHub account before answering a push approval.")
+        thread_id = card_thread_id or conversation_thread_id
+        if not thread_id:
+            raise PushApprovalRefused("This push approval is not associated with an agent thread.")
+        try:
+            metadata = await fetch_thread_metadata(thread_id)
+            await assert_thread_postable(metadata, login)
+        except HTTPException as error:
+            logger.info(
+                "Workflow approval target is not promptable",
+                extra={"thread_id": thread_id, "status_code": error.status_code},
+            )
+            raise PushApprovalRefused("You cannot answer this push approval request.") from error
+        if not thread_is_owner(metadata, login):
+            raise PushApprovalRefused(
+                "Only the thread owner can answer this push approval request."
+            )
+        if card_thread_id and thread_id != conversation_thread_id:
+            if dm:
+                eligible = await open_dm(slack_user_id) == channel_id
+            else:
+                task = await TaskMembership.context_for_thread(thread_id)
+                eligible = (
+                    conversation_thread_id is not None
+                    and task is not None
+                    and task.task.coordinator_thread_id == conversation_thread_id
+                )
+            if not eligible:
+                raise PushApprovalRefused(
+                    "This push approval card does not belong in this conversation."
+                )
+        return cls(thread_id=thread_id, login=login, metadata=metadata)
+
+    async def retry_queued(self) -> bool:
+        """Whether a retry an earlier approval queued hasn't started yet, so it pushes this one too."""
+        return await RUNTIMES.mda_runtime.has_queued_run(
+            self.thread_id, marked=WORKFLOW_PUSH_RETRY_KEY
+        )
+
+    async def retry(self) -> None:
+        """Have the approved thread retry its blocked push."""
+        await dispatch_followup(
+            self.thread_id,
+            self.metadata,
+            prompt("runs/workflow-push-approved"),
+            github_login=self.login,
+            multitask_strategy="enqueue",
+        )
 
 
 async def handle_button(
@@ -53,42 +138,31 @@ async def handle_button(
             await note_for_concierge(user_id, channel_id, reason)
         return ignored(reason)
 
-    login = await User.login_for_slack(user_id)
-    if not login:
-        return await refuse("Link your GitHub account before answering a push approval.")
     source_id = await lookup_slack_thread_id(channel_id, thread_ts) if thread_ts else None
-    thread_id = button.thread_id or source_id
-    if not thread_id:
-        return await refuse("This push approval is not associated with an agent thread.")
     try:
-        metadata = await fetch_thread_metadata(thread_id)
-        await assert_thread_postable(metadata, login)
-    except HTTPException:
-        logger.info("Workflow approval target is not promptable", extra={"thread_id": thread_id})
-        return await refuse("You cannot answer this push approval request.")
-    if not thread_is_owner(metadata, login):
-        return await refuse("Only the thread owner can answer this push approval request.")
-    if button.thread_id and thread_id != source_id:
-        if is_dm_channel(channel_context):
-            eligible = await open_dm(user_id) == channel_id
-        else:
-            task = await TaskMembership.context_for_thread(thread_id)
-            eligible = (
-                source_id is not None
-                and task is not None
-                and task.task.coordinator_thread_id == source_id
-            )
-        if not eligible:
-            return await refuse("This push approval card does not belong in this conversation.")
+        approver = await PushApprover.for_click(
+            slack_user_id=user_id,
+            channel_id=channel_id,
+            card_thread_id=button.thread_id,
+            conversation_thread_id=source_id,
+            dm=is_dm_channel(channel_context),
+            approved=button.action == "approve",
+        )
+    except PushApprovalRefused as refused:
+        return await refuse(str(refused))
+    thread_id, login = approver.thread_id, approver.login
 
+    worker = thread_id != source_id
     record = (await get_workflow_push_approvals(thread_id)).get(button.fingerprint)
     if record is None:
         return await refuse("I couldn't find that push approval request. Trigger the push again.")
-    if record.get("status") != WORKFLOW_APPROVAL_PENDING:
+    if record.get("status") != WORKFLOW_APPROVAL_PENDING and not (
+        worker and record.get("worker_retry_pending") is True
+    ):
         return await refuse("This push approval was already answered; no action was taken.")
     approved = button.action == "approve"
     decision = await decide_workflow_push_approval(
-        thread_id, button.fingerprint, approved=approved, actor=login
+        thread_id, button.fingerprint, approved=approved, actor=login, queue_worker_retry=worker
     )
     if decision is None:
         return await refuse("I couldn't find that push approval request. Trigger the push again.")
@@ -110,20 +184,13 @@ async def handle_button(
     )
     if is_dm_channel(channel_context):
         await note_for_concierge(user_id, channel_id, confirmation)
-    if approved and await RUNTIMES.mda_runtime.has_queued_run(
-        thread_id, marked=WORKFLOW_PUSH_RETRY_KEY
-    ):
+    if approved and worker:
+        return accepted("Push approved, retry queued")
+    if approved and await approver.retry_queued():
         # A retry an earlier approval queued hasn't started yet, and pushes this one too.
         return accepted("Push approved, retry already queued")
     if approved:
-        background_tasks.add_task(
-            dispatch_followup,
-            thread_id,
-            metadata,
-            prompt("runs/workflow-push-approved"),
-            github_login=login,
-            multitask_strategy="enqueue",
-        )
+        background_tasks.add_task(approver.retry)
     return accepted(f"Push {verdict}" + (", retry queued" if approved else ""))
 
 
