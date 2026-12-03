@@ -3,6 +3,9 @@
 - repo: {{ repo_owner }}/{{ repo_name }}
 - pr_number: {{ pr_number }}
 - url: {{ pr_url }}
+{% if full_review and base_sha %}
+- base SHA: {{ base_sha }}
+{% endif %}
 - previous reviewed SHA: {{ last_reviewed_sha }}
 - new HEAD SHA: {{ head_sha }}
 
@@ -21,8 +24,8 @@
 
 {% endif %}
 {% if full_review %}
-The incremental diff is unavailable.
-Review the full pull request diff returned by `fetch_review_diff`.
+The incremental diff since the previous reviewed SHA is unavailable or includes base-branch updates (such as a rebase or merge from base).
+Review the full pull request diff returned by `fetch_review_diff`, and do not run a two-dot `git diff` from the previous reviewed SHA.
 {% else %}
 Review only the changes since the previous reviewed SHA.
 {% endif %}

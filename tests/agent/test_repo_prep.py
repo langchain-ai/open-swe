@@ -328,3 +328,39 @@ async def test_recovered_checkout_fetches_previous_commit_or_reviews_full_diff(
     assert "-previous" in diff.diff_text if fetchable else "-base" in diff.diff_text
     assert "+current" in diff.diff_text
     assert backend.aupload_files.await_args.args[0] == [(diff.path, diff.diff_text.encode())]
+
+
+@pytest.mark.parametrize("mode", ["rebase", "merge"])
+async def test_rebased_or_merged_re_review_falls_back_to_pr_diff(tmp_path: Path, mode: str) -> None:
+    shell = _ShellBackend()
+    repo = tmp_path / "repo"
+    git = "git -c user.name=Test -c user.email=test@example.com"
+    commit = f"{git} commit -qam"
+    update = f"{git} rebase -q main" if mode == "rebase" else f"{git} merge -q --no-edit main"
+    setup = await shell.aexecute(
+        f"git init -qb main {shlex.quote(str(repo))} && cd {shlex.quote(str(repo))} && "
+        f"printf 'v0\\n' > app.py && git add app.py && {commit} init && "
+        f"git checkout -qb feat && printf 'v1\\n' > app.py && {commit} pr1 && git rev-parse HEAD && "
+        f"git checkout -q main && printf 'base\\n' > base_only.py && git add base_only.py && "
+        f"{commit} base_update && git rev-parse HEAD && "
+        f"git checkout -q feat && {update} && printf 'v2\\n' > app.py && {commit} pr2 && git rev-parse HEAD"
+    )
+    assert setup.exit_code == 0, setup.output
+    previous, new_base, head = setup.output.splitlines()
+    backend = MagicMock(
+        aexecute=shell.aexecute,
+        adownload_files=AsyncMock(return_value=[]),
+        aupload_files=AsyncMock(return_value=[]),
+    )
+    diff = await materialize_review_diff(
+        backend,
+        work_dir=str(repo),
+        base_ref=previous,
+        head_ref=head,
+        merge_base=False,
+        fallback_base_ref=new_base,
+    )
+    assert diff.merge_base is True
+    assert diff.base_ref == new_base
+    assert "base_only.py" not in diff.diff_text
+    assert "+v2" in diff.diff_text

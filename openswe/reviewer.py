@@ -67,6 +67,7 @@ from openswe.review.approvals import (
 )
 from openswe.review.diff import (
     changed_files,
+    compute_diff_in_sandbox,
     compute_diff_line_set,
     fetch_pr_diff,
     fetch_pr_metadata,
@@ -252,6 +253,7 @@ def _build_re_review_context(
     last_reviewed_sha: str,
     head_sha: str,
     existing_findings_block: str,
+    base_sha: str = "",
     pr_title: str = "",
     pr_body: str = "",
     existing_threads_block: str = "",
@@ -263,6 +265,7 @@ def _build_re_review_context(
         repo_name=repo_name,
         pr_number=pr_number,
         pr_url=pr_url,
+        base_sha=base_sha,
         last_reviewed_sha=last_reviewed_sha,
         head_sha=head_sha,
         overview=_format_pr_overview(pr_title, pr_body),
@@ -667,12 +670,13 @@ async def prepare_reviewer_run(
         pr_number is not None and bool(repo_owner) and bool(repo_name) and bool(github_token)
     )
 
-    async def _fetch_diff_context() -> tuple[str, dict[str, dict[str, set[int]]] | None]:
+    async def _fetch_diff_context() -> tuple[str, str, dict[str, dict[str, set[int]]] | None]:
         nonlocal full_review
         if not can_fetch_pr or github_token is None or not isinstance(pr_number, int):
-            return "", None
+            return "", "", None
+        incremental_re_review = bool(is_re_review and last_reviewed_sha)
         fetched_diff: str | None = None
-        if not (is_re_review and last_reviewed_sha):
+        if not incremental_re_review:
             fetched_diff = await fetch_pr_diff(
                 owner=repo_owner,
                 repo=repo_name,
@@ -680,8 +684,9 @@ async def prepare_reviewer_run(
                 token=github_token,
             )
             if fetched_diff is None:
-                return "", None
+                return "", "", None
         checkout = await checkout_task
+        repo_dir = f"{checkout.work_dir}/{repo_name}"
         try:
             diff_base, diff_head, merge_base = review_diff_range(
                 base_sha=base_sha,
@@ -691,7 +696,7 @@ async def prepare_reviewer_run(
             )
             materialized = await materialize_review_diff(
                 checkout.sandbox_backend,
-                work_dir=f"{checkout.work_dir}/{repo_name}",
+                work_dir=repo_dir,
                 base_ref=diff_base,
                 head_ref=diff_head,
                 merge_base=merge_base,
@@ -700,7 +705,25 @@ async def prepare_reviewer_run(
             )
             if materialized.merge_base:
                 full_review = True
-            diff_text = materialized.diff_text
+            review_diff = materialized.diff_text
+            anchor_diff = review_diff
+            if incremental_re_review and not materialized.merge_base and checkout.repo_ready:
+                try:
+                    pr_base, pr_head, _ = review_diff_range(
+                        base_sha=base_sha, head_sha=head_sha, re_review=False
+                    )
+                    anchor_diff = await compute_diff_in_sandbox(
+                        checkout.sandbox_backend,
+                        repo_dir,
+                        pr_base,
+                        pr_head,
+                        merge_base=True,
+                    )
+                except RuntimeError, ValueError:
+                    logger.warning(
+                        "Pinned PR diff unavailable; using review diff for anchors",
+                        exc_info=True,
+                    )
         except RuntimeError, ValueError:
             logger.exception("Failed to materialize review diff")
             if fetched_diff is None:
@@ -709,11 +732,12 @@ async def prepare_reviewer_run(
                 )
                 full_review = True
             if fetched_diff is None:
-                return "", None
-            diff_text = fetched_diff
+                return "", "", None
+            review_diff = fetched_diff
+            anchor_diff = fetched_diff
         # Parsing a large diff takes seconds of CPU, which on the event loop would stall
         # every other request this server is answering.
-        return diff_text, await asyncio.to_thread(compute_diff_line_set, diff_text)
+        return review_diff, anchor_diff, await asyncio.to_thread(compute_diff_line_set, anchor_diff)
 
     async def _fetch_pr_overview() -> tuple[str, str]:
         if not can_fetch_pr or github_token is None or not isinstance(pr_number, int):
@@ -800,7 +824,7 @@ async def prepare_reviewer_run(
         return content
 
     async def _fetch_scoped_agents_md() -> dict[str, str]:
-        diff_text, _ = await diff_context_task
+        diff_text, _, _ = await diff_context_task
         checkout = await checkout_task
         if not checkout.repo_ready:
             return {}
@@ -869,7 +893,7 @@ async def prepare_reviewer_run(
     )
     try:
         checkout = await checkout_task
-        pr_diff_text, pr_diff_line_set = await diff_context_task
+        _, pr_diff_text, pr_diff_line_set = await diff_context_task
         pr_overview = await pr_overview_task
         existing_threads_block = await existing_threads_task
         repo_style_prompt = await repo_style_task
@@ -926,6 +950,7 @@ async def prepare_reviewer_run(
                 repo_owner=repo_owner,
                 repo_name=repo_name,
                 pr_number=pr_number,
+                base_sha=base_sha,
                 last_reviewed_sha=last_reviewed_sha,
                 head_sha=head_sha,
                 full_review=full_review,

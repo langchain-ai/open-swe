@@ -84,3 +84,20 @@ async def test_scoped_docs_failures_are_best_effort(failure: Exception | str) ->
     )
     result = await agents_md.fetch_scoped_agents_md(backend, "/repo", "base", ["ui/app.py"])
     assert result == {}
+
+
+@pytest.mark.asyncio
+async def test_scoped_docs_batches_large_path_lists(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(agents_md, "_MAX_SCOPED_PATHS_ARG_BYTES", 64)
+    backend = MagicMock()
+    backend.aexecute = AsyncMock(
+        side_effect=[
+            SimpleNamespace(exit_code=0, output='{"a/AGENTS.md": "rules-a"}'),
+            SimpleNamespace(exit_code=0, output='{"b/AGENTS.md": "rules-b"}'),
+        ]
+    )
+    result = await agents_md.fetch_scoped_agents_md(
+        backend, "/repo", "base", ["a/one.py", "b/two.py"]
+    )
+    assert backend.aexecute.await_count == 2
+    assert result == {"a/AGENTS.md": "rules-a", "b/AGENTS.md": "rules-b"}

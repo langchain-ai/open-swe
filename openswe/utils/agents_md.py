@@ -140,6 +140,10 @@ print(json.dumps(result))
 """
 
 
+# Keep each sandbox argv payload well under Linux's 128 KiB MAX_ARG_STRLEN.
+_MAX_SCOPED_PATHS_ARG_BYTES = 32 * 1024
+
+
 async def fetch_scoped_agents_md(
     sandbox_backend: SandboxBackendProtocol,
     repo_dir: str,
@@ -153,34 +157,53 @@ async def fetch_scoped_agents_md(
     if not directories:
         return {}
     paths = [posixpath.join(d, name) for d in directories for name in _AGENT_DOC_FILENAMES]
-    args = json.dumps([ref, paths, _MAX_AGENTS_MD_BYTES])
-    command = (
-        f"cd {shlex.quote(repo_dir)} && "
-        f"python3 -c {shlex.quote(_READ_SCOPED_DOCS)} {shlex.quote(args)}"
-    )
-    try:
-        response = await sandbox_backend.aexecute(command)
-        if response.exit_code != 0:
-            logger.warning(
-                "Failed to read scoped agent docs", extra={"ref": ref, "output": response.output}
-            )
+    batches: list[list[str]] = []
+    batch: list[str] = []
+    batch_bytes = 0
+    for path in paths:
+        item_bytes = len(shlex.quote(json.dumps(path)).encode("utf-8")) + 2
+        if batch and batch_bytes + item_bytes > _MAX_SCOPED_PATHS_ARG_BYTES:
+            batches.append(batch)
+            batch = []
+            batch_bytes = 0
+        batch.append(path)
+        batch_bytes += item_bytes
+    if batch:
+        batches.append(batch)
+
+    files: dict[str, str | None] = {}
+    for batch_paths in batches:
+        args = json.dumps([ref, batch_paths, _MAX_AGENTS_MD_BYTES])
+        command = (
+            f"cd {shlex.quote(repo_dir)} && "
+            f"python3 -c {shlex.quote(_READ_SCOPED_DOCS)} {shlex.quote(args)}"
+        )
+        try:
+            response = await sandbox_backend.aexecute(command)
+            if response.exit_code != 0:
+                logger.warning(
+                    "Failed to read scoped agent docs",
+                    extra={"ref": ref, "output": response.output},
+                )
+                return {}
+            parsed = json.loads(response.output)
+            if not isinstance(parsed, dict) or not all(
+                isinstance(path, str) and (content is None or isinstance(content, str))
+                for path, content in parsed.items()
+            ):
+                raise ValueError("Scoped agent docs output must map paths to text or null")
+            files.update(parsed)
+        except Exception:
+            logger.exception("Failed to load scoped agent docs", extra={"ref": ref})
             return {}
-        files = json.loads(response.output)
-        if not isinstance(files, dict) or not all(
-            isinstance(path, str) and (content is None or isinstance(content, str))
-            for path, content in files.items()
-        ):
-            raise ValueError("Scoped agent docs output must map paths to text or null")
-    except Exception:
-        logger.exception("Failed to load scoped agent docs", extra={"ref": ref})
-        return {}
     result: dict[str, str] = {}
     for directory in directories:
         for name in _AGENT_DOC_FILENAMES:
             path = posixpath.join(directory, name)
             if path not in files:
                 continue
-            if files[path] is not None:
-                result[path] = files[path]
+            content = files[path]
+            if content is not None:
+                result[path] = content
             break
     return result

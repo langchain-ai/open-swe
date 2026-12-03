@@ -45,6 +45,31 @@ class MaterializedReviewDiff:
     merge_base: bool
     cached: bool
 
+    @staticmethod
+    async def shares_merge_base(
+        sandbox_backend: SandboxBackendProtocol,
+        work_dir: str,
+        previous_ref: str,
+        head_ref: str,
+        base_ref: str,
+    ) -> bool:
+        """Return whether ``previous_ref`` and ``head_ref`` share the same merge-base with ``base_ref``."""
+        q_dir = shlex.quote(work_dir)
+        q_prev = shlex.quote(previous_ref)
+        q_head = shlex.quote(head_ref)
+        q_base = shlex.quote(base_ref)
+        cmd = (
+            f"cd {q_dir} && ("
+            f"git cat-file -e {q_prev}^{{commit}} 2>/dev/null"
+            f" || git fetch --quiet --no-tags origin {q_prev}"
+            f") && old_mb=$(git merge-base --all {q_base} {q_prev})"
+            f" && new_mb=$(git merge-base --all {q_base} {q_head})"
+            f' && [ -n "$old_mb" ]'
+            f' && [ "$(printf \'%s\\n\' "$old_mb" | sort)" = "$(printf \'%s\\n\' "$new_mb" | sort)" ]'
+        )
+        result = await sandbox_backend.aexecute(cmd, timeout=60)
+        return getattr(result, "exit_code", None) == 0
+
 
 @dataclass(frozen=True)
 class DiffHunk:
@@ -289,10 +314,11 @@ def review_diff_range(
     re_review: bool = False,
 ) -> tuple[str, str, bool]:
     """Resolve the trusted commit range for the current review invocation."""
-    base_ref = last_reviewed_sha if re_review and last_reviewed_sha else base_sha
+    incremental = bool(re_review and last_reviewed_sha)
+    base_ref = last_reviewed_sha if incremental else base_sha
     if not _GIT_SHA_RE.fullmatch(base_ref) or not _GIT_SHA_RE.fullmatch(head_sha):
         raise ValueError("review diff requires valid Git commit SHAs")
-    return base_ref.lower(), head_sha.lower(), not re_review
+    return base_ref.lower(), head_sha.lower(), not incremental
 
 
 def review_diff_path(work_dir: str, base_ref: str, head_ref: str, merge_base: bool) -> str:
@@ -313,6 +339,23 @@ async def materialize_review_diff(
     fallback_base_ref: str | None = None,
 ) -> MaterializedReviewDiff:
     """Idempotently write a review diff to the sandbox."""
+    if (
+        diff_text is None
+        and not merge_base
+        and fallback_base_ref
+        and not await MaterializedReviewDiff.shares_merge_base(
+            sandbox_backend, work_dir, base_ref, head_ref, fallback_base_ref
+        )
+    ):
+        logger.info("Incremental review base diverged or unavailable; using full diff")
+        return await materialize_review_diff(
+            sandbox_backend,
+            work_dir=work_dir,
+            base_ref=fallback_base_ref.lower(),
+            head_ref=head_ref,
+            merge_base=True,
+        )
+
     path = review_diff_path(work_dir, base_ref, head_ref, merge_base)
     if diff_text is None:
         responses = await sandbox_backend.adownload_files([path])
@@ -334,27 +377,14 @@ async def materialize_review_diff(
         except RuntimeError:
             if merge_base or not fallback_base_ref:
                 raise
-            logger.warning("Incremental review diff unavailable; fetching its base", exc_info=True)
-            await sandbox_backend.aexecute(
-                f"cd {shlex.quote(work_dir)} && "
-                f"git fetch --quiet --no-tags origin {shlex.quote(base_ref)}",
-                timeout=60,
+            logger.warning("Incremental review diff unavailable; using full diff", exc_info=True)
+            return await materialize_review_diff(
+                sandbox_backend,
+                work_dir=work_dir,
+                base_ref=fallback_base_ref.lower(),
+                head_ref=head_ref,
+                merge_base=True,
             )
-            try:
-                diff_text = await compute_diff_in_sandbox(
-                    sandbox_backend, work_dir, base_ref, head_ref
-                )
-            except RuntimeError:
-                logger.warning(
-                    "Incremental review base unavailable; using full diff", exc_info=True
-                )
-                return await materialize_review_diff(
-                    sandbox_backend,
-                    work_dir=work_dir,
-                    base_ref=fallback_base_ref,
-                    head_ref=head_ref,
-                    merge_base=True,
-                )
 
     responses = await sandbox_backend.aupload_files([(path, diff_text.encode())])
     response = responses[0] if responses else None

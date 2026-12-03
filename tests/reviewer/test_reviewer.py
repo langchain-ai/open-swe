@@ -400,6 +400,11 @@ async def test_re_review_context_appends_after_history_without_changing_system_p
             monkeypatch.setattr(reviewer, "fetch_pr_diff", AsyncMock(return_value=diff_text))
         monkeypatch.setattr(
             reviewer,
+            "compute_diff_in_sandbox",
+            AsyncMock(return_value=diff_text),
+        )
+        monkeypatch.setattr(
+            reviewer,
             "materialize_review_diff",
             AsyncMock(
                 side_effect=RuntimeError("Local diff unavailable")
@@ -456,3 +461,66 @@ async def test_re_review_context_appends_after_history_without_changing_system_p
         assert state["messages"] == [*previous, context]
         system_prompts.append(rendered)
     assert system_prompts[0] == system_prompts[1]
+
+
+async def test_re_review_validates_anchors_against_pr_diff_not_incremental_diff(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pr_diff = "diff --git a/kept.py b/kept.py\n@@ -1 +1 @@\n-old\n+new\n"
+    incremental_diff = "diff --git a/reverted.py b/reverted.py\n@@ -1 +1 @@\n-tmp\n+old\n"
+    fetch_live = AsyncMock(return_value="diff --git a/newer.py b/newer.py\n@@ -1 +1 @@\n-a\n+b\n")
+    pinned_diff = AsyncMock(return_value=pr_diff)
+    for name, value in {
+        "ensure_reviewer_github_token": "token",
+        "ensure_reviewer_sandbox_for_thread": MagicMock(),
+        "resolve_sandbox_work_dir": "/workspace",
+        "prepare_review_repo": True,
+        "materialize_trusted_skills": [],
+        "fetch_pr_metadata": ("Title", "Body"),
+        "fetch_pr_review_threads": [],
+        "fetch_agents_md": None,
+        "fetch_scoped_agents_md": {},
+        "_cached_org_guidelines": None,
+        "_cached_api_standards_skill": None,
+        "approval_policy_for_review": None,
+        "list_findings_async": [],
+    }.items():
+        monkeypatch.setattr(reviewer, name, AsyncMock(return_value=value))
+    monkeypatch.setattr(reviewer, "fetch_pr_diff", fetch_live)
+    monkeypatch.setattr(reviewer, "compute_diff_in_sandbox", pinned_diff)
+    monkeypatch.setattr(
+        "openswe.review.styles.get_repo_custom_prompt", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(reviewer.ReviewApps, "listed_files", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        reviewer,
+        "materialize_review_diff",
+        AsyncMock(
+            return_value=MaterializedReviewDiff(
+                path="/workspace/review.patch",
+                diff_text=incremental_diff,
+                base_ref="a" * 40,
+                head_ref="b" * 40,
+                merge_base=False,
+                cached=False,
+            )
+        ),
+    )
+    config: RunnableConfig = {
+        "configurable": {
+            "thread_id": "re-review-anchor-thread",
+            "repo": {"owner": "acme", "name": "repo"},
+            "pr_number": 42,
+            "base_sha": "0" * 40,
+            "last_reviewed_sha": "a" * 40,
+            "head_sha": "b" * 40,
+            "re_review": True,
+        }
+    }
+    prepared = await reviewer.prepare_reviewer_run("re-review-anchor-thread", config, Runtime())
+    fetch_live.assert_not_awaited()
+    assert pinned_diff.await_args is not None
+    assert pinned_diff.await_args.args[1:] == ("/workspace/repo", "0" * 40, "b" * 40)
+    assert pinned_diff.await_args.kwargs == {"merge_base": True}
+    assert prepared["diff_text"] == pr_diff
+    assert set(prepared["diff_line_set"]) == {"kept.py"}
