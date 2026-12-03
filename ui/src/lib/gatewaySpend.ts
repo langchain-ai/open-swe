@@ -1,6 +1,7 @@
 import { queryOptions } from "@tanstack/react-query"
 
 import { api, type GatewaySpendLimit } from "@/lib/api"
+import { invalidationTopic } from "@/lib/invalidations/topics"
 
 const currency = new Intl.NumberFormat("en-US", {
   style: "currency",
@@ -25,9 +26,9 @@ export function spendLabels(used: number, cap: number) {
 }
 
 /**
- * A person's gateway spend caps. Spend changes outside Robin, so ready data
- * refreshes on focus; any other status stays until a manual refresh, since
- * each fetch makes an authorized LangSmith call.
+ * A person's gateway spend caps. Ready data refreshes on focus and when a run
+ * billed to the person ends; any other status stays until a manual refresh,
+ * since each fetch makes an authorized LangSmith call.
  */
 export const gatewaySpendQueryOptions = (userId: string) =>
   queryOptions({
@@ -37,6 +38,12 @@ export const gatewaySpendQueryOptions = (userId: string) =>
       query.state.data?.status === "ready" ? 60_000 : Infinity,
     refetchOnWindowFocus: true,
     retry: false,
+    meta: {
+      invalidatedBy: (data: unknown) =>
+        (data as { status?: string } | undefined)?.status === "ready"
+          ? [invalidationTopic("gateway-spend", userId)]
+          : [],
+    },
   })
 
 const GENERATED_NAME =

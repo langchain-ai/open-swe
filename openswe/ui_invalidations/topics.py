@@ -170,6 +170,9 @@ class Topic(BaseTopic):
 
     NOTIFICATIONS: ClassVar[KeyedTopic[str]]
 
+    GATEWAY_SPEND: ClassVar[KeyedTopic[str]]
+    """Keyed by ``users.id``: that person's gateway spend, after a run billed to them ends."""
+
     SLACK_CHANNELS: ClassVar[Topic]
     """The Slack channel directory, after each walk over Slack."""
 
@@ -396,6 +399,7 @@ class RecipientTopic(KeyedTopic[str]):
 
 
 Topic.NOTIFICATIONS = RecipientTopic("notifications")
+Topic.GATEWAY_SPEND = RecipientTopic("gateway-spend")
 
 
 class OwnedTopic(KeyedTopic[str]):

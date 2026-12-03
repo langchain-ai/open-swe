@@ -12,6 +12,7 @@ type KeyedTopic =
   | "threads"
   | "required-checks"
   | "notifications"
+  | "gateway-spend"
   | "review-styles"
   | "pull-requests"
   | "pull-request-checks"

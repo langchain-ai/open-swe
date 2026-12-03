@@ -29,6 +29,7 @@ from runtime_api.model_errors import LAST_MODEL_ERROR_KEY, code_for_error_type
 from openswe import event_claims
 from openswe.agent_cost import finalize_agent_invocation_usage
 from openswe.config import ENV
+from openswe.dashboard.langsmith_oauth import LangSmithModelAccess
 from openswe.dashboard.ttft import DashboardRunTimeline
 from openswe.dispatch import RunMetadata, channel_of
 from openswe.github.app import get_github_app_installation_token
@@ -375,6 +376,13 @@ def _log_run_failure(thread_id: str, run_id: str | None, status: object, error: 
     )
 
 
+async def _spend_changed(metadata: dict[str, Any]) -> None:
+    """Tell the person a run was billed to that their gateway spend moved."""
+    billed = LangSmithModelAccess.for_run({"metadata": metadata}).user_id
+    if billed is not None:
+        await Topic.GATEWAY_SPEND.invalidate(key=str(billed))
+
+
 # MDA channels that report a run's failure in their conversation themselves. The
 # GitHub channel doesn't, so its issues still get Open SWE's failure reply.
 _CHANNELS_REPORTING_FAILURES = frozenset({"linear", "slack"})
@@ -435,6 +443,7 @@ async def handle_run_completion(payload: dict[str, Any]) -> dict[str, str]:
     if isinstance(payload_metadata, dict) and status in _TERMINAL_RUN_STATUSES:
         if pull_request := RunMetadata.model_validate(payload_metadata).pull_request:
             await Topic.PULL_REQUESTS.invalidate(key=pull_request)
+        await _spend_changed(payload_metadata)
     if status in _TERMINAL_RUN_STATUSES:
         await RoutedWork(thread_id).settle_origins()
     if is_worker:

@@ -74,6 +74,47 @@ async def test_concierge_receipt_is_cleared_when_its_run_ends(
     remove.assert_awaited_once_with("D1", "123.45", "hourglass_flowing_sand")
 
 
+@pytest.mark.parametrize(
+    ("metadata", "billed"),
+    [
+        ({"sender_user_id": "00000000-0000-0000-0000-000000000001"}, True),
+        (
+            {
+                "billing_bucket": "user",
+                "billed_robin_user_id": "00000000-0000-0000-0000-000000000001",
+            },
+            True,
+        ),
+        (
+            {
+                "sender_user_id": "00000000-0000-0000-0000-000000000001",
+                "model_key": "robin",
+            },
+            False,
+        ),
+    ],
+)
+async def test_ended_run_refreshes_the_billed_persons_spend(
+    monkeypatch: pytest.MonkeyPatch, metadata: dict[str, Any], billed: bool
+) -> None:
+    from openswe.dashboard import langsmith_oauth
+    from openswe.ui_invalidations import Topic
+
+    monkeypatch.setattr(completion, "langgraph_client", lambda: _FakeClient({}))
+    monkeypatch.setattr(langsmith_oauth, "langsmith_oauth_configured", lambda: True)
+    invalidate = AsyncMock()
+    monkeypatch.setattr(Topic.GATEWAY_SPEND, "invalidate", invalidate)
+
+    await completion.handle_run_completion(
+        {"thread_id": "t1", "run_id": "run-1", "status": "error", "metadata": metadata}
+    )
+
+    if billed:
+        invalidate.assert_awaited_once_with(key="00000000-0000-0000-0000-000000000001")
+    else:
+        invalidate.assert_not_awaited()
+
+
 @pytest.mark.parametrize("is_fallback", [False, True])
 async def test_failed_run_offers_a_requester_scoped_retry(
     monkeypatch: pytest.MonkeyPatch, is_fallback: bool
