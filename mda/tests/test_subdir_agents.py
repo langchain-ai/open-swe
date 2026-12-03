@@ -1,11 +1,13 @@
 """Tests for subdirectory AGENTS.md auto-loading on read_file."""
 
-from types import SimpleNamespace
+import asyncio
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from deepagents.backends.protocol import BackendProtocol
-from langchain_core.messages import ToolMessage, message_to_dict, messages_from_dict
+from langchain_core.messages import AIMessage, ToolMessage, message_to_dict, messages_from_dict
+from langgraph.prebuilt.tool_node import ToolCallRequest
 from rt.subdir_agents import SubdirAgentsReadMiddleware
 
 
@@ -32,10 +34,13 @@ class FakeBackend(BackendProtocol):
         return result
 
 
-def _request(name: str, args: dict[str, Any], backend: FakeBackend) -> Any:
-    return SimpleNamespace(
-        tool_call={"name": name, "args": args, "id": "call-1"},
-        runtime=SimpleNamespace(config={"configurable": {"thread_id": "t1"}}, backend=backend),
+def _request(
+    name: str, args: dict[str, object], backend: FakeBackend, *, call_id: str = "call-1"
+) -> ToolCallRequest:
+    return ToolCallRequest(
+        tool_call={"name": name, "args": args, "id": call_id},
+        tool=None,
+        runtime=MagicMock(config={"configurable": {"thread_id": "t1"}}, backend=backend),
         state={"messages": []},
     )
 
@@ -157,3 +162,57 @@ async def test_failed_direct_read_does_not_suppress_ancestor_instructions() -> N
 
     retried = _tool_result(await middleware.awrap_tool_call(request, handler))
     assert "pkg rules" in retried.content
+
+
+async def test_parallel_reads_in_one_step_append_each_agents_file_once() -> None:
+    backend = FakeBackend({"/repo/AGENTS.md": FakeReadResult(content="root rules")})
+    middleware = SubdirAgentsReadMiddleware()
+    issuer = AIMessage(
+        content="",
+        id="ai-1",
+        tool_calls=[
+            {"name": "read_file", "args": {"file_path": f"/repo/{name}"}, "id": name}
+            for name in ("a.md", "b.md", "c.md")
+        ],
+    )
+
+    async def read(name: str) -> ToolMessage:
+        request = _request("read_file", {"file_path": f"/repo/{name}"}, backend, call_id=name)
+        request.state["messages"] = [issuer]
+
+        async def handler(_req: object) -> ToolMessage:
+            await asyncio.sleep(0)
+            return ToolMessage(content=name, tool_call_id=name, status="success", name="read_file")
+
+        return _tool_result(await middleware.awrap_tool_call(request, handler))
+
+    results = await asyncio.gather(*(read(name) for name in ("a.md", "b.md", "c.md")))
+
+    assert sum("root rules" in str(result.content) for result in results) == 1
+    assert backend.reads == ["/repo/AGENTS.md"]
+
+
+async def test_the_next_step_does_not_inherit_a_previous_steps_claims() -> None:
+    backend = FakeBackend({"/repo/AGENTS.md": FakeReadResult(content="root rules")})
+    middleware = SubdirAgentsReadMiddleware()
+
+    async def read(ai_id: str) -> ToolMessage:
+        call_id = f"{ai_id}-call"
+        request = _request("read_file", {"file_path": "/repo/a.md"}, backend, call_id=call_id)
+        request.state["messages"] = [
+            AIMessage(content="", id=ai_id, tool_calls=[request.tool_call])
+        ]
+
+        async def handler(_req: object) -> ToolMessage:
+            return ToolMessage(
+                content="a", tool_call_id=call_id, status="success", name="read_file"
+            )
+
+        return _tool_result(await middleware.awrap_tool_call(request, handler))
+
+    first, second = await read("ai-1"), await read("ai-2")
+
+    # The second step's state does not hold the first result (it was summarized away, say),
+    # so it must load the instructions again rather than trust a stale claim.
+    assert "root rules" in str(first.content)
+    assert "root rules" in str(second.content)

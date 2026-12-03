@@ -4,13 +4,14 @@ import asyncio
 import logging
 import posixpath
 import re
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import Any
 
 from deepagents.backends.protocol import BackendProtocol
 from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.types import AgentState
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.types import Command
 
@@ -25,6 +26,8 @@ _MAX_AGENTS_LINES = 1_000
 _MAX_AGENTS_BYTES = 64 * 1024
 _DELIVERED_AGENTS = "robin_loaded_agents"
 _ABSENT_AGENTS = "robin_absent_agents"
+# Steps whose in-flight AGENTS.md claims are remembered; a step's parallel reads finish together.
+_MAX_CLAIMED_STEPS = 256
 _MISSING_FILE = re.compile(r"(?::\s*file_not_found|^File '.*' not found)$")
 
 
@@ -134,6 +137,36 @@ class SubdirAgentsReadMiddleware(AgentMiddleware):
 
     state_schema = AgentState
 
+    def __init__(self) -> None:
+        super().__init__()
+        # Parallel reads in one step all see the state from before it, so none sees what a
+        # sibling delivered. Each step's claimed paths stop siblings appending the same files.
+        self._claimed: OrderedDict[tuple[str, str], set[str]] = OrderedDict()
+
+    def _step_claims(self, request: ToolCallRequest) -> set[str] | None:
+        """Paths a sibling read in this step already claimed, keyed by the issuing AI message."""
+        call_id = (getattr(request, "tool_call", None) or {}).get("id")
+        messages = (request.state or {}).get("messages") or []
+        issuer = next(
+            (
+                message
+                for message in reversed(messages)
+                if isinstance(message, AIMessage)
+                and any(call.get("id") == call_id for call in message.tool_calls)
+            ),
+            None,
+        )
+        if call_id is None or issuer is None or not issuer.id:
+            return None
+        configurable = (getattr(request.runtime, "config", None) or {}).get("configurable") or {}
+        key = (str(configurable.get("thread_id", "")), issuer.id)
+        claims = self._claimed.get(key)
+        if claims is None:
+            claims = self._claimed[key] = set()
+            while len(self._claimed) > _MAX_CLAIMED_STEPS:
+                self._claimed.popitem(last=False)
+        return claims
+
     def backend(self, request: ToolCallRequest) -> BackendProtocol | None:
         """The thread's files: its sandbox, behind the run's backend."""
         backend = getattr(request.runtime, "backend", None)
@@ -159,7 +192,13 @@ class SubdirAgentsReadMiddleware(AgentMiddleware):
         if backend is None:
             return [], []
         settled = self._settled_paths(request)
+        claims = self._step_claims(request)
+        if claims is not None:
+            settled |= claims
         paths = [path for path in _candidate_agents_paths(file_path) if path not in settled]
+        if claims is not None:
+            # Claimed before awaiting, so a sibling starting meanwhile skips these paths.
+            claims.update(paths)
         texts = await asyncio.gather(*(_read_agents_file(backend, path) for path in paths))
         read = list(zip(paths, texts, strict=True))
         return [(path, text) for path, text in read if text], [p for p, t in read if t == ""]
