@@ -25,6 +25,7 @@ class DashboardPrincipal:
     subject: str
     user_id: UUID | None
     langsmith_subject: str | None = None
+    tenant_id: str | None = None
     resolved_user: User | None = field(default=None, repr=False, compare=False)
 
     @classmethod
@@ -45,6 +46,7 @@ class DashboardPrincipal:
                 raise HTTPException(401, "invalid session user") from exc
             user_id = None
         external_id = session.get("langsmith_subject")
+        tenant_id = session.get("tenant_id")
         if provider == "langsmith" and (
             user_id is None
             or (subject.startswith("user:") and subject != f"user:{user_id}")
@@ -57,6 +59,7 @@ class DashboardPrincipal:
             subject,
             user_id,
             external_id if isinstance(external_id, str) else None,
+            tenant_id if isinstance(tenant_id, str) else None,
             session.user if isinstance(session, AuthorizedClaims) else None,
         )
 

@@ -107,6 +107,7 @@ class DashboardAuthentication:
                 "sub": user.session_login,
                 "user_id": str(user.id),
                 "langsmith_subject": identity.ls_user_id,
+                "tenant_id": identity.tenant_id,
                 "email": identity.user_email or user.email,
                 "avatar_url": user.avatar_url,
             },

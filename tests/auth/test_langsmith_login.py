@@ -296,12 +296,16 @@ async def test_langsmith_credentials_authenticate_without_a_robin_cookie(
             "headers": [(key.lower().encode(), value.encode()) for key, value in headers.items()],
         }
     )
-    assert (await oauth.require_session(request))["user_id"] == str(user.id)
+    session = await oauth.require_session(request)
+    assert session["user_id"] == str(user.id)
+    assert DashboardPrincipal.from_session(session).tenant_id == server.deployment_workspace
     if (
         headers.get("Authorization") in {f"Bearer {token}" for token in LANGSMITH_BEARERS}
         or "Cookie" in headers
     ):
-        assert (await require_principal(request)).person == user.session_login
+        principal = await require_principal(request)
+        assert principal.person == user.session_login
+        assert principal.tenant_id == server.deployment_workspace
     assert await agent_server_auth.authenticate(request.scope) == {
         "identity": user.session_login,
         "permissions": [],

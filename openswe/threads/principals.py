@@ -58,6 +58,7 @@ class Principal:
     started_by_id: str = ""
     started_by_name: str = ""
     created_by: str = ""
+    tenant_id: str | None = None
 
     @classmethod
     def of_bot(cls, key: LangSmithApiKey) -> Principal:
@@ -68,6 +69,7 @@ class Principal:
             started_by_id=f"bot:{key.workspace_id}",
             started_by_name=BOT_NAME,
             created_by="bot",
+            tenant_id=key.workspace_id,
         )
 
     @classmethod
@@ -108,22 +110,31 @@ class Principal:
             api_key_id=key.audit_id,
             enrichments=AuditLogEnrichments(actor_kind="person", actor_login=user.session_login),
         )
-        return cls.of_login(user.session_login, key.email or user.email or None)
+        return cls.of_login(
+            user.session_login, key.email or user.email or None, tenant_id=key.workspace_id
+        )
 
     @classmethod
-    def of_login(cls, login: str, email: str | None = None) -> Principal:
+    def of_login(
+        cls, login: str, email: str | None = None, *, tenant_id: str | None = None
+    ) -> Principal:
         return cls(
             kind="person",
             login=login,
             email=email,
             admin=ThreadIdentity(login).is_admin(email),
+            tenant_id=tenant_id,
         )
 
     @classmethod
     def of_person(cls, session: dict[str, Any]) -> Principal:
         principal = DashboardPrincipal.from_session(session)
         email = session.get("email")
-        return cls.of_login(principal.subject.strip(), email if isinstance(email, str) else None)
+        return cls.of_login(
+            principal.subject.strip(),
+            email if isinstance(email, str) else None,
+            tenant_id=principal.tenant_id,
+        )
 
     @property
     def machine(self) -> bool:
