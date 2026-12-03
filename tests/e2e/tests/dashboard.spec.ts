@@ -394,7 +394,7 @@ test.describe("Slack → web handoff (real dashboard UI)", () => {
         page.getByTestId("user-message").filter({ hasText: prompt }),
       ).toBeVisible();
       await expect(
-        page.getByRole("button", { name: "Add attachments" }),
+        page.getByRole("button", { name: "Upload files" }),
       ).toBeVisible();
       await waitForStateToContain(page, threadId, prompt);
       await existingChat.click();

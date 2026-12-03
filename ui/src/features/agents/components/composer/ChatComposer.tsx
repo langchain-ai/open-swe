@@ -1,11 +1,12 @@
 import { useQuery } from "@tanstack/react-query"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
+import { PaperclipIcon } from "@phosphor-icons/react/dist/ssr/Paperclip"
+import { IconButton } from "@langchain/macaw-components/IconButton"
 import { Text } from "@langchain/macaw-components/Text"
 import {
   ChatComposer as MacawChatComposer,
   ChatComposerAttachment,
-  ChatComposerAttachmentMenu,
   ChatComposerAttachments,
   ChatComposerToolbar,
 } from "@langchain/macaw-components/ChatComposer"
@@ -439,6 +440,7 @@ export const ChatComposer = memo(function ChatComposer({
   }
   const [draggingPath, setDraggingPath] = useState(false)
   const composerRef = useRef<HTMLDivElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const [focused, setFocused] = useState(false)
   const writing = focused && value.length > 0
   useEffect(() => {
@@ -1282,7 +1284,29 @@ export const ChatComposer = memo(function ChatComposer({
             </>
           }
         >
-          <ChatComposerAttachmentMenu disabled={disabled} />
+          <IconButton
+            type="button"
+            icon={PaperclipIcon}
+            iconWeight="regular"
+            label="Upload files"
+            color="secondary"
+            variant="plain"
+            size="sm"
+            disabled={disabled}
+            onClick={() => fileInputRef.current?.click()}
+          />
+          <input
+            ref={fileInputRef}
+            type="file"
+            hidden
+            multiple
+            disabled={disabled}
+            onChange={({ currentTarget }) => {
+              const files = Array.from(currentTarget.files ?? [])
+              currentTarget.value = ""
+              if (!disabled && files.length) void addFiles(files)
+            }}
+          />
         </ChatComposerToolbar>
       </MacawChatComposer>
 

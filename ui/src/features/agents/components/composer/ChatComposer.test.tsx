@@ -740,23 +740,15 @@ describe("ChatComposer options", () => {
     expect(onRepoChange).not.toHaveBeenCalled()
   })
 
-  it("offers attachments without a plan-mode toggle", async () => {
+  it("opens the file picker directly and accepts files without a MIME type", async () => {
     renderComposer(false)
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')
+    if (!input) throw new Error("Missing file input")
+    const openPicker = vi.fn()
+    input.addEventListener("click", openPicker)
 
-    fireEvent.keyDown(screen.getByRole("button", { name: "Add attachments" }), {
-      key: "Enter",
-    })
-
-    expect(
-      await screen.findByRole("menuitem", { name: "Upload files" })
-    ).toBeTruthy()
-    expect(screen.queryByRole("menuitem", { name: /plan mode/i })).toBeNull()
-  })
-
-  it("attaches files of any type, such as a typeless JSONL", async () => {
-    renderComposer(false)
-    const input =
-      document.querySelector<HTMLInputElement>('input[type="file"]')!
+    fireEvent.click(screen.getByRole("button", { name: "Upload files" }))
+    expect(openPicker).toHaveBeenCalledOnce()
 
     fireEvent.change(input, {
       target: { files: [new File(['{"a":1}\n'], "trace.jsonl")] },
