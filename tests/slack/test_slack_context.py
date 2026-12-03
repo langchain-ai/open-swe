@@ -24,6 +24,7 @@ from openswe.slack.channels import SlackChannel
 from openswe.slack.client import (
     format_slack_messages_for_prompt,
 )
+from openswe.slack.failures import SlackRequestError
 from openswe.slack.payloads import SlackChannelContext, SlackChannelPayload
 from openswe.slack.request import SlackRequest
 from openswe.source_context import SourceContext
@@ -1322,9 +1323,9 @@ async def test_signed_out_ask_preserves_account_and_private_boundaries(
         if boundary == "owned-person":
             threads.metadata.pop("owner_login")
             threads.metadata["owner_user_id"] = "11111111-1111-4111-8111-111111111111"
-        with pytest.raises(HTTPException) as exc:
+        with pytest.raises(SlackRequestError) as exc:
             await slack_webhooks._process_slack_mention_impl(request, None)
-        assert exc.value.status_code == 404
+        assert "only its owner can prompt it" in exc.value.user_message
     else:
         await slack_webhooks._process_slack_mention_impl(request, None)
         assert "prompt" in captured

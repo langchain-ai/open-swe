@@ -2,11 +2,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import HTTPException
 
 from openswe.github.comments import fetch_pr_comments_since_last_tag
 from openswe.slack import move as slack_move
 from openswe.slack import webhook
+from openswe.slack.failures import SlackRequestError
 from openswe.slack.request import SlackRequest
 from openswe.slack.tools import move_thread
 from openswe.threads.identity import ThreadIdentity
@@ -181,9 +181,8 @@ async def test_private_slack_edit_rejects_non_owner(monkeypatch):
         thread_id="private-thread",
         message_update=True,
     )
-    with pytest.raises(HTTPException) as exc:
+    with pytest.raises(SlackRequestError):
         await webhook._process_slack_mention_impl(request, None)
-    assert exc.value.status_code == 404
     queue.assert_not_awaited()
 
 

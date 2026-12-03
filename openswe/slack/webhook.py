@@ -49,7 +49,7 @@ from openswe.slack import client as slack_utils
 from openswe.slack.allowed_bots import AllowedSlackBot, resolve_allowed_slack_bot
 from openswe.slack.channels import SlackChannel
 from openswe.slack.dm import DmOrigin, dm_thread_title, is_concierge_thread, is_dm_channel
-from openswe.slack.failures import report_slack_failure
+from openswe.slack.failures import SlackRequestError, report_slack_failure
 from openswe.slack.parsed_message import ParsedSlackMessage
 from openswe.slack.payloads import SlackChannelContext
 from openswe.slack.request import SlackRequest
@@ -81,6 +81,10 @@ from openswe.webhooks import common
 
 _CONCIERGE_CONTEXT = prompt("runs/slack-concierge")
 _MESSAGE_UPDATE_PREAMBLE = prompt("runs/slack-message-update")
+_PRIVATE_THREAD_REFUSAL = (
+    "This Robin thread is private, so only its owner can prompt it. "
+    "Mention Robin in a new thread to start your own."
+)
 
 
 def _is_explicit_slack_request(
@@ -1063,10 +1067,16 @@ async def _process_slack_mention_impl(
     if authorization is not None and mapped_login is None:
         repo = None
         resolution = common.SlackRepoResolution()
-    thread_metadata = thread_record.authorize(
-        authorization.subject_for(thread_record.metadata) if authorization else "",
-        public_opening=allowed_bot is not None or signed_out_ask,
-    )
+    try:
+        thread_metadata = thread_record.authorize(
+            authorization.subject_for(thread_record.metadata) if authorization else "",
+            public_opening=allowed_bot is not None or signed_out_ask,
+        )
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        # A private thread refuses everyone but its owner; Retry can't change that.
+        raise SlackRequestError(_PRIVATE_THREAD_REFUSAL) from exc
     # A new thread's metadata links back to Slack. Looking that link up here keeps
     # it off the metadata write, which would otherwise wait on it before dispatch.
     opening_permalink = asyncio.ensure_future(
