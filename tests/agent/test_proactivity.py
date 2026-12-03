@@ -12,6 +12,7 @@ from openswe.analytics import posthog
 from openswe.github.pull_requests import PullRequest
 from openswe.jobs.queue import Job
 from openswe.proactivity import heartbeat as heartbeat_module
+from openswe.proactivity import proactivity_engine as engine_module
 from openswe.proactivity import signals as signals_module
 from openswe.proactivity.heartbeat import ProactiveHeartbeat
 from openswe.proactivity.proactivity_engine import OfferRefused, ProactivityEngine
@@ -119,8 +120,8 @@ class _CheckIns:
         ) -> CheckInSignals:
             return signals or CheckInSignals(since=since)
 
-        async def notify(_self: ProactiveHeartbeat, thread_id: str) -> None:
-            self.notified.append(thread_id)
+        async def notify(_user: User, *, key: str, url: str, **_: object) -> None:
+            self.notified.append(key)
 
         async def mark(_login: str, thread_id: str, *, viewed: bool, **_: object) -> None:
             if not viewed:
@@ -137,7 +138,8 @@ class _CheckIns:
         monkeypatch.setattr(heartbeat_module, "dispatch_agent_run", dispatch)
         monkeypatch.setattr(User, "merge_preferences", merge)
         monkeypatch.setattr(ProactiveHeartbeat, "_recent_threads", recent)
-        monkeypatch.setattr(ProactiveHeartbeat, "_notify", notify)
+        monkeypatch.setattr(engine_module.AppNotification, "send", notify)
+        monkeypatch.setattr(engine_module, "dashboard_thread_url", lambda thread_id: thread_id)
         monkeypatch.setattr(CheckInSignals, "gather", classmethod(gather))
 
 
@@ -171,22 +173,20 @@ async def test_check_ins_happen_in_one_thread_when_something_changed(
     assert "changes_requested" in check_ins.started[0]
     thread_id = check_ins.saved[0].proactive_thread_id
     assert check_ins.dispatched == [(thread_id, "enqueue")]
-    assert check_ins.surfaced == [thread_id]
-    assert check_ins.unread == [thread_id, thread_id]
+    assert check_ins.surfaced == check_ins.unread == check_ins.notified == []
     assert direct_user_run(RunConfig.parse({"source": "dashboard"}))
     assert not any(
         direct_user_run(RunConfig.parse({**configurable, "source": "dashboard"}))
         for configurable in check_ins.configurables
     )
-    assert check_ins.notified == [thread_id, thread_id]
     assert check_ins.saved[-1].proactive_checked_at == (NOW + timedelta(hours=1)).isoformat()
 
 
 async def test_posthog_correlates_check_in_engagement_without_sending_private_content(
     monkeypatch: pytest.MonkeyPatch, registry_db: None
 ) -> None:
-    thread = _thread(NOW)
-    _CheckIns(monkeypatch, {thread.thread_id: thread})
+    thread = _thread(NOW - timedelta(hours=1))
+    check_ins = _CheckIns(monkeypatch, {thread.thread_id: thread})
     user = User(
         id=uuid7(),
         preferences={
@@ -197,15 +197,13 @@ async def test_posthog_correlates_check_in_engagement_without_sending_private_co
     )
     monkeypatch.setattr(User, "github_login", property(lambda _: "alice"))
     monkeypatch.setenv("POSTHOG_API_KEY", "test-key")
-    configurable = {"github_login": "alice", "proactive_check_in": False}
-    config = {
-        "configurable": configurable,
-        "metadata": {
-            "proactive_check_in_id": posthog.ProactivityAnalytics.check_in_id(
-                user.id, NOW.isoformat()
-            )
-        },
+    configurable: dict[str, object] = {
+        "github_login": "alice",
+        "proactive_check_in": False,
+        "thread_id": thread.thread_id,
     }
+    check_in_id = posthog.ProactivityAnalytics.check_in_id(user.id, NOW.isoformat())
+    config = {"configurable": configurable, "metadata": {"proactive_check_in_id": check_in_id}}
 
     async def person(_cls: type[User], _provider: str, _login: str) -> User:
         return user
@@ -227,9 +225,12 @@ async def test_posthog_correlates_check_in_engagement_without_sending_private_co
         user.id, NOW, manual=False, outcome="started", pull_requests=1
     )
     assert not (await proactivity_tools.record_proactive_offer("one_off", 1))["ok"]
+    assert check_ins.notified == []
     configurable["proactive_check_in"] = True
     for position in (1, 1, 2):
         assert (await proactivity_tools.record_proactive_offer("one_off", position))["ok"]
+    assert thread.thread_id in check_ins.surfaced and thread.thread_id in check_ins.unread
+    assert set(check_ins.notified) == {f"proactive-check-in:{check_in_id}"}
     for _ in range(2):
         await ProactivityEngine.record_engagement(
             user, thread.thread_id, "Proactive Check-in Viewed"

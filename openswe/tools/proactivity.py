@@ -28,7 +28,7 @@ async def record_proactive_offer(
     kind: Literal["automation", "one_off"],
     position: Annotated[int, Field(ge=1, le=100)],
 ) -> dict[str, object]:
-    """Record one suggestion prepared for the private check-in reply."""
+    """Record one suggestion prepared for the private check-in reply, surfacing the check-in."""
     config = get_config()
     cfg = RunConfig.from_config(config)
     check_in_id = (config.get("metadata") or {}).get("proactive_check_in_id")
@@ -49,6 +49,8 @@ async def record_proactive_offer(
         offer_position=position,
         offer_kind=kind,
     )
+    if cfg.thread_id:
+        await ProactivityEngine.for_user(person).surface(cfg.thread_id, check_in_id)
     return {"ok": True}
 
 

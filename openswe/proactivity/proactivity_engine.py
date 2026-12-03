@@ -6,16 +6,20 @@ which every check-in reads before suggesting anything again.
 
 import logging
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Literal, Self
 from uuid import UUID
 
 from openswe.analytics.capture import fail_soft
 from openswe.analytics.posthog import ProactivityAnalytics
+from openswe.notifications.service import AppNotification
 from openswe.prompts import prompt
 from openswe.schedules import store as schedules
+from openswe.threads.read_state import THREAD_READ_STATES
 from openswe.threads.store import THREADS
 from openswe.threads.summary import DASHBOARD_SOURCE, thread_is_owner, thread_source
 from openswe.users import User
+from openswe.utils.dashboard_links import dashboard_thread_url
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +90,31 @@ class ProactivityEngine:
         current = ProactivityAnalytics.check_in_id(user.id, preferences.proactive_checked_at)
         if check_in_id is None or check_in_id == current:
             await ProactivityAnalytics.record(user.id, event, check_in_id=current)
+
+    async def surface(self, thread_id: str, check_in_id: str) -> None:
+        """Bring a check-in that has suggestions to the person: unread, on top and notified.
+
+        A check-in with nothing for them stays quiet, so this waits for its first suggestion."""
+        if self.user.typed_preferences.proactive_thread_id != thread_id:
+            return
+        now_ms = int(datetime.now(UTC).timestamp() * 1000)
+        # A system run leaves the thread's activity time alone; the check-in should surface it.
+        await THREADS.update(thread_id, {"updated_at_ms": now_ms})
+        # Only a run the person asked for marks its reply unread, and no one asked for this one.
+        await THREAD_READ_STATES.set(
+            self.login, thread_id, viewed=False, run_id=None, viewed_at_ms=now_ms
+        )
+        url = dashboard_thread_url(thread_id)
+        if url is None:
+            return
+        await AppNotification.send(
+            self.user,
+            key=f"proactive-check-in:{check_in_id}",
+            title="Robin checked in",
+            body="Robin has suggestions from what changed in your work.",
+            url=url,
+            fallback_text=f"Robin has suggestions from what changed in your work. <{url}|Open>",
+        )
 
     async def accepted(
         self, *, subject: str, details: str, triggers: list[schedules.TriggerConfig]

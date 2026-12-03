@@ -26,13 +26,11 @@ from openswe.dispatch import dispatch_agent_run, follow_up_configurable
 from openswe.input_messages import InputMessageContext, SystemIdentity
 from openswe.jobs import queue
 from openswe.jobs.queue import Job
-from openswe.notifications.service import AppNotification
 from openswe.proactivity.proactivity_engine import ProactivityEngine
 from openswe.proactivity.signals import CheckInSignals
 from openswe.prompts import prompt
 from openswe.slack.availability import ReviewerAvailability
 from openswe.threads.index import IndexedThread, ThreadSearch
-from openswe.threads.read_state import THREAD_READ_STATES
 from openswe.threads.runs import start_dashboard_thread
 from openswe.threads.store import THREADS
 from openswe.threads.summary import (
@@ -43,7 +41,6 @@ from openswe.threads.summary import (
     thread_source,
 )
 from openswe.users import User, UserPreferencesPatch
-from openswe.utils.dashboard_links import dashboard_thread_url
 from openswe.utils.thread_participants import participant_search_filters
 
 logger = logging.getLogger(__name__)
@@ -195,7 +192,7 @@ class ProactiveHeartbeat:
         elif not (signals.changed or self.manual or self._due_for_full_check_in()):
             outcome = "nothing_changed"
         else:
-            outcome, thread_id = await self._check_in(
+            outcome = await self._check_in(
                 prompt(
                     "proactivity/check-in",
                     now=self.now.isoformat(timespec="minutes"),
@@ -216,8 +213,6 @@ class ProactiveHeartbeat:
                 ),
                 thread,
             )
-            if signals.changed:
-                await self._notify(thread_id)
         return outcome, signals.counts()
 
     def _since(self) -> datetime:
@@ -233,10 +228,8 @@ class ProactiveHeartbeat:
     def _due_for_full_check_in(self) -> bool:
         return self.now - self._since() >= FULL_CHECK_IN_AFTER
 
-    async def _check_in(
-        self, check_in: str, thread: IndexedThread | None
-    ) -> tuple[BeatOutcome, str]:
-        """Start the check-in run, leaving its thread unread; how it started and the thread."""
+    async def _check_in(self, check_in: str, thread: IndexedThread | None) -> BeatOutcome:
+        """Start the check-in run; it surfaces the thread only once it records a suggestion."""
         context: InputMessageContext = {
             "sender_id": _SYSTEM["id"],
             "surface": "automation",
@@ -245,7 +238,6 @@ class ProactiveHeartbeat:
         checked_at = self.now.isoformat()
         check_in_run = {"proactive_check_in": True}
         check_in_id = ProactivityAnalytics.check_in_id(self.engine.user.id, checked_at)
-        now_ms = int(datetime.now(UTC).timestamp() * 1000)
         if thread is not None:
             await dispatch_agent_run(
                 thread.thread_id,
@@ -258,10 +250,7 @@ class ProactiveHeartbeat:
                 metadata={"proactive_review": "checking_in", "proactive_check_in_id": check_in_id},
                 multitask_strategy="enqueue",
             )
-            # A system run leaves the thread's activity time alone; the check-in should surface it.
-            await THREADS.update(thread.thread_id, {"updated_at_ms": now_ms})
             outcome: BeatOutcome = "checking_in"
-            thread_id = thread.thread_id
             patch = UserPreferencesPatch(proactive_checked_at=checked_at)
         else:
             thread_id = await start_dashboard_thread(
@@ -281,11 +270,7 @@ class ProactiveHeartbeat:
                 proactive_thread_id=thread_id, proactive_checked_at=checked_at
             )
         await self.engine.user.merge_preferences(patch)
-        # Only a run the person asked for marks its reply unread, and no one asked for this one.
-        await THREAD_READ_STATES.set(
-            self.engine.login, thread_id, viewed=False, run_id=None, viewed_at_ms=now_ms
-        )
-        return outcome, thread_id
+        return outcome
 
     async def _check_in_thread(self) -> IndexedThread | None:
         """The person's check-in thread, while it is still their own private dashboard thread."""
@@ -312,19 +297,6 @@ class ProactiveHeartbeat:
             "pending",
             "running",
         }
-
-    async def _notify(self, thread_id: str) -> None:
-        url = dashboard_thread_url(thread_id)
-        if url is None:
-            return
-        await AppNotification.send(
-            self.engine.user,
-            key=f"proactive-check-in:{thread_id}:{self.now.isoformat(timespec='hours')}",
-            title="Robin checked in",
-            body="Robin looked at what changed in your work.",
-            url=url,
-            fallback_text=f"Robin checked in on your work. <{url}|Open>",
-        )
 
     async def _recent_threads(self) -> list[IndexedThread]:
         """The person's own threads active within ``LOOKBACK``, newest activity first."""
