@@ -18,6 +18,9 @@ import {
   useState,
 } from "react"
 import { Banner } from "@langchain/macaw-components/Banner"
+import { Link } from "@langchain/macaw-components/Link"
+import { SlackLogoIcon } from "@phosphor-icons/react/dist/ssr/SlackLogo"
+import { SlackLinks } from "@/lib/slack-links"
 import { ConversationLoading } from "@/features/agents/components/ConversationLoading"
 import { LoadError, useLoadTimedOut } from "@/components/LoadError"
 
@@ -162,6 +165,10 @@ export function AgentThreadView({
     (thread.threadCategory !== "automation" ||
       thread.automationCanPost === true) &&
     (!thread.adminThread || session.data?.is_admin === true)
+  const slackThreadUrl =
+    !canPost && thread.sourceUrl
+      ? SlackLinks.normalize(thread.sourceAppUrl ?? thread.sourceUrl)
+      : undefined
   // The review page shows its PR's status itself; don't poll it a second time here.
   const pullRequests = taskPullRequests(thread)
   const pullRequestStatus = useAgentThreadPullRequestStatus(
@@ -1074,6 +1081,21 @@ export function AgentThreadView({
                         : thread.adminThread
                           ? "Only Robin admins can send messages in this thread"
                           : "You can't send messages in this thread"
+                }
+                placeholderAction={
+                  slackThreadUrl && (
+                    <Link
+                      href={slackThreadUrl}
+                      variant="sm"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      leftDecorator={SlackLogoIcon}
+                      iconWeight="fill"
+                      className="gap-space-1"
+                    >
+                      Open Slack thread
+                    </Link>
+                  )
                 }
                 autoFocus={canPost && !embedded}
                 canOffload={!isStreaming}

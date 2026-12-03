@@ -44,6 +44,7 @@ import { SlackUserMention } from "../messages/SlackMrkdwn"
 import { SkillBadge } from "../SkillBadge"
 import { splitPromptIntoSegments } from "./composerMentions"
 import { basenameOfPath, serializeComposerFileLink } from "./composerTrigger"
+import type { ReactNode } from "react"
 import type { InitialConfigType } from "@lexical/react/LexicalComposer"
 import type {
   EditorState,
@@ -688,6 +689,8 @@ interface ComposerPromptEditorProps {
   disabled?: boolean
   skillNames?: ReadonlySet<string>
   placeholder: string
+  /** Interactive content shown after the placeholder, such as a link out. */
+  placeholderAction?: ReactNode
   className?: string
   editorRef: React.RefObject<ComposerPromptEditorHandle | null>
   onChange: (value: string, cursor: number) => void
@@ -702,6 +705,7 @@ function ComposerPromptEditorInner({
   disabled = false,
   skillNames = EMPTY_SKILL_NAMES,
   placeholder,
+  placeholderAction,
   className,
   editorRef,
   onChange,
@@ -862,6 +866,11 @@ function ComposerPromptEditorInner({
         placeholder={
           <div className="pointer-events-none absolute inset-0 text-sm leading-relaxed text-placeholder">
             {placeholder}
+            {placeholderAction && (
+              <span className="pointer-events-auto ml-space-2 inline-flex align-middle">
+                {placeholderAction}
+              </span>
+            )}
           </div>
         }
       />

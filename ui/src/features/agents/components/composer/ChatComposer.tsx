@@ -13,6 +13,7 @@ import {
 import { ComposerCommandMenu } from "./ComposerCommandMenu"
 import { FuzzySearch } from "@/lib/fuzzySearch"
 import { ComposerReplyCards } from "./ComposerReplyCards"
+import type { ReactNode } from "react"
 import type { PendingReply } from "./ComposerReplyCards"
 import { ComposerPrimaryAction, useComposerRun } from "./ComposerPrimaryActions"
 import {
@@ -189,6 +190,8 @@ const composerDrafts = new ComposerDrafts()
 export interface ChatComposerProps {
   draftKey?: string
   placeholder?: string
+  /** Interactive content shown after the placeholder, such as a link out. */
+  placeholderAction?: ReactNode
   autoFocus?: boolean
   compact?: boolean
   disabled?: boolean
@@ -378,6 +381,7 @@ export function buildCommandItems(
 export const ChatComposer = memo(function ChatComposer({
   draftKey,
   placeholder = "Ask Robin to build, fix bugs, explore",
+  placeholderAction,
   autoFocus = false,
   compact = false,
   disabled = false,
@@ -1250,6 +1254,7 @@ export const ChatComposer = memo(function ChatComposer({
                 : `Send a message to queue next, or ${alternateShortcut} to steer...`
               : placeholder
           }
+          placeholderAction={placeholderAction}
           skillNames={skillNames}
           value={value}
         />
