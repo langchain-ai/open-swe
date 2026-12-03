@@ -26,6 +26,7 @@ import { DropdownMenuItem } from "@/components/MenuItem"
 import type {
   AgentPullRequest,
   AgentPullRequestHealth,
+  AgentThread,
   ThreadFixScope,
 } from "@/features/agents/lib/types"
 import { SplitButton } from "@/components/SplitButton"
@@ -116,7 +117,24 @@ export function pullRequestTone(
 }
 
 function healthKey(repoFullName: string, number: number): string {
-  return `${repoFullName}#${number}`
+  return `${repoFullName.toLowerCase()}#${number}`
+}
+
+/** A thread's pull requests after those its task workers opened, so its own latest shows first. */
+export function taskPullRequests(
+  thread: Pick<AgentThread, "pullRequests" | "taskWorkers">
+): Array<AgentPullRequest> {
+  const own = thread.pullRequests ?? []
+  const ownKeys = new Set(
+    own.map((pr) => healthKey(pr.repoFullName, pr.number))
+  )
+  const workers = new Map(
+    (thread.taskWorkers ?? [])
+      .flatMap((worker) => worker.pullRequests ?? [])
+      .map((pr) => [healthKey(pr.repoFullName, pr.number), pr] as const)
+      .filter(([key]) => !ownKeys.has(key))
+  )
+  return [...workers.values(), ...own]
 }
 
 function HealthItem({

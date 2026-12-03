@@ -101,6 +101,7 @@ async def test_thread_context_requires_tracked_pull_before_token_lookup(
     token = AsyncMock(return_value="oauth-token")
     patch_thread_module(monkeypatch, "_readable_thread_metadata", readable)
     monkeypatch.setattr(profiles, "get_valid_access_token", token)
+    monkeypatch.setattr(handlers, "sidebar_memberships", AsyncMock(return_value={}))
 
     with pytest.raises(HTTPException) as exc_info:
         await handlers.get_dashboard_thread_pull_request_context(

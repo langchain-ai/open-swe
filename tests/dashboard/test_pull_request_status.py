@@ -453,6 +453,7 @@ async def test_thread_status_authorizes_read_access_before_token_or_metadata_use
     patch_thread_module(monkeypatch, "_readable_thread_metadata", readable)
     monkeypatch.setattr(profiles, "get_valid_access_token", token)
     patch_thread_module(monkeypatch, "get_pull_request_statuses", statuses)
+    monkeypatch.setattr(handlers, "sidebar_memberships", AsyncMock(return_value={}))
 
     result = await handlers.get_dashboard_thread_pull_request_status(
         "thread-1", "teammate", email="teammate@example.com"
@@ -463,6 +464,40 @@ async def test_thread_status_authorizes_read_access_before_token_or_metadata_use
     assert github.http.headers["Authorization"] == "Bearer oauth-token"
     assert tracked == records
     assert result == {"pullRequests": [{"number": 1}, {"number": 2}]}
+
+
+async def test_coordinator_status_includes_its_readable_workers_pull_requests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    own = {"repo_full_name": "o/fleet", "number": 1}
+    worker_pr = {"repo_full_name": "o/infra", "number": 2}
+
+    async def readable(thread_id: str, *, login: str | None = None, email: str | None = None):
+        return {"pull_requests": [own]}
+
+    async def readable_workers(thread_ids, login, email):
+        assert sorted(thread_ids) == ["hidden-worker", "worker"]
+        return {
+            "worker": {
+                "thread_id": "worker",
+                "metadata": {"pull_requests": [worker_pr, {**own, "repo_full_name": "O/Fleet"}]},
+            }
+        }
+
+    workers = AsyncMock(return_value={"worker": object(), "hidden-worker": object()})
+    statuses = AsyncMock(return_value=[])
+    patch_thread_module(monkeypatch, "_readable_thread_metadata", readable)
+    monkeypatch.setattr(profiles, "get_valid_access_token", AsyncMock(return_value="token"))
+    patch_thread_module(monkeypatch, "get_pull_request_statuses", statuses)
+    monkeypatch.setattr(handlers, "sidebar_memberships", workers)
+    monkeypatch.setattr(handlers, "_readable_threads_by_id", readable_workers)
+
+    await handlers.get_dashboard_thread_pull_request_status("coordinator", "owner")
+
+    assert workers.await_args.args == (["coordinator"],)
+    assert workers.await_args.kwargs == {"workers_of": True}
+    _, tracked = statuses.await_args.args
+    assert tracked == [own, worker_pr]
 
 
 async def test_thread_status_read_denial_does_not_resolve_oauth_token(

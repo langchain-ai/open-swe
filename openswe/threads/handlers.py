@@ -5,6 +5,7 @@ import logging
 import posixpath
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
@@ -22,11 +23,14 @@ from openswe.message_queue import QueuedMessage, QueuedPreview
 from openswe.review.session import ReviewSession, ReviewSessionMetadata
 from openswe.sandboxes.browsers import ThreadBrowser
 from openswe.slack.client import parse_github_pr_url
+from openswe.tasks.store import sidebar_memberships
 from openswe.threads.access import _authorized_thread, _readable_thread_metadata
 from openswe.threads.creation import TITLE_LOCKED_KEY, create_thread
 from openswe.threads.identity import ThreadIdentity
 from openswe.threads.index import STOPPED_AT_KEY
 from openswe.threads.listing import (
+    _readable_threads_by_id,
+    _thread_metadata,
     attach_task_workers,
     list_unresolved_dashboard_threads,
     settle_review_walkthrough,
@@ -544,14 +548,53 @@ def _tracked_pull_requests(metadata: Mapping[str, Any]) -> list[object]:
     ]
 
 
+@dataclass(frozen=True)
+class TaskPullRequests:
+    """The pull requests a thread tracks, with those of the task workers it coordinates."""
+
+    records: list[object]
+
+    @classmethod
+    async def read(
+        cls, thread_id: str, metadata: Mapping[str, Any], login: str, email: str | None
+    ) -> TaskPullRequests:
+        records = _tracked_pull_requests(metadata)
+        workers = await sidebar_memberships([thread_id], workers_of=True)
+        readable = await _readable_threads_by_id(list(workers), login, email)
+        seen = {cls._key(record) for record in records}
+        for worker in readable.values():
+            for record in _tracked_pull_requests(_thread_metadata(worker)):
+                if (key := cls._key(record)) not in seen:
+                    seen.add(key)
+                    records.append(record)
+        return cls(records)
+
+    @staticmethod
+    def _key(record: object) -> tuple[object, object] | None:
+        if not isinstance(record, Mapping):
+            return None
+        repo = record.get("repo_full_name")
+        return (repo.lower() if isinstance(repo, str) else repo, record.get("number"))
+
+    def find(self, repo_full_name: str, number: int) -> object | None:
+        return next(
+            (
+                record
+                for record in self.records
+                if self._key(record) == (repo_full_name.lower(), number)
+            ),
+            None,
+        )
+
+
 async def get_dashboard_thread_pull_request_status(
     thread_id: str, login: str, *, email: str | None = None
 ) -> dict[str, Any]:
-    """Return live GitHub health for every pull request tracked by the thread."""
+    """Return live GitHub health for every pull request tracked by the thread or its workers."""
     if ThreadIdentity(login).user_id is not None:
         raise HTTPException(403, "GitHub is not linked for this thread")
     metadata = await _readable_thread_metadata(thread_id, login=login, email=email)
-    tracked = _tracked_pull_requests(metadata)
+    tracked = (await TaskPullRequests.read(thread_id, metadata, login, email)).records
     if not tracked:
         return {"pullRequests": []}
     async with GitHubClient.as_user(login) as github:
@@ -583,16 +626,8 @@ async def get_dashboard_thread_pull_request_context(
     if ThreadIdentity(login).user_id is not None:
         raise HTTPException(403, "GitHub is not linked for this thread")
     metadata = await _readable_thread_metadata(thread_id, login=login, email=email)
-    record = next(
-        (
-            candidate
-            for candidate in _tracked_pull_requests(metadata)
-            if isinstance(candidate, Mapping)
-            and candidate.get("repo_full_name") == repo_full_name
-            and candidate.get("number") == number
-        ),
-        None,
-    )
+    tracked = await TaskPullRequests.read(thread_id, metadata, login, email)
+    record = tracked.find(repo_full_name, number)
     if record is None:
         raise HTTPException(404, "pull request is not tracked by this thread")
     async with GitHubClient.as_user(login) as github:

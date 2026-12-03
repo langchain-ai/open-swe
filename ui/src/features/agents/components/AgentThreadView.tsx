@@ -42,7 +42,10 @@ import { SIBLING_COLUMN_MIN_WIDTH } from "@/features/agents/components/panel/Rig
 import { AgentPromptBar } from "@/features/agents/components/AgentPromptBar"
 import { AgentComposerDock } from "@/features/agents/components/composer/AgentComposerDock"
 import { PullRequestPreviewProvider } from "@/features/agents/components/PullRequestPreview"
-import { ThreadPullRequests } from "@/features/agents/components/ThreadPullRequests"
+import {
+  ThreadPullRequests,
+  taskPullRequests,
+} from "@/features/agents/components/ThreadPullRequests"
 import {
   readStoredPanelCollapsed,
   writeStoredPanelCollapsed,
@@ -160,9 +163,10 @@ export function AgentThreadView({
       thread.automationCanPost === true) &&
     (!thread.adminThread || session.data?.is_admin === true)
   // The review page shows its PR's status itself; don't poll it a second time here.
+  const pullRequests = taskPullRequests(thread)
   const pullRequestStatus = useAgentThreadPullRequestStatus(
     thread.id,
-    !embedded && (thread.pullRequests?.length ?? 0) > 0
+    !embedded && pullRequests.length > 0
   )
   const pullRequestHealth = pullRequestStatus.isError
     ? undefined
@@ -938,7 +942,7 @@ export function AgentThreadView({
               value={canPost ? submitText : undefined}
             >
               <PullRequestPreviewProvider
-                pullRequests={thread.pullRequests ?? []}
+                pullRequests={pullRequests}
                 health={pullRequestHealth}
                 healthUnavailable={pullRequestStatus.isError}
               >
@@ -1036,7 +1040,7 @@ export function AgentThreadView({
             <AgentComposerDock>
               {!embedded && (
                 <ThreadPullRequests
-                  pullRequests={thread.pullRequests ?? []}
+                  pullRequests={pullRequests}
                   health={pullRequestHealth}
                   healthUnavailable={pullRequestStatus.isError}
                   onFix={fixPullRequest}
