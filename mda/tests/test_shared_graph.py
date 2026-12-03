@@ -15,6 +15,7 @@ import httpx
 import httpx2
 import pytest
 from deepagents.backends import StateBackend
+from deepagents.backends.local_shell import LocalShellBackend
 from deepagents.backends.protocol import ExecuteResponse, SandboxBackendProtocol
 from deepagents.middleware.summarization import DEEPAGENTS_DEFAULT_SUMMARY_PROMPT
 from langchain.agents.middleware import AgentMiddleware
@@ -2170,6 +2171,82 @@ async def test_recovered_model_failure_preserves_interpreter_state(
             _catalog("lookup", "grant").model_copy(update={"code_only": ["lookup"]}),
         ),
     )
+
+
+async def test_an_eval_block_stays_inline_and_a_moved_output_reads_back_whole(
+    monkeypatch: pytest.MonkeyPatch, backend_calls: BackendCalls, tmp_path: Path
+) -> None:
+    cap = run_tools.EVAL_MAX_RESULT_CHARS
+    outputs: dict[str, str] = {}
+    original = GenericFakeChatModel._agenerate
+
+    async def generate(
+        model: GenericFakeChatModel, messages: list[BaseMessage], **kwargs: object
+    ) -> ChatResult:
+        outputs.update(
+            {str(m.tool_call_id): m.text for m in messages if isinstance(m, ToolMessage)}
+        )
+        return await original(model, messages)
+
+    class Sandbox(LocalShellBackend):
+        """Files on disk under ``tmp_path``; every command succeeds without running."""
+
+        async def aexecute(self, command: str, **kwargs: object) -> ExecuteResponse:
+            return ExecuteResponse(output="ok", exit_code=0)
+
+    def resolve(
+        sandbox: SandboxDefinition, config: ManagedRunConfig | None, *args: object
+    ) -> SandboxBackendProtocol:
+        return Sandbox(root_dir=tmp_path, virtual_mode=True)
+
+    monkeypatch.setattr(mda_runtime, "_resolve_managed_sandbox", resolve)
+    monkeypatch.setattr(GenericFakeChatModel, "_agenerate", generate)
+    moved_path = "/large_tool_results/moved"
+    calls = [
+        # One block at the cap, with escaping, stays inline.
+        ToolCall(
+            name="eval", args={"code": f"'<'.repeat(4000) + '^'.repeat({cap - 4000})"}, id="lone"
+        ),
+        # Console output and result together past the limit move to a file.
+        ToolCall(
+            name="eval",
+            args={"code": f"console.log('~'.repeat({cap})); '^'.repeat({cap})"},
+            id="moved",
+        ),
+        # Read back as the preview says: the console output's line, then the result's.
+        ToolCall(
+            name="read_file", args={"file_path": moved_path, "offset": 1, "limit": 1}, id="stdout"
+        ),
+        ToolCall(
+            name="read_file", args={"file_path": moved_path, "offset": 3, "limit": 1}, id="result"
+        ),
+        ToolCall(name="eval", args={"code": f"'^'.repeat({cap + 1})"}, id="over-cap"),
+    ]
+    monkeypatch.setattr(
+        agent,
+        "_DEFAULT_MODEL",
+        GenericFakeChatModel(
+            messages=iter(
+                [AIMessage(content="", tool_calls=[call]) for call in calls]
+                + [AIMessage(content="done")]
+            )
+        ),
+    )
+    catalog = _catalog("lookup", "grant").model_copy(update={"code_only": ["lookup"]})
+
+    await _run(InMemoryStore(), "eval-output", _context("agent", "eval-output", catalog))
+
+    moved_files = {path.name for path in (tmp_path / "large_tool_results").iterdir()}
+    assert moved_files == {"moved"}
+    assert "&lt;" * 4000 + "^" * (cap - 4000) in outputs["lone"]
+    assert "[truncated" not in outputs["lone"]
+    assert moved_path in outputs["moved"] and len(outputs["moved"]) < 10_000
+    assert "~" * cap in outputs["stdout"]
+    assert "^" * cap + "</result>" in outputs["result"]
+    assert "truncated" not in outputs["stdout"] + outputs["result"]
+    # A single block past the cap is cut, and stays inline.
+    assert "^" * cap not in outputs["over-cap"] and "^" * (cap - 100) in outputs["over-cap"]
+    assert "[truncated" in outputs["over-cap"]
 
 
 async def test_a_tool_result_the_interpreter_cannot_take_fails_the_eval_not_the_run() -> None:

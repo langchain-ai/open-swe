@@ -15,6 +15,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
+from deepagents.middleware.filesystem import NUM_CHARS_PER_TOKEN
 from langchain.agents.middleware import AgentMiddleware, ModelCallLimitMiddleware
 from langchain.agents.middleware.types import AgentState, ModelRequest, ModelResponse
 from langchain_core.language_models import BaseChatModel
@@ -54,6 +55,16 @@ _TASK_TOOL: Final = "task"
 _EVAL_TOOL: Final = "eval"
 # Starts the id of the message listing the tools code mode calls.
 _CODE_TOOLS: Final = "code-tools:"
+# The longest tool result the agent's FilesystemMiddleware keeps in the conversation, at
+# create_deep_agent's default token limit; it writes a longer one, `eval`'s included, to a
+# file whole and leaves a preview and the file's path. It is also the most one read_file
+# returns, and read_file pages only by whole lines, so a longer line's tail is out of its reach.
+_TOOL_RESULT_INLINE_CHARS: Final = NUM_CHARS_PER_TOKEN * 20_000
+# An eval cuts its result, and separately its console output, past this. A fifth of the
+# limit is left for the block's tags, read_file's header and the result's XML escaping
+# (`<` and `>` grow by 3 characters, `&` by 4), so one block alone stays inline, and a result
+# and console output moved to a file together can each be read back whole with read_file.
+EVAL_MAX_RESULT_CHARS: Final = _TOOL_RESULT_INLINE_CHARS * 4 // 5
 
 ToolHandler = Callable[[ToolCallRequest], Awaitable[ToolMessage | Command]]
 ModelHandler = Callable[[ModelRequest], Awaitable[ModelResponse]]
@@ -414,6 +425,7 @@ class RunCodeInterpreter(CodeInterpreterMiddleware):
             ptc=[],
             subagents=subagents,
             mode=mode,
+            max_result_chars=EVAL_MAX_RESULT_CHARS,
             resolve_tool=None if backend_tools is None else backend_tools.tool,
         )
 
