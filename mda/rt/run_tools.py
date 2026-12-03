@@ -48,6 +48,7 @@ from rt.search_tools import resolve_tool, run_tool_index, search_tools_tool
 from rt.slack_move import MOVE_TOOL, SlackMoveMiddleware
 from rt.tools import backend_tool, operation_tool, run_id
 from rt.tracing import MIDDLEWARE_TRACE_POLICY
+from rt.turn_order import TurnOrder
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +92,7 @@ class RunTools:
         self._backend = backend
         self._files = files
         self._operations = [operation_tool(spec, backend) for spec in catalog.operations]
+        self.runs_last = frozenset(spec.name for spec in catalog.operations if spec.runs_last)
         # None until the run connects to the MCP servers its catalog names.
         self._mcp: McpTools | None = None if catalog.mcp_servers else McpTools()
         self._connecting = asyncio.Lock()
@@ -283,6 +285,7 @@ class RunToolsMiddleware(AgentMiddleware):
         self._backend_tools = backend_tools
         # The ``task`` tool as each run describes its subagents, by the description.
         self._task_tools = RunLocal[dict[tuple[int, str], BaseTool]](dict)
+        self._turns = RunLocal[TurnOrder](TurnOrder)
 
     async def abefore_model(self, state: AgentState, runtime: Runtime) -> None:  # noqa: ARG002
         # In a node of its own: a person asked to grant a connection resumes this node
@@ -329,8 +332,15 @@ class RunToolsMiddleware(AgentMiddleware):
     async def awrap_tool_call(
         self, request: ToolCallRequest, handler: ToolHandler
     ) -> ToolMessage | Command:
-        name = request.tool_call["name"]
         tools = await self._toolsets.ready(request.state)
+        return await self._turns.get(current_run()).run(
+            request, lambda call: self._call(call, handler, tools), tools.runs_last
+        )
+
+    async def _call(
+        self, request: ToolCallRequest, handler: ToolHandler, tools: RunTools
+    ) -> ToolMessage | Command:
+        name = request.tool_call["name"]
         # Subagents have no `eval`, so they call the run's tools directly in either mode.
         code_arm = tools.catalog.tool_mode == "code" and self._subagent is None
         wrong_mode = (tools.catalog.tool_mode == "traditional" and name == _EVAL_TOOL) or (

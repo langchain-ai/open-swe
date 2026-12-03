@@ -1,6 +1,7 @@
 Post all current findings to the PR as a GitHub Review.
 
 Call this once at the end of a review run, after you have finished adding findings (and, on a re-review, after marking resolved findings via ``update_finding``).
+It runs after the other tool calls in its turn, ``eval`` included, so it may share a turn with the last ``update_finding`` or ``record_app_review_outcome`` calls.
 The tool posts one GitHub PR Review for eligible inline findings, records the GitHub comment/thread IDs for future re-reviews, resolves GitHub threads for findings now marked resolved, and advances the reviewer thread's ``last_reviewed_sha``.
 
 On a re-review with no new findings or assessment, it skips posting a new GitHub Review but still resolves fixed threads and updates reviewer state.

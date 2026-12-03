@@ -982,6 +982,16 @@ def call_seconds(name: str) -> float | None:
     return QUICK_CALL_SECONDS if name in _QUICK_CALLS else None
 
 
+# Tools whose call waits for the other calls of its turn, such as the findings a review
+# publishes.
+_RUNS_LAST = frozenset({"publish_review"})
+
+
+def runs_last(name: str) -> bool:
+    """Whether a call of a tool waits for the other calls of its turn to finish first."""
+    return name in _RUNS_LAST
+
+
 def code_only(name: str) -> bool:
     """Whether code mode offers a tool only from code, keeping its schema off the model's list."""
     return callable_from_code(name) and name not in _DIRECT_IN_CODE_MODE

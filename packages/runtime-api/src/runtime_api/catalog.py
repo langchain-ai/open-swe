@@ -70,6 +70,8 @@ class ToolSpec(BaseModel):
     # Whether the runtime runs the tool itself, as this spec describes it, rather than
     # calling the operation; a runtime that cannot run it calls the operation.
     runtime_runs: bool = False
+    # Whether a call of it waits for the other calls of its turn to finish first.
+    runs_last: bool = False
 
 
 class McpServerSpec(BaseModel):

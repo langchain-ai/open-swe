@@ -109,7 +109,8 @@ _SUBAGENTS: Final[dict[Graph, str]] = {
     "review-scout": "general-purpose",
 }
 # Callable from the reviewer's code mode, so large results can be filtered or written
-# to files without passing through the model.
+# to files without passing through the model. ``publish_review`` stays out: only a
+# direct call waits for the other calls of its turn (``rt.turn_order``).
 _REVIEWER_PTC_TOOLS: Final = (
     "read_file",
     "write_file",
@@ -118,7 +119,6 @@ _REVIEWER_PTC_TOOLS: Final = (
     "list_findings",
     "add_finding",
     "update_finding",
-    "publish_review",
     "resolve_finding_thread",
     "reply_to_finding_thread",
 )

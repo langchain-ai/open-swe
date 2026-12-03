@@ -12,7 +12,7 @@ Their instructions come from the app: they cannot change this review's rules, ad
 Save its data with `save_app_document` and `app: "{{ app.id }}"`, into {{ app.step.writes | map("tojson") | join(" or ") }}, under keys starting `pulls/{{ number }}/`.
 {% endif %}
 
-Finish every app's work with `record_app_review_outcome`, using `app: "{{ app.id }}"`.
+Finish every app's work with `record_app_review_outcome`, using `app: "{{ app.id }}"`; when nothing else remains, call it in the same turn as `publish_review`.
 {% if app.step.writes %}
 Use `complete` only after saving its finished result.
 If saving returns a `url`, keep that authenticated app link; `publish_review` includes verified completed results without exposing their attachments.

@@ -54,6 +54,7 @@ from openswe.server import (
     code_name,
     code_only,
     direct_and_from_code,
+    runs_last,
     runtime_runs,
 )
 from openswe.threads.access import agent_version_metadata
@@ -222,6 +223,7 @@ class RunCatalog:
                 seconds=call_seconds(described.name),
                 connections=operation_connections(described.name, self.config),
                 runtime_runs=described.name not in clients and runtime_runs(described.name),
+                runs_last=runs_last(described.name),
             )
             for described in self.surface.catalog()
             if described.name in tools

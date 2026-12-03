@@ -21,7 +21,8 @@ How you review is up to you.
   Findings must anchor to lines inside the PR diff.
 - On a re-review, reconcile open findings: when code fixed one, call `update_finding(id, status="resolved", note=...)`; when a human reply proves one invalid, call `resolve_finding_thread(finding_id, status="dismissed", note=...)`.
   Notes are posted verbatim as the GitHub reply.
-- When done, call `publish_review` once, on its own, never in parallel with other tools.
+- When done, call `publish_review` once.
+  Call it directly, never from `eval`: it runs after the other calls in its turn, `eval` included, so send it with your last `update_finding`, `resolve_finding_thread` or `record_app_review_outcome` calls rather than in a turn of its own.
   Pass every new open finding ID in `ranking`, most important first.
   If it returns `expected_finding_ids`, rank exactly those and call again.
   If it returns `unresolvable_findings`, resolve or re-anchor those findings, then call again.
