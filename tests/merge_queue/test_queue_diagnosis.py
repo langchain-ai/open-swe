@@ -27,6 +27,9 @@ from openswe.merge_queue.recovery import (
 )
 from openswe.merge_queue.store import MergeQueue
 from openswe.run_config import RunConfig
+from openswe.source_context import SlackThreadRef
+from openswe.tools.merge_queue import merge_queue_recovery_status
+from openswe.trace_metadata import RunOrigin
 
 
 class SlackDelivery:
@@ -296,7 +299,10 @@ class TestRecoveryDelivery:
             await service.post_once(state, "event-1", "Confirmed outcome")
         assert slack.posts == 0
 
-    async def test_bound_thread_requires_current_operator_and_slack_binding(self, monkeypatch):
+    @pytest.mark.parametrize("read_only", [False, True])
+    async def test_bound_thread_requires_current_operator_and_slack_binding(
+        self, monkeypatch, read_only
+    ):
         service, state, _ = await self.setup(monkeypatch)
         history = Mock(batch=Mock(policy={"recovery": state.model_dump(mode="json")}))
         service.queue.recovery_for_thread = AsyncMock(return_value=history)
@@ -306,21 +312,161 @@ class TestRecoveryDelivery:
         )
         cfg = RunConfig(thread_id=state.thread_id, user_id=str(uuid7()))
         monkeypatch.setattr(RunConfig, "from_runtime", lambda: cfg)
-        with pytest.raises(PermissionError, match="configured recovery operator"):
-            await service.bound()
+        with pytest.raises(
+            PermissionError,
+            match="bound Slack conversation" if read_only else "configured recovery operator",
+        ):
+            await service.bound(read_only=read_only)
         cfg.user_id = str(state.settings.operator_id)
-        assert await service.bound() == (history, state)
+        assert await service.bound(read_only=read_only) == (history, state)
         monkeypatch.setattr(
             diagnosis, "lookup_slack_thread_id", AsyncMock(return_value="other-thread")
         )
         with pytest.raises(PermissionError, match="Slack binding"):
-            await service.bound()
+            await service.bound(read_only=read_only)
         monkeypatch.setattr(
             diagnosis, "lookup_slack_thread_id", AsyncMock(return_value=state.thread_id)
         )
         service.config.recovery = state.settings.model_copy(update={"channel_id": "C654321"})
         with pytest.raises(PermissionError, match="authorization changed"):
-            await service.bound()
+            await service.bound(read_only=read_only)
+
+    @pytest.mark.parametrize(
+        "caller",
+        [
+            "operator",
+            "slack",
+            "dashboard",
+            "other-channel",
+            "other-conversation",
+            "no-slack",
+            "no-user",
+            "no-origin",
+        ],
+    )
+    async def test_status_limits_slack_followups_to_read_only_summary(self, monkeypatch, caller):
+        service, state, _ = await self.setup(monkeypatch)
+        assert state.thread_ts is not None
+        service.config.repository = "acme/widgets"
+        service.config.mode, service.config.check_app_id = "native", None
+        service.queue.paused, service.queue.recovery_pause_id = False, None
+        deadline = datetime.now(UTC) + timedelta(minutes=10)
+        history = Mock(
+            batch=Mock(
+                id=uuid7(),
+                state="active",
+                policy={"recovery": state.model_dump(mode="json")},
+                candidate={
+                    "entries": [
+                        {
+                            "id": "entry-7",
+                            "position": 1,
+                            "state": "QUEUED",
+                            "enqueuedAt": deadline.isoformat(),
+                            "pullRequest": {
+                                "number": 7,
+                                "headRefOid": "b" * 40,
+                                "state": "OPEN",
+                                "reviewDecision": "APPROVED",
+                                "isDraft": False,
+                                "baseRefName": "main",
+                                "headRepository": {"nameWithOwner": "acme/widgets"},
+                            },
+                        }
+                    ]
+                },
+                deadline=deadline,
+                max_attempts=3,
+                max_plans=2,
+                candidate_error="operator-only diagnostic",
+                base_sha="a" * 40,
+            ),
+            attempts=[
+                Mock(id=uuid7(), state="failed", deadline=deadline),
+                Mock(id=uuid7(), state="running", deadline=deadline),
+            ],
+            decisions=[],
+            evidence=[Mock(attempt_id=uuid7(), key="logs", reference={"details": "operator-only"})],
+        )
+        service.queue.recovery_for_thread = AsyncMock(return_value=history)
+        service.operator = AsyncMock(return_value=Mock(id=state.settings.operator_id))
+        service.notices = AsyncMock(return_value={"pending": "operator-only notification"})
+        monkeypatch.setattr(
+            diagnosis, "lookup_slack_thread_id", AsyncMock(return_value=state.thread_id)
+        )
+        monkeypatch.setattr(QueueRecovery, "current", AsyncMock(return_value=service))
+        cfg = RunConfig(
+            thread_id=state.thread_id,
+            user_id=str(state.settings.operator_id if caller == "operator" else uuid7()),
+            origin=RunOrigin.SLACK,
+            slack_thread=SlackThreadRef(
+                channel_id=state.settings.channel_id, thread_ts=state.thread_ts
+            ),
+        )
+        if caller in {"operator", "dashboard"}:
+            cfg.origin = RunOrigin.DASHBOARD
+        elif caller == "other-channel":
+            cfg.slack_thread = SlackThreadRef(channel_id="C654321", thread_ts=state.thread_ts)
+        elif caller == "other-conversation":
+            cfg.slack_thread = SlackThreadRef(
+                channel_id=state.settings.channel_id, thread_ts="456.000"
+            )
+        elif caller == "no-slack":
+            cfg.slack_thread = None
+        elif caller == "no-user":
+            cfg.user_id = None
+        elif caller == "no-origin":
+            cfg.origin = None
+        monkeypatch.setattr(RunConfig, "from_runtime", lambda: cfg)
+        if caller not in {"operator", "slack"}:
+            with pytest.raises(PermissionError, match="bound Slack conversation"):
+                await merge_queue_recovery_status()
+            return
+        status = await merge_queue_recovery_status()
+        if caller == "operator":
+            assert status["terminal_reason"] == "operator-only diagnostic"
+            assert status["evidence"] == [
+                {
+                    "attempt_id": str(history.evidence[0].attempt_id),
+                    "key": "logs",
+                    "reference": {"details": "operator-only"},
+                }
+            ]
+            assert status["notifications"] == {"pending": "operator-only notification"}
+            return
+        assert status == {
+            "read_only": True,
+            "repository": "acme/widgets",
+            "conversation": {"channel_id": state.settings.channel_id, "thread_ts": state.thread_ts},
+            "batch_id": str(history.batch.id),
+            "state": "active",
+            "pull_requests": [7],
+            "deadline": deadline.isoformat(),
+            "remaining_attempts": 1,
+            "attempts": [
+                {"state": "failed", "deadline": deadline.isoformat()},
+                {"state": "running", "deadline": deadline.isoformat()},
+            ],
+            "paused": False,
+        }
+        lease = Lease(owner=uuid7(), fence=1)
+        service.queue.claim, service.queue.release = AsyncMock(return_value=lease), AsyncMock()
+        monkeypatch.setattr(MergeQueue, "load", AsyncMock(return_value=service.queue))
+        connection = AsyncMock()
+        repo = connection.__aenter__.return_value
+        monkeypatch.setattr(QueueController, "open_repo", lambda *args: connection)
+        proposal = RecoveryProposal(
+            request_key=uuid7(),
+            batch_id=history.batch.id,
+            attempt_id=history.attempts[-1].id,
+            candidate_sha="a" * 40,
+            action="retry",
+            reason="Try validation again",
+        )
+        with pytest.raises(PermissionError, match="configured recovery operator"):
+            await service.act(proposal)
+        repo.native_queue.assert_not_awaited()
+        service.queue.decide_native_recovery.assert_not_awaited()
 
     @pytest.mark.parametrize(
         "mapped_author,status,action",
@@ -528,9 +674,8 @@ class TestRecoveryDelivery:
         monkeypatch.setattr(QueueConfiguration, "load", AsyncMock(return_value=service.config))
         monkeypatch.setattr(QueueRecovery, "current", AsyncMock(return_value=service))
         monkeypatch.setattr(diagnosis, "bind_slack_thread_id", AsyncMock())
-        monkeypatch.setattr(
-            diagnosis, "THREADS", Mock(create=AsyncMock(), get=AsyncMock(return_value=Mock()))
-        )
+        threads = Mock(create=AsyncMock(), get=AsyncMock(return_value=Mock()))
+        monkeypatch.setattr(diagnosis, "THREADS", threads)
         monkeypatch.setattr(
             diagnosis,
             "RUNTIMES",
@@ -573,6 +718,7 @@ class TestRecoveryDelivery:
                 await QueueRecovery.run(job)
         assert not turn.held
         assert not turn.wake_claims
+        assert threads.create.call_args.kwargs["metadata"]["visibility"] == "public"
         if (requested and not busy) or outcome == "overlap":
             assert turn.wakes == 1
             if outcome != "failed":

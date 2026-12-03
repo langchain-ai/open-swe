@@ -10,10 +10,9 @@ from openswe.merge_queue.recovery import RecoveryProposal, RecoveryQuarantine
 
 
 async def merge_queue_recovery_status() -> dict[str, JsonValue]:
-    """Read the bound recovery sequence and its pending notifications."""
+    """Read recovery details as the operator, or a summary from its Slack conversation."""
     service = await QueueRecovery.current()
-    history, state = await service.bound()
-    return await service.context(history, state)
+    return await service.status()
 
 
 @audit_tool()

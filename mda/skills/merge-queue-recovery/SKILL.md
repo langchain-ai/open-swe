@@ -8,6 +8,9 @@ description: Diagnose a native merge queue validation failure, use guarded recov
 Use this skill in the system-bound recovery thread.
 Start every turn with `merge_queue_recovery_status`; ordinary PR baby-sitting and GitHub reruns do not implement the queue's candidate identity and evidence contract.
 
+If status returns `read_only: true`, answer the channel member from that summary and stop.
+Full diagnostic details and recovery actions require a run acting for the configured operator; do not request a retry, quarantine, resume, notification, or follow-up from a read-only turn.
+
 ## Investigate
 
 Read exact candidate/base, members/heads, latest attempt, run evidence, previous decisions, and remaining budgets.

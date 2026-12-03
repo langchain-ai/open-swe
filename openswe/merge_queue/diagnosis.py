@@ -45,6 +45,7 @@ from openswe.slack.records import bind_slack_thread_id, lookup_slack_thread_id
 from openswe.slack.thread_owner import WakeWorkflow, wake_thread_owner
 from openswe.threads.runtimes import RUNTIMES
 from openswe.threads.store import THREADS
+from openswe.trace_metadata import RunOrigin
 from openswe.users.models import User
 
 JOB: Final = "merge_queue_recovery"
@@ -130,7 +131,7 @@ class QueueRecovery:
             except LeaseLost:
                 logger.info("Recovery lease was replaced", extra={"queue_id": str(self.queue.id)})
 
-    async def bound(self) -> tuple[BatchHistory, RecoveryThread]:
+    async def bound(self, *, read_only: bool = False) -> tuple[BatchHistory, RecoveryThread]:
         cfg = RunConfig.from_runtime()
         if not cfg.thread_id:
             raise PermissionError("Recovery requires an authenticated agent thread")
@@ -146,8 +147,36 @@ class QueueRecovery:
             raise PermissionError("Recovery conversation moved or lost its Slack binding")
         operator = await self.operator()
         if cfg.user_id != str(operator.id):
-            raise PermissionError("This run is not acting for the configured recovery operator")
+            if not read_only:
+                raise PermissionError("This run is not acting for the configured recovery operator")
+            if (
+                not cfg.user_id
+                or cfg.origin != RunOrigin.SLACK
+                or cfg.slack_thread is None
+                or not cfg.slack_thread.is_at(state.settings.channel_id, state.thread_ts)
+            ):
+                raise PermissionError("Recovery status requires the bound Slack conversation")
         return history, state
+
+    async def status(self) -> dict[str, JsonValue]:
+        history, state = await self.bound(read_only=True)
+        if RunConfig.from_runtime().user_id == str(state.settings.operator_id):
+            return await self.context(history, state)
+        selection = NativeSelection.model_validate(history.batch.candidate)
+        return {
+            "read_only": True,
+            "repository": self.config.repository,
+            "conversation": {"channel_id": state.settings.channel_id, "thread_ts": state.thread_ts},
+            "batch_id": str(history.batch.id),
+            "state": history.batch.state,
+            "pull_requests": [entry.pull.number for entry in selection.entries],
+            "deadline": history.batch.deadline.isoformat(),
+            "remaining_attempts": max(0, history.batch.max_attempts - len(history.attempts)),
+            "attempts": [
+                {"state": a.state, "deadline": a.deadline.isoformat()} for a in history.attempts
+            ],
+            "paused": self.queue.paused,
+        }
 
     async def fingerprint(self, history: BatchHistory) -> str:
         content = {
@@ -588,7 +617,7 @@ class QueueRecovery:
                     "merge_queue_recovery": True,
                     "owner_type": "user",
                     "owner_user_id": str(operator.id),
-                    "visibility": "private",
+                    "visibility": "public",
                     "owner_login": operator.github_login,
                     "repo": {"owner": owner, "name": repo_name},
                     GITHUB_TOKEN_REPOSITORIES_KEY: [self.config.repository],
