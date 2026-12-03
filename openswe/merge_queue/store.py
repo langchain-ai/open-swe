@@ -1970,7 +1970,9 @@ class MergeQueue(Record):
                     or attempt.state != "failed"
                     or attempt.deadline <= now
                 ):
-                    raise ValueError("Test exceptions require enabled policy and a failed attempt")
+                    raise ValueError(
+                        "Workflow exceptions require enabled policy and a failed attempt"
+                    )
                 run = await session.scalar(
                     select(Evidence).where(
                         Evidence.attempt_id == attempt.id, Evidence.key == "validation-run"
@@ -1983,7 +1985,7 @@ class MergeQueue(Record):
                     attempt,
                     "test-exception",
                     {
-                        "summary": f"{proposal.reason}\nEvidence: {proposal.evidence}\nTests: {', '.join(proposal.tests)}\nSuggested fix: {proposal.suggested_fix}"
+                        "summary": f"{proposal.reason}\nEvidence: {proposal.evidence}\nFailures: {', '.join(proposal.tests)}\nSuggested fix: {proposal.suggested_fix}"
                     },
                 )
                 attempt.state = "succeeded"

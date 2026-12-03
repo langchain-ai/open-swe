@@ -485,16 +485,16 @@ class QueueRecovery:
                 who = (
                     f"<@{user.slack_user_id}>"
                     if user and user.slack_user_id
-                    else f"{escape(proposal.responsible_login or 'Test owner unknown')} (<@{operator.slack_user_id}> please route this notice)"
+                    else f"{escape(proposal.responsible_login or 'Failure owner unknown')} (<@{operator.slack_user_id}> please route this notice)"
                 )
                 outcome = (
-                    "allowed the batch to merge despite failing tests. The original workflow remains red"
+                    "allowed the batch to merge despite workflow failures. The original workflow remains red"
                     if published
-                    else "test exception was not confirmed before the batch ended"
+                    else "workflow exception was not confirmed before the batch ended"
                 )
                 text = (
-                    f"{prefix}{outcome}.\n{who}\nTests: {escape(', '.join(proposal.tests))}\n"
-                    f"{reason}\nSuggested fix: {fix}"
+                    f"{prefix}{outcome}.\n{who}\nFailures: {escape(', '.join(proposal.tests))}\n"
+                    f"Issue: {reason}\nEvidence: {escape(proposal.evidence)}\nSuggested fix: {fix}"
                 )
             elif proposal.action == "pause":
                 impact = (
@@ -762,7 +762,7 @@ class QueueRecovery:
                 and not proposal.suggested_fix.strip()
             ):
                 raise ValueError(
-                    "Give evidence and, for deferral, escalation or test exceptions, a concrete fix"
+                    "Give evidence and, for deferral, escalation or workflow exceptions, a concrete fix"
                 )
             snapshot = await repo.native_queue(self.queue.target_branch)
             if snapshot.repository_id != self.config.repository_id:

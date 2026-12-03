@@ -141,7 +141,7 @@ class QueueConfiguration(BaseModel):
     @model_validator(mode="after")
     def validate_controller(self) -> Self:
         if self.allow_test_exceptions and (not self.sync_workflow_policy or self.recovery is None):
-            raise ValueError("Test exceptions require synchronized policy and recovery")
+            raise ValueError("Workflow exceptions require synchronized policy and recovery")
         if self.allow_main_advance and not self.sync_workflow_policy:
             raise ValueError("Main advancement requires synchronized gateway policy")
         if self.recovery is not None and (self.mode != "native" or self.check_app_id is None):

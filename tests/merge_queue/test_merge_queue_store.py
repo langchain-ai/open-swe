@@ -2755,15 +2755,16 @@ class TestNativeRecovery:
                 retry, "recovery-thread", snapshot, lease, trust="trusted-policy"
             )
 
-    async def test_test_exception_preserves_failure_and_cannot_follow_main(self, queue):
+    async def test_workflow_exception_preserves_failure_and_cannot_follow_main(self, queue):
         _, lease, _, snapshot, work, retry = await self.failed(queue, allow_main_advance=True)
         await queue.record_evidence(work.attempt.id, "validation-run", {"run_id": 42}, lease)
         proposal = retry.model_copy(
             update={
                 "action": "except_tests",
-                "tests": ("cloud-tests/example.spec.ts: loads",),
-                "reason": "The assertion expects a field removed by the documented API contract.",
-                "suggested_fix": "Use the documented replacement field.",
+                "tests": ("candidate-services / Pull database image",),
+                "reason": "Registry outage is independent of the queued changes; accept missing coverage.",
+                "evidence": "The same unchanged image fails to pull on main with HTTP 503.",
+                "suggested_fix": "Restore registry availability.",
             }
         )
         with pytest.raises(ValueError, match="enabled policy"):

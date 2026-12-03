@@ -76,7 +76,7 @@ class RecoveryProposal(BaseModel):
         ) != len(members):
             raise ValueError("Deferral members must be distinct")
         if (self.action == "except_tests") != bool(self.tests):
-            raise ValueError("Only test exceptions require affected tests")
+            raise ValueError("Only workflow exceptions require affected tests, jobs, or steps")
         return self
 
     async def targets(self) -> tuple[RecoveryMember, ...]:

@@ -144,10 +144,10 @@ Omitting `recovery` preserves existing configuration hashes and disables automat
 A failed validation binds one durable MDA/Slack thread to its sequence.
 The dashboard investigation is private to its configured operator; outcome notices are posted to the configured Slack channel.
 The minute reconciler recovers missed job deliveries; keyed jobs deliver changes and scheduled investigations to the same owner.
-The `merge-queue-recovery` skill uses read tools for diagnosis and guarded tools for full retry, exact-PR deferral, outage pause/resume, and rare escalation.
+The `merge-queue-recovery` skill uses read tools for diagnosis and guarded tools for exact-PR deferral, policy-enabled workflow exceptions, optional full retry, and rare escalation.
 For a confirmed pre-existing flake in a quarantine-aware LangChainPlus job, the recovery agent can quarantine the exact tracked test in Homebase before requesting a full retry.
 The quarantine is shared with CI, not limited to the batch.
-It does not waive required checks: the new run fetches a fresh quarantine snapshot and must pass validation before the candidate can land.
+Quarantine alone does not waive required checks: the new run fetches a fresh quarantine snapshot and requires passing validation or a separately recorded workflow exception before landing.
 The bound recovery tool uses Robin's bot credential for dev Homebase, not the operator's Engineering kit.
 It checks the current failed candidate and both retry budgets before writing.
 Set the workflow quarantine endpoint to dev Homebase and verify in a controlled queue run that a fresh retry picks up only the intended new identity.
@@ -183,7 +183,8 @@ Pausing a running queue through the operator endpoint always creates a manual ho
 Follow-ups use their own scheduling cadence (1–60 minutes) and survive batch expiry; they do not spend validation attempts.
 Resume preserves original deadlines and budgets and never requeues ejected PRs.
 Escalation alone does not pause other work; an ambiguous dequeue still pauses for operator review.
-Failed tests remain strict: no test exception, passing-check override, force merge, or automatic fix PR is enabled here.
+Adding recovery configuration alone does not enable workflow exceptions; they require the separate signed gateway policy described below.
+Direct passing-check overrides, force merges, and automatic fix PRs are not granted by recovery authorization.
 
 Removing `recovery` stops automated work.
 Changing its channel/operator invalidates old thread authority; an operator must handle any existing recovery sequence before changing that binding.
@@ -250,5 +251,18 @@ Keep deployment identifiers, credentials, rulesets and live evidence in private 
 Native mode delegates eventual merging to GitHub and must not enable a custom promotion executor.
 Neither mode grants the agent-accessible App queue bypass.
 
-Robin's recovery instructions prohibit accepting failing workflows, including test defects and flakes.
-The backend exception capability remains flag-gated and disabled by default; keep `allow_test_exceptions` disabled.
+With `allow_test_exceptions` enabled in a new signed policy revision, normal recovery has three outcomes:
+
+1. A passing workflow allows the batch to merge automatically.
+1. A failed workflow with proven culprit PRs causes Robin to dequeue those PRs and validate the survivors.
+1. A failed workflow without a proven culprit after bounded investigation causes Robin to accept the batch through a recorded workflow exception.
+
+The third case includes test defects, flakes, pre-existing failures, infrastructure/setup failures, and unresolved causes; keeping the queue moving takes priority over complete passing validation.
+Robin must disclose uncertainty and missing coverage rather than claim the failure is harmless.
+This can allow a real regression to land if investigation does not identify its culprit.
+The existing protocol names `except_tests`, `allow_test_exceptions`, and `tests` remain compatible; `tests` identifies failed tests, jobs, or steps.
+Robin records the acceptance rationale, observed evidence, owner attribution, and a fix or investigation next step; the gateway trusts that decision and publishes a passing queue gate for that candidate only.
+The original workflow remains red, and confirmed exceptions are announced in the recovery Slack thread.
+With exceptions enabled, Robin must not pause the queue for workflow failures; operator pauses and controller authority, identity, budget, and deadline guards still apply, so this is not a guarantee against GitHub or controller outages.
+The capability is disabled by default; until enabled, existing evidence-based retries and outage pause/follow-up/resume behavior remain available, and validation must pass before landing.
+Deploy Homebase support and Robin's recovery instructions before enabling `allow_test_exceptions` in a new Homebase dispatch policy revision; older Homebase images reject exceptions with service validation.

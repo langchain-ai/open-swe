@@ -588,9 +588,10 @@ class TestRecoveryDelivery:
             attempt_id=uuid7(),
             candidate_sha="a" * 40,
             action="except_tests",
-            tests=("cloud-tests/example.spec.ts: loads",),
-            reason="Obsolete test assertion; the documented API confirms the intended behavior.",
-            suggested_fix="Use the documented replacement field.",
+            tests=("candidate-services / Pull database image",),
+            reason="Registry outage is independent of the queued changes; accept missing coverage.",
+            evidence="The same unchanged image fails to pull on main with HTTP 503.",
+            suggested_fix="Restore registry availability.",
             responsible_login="developer",
         )
         decision = RecoveryDecision(
@@ -613,6 +614,7 @@ class TestRecoveryDelivery:
         assert "<@UAUTHOR>" in message and "allowed the batch to merge" in message
         assert proposal.tests[0] in message and proposal.suggested_fix in message
         assert proposal.reason in message and "workflow remains red" in message
+        assert proposal.evidence in message
         state = state.model_copy(update={"notices": {key: "123.456"}})
         assert await service.notices(history, state) == {}
 

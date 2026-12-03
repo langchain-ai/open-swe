@@ -88,7 +88,7 @@ class BatchStatus(BaseModel):
                     "retry": "Robin requested a retry",
                     "pause": "Robin paused the queue",
                     "escalate": "Robin escalated for operator review",
-                    "except_tests": "Robin approved a test exception",
+                    "except_tests": "Robin approved a workflow exception",
                 }[proposal.action]
                 resumed = history.batch.policy.get("recovery_resumes", {})
                 if (
