@@ -1862,6 +1862,9 @@ async def test_native_success_cannot_authorize_stale_or_paused_work(queue, fault
         "timeout",
         "allgreen",
         "main_advance",
+        "force_merge",
+        "force_merge_changed_tree",
+        "force_merge_failed_run",
     ],
 )
 async def test_native_runtime_recovers_publication_without_revoking_verified_success(
@@ -1893,6 +1896,9 @@ async def test_native_runtime_recovers_publication_without_revoking_verified_suc
     config = config.model_copy(update={"sync_workflow_policy": True, "workflow_policy_revision": 1})
     if fault in {
         "main_advance",
+        "force_merge",
+        "force_merge_changed_tree",
+        "force_merge_failed_run",
         "policy_adoption_with_main_advance",
         "policy_revokes_main_advance",
     }:
@@ -2151,8 +2157,27 @@ async def test_native_runtime_recovers_publication_without_revoking_verified_suc
             "tested_sha": request.candidate_sha,
         }
     )
-    if fault == "main_advance":
-        repo.native_queue.return_value = native_snapshot((1, 2, 3, 4, 5, 6), main="d" * 40)
+    if fault in {
+        "main_advance",
+        "force_merge",
+        "force_merge_changed_tree",
+        "force_merge_failed_run",
+    }:
+        survivors = (1, 2, 3, 4, 5, 6) if fault == "main_advance" else (2, 3, 4, 5, 6)
+        if fault != "main_advance":
+            repo.native_queue.return_value = native_snapshot(survivors)
+            before = len(sent)
+            await reconcile()
+            assert len(sent) == before
+            assert (await queue.history(request.batch_id)).attempts[0].state == "running"
+        repo.native_queue.return_value = native_snapshot(survivors, main="d" * 40)
+        repo.commit_tree_sha = AsyncMock(
+            side_effect=lambda sha: (
+                "f" * 40
+                if fault == "force_merge_changed_tree" and sha != request.candidate_sha
+                else "c" * 40
+            )
+        )
         repo.merge_base = AsyncMock(
             side_effect=lambda base, head: (
                 base if base in {request.workflow_sha, "d" * 40, "e" * 40} else request.workflow_sha
@@ -2162,9 +2187,36 @@ async def test_native_runtime_recovers_publication_without_revoking_verified_suc
             update={"status": "in_progress", "conclusion": None}
         )
         await reconcile()
+        if fault == "force_merge_changed_tree":
+            dispatches = [json.loads(r.content) for r in sent if r.url.path.endswith("/dispatch")]
+            assert len(dispatches) == 2
+            retry = dispatches[-1]["contract"]
+            assert retry["batch_id"] == str(request.batch_id)
+            assert retry["attempt_id"] != str(request.attempt_id)
+            assert retry["workflow_sha"] == "d" * 40
+            return
         progress = json.loads(sent[-1].content)
         assert progress["state"] == "in_progress"
         assert progress["acceptance"]["base_sha"] == "d" * 40
+        if fault == "force_merge_failed_run":
+            report_status = 204
+            before = len(sent)
+            repo.validation_run.return_value = run.model_copy(update={"conclusion": "failure"})
+            await reconcile()
+            assert (await queue.history(request.batch_id)).attempts[0].state == "failed"
+            await reconcile()
+            assert all(
+                json.loads(r.content).get("acceptance") is None
+                for r in sent[before:]
+                if r.url.path.endswith("/check-reports")
+            )
+            retries = [
+                json.loads(r.content)["contract"] for r in sent if r.url.path.endswith("/dispatch")
+            ]
+            assert len(retries) == 2
+            assert retries[-1]["candidate_sha"] == progress["acceptance"]["candidate_sha"]
+            assert retries[-1]["attempt_id"] != str(request.attempt_id)
+            return
         repo.validation_run.return_value = run
     if fault == "validation_failed":
         repo.validation_run.return_value = run.model_copy(update={"conclusion": "failure"})

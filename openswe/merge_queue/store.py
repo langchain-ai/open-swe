@@ -107,6 +107,7 @@ class ValidationWork:
     dispatch: bool = False
 
 
+NATIVE_MAIN_ADVANCE_GRACE = timedelta(seconds=45)
 SPENT_BATCH_RECOVERY_GRACE = timedelta(minutes=15)
 # Split this long before an attempt or batch deadline, whose expiry cancels live checks.
 SPENT_BATCH_DEADLINE_MARGIN = timedelta(minutes=5)
@@ -168,8 +169,29 @@ class NativeWork:
     dispatch_deferred: bool = False
     test_exception: str | None = None
 
+    async def shrunk_candidate(self, snapshot: NativeQueueSnapshot) -> NativeCandidate | None:
+        if (
+            not self.members
+            or self.test_exception is not None
+            or self.attempt.state not in {"running", "succeeded"}
+        ):
+            return None
+        selection = NativeSelection.model_validate(self.batch.candidate)
+        candidate = selection.candidate(snapshot)
+        if candidate is None or snapshot.queue is None:
+            return None
+        queued = {entry.pull.number for entry in snapshot.queue.entries.nodes}
+        survivors = tuple(member for member in self.members if member.number in queued)
+        if len(survivors) < len(self.members) and survivors == await selection.members(snapshot):
+            return candidate
+        return None
+
     async def replacement(
-        self, snapshot: NativeQueueSnapshot, *, main_advance_from: str | None
+        self,
+        snapshot: NativeQueueSnapshot,
+        *,
+        main_advance_from: str | None,
+        equivalent_candidates: tuple[str, str] | None = None,
     ) -> CandidateAcceptance | None:
         superseded = self.batch.policy.get("superseded_attempts", 0)
         if type(superseded) is not int:
@@ -188,7 +210,12 @@ class NativeWork:
             return None
         selection = NativeSelection.model_validate(self.batch.candidate)
         candidate = selection.candidate(snapshot)
-        if candidate is None or self.members != await selection.members(snapshot):
+        if candidate is None:
+            return None
+        if self.members != await selection.members(snapshot) and (
+            equivalent_candidates != (self.request.candidate_sha, candidate.head_sha)
+            or await self.shrunk_candidate(snapshot) is None
+        ):
             return None
         return CandidateAcceptance(base_sha=snapshot.main_sha, candidate_sha=candidate.head_sha)
 
@@ -487,6 +514,25 @@ class MergeQueue(Record):
             )
             queue.updated_by = None
 
+    async def _awaiting_native_main_advance(
+        self,
+        session: AsyncSession,
+        work: NativeWork,
+        snapshot: NativeQueueSnapshot,
+        now: datetime,
+    ) -> bool:
+        if (
+            work.batch.state != "active"
+            or work.batch.policy.get("allow_main_advance") is not True
+            or work.dispatch_deferred
+            or work.request.workflow_sha != snapshot.main_sha
+            or min(work.batch.deadline, work.attempt.deadline) <= now
+            or await work.shrunk_candidate(snapshot) is None
+        ):
+            return False
+        observed = await self._save_evidence(session, work.attempt, "native-members-shrank", {})
+        return now < observed.created_at + NATIVE_MAIN_ADVANCE_GRACE
+
     async def prepare_native_validation(
         self,
         snapshot: NativeQueueSnapshot,
@@ -497,6 +543,7 @@ class MergeQueue(Record):
         trust: str,
         allow_main_advance: bool = False,
         main_advance_from: str | None = None,
+        equivalent_candidates: tuple[str, str] | None = None,
         recovery_enabled: bool = False,
     ) -> NativeWork | None:
         configured = policy
@@ -655,10 +702,16 @@ class MergeQueue(Record):
                     return None
                 reusable = (
                     attempt.state in {"running", "succeeded"}
-                    and await work.replacement(snapshot, main_advance_from=main_advance_from)
+                    and await work.replacement(
+                        snapshot,
+                        main_advance_from=main_advance_from,
+                        equivalent_candidates=equivalent_candidates,
+                    )
                     is not None
                 )
                 if work.request.candidate_sha != candidate.head_sha and not reusable:
+                    if await self._awaiting_native_main_advance(session, work, snapshot, now):
+                        return None
                     if attempt.state == "running":
                         attempt.state, attempt.finished_at = "cancelled", now
                     continue
@@ -804,6 +857,7 @@ class MergeQueue(Record):
         lease: Lease,
         *,
         main_advance_from: str | None = None,
+        equivalent_candidates: tuple[str, str] | None = None,
         attempt_id: UUID | None = None,
     ) -> AsyncIterator[NativeCheckUpdate | None]:
         """Acknowledge one report only after delivery; fence it against policy changes."""
@@ -850,7 +904,11 @@ class MergeQueue(Record):
                 expired = min(attempt.deadline, batch.deadline) <= now
                 current = request.candidate_sha in current_shas
                 acceptance = (
-                    await work.replacement(snapshot, main_advance_from=main_advance_from)
+                    await work.replacement(
+                        snapshot,
+                        main_advance_from=main_advance_from,
+                        equivalent_candidates=equivalent_candidates,
+                    )
                     if not current
                     else None
                 )
@@ -858,6 +916,12 @@ class MergeQueue(Record):
                 superseded = batch.policy.get("superseded_attempts", 0)
                 if type(superseded) is not int:
                     raise ValueError("Invalid workflow policy attempt boundary")
+                if (
+                    not current
+                    and attempt.number > superseded
+                    and await self._awaiting_native_main_advance(session, work, snapshot, now)
+                ):
+                    continue
                 # A superseded check on a live SHA can still be used by its replacement.
                 if current and (
                     batch.state != "active"
@@ -888,11 +952,12 @@ class MergeQueue(Record):
                     state = "cancelled"
                     # An invalidated batch's replacement may still be queued and is validated
                     # again by a later batch; cancelling its check would make GitHub drop it.
-                    live = (
-                        {sha for sha in targets if sha in current_shas}
+                    live = {
+                        sha
+                        for sha in targets.keys() & current_shas
                         if batch.state != "active"
-                        else set()
-                    )
+                        or (not expired and f"check-in_progress:{sha}" in references)
+                    }
                     pending = [
                         sha
                         for sha in targets
@@ -972,6 +1037,7 @@ class MergeQueue(Record):
         lease: Lease,
         *,
         main_advance_from: str | None = None,
+        equivalent_candidates: tuple[str, str] | None = None,
     ) -> bool:
         async with self._locked(lease) as (session, queue, now):
             batch = await self._batch(session, work.batch.id)
@@ -981,7 +1047,9 @@ class MergeQueue(Record):
             if type(superseded) is not int:
                 raise ValueError("Invalid workflow policy attempt boundary")
             acceptance = await replace(work, batch=batch, attempt=attempt).replacement(
-                snapshot, main_advance_from=main_advance_from
+                snapshot,
+                main_advance_from=main_advance_from,
+                equivalent_candidates=equivalent_candidates,
             )
             reused = acceptance is not None
             if (

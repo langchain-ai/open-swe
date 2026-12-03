@@ -27,7 +27,7 @@ from openswe.merge_queue.dispatch import (
 )
 from openswe.merge_queue.models import Batch, Lease
 from openswe.merge_queue.runtime import JOB_KIND, QueueJob
-from openswe.merge_queue.store import LeaseLost, MergeQueue, NativeSelection
+from openswe.merge_queue.store import LeaseLost, MergeQueue, NativeSelection, NativeWork
 from openswe.merge_queue.validation import InvalidValidation, ValidationEvidence
 from openswe.merge_queue.validation_contract import WORKFLOW
 
@@ -140,6 +140,9 @@ class NativeQueueRuntime:
             trust=trust,
             allow_main_advance=config.allow_main_advance,
             main_advance_from=main_advance,
+            equivalent_candidates=await self._equivalent_candidates(
+                repo, snapshot, previous, main_advance
+            ),
             recovery_enabled=config.recovery is not None,
         )
         if work is None:
@@ -219,7 +222,13 @@ class NativeQueueRuntime:
         await queue.renew(lease, timedelta(seconds=60))
         main_advance = await self._validation_advance_from(repo, snapshot, work.batch)
         if await queue.authorize_native_result(
-            work, snapshot, lease, main_advance_from=main_advance
+            work,
+            snapshot,
+            lease,
+            main_advance_from=main_advance,
+            equivalent_candidates=await self._equivalent_candidates(
+                repo, snapshot, work, main_advance
+            ),
         ):
             candidate = NativeSelection.model_validate(work.batch.candidate).candidate(snapshot)
             assert candidate is not None
@@ -270,6 +279,30 @@ class NativeQueueRuntime:
             ):
                 return None
         return base
+
+    async def _equivalent_candidates(
+        self,
+        repo: RepoClient,
+        snapshot: NativeQueueSnapshot,
+        work: NativeWork | None,
+        main_advance_from: str | None,
+    ) -> tuple[str, str] | None:
+        if work is None or main_advance_from in {None, snapshot.main_sha}:
+            return None
+        candidate = await work.shrunk_candidate(snapshot)
+        if candidate is None:
+            return None
+        tested, replacement = work.request.candidate_sha, candidate.head_sha
+        try:
+            original_tree, replacement_tree = await asyncio.gather(
+                repo.commit_tree_sha(tested), repo.commit_tree_sha(replacement)
+            )
+        except httpx2.HTTPStatusError as exc:
+            if exc.response.status_code != 404:
+                raise
+            logger.info("Queue candidate tree unavailable for reuse", extra={"candidate": tested})
+            return None
+        return (tested, replacement) if original_tree == replacement_tree else None
 
     async def _recover(
         self,
@@ -433,7 +466,13 @@ class NativeQueueRuntime:
             else None
         )
         async with queue.native_check_update(
-            snapshot, lease, main_advance_from=main_advance, attempt_id=attempt_id
+            snapshot,
+            lease,
+            main_advance_from=main_advance,
+            equivalent_candidates=await self._equivalent_candidates(
+                repo, snapshot, history[0] if history else None, main_advance
+            ),
+            attempt_id=attempt_id,
         ) as update:
             if update is None:
                 return

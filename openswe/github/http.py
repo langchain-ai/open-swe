@@ -48,6 +48,7 @@ from openswe.github.queue import (
     Artifact,
     CommitComparison,
     GitReference,
+    GitSHA,
     NativeQueueSnapshot,
     ValidationJob,
     ValidationRun,
@@ -1516,6 +1517,14 @@ class RepoClient:
             raise ValueError("GitHub answered the commit without a SHA")
         return sha
 
+    async def commit_tree_sha(self, sha: str) -> str:
+        commit = _CommitTree.model_validate(
+            await self.get(f"git/commits/{quote(self.inside(sha), safe='')}")
+        )
+        if commit.sha != sha:
+            raise ValueError("GitHub returned a different commit")
+        return commit.tree.sha
+
     async def tree(self, sha: str) -> RepoTree:
         """Every file and directory in commit ``sha``, recursively."""
         return RepoTree.model_validate(
@@ -1947,6 +1956,15 @@ class _RateLimits(BaseModel):
 
 
 _RATE_LIMITS = TypeAdapter(_RateLimits)
+
+
+class _CommitTreeReference(BaseModel):
+    sha: GitSHA
+
+
+class _CommitTree(BaseModel):
+    sha: GitSHA
+    tree: _CommitTreeReference
 
 
 class TreeEntry(BaseModel):

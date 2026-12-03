@@ -493,6 +493,7 @@ async def test_renewal_failures_retry_only_while_the_confirmed_lease_is_safe(
                 if not recover:
                     job.locked_until = datetime.now(UTC)
                 if hang:
+                    monkeypatch.setattr(worker_module, "_RENEW_TIMEOUT_SECONDS", 1.0)
                     await asyncio.Event().wait()
                 raise OSError("database unavailable")
             result = await hold(job)
