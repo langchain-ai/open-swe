@@ -107,8 +107,10 @@ class ProactivityEngine:
         url = dashboard_thread_url(thread_id)
         if url is None:
             return
+        # The headline counts what changed before the run looked; its suggestions may be about
+        # something else, so the two are stated separately.
         body = (
-            f"Robin has suggestions about {headline}."
+            f"New since your last check-in: {headline}. Robin has suggestions for you."
             if headline
             else "Robin has suggestions from what changed in your work."
         )

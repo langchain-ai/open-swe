@@ -235,7 +235,8 @@ async def test_posthog_correlates_check_in_engagement_without_sending_private_co
         assert (await proactivity_tools.record_proactive_offer("one_off", position))["ok"]
     assert thread.thread_id in check_ins.surfaced and thread.thread_id in check_ins.unread
     assert set(check_ins.notified) == {
-        f"proactive-check-in:{check_in_id}: Robin has suggestions about 1 review request."
+        f"proactive-check-in:{check_in_id}: New since your last check-in: 1 review request. "
+        "Robin has suggestions for you."
     }
     for _ in range(2):
         await ProactivityEngine.record_engagement(
@@ -434,6 +435,10 @@ async def test_signals_keep_only_what_the_person_can_read(
     assert signals.pull_requests[0].title == "Fix bbilling/b"
     assert signals.changed
     assert signals.headline() == "1 pull request update and 1 review request"
+    assert (
+        CheckInSignals(since=NOW, mentions=["a", "b"]).headline()
+        == "2 Slack threads mentioning you"
+    )
     (update,) = signals.pull_requests[0].updates
     assert "@bob changes_requested" in update
     assert "@robin-agent[bot]" in signals.review_requests[0]
