@@ -5,6 +5,7 @@ import {
   contextUsageFromUsageMetadata,
   latestContextUsage,
   resolveContextModel,
+  runCosts,
   turnCosts,
 } from "./contextUsage"
 import type { Message } from "./types"
@@ -82,11 +83,11 @@ describe("context usage helpers", () => {
     })
     const costs = turnCosts(
       [turn("a", ["r1"]), turn("b", ["r1"]), turn("c", ["r2", "r3"])],
-      { r1: 1, r2: 2, r3: 3 }
+      runCosts({ r1: 1, r2: 2 }, { r1: 9, r3: 3 })
     )
     expect([...costs]).toEqual([
-      ["b", 1],
-      ["c", 5],
+      ["b", { usd: 1, estimated: false }],
+      ["c", { usd: 5, estimated: true }],
     ])
   })
 })

@@ -4,6 +4,7 @@ import type {
   QueuedThreadMessage,
 } from "@/features/agents/lib/types"
 import type { PassageReply } from "@/features/agents/utils/passageReply"
+import type { Cost } from "@/features/agents/lib/contextUsage"
 
 export interface ApprovalCallbacks {
   onApprove?: (approvalRequestId: string) => void
@@ -36,8 +37,8 @@ export interface MessagesProps extends ApprovalCallbacks {
   scrollKey?: string
   showPlanArtifact?: boolean
   onOpenArtifact?: () => void
-  /** Cost of each finished run, by invocation id, shown beside its turn's timestamp. */
-  runCosts?: Record<string, number>
+  /** Each run's cost, by invocation id, shown beside its turn's timestamp. */
+  runCosts?: Record<string, Cost>
   emptyState?: React.ReactNode
   footer?: React.ReactNode
   pollWorkflowApprovalsWhileActive?: boolean

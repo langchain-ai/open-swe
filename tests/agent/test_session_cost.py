@@ -1,10 +1,11 @@
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
+from langsmith import RateLimitError
 from langsmith.utils import LangSmithError
 
 from openswe import session_cost
@@ -43,6 +44,29 @@ class _LangSmithClient:
 
     async def read_project(self, **kwargs: Any) -> Any:
         return self.project
+
+
+async def test_live_langsmith_cost_propagates_rate_limits_for_job_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    response = httpx.Response(
+        429, request=httpx.Request("POST", "https://api.smith.langchain.com/api/v2/runs/query")
+    )
+    client = _LangSmithClient([], None)
+    monkeypatch.setattr(
+        client.runs,
+        "query",
+        Mock(side_effect=RateLimitError("rate limited", response=response, body=None)),
+    )
+    monkeypatch.setattr(ls_utils, "_build_langsmith_client", lambda: client)
+    monkeypatch.setattr(
+        ls_utils, "resolve_project_id_by_name", AsyncMock(return_value="project-id")
+    )
+
+    with pytest.raises(RateLimitError):
+        await ls_utils.read_langsmith_live_calls(
+            "thread-1", "invocation-1", lookup_start="2026-08-18T21:59:00+00:00"
+        )
 
 
 async def test_langsmith_cost_requires_correlated_fresh_aggregate(

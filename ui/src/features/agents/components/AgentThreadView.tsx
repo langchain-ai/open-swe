@@ -54,7 +54,11 @@ import {
   writeStoredPanelCollapsed,
 } from "@/features/agents/lib/gitPanelPreferences"
 import { Messages } from "@/features/agents/components/messages"
-import { resolveContextModel } from "@/features/agents/lib/contextUsage"
+import {
+  resolveContextModel,
+  runCosts,
+  totalCost,
+} from "@/features/agents/lib/contextUsage"
 import type {
   LoadEarlier,
   MessagesScrollControl,
@@ -681,6 +685,7 @@ export function AgentThreadView({
     [submitMessage, thread.id]
   )
   const contextUsage = source.contextUsage
+  const costs = runCosts(thread.runCosts, thread.runCostEstimates)
   const usageModel = resolveContextModel(
     models,
     contextUsage?.model,
@@ -978,7 +983,7 @@ export function AgentThreadView({
                           }
                         : undefined
                     }
-                    runCosts={thread.runCosts}
+                    runCosts={costs}
                     emptyState={
                       <div className="flex min-h-60 items-center justify-center">
                         {hydrationFailed ? (
@@ -1130,7 +1135,7 @@ export function AgentThreadView({
                   usedTokens: contextUsage?.tokens,
                   contextWindow: usageModel?.context_window,
                   model: usageModel?.label ?? contextUsage?.model,
-                  costUsd: thread.costUsd,
+                  cost: totalCost(costs),
                 }}
               />
             </AgentComposerDock>

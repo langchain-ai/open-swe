@@ -2,12 +2,13 @@ import { Button } from "@langchain/macaw-components/Button"
 import { toast } from "sonner"
 
 import { formatCost } from "@/features/agents/lib/contextUsage"
+import type { Cost } from "@/features/agents/lib/contextUsage"
 
 type MessageTimestampProps = {
   timestamp: string
   startedAt?: string
-  /** Cost of the run that produced this turn, shown after the time. */
-  costUsd?: number
+  /** Cost of the runs that produced this turn, shown after the time. */
+  cost?: Cost
   align?: "left" | "right"
   className?: string
 }
@@ -54,7 +55,7 @@ function shortTimestamp(date: Date): string {
 export function MessageTimestamp({
   timestamp,
   startedAt,
-  costUsd,
+  cost,
   align = "left",
   className = "",
 }: MessageTimestampProps) {
@@ -91,7 +92,7 @@ export function MessageTimestamp({
         className="h-auto cursor-pointer rounded-xs border-0 px-0 leading-4 text-tertiary tabular-nums select-none hover:text-primary focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"
       >
         <time dateTime={date.toISOString()}>{shortTimestamp(date)}</time>
-        {costUsd != null && ` · ${formatCost(costUsd)}`}
+        {cost && ` · ${formatCost(cost)}`}
       </Button>
     </div>
   )

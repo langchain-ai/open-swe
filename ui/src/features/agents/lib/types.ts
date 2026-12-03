@@ -684,6 +684,8 @@ export interface AgentThread {
   costUsd?: number | null
   /** LangSmith cost of each finished run, in USD, by invocation id. */
   runCosts?: Record<string, number>
+  /** Each run's cost so far, estimated from its replies until LangSmith prices it, by invocation id. */
+  runCostEstimates?: Record<string, number>
   sourceUrl?: string | null
   sourceAppUrl?: string | null
   sandboxId?: string | null

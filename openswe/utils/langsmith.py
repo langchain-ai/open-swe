@@ -4,6 +4,7 @@ import asyncio
 import logging
 import math
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -11,7 +12,8 @@ from urllib.parse import quote, unquote, urlsplit
 
 from langsmith import AsyncClient as AsyncLangSmithClient
 from langsmith import Client as LangSmithClient
-from langsmith.utils import LangSmithNotFoundError, get_host_url
+from langsmith import RateLimitError
+from langsmith.utils import LangSmithNotFoundError, LangSmithRateLimitError, get_host_url
 
 from openswe.config import ENV
 from openswe.utils.tracing import tracing_project
@@ -525,6 +527,96 @@ async def get_langsmith_thread_cost(
         last_end_time=last_end_time,
         target_end_time=target_end_time,
     )
+
+
+@dataclass(frozen=True)
+class LangSmithLiveCalls:
+    """What LangSmith has priced so far of an invocation still running."""
+
+    # The invocation's traces, to read again without finding them.
+    traces: list[str]
+    # Each priced call that ended after the read's cutoff: when it ended, and its cost.
+    calls: list[tuple[datetime, float]]
+
+
+async def read_langsmith_live_calls(
+    thread_id: str,
+    invocation_id: str,
+    *,
+    lookup_start: datetime | str | None = None,
+    traces: Sequence[str] = (),
+    ended_after: datetime | None = None,
+) -> LangSmithLiveCalls | None:
+    """The thread's priced LLM calls in an invocation still running, ended after ``ended_after``.
+
+    Rate-limit errors propagate so the job queue can retry with backoff.
+
+    Until a trace's root ends, thread stats leave it out and its root doesn't match a
+    metadata filter, so without ``traces`` the invocation's roots are found by thread and
+    read for its id. Calls are read by the thread too: a worker's run can share the trace.
+    """
+    client = _build_langsmith_client()
+    if client is None:
+        return None
+    project_id = await resolve_project_id_by_name(tracing_project())
+    if not project_id:
+        return None
+    escaped_thread = thread_id.replace("\\", "\\\\").replace('"', '\\"')
+    try:
+        if (started := _parse_langsmith_time(lookup_start)) is not None:
+            lookup_start = started - _SEND_ROOT_LEAD
+        lookup_start = lookup_start or await _project_lookup_start(project_id)
+        found = list(traces)
+        if not found:
+            roots = client.runs.query(
+                project_ids=[project_id],
+                is_root=True,
+                filter=f'eq(thread_id, "{escaped_thread}")',
+                selects=["ID", "EXTRA"],
+                min_start_time=lookup_start,
+            )
+            async for root in roots:
+                extra = _langsmith_value(root, "extra")
+                metadata = extra.get("metadata") if isinstance(extra, dict) else None
+                metadata = metadata if isinstance(metadata, dict) else {}
+                root_id = _langsmith_value(root, "id")
+                if root_id and invocation_id in (
+                    metadata.get("invocation_id"),
+                    metadata.get("prepare_run_id"),
+                ):
+                    found.append(str(root_id))
+        if not found:
+            return None
+        conditions = [
+            'eq(run_type, "llm")',
+            f'eq(thread_id, "{escaped_thread}")',
+            _langsmith_trace_filter(found),
+        ]
+        if ended_after is not None:
+            conditions.append(f'gt(end_time, "{ended_after.isoformat()}")')
+        priced = client.runs.query(
+            project_ids=[project_id],
+            filter=f"and({', '.join(conditions)})",
+            selects=["END_TIME", "TOTAL_COST"],
+            min_start_time=lookup_start,
+        )
+        calls: list[tuple[datetime, float]] = []
+        async for call in priced:
+            cost = _langsmith_value(call, "total_cost")
+            ended = _parse_langsmith_time(_langsmith_value(call, "end_time"))
+            if (
+                ended is not None
+                and isinstance(cost, (int, float))
+                and not isinstance(cost, bool)
+                and math.isfinite(cost)
+            ):
+                calls.append((ended, float(cost)))
+    except RateLimitError, LangSmithRateLimitError:
+        raise
+    except Exception:  # noqa: BLE001
+        logger.warning("LangSmith live cost lookup failed", exc_info=True)
+        return None
+    return LangSmithLiveCalls(traces=found, calls=calls)
 
 
 def _build_langsmith_feedback_clients() -> tuple[tuple[str, str], ...]:

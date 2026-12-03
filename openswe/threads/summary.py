@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 
 from fastapi import HTTPException
 
-from openswe.agent_cost import RUN_COST_KEY_PREFIX
+from openswe.agent_cost import RUN_COST_ESTIMATE_KEY_PREFIX, RUN_COST_KEY_PREFIX
 from openswe.dashboard.admin import is_admin
 from openswe.github.pull_requests import PullRequest
 from openswe.review.findings import (
@@ -487,13 +487,11 @@ class ThreadSummary(dict[str, object]):
                 summary["diffStats"] = records[-1].get("diffStats")
 
 
-def _run_costs(metadata: Mapping[str, Any]) -> dict[str, float]:
+def _run_costs(metadata: Mapping[str, Any], prefix: str = RUN_COST_KEY_PREFIX) -> dict[str, float]:
     return {
-        key.removeprefix(RUN_COST_KEY_PREFIX): float(cost)
+        key.removeprefix(prefix): float(cost)
         for key, cost in metadata.items()
-        if key.startswith(RUN_COST_KEY_PREFIX)
-        and isinstance(cost, (int, float))
-        and not isinstance(cost, bool)
+        if key.startswith(prefix) and isinstance(cost, (int, float)) and not isinstance(cost, bool)
     }
 
 
@@ -695,6 +693,7 @@ async def _thread_summary(
         "traceUrl": trace_url,
         "costUsd": sum(run_costs.values()) if run_costs else None,
         "runCosts": run_costs,
+        "runCostEstimates": _run_costs(metadata, RUN_COST_ESTIMATE_KEY_PREFIX),
         "sourceUrl": thread_source_url(metadata),
         "sourceAppUrl": thread_source_app_url(metadata),
         "sandboxId": sandbox_id,

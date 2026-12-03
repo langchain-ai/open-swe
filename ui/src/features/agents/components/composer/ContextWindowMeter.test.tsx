@@ -26,7 +26,7 @@ describe("ContextWindowMeter", () => {
         usedTokens={180_000}
         contextWindow={200_000}
         model="Opus"
-        costUsd={0.005}
+        cost={{ usd: 0.005, estimated: false }}
       />,
       { wrapper: TooltipProvider }
     )

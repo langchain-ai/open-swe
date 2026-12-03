@@ -144,6 +144,7 @@ from openswe.agent_api.runs import in_graph_context, run_config
 from openswe.agent_api.shell_guards import ShellGuards
 from openswe.agent_api.tokens import RemoteRun
 from openswe.agent_api.tool_sets import ToolSet, ToolSetNotKeptError
+from openswe.agent_cost import LiveRunCost
 from openswe.analytics.segment_activity import SegmentActivity
 from openswe.dashboard.langsmith_oauth import LangSmithModelAccess
 from openswe.dashboard.ttft import DashboardRunTimeline
@@ -513,9 +514,15 @@ class TokenRun:
         if not carried and request.run_id:
             await self._note_asker(humans, request.run_id)
         if not carried and request.run_id and self.kind.assistant_id == "agent":
-            RunInterjections(self.run.thread_id, request.run_id).started(
-                humans, RunConfig.from_config(self.config)
-            )
+            config = RunConfig.from_config(self.config)
+            RunInterjections(self.run.thread_id, request.run_id).started(humans, config)
+            if config.invocation_id:
+                await LiveRunCost.start(
+                    self.run.thread_id,
+                    config.invocation_id,
+                    request.run_id,
+                    config.invocation_started_at,
+                )
         return Done()
 
     async def _note_asker(self, humans: Sequence[BaseMessage], run_id: str) -> None:

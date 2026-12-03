@@ -6,6 +6,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, NotRequired
 
 from langgraph_sdk.client import LangGraphClient
+from langsmith import RateLimitError
+from langsmith.utils import LangSmithRateLimitError
+from pydantic import TypeAdapter, ValidationError
 from typing_extensions import TypedDict
 
 from openswe.analytics.usage import (
@@ -16,7 +19,12 @@ from openswe.analytics.usage import (
 )
 from openswe.invocation import resolve_invocation_id
 from openswe.jobs import queue
-from openswe.utils.langsmith import LangSmithCostUnavailable, get_langsmith_thread_cost
+from openswe.threads.store import THREADS
+from openswe.utils.langsmith import (
+    LangSmithCostUnavailable,
+    get_langsmith_thread_cost,
+    read_langsmith_live_calls,
+)
 from openswe.utils.run_usage import summarize_run_usage
 from openswe.utils.thread_ops import langgraph_client
 
@@ -25,6 +33,20 @@ logger = logging.getLogger(__name__)
 _RETRY_DELAYS_SECONDS = (15, 30, 60, 120, 240)
 # One key per run: metadata updates merge top-level keys, so concurrent refreshes never race.
 RUN_COST_KEY_PREFIX = "run_cost_usd:"
+# What a run has cost so far while it runs, as LangSmith priced its calls; replaced in the
+# dashboard by ``run_cost_usd`` once the run ends and LangSmith prices it whole.
+RUN_COST_ESTIMATE_KEY_PREFIX = "run_cost_estimate_usd:"
+LIVE_RUN_COST_JOB = "agent_cost_live"
+# How often a live run's cost is read: often for its first ten minutes, then less, for
+# six hours at most.
+_LIVE_POLL_SECONDS = 20
+_LIVE_SLOW_POLL_SECONDS = 60
+_LIVE_FAST_POLLS = 10 * 60 // _LIVE_POLL_SECONDS
+_LIVE_POLLS = _LIVE_FAST_POLLS + (6 * 60 * 60 - 10 * 60) // _LIVE_SLOW_POLL_SECONDS
+# The longest a rate-limited run's cost read waits before trying again.
+_LIVE_THROTTLED_POLL_SECONDS = 300
+# How long after a call ends LangSmith has surely priced it.
+_LIVE_SETTLE = timedelta(minutes=5)
 
 
 class AgentCostRefresh(TypedDict, closed=True):
@@ -219,3 +241,133 @@ async def finalize_agent_invocation_usage(
             extra={"usage_invocation_id": invocation_id, "usage_thread_id": thread_id},
             exc_info=True,
         )
+
+
+class LiveRunCostPoll(TypedDict, closed=True):
+    task: Literal["agent_cost_live"]
+    thread_id: str
+    invocation_id: str
+    run_id: str
+    invocation_started_at: NotRequired[str]
+    poll: int
+    # The run's traces in LangSmith, once found.
+    traces: NotRequired[list[str]]
+    # What the run's calls that ended by ``settled_until`` cost, which polls don't read again.
+    settled_usd: NotRequired[float]
+    settled_until: NotRequired[str]
+    # The cost last stored, so an unchanged one isn't written again.
+    reported_usd: NotRequired[float]
+    # Reads LangSmith rate-limited in a row, which space the next one out.
+    throttled: NotRequired[int]
+
+
+class LiveRunCost:
+    """Keeps a running agent run's cost current in its thread's metadata.
+
+    LangSmith prices each model call as its trace lands, but the run's own cost is read
+    only once the run ends (``run_agent_cost_refresh``). While the run is its thread's
+    latest and still live, as the runtime reports it, this reads what LangSmith priced
+    of it so far, for the dashboard to show until the final cost replaces it. Each poll
+    reads only the calls that ended in the last few minutes: those that ended before
+    are carried as one settled total, since LangSmith takes seconds to price a call.
+    """
+
+    @staticmethod
+    async def start(
+        thread_id: str, invocation_id: str, run_id: str, invocation_started_at: str | None
+    ) -> None:
+        payload: LiveRunCostPoll = {
+            "task": "agent_cost_live",
+            "thread_id": thread_id,
+            "invocation_id": invocation_id,
+            "run_id": run_id,
+            "poll": 0,
+        }
+        if invocation_started_at:
+            payload["invocation_started_at"] = invocation_started_at
+        await LiveRunCost._schedule(payload)
+
+    @staticmethod
+    async def _schedule(payload: LiveRunCostPoll) -> None:
+        seconds = (
+            _LIVE_POLL_SECONDS if payload["poll"] < _LIVE_FAST_POLLS else _LIVE_SLOW_POLL_SECONDS
+        )
+        if throttled := payload.get("throttled", 0):
+            seconds = min(seconds * 2**throttled, _LIVE_THROTTLED_POLL_SECONDS)
+        try:
+            await queue.schedule(
+                LIVE_RUN_COST_JOB,
+                _LIVE_POLL.dump_python(payload, mode="json"),
+                due_at=datetime.now(UTC) + timedelta(seconds=seconds),
+                metadata={"kind": "agent_cost_live", "run_id": payload["invocation_id"]},
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "Could not schedule a live run cost read",
+                extra={"usage_run_id": payload["invocation_id"]},
+                exc_info=True,
+            )
+
+    @staticmethod
+    async def poll(state: Mapping[str, Any]) -> dict[str, Any]:
+        """Store what LangSmith priced of the run so far, and read again soon while it runs."""
+        try:
+            payload = _LIVE_POLL.validate_python(state)
+        except ValidationError:
+            return {"status": "invalid payload"}
+        indexed = await THREADS.get(payload["thread_id"])
+        thread = await THREADS.with_latest_run(indexed) if indexed is not None else None
+        if (
+            thread is None
+            or thread.metadata.get("latest_run_id") != payload["run_id"]
+            or not thread.latest_run_live
+        ):
+            return {"status": "ended"}
+        settled_until = payload.get("settled_until")
+        try:
+            read = await read_langsmith_live_calls(
+                payload["thread_id"],
+                payload["invocation_id"],
+                lookup_start=payload.get("invocation_started_at"),
+                traces=payload.get("traces", []),
+                ended_after=datetime.fromisoformat(settled_until) if settled_until else None,
+            )
+        except RateLimitError, LangSmithRateLimitError:
+            # The poll schedules its own later read: the queue's retries end after a few,
+            # and the run's estimate would stop until it ended.
+            logger.info(
+                "LangSmith rate-limited a live run cost read",
+                extra={"usage_run_id": payload["invocation_id"]},
+            )
+            if payload["poll"] + 1 >= _LIVE_POLLS:
+                return {"status": "stopped", "cost": None}
+            throttled = payload.get("throttled", 0) + 1
+            await LiveRunCost._schedule(
+                {**payload, "poll": payload["poll"] + 1, "throttled": throttled}
+            )
+            return {"status": "throttled", "cost": None}
+        payload["throttled"] = 0
+        cost = None
+        if read is not None:
+            settled = payload.get("settled_usd", 0.0)
+            cost = settled + sum(call_cost for _, call_cost in read.calls)
+            if cost != payload.get("reported_usd"):
+                await THREADS.update(
+                    payload["thread_id"],
+                    {f"{RUN_COST_ESTIMATE_KEY_PREFIX}{payload['invocation_id']}": cost},
+                )
+            # A call LangSmith prices takes seconds to land; one ended this long ago has.
+            cutoff = datetime.now(UTC) - _LIVE_SETTLE
+            payload["traces"] = read.traces
+            payload["settled_usd"] = settled + sum(
+                call_cost for ended, call_cost in read.calls if ended <= cutoff
+            )
+            payload["settled_until"] = cutoff.isoformat()
+            payload["reported_usd"] = cost
+        if payload["poll"] + 1 >= _LIVE_POLLS:
+            return {"status": "stopped", "cost": cost}
+        await LiveRunCost._schedule({**payload, "poll": payload["poll"] + 1})
+        return {"status": "polling", "cost": cost}
+
+
+_LIVE_POLL = TypeAdapter(LiveRunCostPoll)

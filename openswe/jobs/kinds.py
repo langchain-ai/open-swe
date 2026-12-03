@@ -19,7 +19,7 @@ from openswe.agent_api.report_receipts import purge_report_receipts
 from openswe.agent_api.tool_sets import PURGE_JOB as TOOL_SETS_PURGE
 from openswe.agent_api.tool_sets import PURGE_SCHEDULE as TOOL_SETS_SCHEDULE
 from openswe.agent_api.tool_sets import purge_tool_sets
-from openswe.agent_cost import run_agent_cost_refresh
+from openswe.agent_cost import LIVE_RUN_COST_JOB, LiveRunCost, run_agent_cost_refresh
 from openswe.analytics.segment import SEGMENT_JOB, SegmentDelivery
 from openswe.analytics.shared_spend import SAMPLE_JOB as GATEWAY_SPEND_SAMPLE
 from openswe.analytics.shared_spend import SAMPLE_SCHEDULE as GATEWAY_SPEND_SCHEDULE
@@ -226,6 +226,11 @@ async def _session_cost(job: Job) -> object:
 @_sandbox_work(AGENT_COST)
 async def _agent_cost(job: Job) -> object:
     return await run_agent_cost_refresh(job.payload)
+
+
+@_sandbox_work(LIVE_RUN_COST_JOB)
+async def _agent_cost_live(job: Job) -> object:
+    return await LiveRunCost.poll(job.payload)
 
 
 @_sandbox_work(ANNOUNCEMENT_TASK)

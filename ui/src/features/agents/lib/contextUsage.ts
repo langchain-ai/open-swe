@@ -70,22 +70,59 @@ export function latestContextUsage(
   return null
 }
 
-export function formatCost(usd: number): string {
-  return usd > 0 && usd < 0.01 ? "<$0.01" : `$${usd.toFixed(2)}`
+/** A cost in USD, `estimated` while a run in it is not priced by LangSmith yet. */
+export interface Cost {
+  usd: number
+  estimated: boolean
+}
+
+export function formatCost({ usd, estimated }: Cost): string {
+  const amount = usd > 0 && usd < 0.01 ? "<$0.01" : `$${usd.toFixed(2)}`
+  return estimated ? `~${amount}` : amount
+}
+
+/** Each run's cost: LangSmith's once it has priced the run, else the estimate. */
+export function runCosts(
+  priced: Readonly<Record<string, number>> = {},
+  estimated: Readonly<Record<string, number>> = {}
+): Record<string, Cost> {
+  const costs: Record<string, Cost> = {}
+  for (const [id, usd] of Object.entries(estimated))
+    costs[id] = { usd, estimated: true }
+  for (const [id, usd] of Object.entries(priced))
+    costs[id] = { usd, estimated: false }
+  return costs
+}
+
+function addCost(total: Cost | undefined, cost: Cost): Cost {
+  return total
+    ? {
+        usd: total.usd + cost.usd,
+        estimated: total.estimated || cost.estimated,
+      }
+    : cost
+}
+
+/** The thread's cost, or null before any of its runs has one. */
+export function totalCost(costs: Readonly<Record<string, Cost>>): Cost | null {
+  return (
+    Object.values(costs).reduce<Cost | undefined>(addCost, undefined) ?? null
+  )
 }
 
 /** Each run's cost, attributed to the last turn it ran in and summed per turn. */
 export function turnCosts(
   messages: ReadonlyArray<Message>,
-  runCosts: Readonly<Record<string, number>> = {}
-): Map<string, number> {
+  costs: Readonly<Record<string, Cost>> = {}
+): Map<string, Cost> {
   const lastTurn = new Map<string, string>()
   for (const message of messages)
     for (const id of message.invocationIds ?? []) lastTurn.set(id, message.id)
-  const costs = new Map<string, number>()
+  const byTurn = new Map<string, Cost>()
   for (const [id, turnId] of lastTurn) {
-    const cost = runCosts[id]
-    if (cost !== undefined) costs.set(turnId, (costs.get(turnId) ?? 0) + cost)
+    const cost = costs[id]
+    if (cost !== undefined)
+      byTurn.set(turnId, addCost(byTurn.get(turnId), cost))
   }
-  return costs
+  return byTurn
 }

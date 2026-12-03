@@ -35,6 +35,7 @@ import type { ReactNode } from "react"
 import type { RenderItem, TurnSegment } from "../renderItems"
 import type { ApprovalCallbacks } from "../types"
 import type { Message, ToolExecutionChunk } from "@/features/agents/lib/types"
+import type { Cost } from "@/features/agents/lib/contextUsage"
 import { CodeBlock } from "@/features/agents/components/chat/CodeBlock"
 import { OutputIframe } from "@/features/agents/components/chat/OutputIframe"
 import {
@@ -195,7 +196,7 @@ export function AgentTurn({
   isMarkdownLive,
   repoPath,
   activityLabel,
-  costUsd,
+  cost,
   ...callbacks
 }: {
   message: Message
@@ -203,7 +204,7 @@ export function AgentTurn({
   isMarkdownLive?: boolean
   repoPath?: string
   activityLabel?: string
-  costUsd?: number
+  cost?: Cost
 } & ApprovalCallbacks) {
   const renderItems = useMemo(
     () => buildRenderItems(message.chunks, message.id),
@@ -490,7 +491,7 @@ export function AgentTurn({
             <MessageTimestamp
               timestamp={message.timestamp}
               startedAt={message.startedAt}
-              costUsd={costUsd}
+              cost={cost}
             />
           )}
         </div>
