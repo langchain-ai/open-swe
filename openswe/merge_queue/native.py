@@ -284,14 +284,42 @@ class NativeQueueRuntime:
         try:
             history = await queue.history(decision.proposal.batch_id)
             main_advance = await self._main_advance_from(repo, snapshot, history.batch)
-            if (
-                main_advance is not None
-                and snapshot.main_sha != history.batch.base_sha
-                and decision.status == "pending"
-                and history.batch.policy.get("allow_main_advance") is True
-            ):
-                await queue.settle_native_deferral(decision, snapshot, lease, supersede=True)
-                return False
+            if snapshot.main_sha != history.batch.base_sha and decision.status == "pending":
+                # A compatible advance keeps the tested PRs and heads, so the removal stands;
+                # any other advance needs replacement validation before attributing a culprit.
+                selection = NativeSelection.model_validate(history.batch.candidate)
+                saved = next(
+                    (
+                        evidence.reference.get("members")
+                        for evidence in history.evidence
+                        if evidence.attempt_id == decision.proposal.attempt_id
+                        and evidence.key == "native-members"
+                    ),
+                    None,
+                )
+                built = selection.candidate(snapshot) is not None
+                if (
+                    history.batch.state != "active"
+                    or history.batch.deadline <= datetime.now(UTC)
+                    or (
+                        built
+                        and saved
+                        != [
+                            member.model_dump(mode="json")
+                            for member in await selection.members(snapshot)
+                        ]
+                    )
+                    or (
+                        not built
+                        and snapshot.queue is not None
+                        and len(snapshot.candidates) == len(snapshot.buildable)
+                    )
+                    or await self._validation_advance_from(repo, snapshot, history.batch) is None
+                ):
+                    await queue.settle_native_deferral(decision, snapshot, lease, supersede=True)
+                    return False
+                if not built or history.batch.policy.get("observed_main_sha") != snapshot.main_sha:
+                    return False
             if decision.status == "applying":
                 # A previous worker may have sent the mutation. Read the outcome; never resend it.
                 await queue.settle_native_deferral(
@@ -304,7 +332,11 @@ class NativeQueueRuntime:
                 raise ValueError("Recovery policy changed")
             if history.batch.state != "active" or history.batch.deadline <= datetime.now(UTC):
                 raise ValueError("Recovery batch is inactive or expired")
-            if decision.proposal.candidate_sha not in snapshot.candidates:
+            candidate = NativeSelection.model_validate(history.batch.candidate).candidate(snapshot)
+            if candidate is None or (
+                candidate.head_sha != decision.proposal.candidate_sha
+                and snapshot.main_sha == history.batch.base_sha
+            ):
                 raise ValueError("Recovery candidate changed")
             policy = QueuePolicy.model_validate(history.batch.policy["policy"])
             if await self._timeout(repo, policy) != history.batch.policy.get("timeout_seconds"):
@@ -339,6 +371,11 @@ class NativeQueueRuntime:
             await queue.start_native_deferral(decision, current, lease)
             member = decision.proposal.member
             assert member is not None
+            acceptance = (
+                CandidateAcceptance(base_sha=current.main_sha, candidate_sha=candidate.head_sha)
+                if candidate.head_sha != envelope.contract.candidate_sha
+                else None
+            )
             try:
                 async with queue.native_publication(
                     lease,
@@ -350,6 +387,7 @@ class NativeQueueRuntime:
                         member,
                         additional_members=decision.proposal.additional_members,
                         expires_at=history.batch.deadline,
+                        acceptance=acceptance,
                     )
             except (httpx2.HTTPError, TimeoutError) as exc:
                 if isinstance(exc, httpx2.HTTPStatusError) and exc.response.status_code < 500:

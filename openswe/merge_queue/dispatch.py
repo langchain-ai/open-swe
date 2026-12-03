@@ -155,6 +155,7 @@ class DispatchGateway:
         *,
         additional_members: tuple[RecoveryMember, ...] = (),
         expires_at: datetime,
+        acceptance: CandidateAcceptance | None = None,
     ) -> None:
         request = DeferralRequest(
             dispatch_body=envelope.model_dump_json(exclude_none=True),
@@ -164,6 +165,7 @@ class DispatchGateway:
             number=member.number,
             head_sha=member.head_sha,
             additional_members=additional_members,
+            acceptance=acceptance,
         )
         body = request.model_dump_json().encode()
         async with httpx2.AsyncClient(transport=pooled_transport(), timeout=30) as client:
@@ -300,3 +302,6 @@ class DeferralRequest(RecoveryMember):
     dispatch_body: str
     expires_at: AwareDatetime
     request_key: UUID
+    acceptance: CandidateAcceptance | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )

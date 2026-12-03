@@ -77,7 +77,7 @@ With `allow_test_exceptions` enabled, the three normal outcomes are: a passing w
   When several PRs are independently proven broken, include their exact entries/heads in `additional_members` in the same proposal, rather than waiting for another validation run between removals.
   Give attribution and a fix for each implicated PR; do not include merely suspicious PRs.
   Account for dependencies on surviving PRs; never submit a new proposal to force or retry a partial or uncertain removal.
-  If main advances before a pending removal starts, the controller cancels that removal and requires replacement validation under the existing budget before another removal decision.
+  A compatible advance of main (same PRs and heads, unchanged validation sources) keeps a pending removal and lets you propose one against the replacement candidate; any other advance cancels a pending removal and requires replacement validation under the existing budget before another removal decision.
 - A transient failure with evidence that another full run is worthwhile: use `retry`.
   It creates a fresh attempt under the existing budget and original deadline.
   A compatible advance of main can preserve running or passing validation, but alone does not authorize retrying a failure; keep the failed attempt/candidate identity in a retry proposal.
@@ -99,7 +99,7 @@ Do not claim an unexplained failure is harmless; explicitly record the uncertain
 For this policy, keeping the queue moving takes priority over obtaining complete passing validation.
 Include affected tests, jobs, or steps in the legacy `tests` field, a short `reason` for accepting the batch, observed `evidence`, a concrete `suggested_fix` or investigation next step, and `responsible_login` when attribution is supported.
 The gateway trusts this diagnosis; it does not independently inspect failure evidence.
-The original workflow stays red; the controller may publish a passing queue gate for this candidate only.
+The original workflow stays red; the controller may publish a passing queue gate for this candidate, or for its replacement after a compatible advance of main.
 Announce acceptance only after `merge_queue_notify` confirms publication; its notice tags the owner or asks the operator to route the fix.
 Quarantine and retry remain available for confirmed pre-existing flakes, but are not prerequisites for an exception; an exception does not quarantine a test.
 With exceptions enabled, retry only when fresh evidence makes another run useful, never as a prerequisite to acceptance or a way to postpone the decision.

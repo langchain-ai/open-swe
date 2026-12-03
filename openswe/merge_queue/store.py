@@ -182,7 +182,6 @@ class NativeWork:
             or self.request.workflow_sha == snapshot.main_sha
             or self.attempt.number <= superseded
             or self.dispatch_deferred
-            or self.test_exception is not None
             or self.attempt.state not in {"running", "succeeded", "failed"}
             or not self.members
         ):
@@ -866,10 +865,20 @@ class MergeQueue(Record):
                     or attempt.state == "cancelled"
                 ):
                     continue
+                targets: dict[str, CandidateAcceptance | None] = {request.candidate_sha: None}
+                for key, reference in references.items():
+                    if key.startswith(
+                        ("check-in_progress:", "check-recovering:", "gate-acceptance:")
+                    ):
+                        target = CandidateAcceptance.model_validate(reference)
+                        targets[target.candidate_sha] = target
+                # A replacement already holding this attempt's check must be cancelled at expiry
+                # even while later entries wait for GitHub to build them.
                 if (
                     not current
                     and snapshot.queue
                     and len(snapshot.candidates) != len(snapshot.buildable)
+                    and not (expired and current_shas.intersection(targets))
                 ):
                     continue
                 state: Literal["in_progress", "recovering", "cancelled"]
@@ -877,13 +886,6 @@ class MergeQueue(Record):
                 live: set[str] = set()
                 if not current or expired:
                     state = "cancelled"
-                    targets: dict[str, CandidateAcceptance | None] = {request.candidate_sha: None}
-                    for key, reference in references.items():
-                        if key.startswith(
-                            ("check-in_progress:", "check-recovering:", "gate-acceptance:")
-                        ):
-                            target = CandidateAcceptance.model_validate(reference)
-                            targets[target.candidate_sha] = target
                     # An invalidated batch's replacement may still be queued and is validated
                     # again by a later batch; cancelling its check would make GitHub drop it.
                     live = (
@@ -1833,8 +1835,7 @@ class MergeQueue(Record):
             )
         )
         compatible_advance = (
-            proposal.action in {"retry", "pause", "escalate"}
-            and batch.policy.get("allow_main_advance") is True
+            batch.policy.get("allow_main_advance") is True
             and batch.policy.get("observed_main_sha") == snapshot.main_sha
             and members is not None
             and members.reference.get("members")

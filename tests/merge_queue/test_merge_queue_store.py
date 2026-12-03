@@ -25,6 +25,7 @@ from openswe.merge_queue.controller import QueueController
 from openswe.merge_queue.diagnosis import JOB as RECOVERY_JOB
 from openswe.merge_queue.diagnosis import QueueRecovery
 from openswe.merge_queue.dispatch import (
+    CandidateAcceptance,
     ConflictRemovalResult,
     DeferralForbidden,
     DispatchGateway,
@@ -46,7 +47,7 @@ from openswe.merge_queue.recovery import RecoveryMember, RecoveryProposal, Recov
 from openswe.merge_queue.routes import PauseChange, QueueAccess, set_paused
 from openswe.merge_queue.runtime import QueueJob, QueueRuntime
 from openswe.merge_queue.scheduler import BatchScheduler
-from openswe.merge_queue.store import LeaseLost, MergeQueue, NativeWork
+from openswe.merge_queue.store import LeaseLost, MergeQueue, NativeSelection, NativeWork
 from openswe.merge_queue.validation_contract import ValidationPolicy
 from openswe.routing.store import INTEGRATIONS, RepositoryBinding
 from openswe.users.models import User
@@ -2563,6 +2564,37 @@ class TestNativeRecovery:
         else:
             assert history.batch.state == "invalidated"
 
+    async def test_expired_superseded_recovery_cancels_replacement_check_before_queue_builds(
+        self, queue
+    ):
+        _, lease, _, initial, work, _ = await self.failed(queue, allow_main_advance=True)
+        data = native_snapshot((1, 2, 3, 4, 5, 6), main="d" * 40).model_dump()
+        data["queue"]["entries"]["nodes"][-1]["head_sha"] = None
+        current = NativeQueueSnapshot.model_validate(data)
+        assert len(current.candidates) < len(current.buildable)
+        async with queue.native_check_update(
+            current, lease, main_advance_from=initial.main_sha
+        ) as recovering:
+            assert recovering is not None and recovering.state == "recovering"
+            assert recovering.acceptance is not None
+            replacement = recovering.acceptance.candidate_sha
+        async with postgres.session() as session:
+            await session.execute(
+                update(Batch)
+                .where(Batch.id == work.batch.id)
+                .values(
+                    deadline=datetime.now(UTC) - timedelta(seconds=1),
+                    policy={**work.batch.policy, "superseded_attempts": work.attempt.number},
+                )
+            )
+
+        async with queue.native_check_update(
+            current, lease, main_advance_from=initial.main_sha
+        ) as expired:
+            assert expired is not None and expired.state == "cancelled"
+            assert expired.acceptance is not None
+            assert expired.acceptance.candidate_sha == replacement
+
     @pytest.mark.parametrize(
         ("main_advanced", "near_deadline"), [(False, False), (True, False), (False, True)]
     )
@@ -2755,9 +2787,23 @@ class TestNativeRecovery:
                 retry, "recovery-thread", snapshot, lease, trust="trusted-policy"
             )
 
-    async def test_workflow_exception_preserves_failure_and_cannot_follow_main(self, queue):
-        _, lease, _, snapshot, work, retry = await self.failed(queue, allow_main_advance=True)
+    async def test_workflow_exception_preserves_failure_and_follows_compatible_main(self, queue):
+        policy, lease, _, tested, work, retry = await self.failed(queue, allow_main_advance=True)
         await queue.record_evidence(work.attempt.id, "validation-run", {"run_id": 42}, lease)
+        snapshot = native_snapshot((1, 2, 3, 4, 5, 6), main="d" * 40)
+        assert (
+            await queue.prepare_native_validation(
+                snapshot,
+                600,
+                lease,
+                policy=policy,
+                trust="trusted-policy",
+                allow_main_advance=True,
+                main_advance_from=tested.main_sha,
+                recovery_enabled=True,
+            )
+            is None
+        )
         proposal = retry.model_copy(
             update={
                 "action": "except_tests",
@@ -2800,10 +2846,18 @@ class TestNativeRecovery:
             )
             == saved
         )
-        advanced = snapshot.model_copy(update={"main_sha": "e" * 40})
         assert not await restarted.authorize_native_result(
-            work, advanced, lease, main_advance_from=work.batch.base_sha
+            work, snapshot, lease, main_advance_from=None
         )
+        assert await restarted.authorize_native_result(
+            work, snapshot, lease, main_advance_from=work.batch.base_sha
+        )
+        candidate = NativeSelection.model_validate(work.batch.candidate).candidate(snapshot)
+        assert candidate is not None and candidate.head_sha != work.request.candidate_sha
+        history = await restarted.history(work.batch.id)
+        assert next(
+            e.reference for e in history.evidence if e.key.startswith("gate-acceptance:")
+        ) == {"base_sha": snapshot.main_sha, "candidate_sha": candidate.head_sha}
 
     @pytest.mark.parametrize("main_advanced", [False, True])
     async def test_retry_is_fresh_idempotent_and_keeps_budgets(self, queue, main_advanced):
@@ -2972,6 +3026,8 @@ class TestNativeRecovery:
             "forbidden",
             "advanced_before",
             "ci_advanced_before",
+            "advanced_member_left",
+            "advanced_expired",
             "advanced_after",
             "history_error",
             "ancestry_error",
@@ -2983,6 +3039,8 @@ class TestNativeRecovery:
         advancing = outcome in {
             "advanced_before",
             "ci_advanced_before",
+            "advanced_member_left",
+            "advanced_expired",
             "advanced_after",
             "ancestry_error",
         }
@@ -3027,6 +3085,8 @@ class TestNativeRecovery:
                 "has_next": False,
             }
             current = NativeQueueSnapshot.model_validate(data)
+        if outcome == "advanced_before":
+            current = native_snapshot((1, 2, 3, 4, 5, 6), main="d" * 40)
         repo.native_queue = AsyncMock(
             side_effect=[current, snapshot if outcome == "publication_timeout" else after]
         )
@@ -3097,12 +3157,48 @@ class TestNativeRecovery:
             gateway.defer.assert_not_awaited()
             return
 
-        if outcome in {"advanced_before", "ci_advanced_before"}:
-            if outcome == "ci_advanced_before":
-                digests = {snapshot.main_sha: "a" * 64}
-                repo.validation_source_digest = AsyncMock(
-                    side_effect=lambda sha: digests.get(sha, "b" * 64)
+        if outcome in {"advanced_member_left", "advanced_expired"}:
+            if outcome == "advanced_expired":
+                async with postgres.session() as session:
+                    await session.execute(
+                        update(Batch)
+                        .where(Batch.id == work.batch.id)
+                        .values(deadline=datetime.now(UTC) - timedelta(seconds=1))
+                    )
+            moved = native_snapshot(
+                (2, 3, 4, 5, 6) if outcome == "advanced_member_left" else (1, 2, 3, 4, 5, 6),
+                main="d" * 40,
+            )
+            assert not await runner._recover(queue, repo, moved, lease)
+            gateway.defer.assert_not_awaited()
+            assert (await queue.history(work.batch.id)).decisions[0].plan["status"] == "superseded"
+            assert await queue.pending_native_recovery(lease) is None
+            assert not (await queue.snapshot(limit=1))[0]
+            return
+
+        observed = snapshot
+        if outcome == "advanced_before":
+            observed = current
+            assert not await runner._recover(queue, repo, observed, lease)
+            assert (
+                await queue.prepare_native_validation(
+                    observed,
+                    600,
+                    lease,
+                    policy=policy,
+                    trust="trusted-policy",
+                    allow_main_advance=True,
+                    main_advance_from=snapshot.main_sha,
+                    recovery_enabled=True,
                 )
+                is None
+            )
+            gateway.defer.assert_not_awaited()
+        if outcome == "ci_advanced_before":
+            digests = {snapshot.main_sha: "a" * 64}
+            repo.validation_source_digest = AsyncMock(
+                side_effect=lambda sha: digests.get(sha, "b" * 64)
+            )
             async with postgres.session() as session:
                 await session.execute(
                     update(Batch).where(Batch.id == work.batch.id).values(max_plans=1)
@@ -3147,7 +3243,7 @@ class TestNativeRecovery:
             )
             assert saved.status == "pending"
             return
-        assert await runner._recover(queue, repo, snapshot, lease)
+        assert await runner._recover(queue, repo, observed, lease)
         if outcome == "head_changed_during_checks":
             gateway.defer.assert_not_awaited()
             history = await queue.history(work.batch.id)
@@ -3160,9 +3256,16 @@ class TestNativeRecovery:
         assert args[0].contract == work.request
         assert args[0].expires_at == work.attempt.deadline
         assert args[1:] == (proposal.request_key, proposal.member)
+        candidate = NativeSelection.model_validate(work.batch.candidate).candidate(observed)
+        assert candidate is not None
         assert kwargs == {
             "expires_at": work.batch.deadline,
             "additional_members": proposal.additional_members,
+            "acceptance": CandidateAcceptance(
+                base_sha=observed.main_sha, candidate_sha=candidate.head_sha
+            )
+            if outcome == "advanced_before"
+            else None,
         }
         history = await queue.history(work.batch.id)
         if outcome in {"rejected", "forbidden"}:

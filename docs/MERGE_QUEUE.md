@@ -157,6 +157,7 @@ Robin's controller retains diagnosis, pause/resume state, dependency checks, and
 
 The gateway policy `allow_main_advance` (default false; enable with a new policy revision) permits successful tests to approve a replacement candidate after main advances, only for the same ordered queue entries and PR heads under unchanged validation policy.
 The check records both tested and accepted SHAs; failed old runs retry on current main within the original batch budget, while changed membership requires fresh testing.
+The same compatible advance carries a recovery workflow exception or a culprit deferral to the replacement candidate, so automated commits to main do not force a retry; deploy the gateway before Robin starts sending deferral `acceptance`.
 
 Deferral sends a `POST` to the sibling `deferrals` endpoint of the configured `dispatch_url`.
 The request includes the exact original dispatch body, recovery request key, queue entry ID, PR number/head SHA, and persisted batch deadline.
