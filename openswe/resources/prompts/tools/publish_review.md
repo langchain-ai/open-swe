@@ -32,3 +32,6 @@ Args:
       Do not claim publication.
 
     Only a numeric ``review_id`` (with neither flag set) confirms a real GitHub Review was created.
+
+  When GitHub refuses the review, the call fails with the result as its error.
+  ``error_kind: pending_review`` means an unsubmitted review of Robin's own blocked it and could not be cleared: follow its ``hint`` instead of calling again.

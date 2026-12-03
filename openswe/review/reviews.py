@@ -537,6 +537,16 @@ class PendingReview(BaseModel):
         ]
         return cls(id=pending.id, node_id=pending.node_id, comments=comments)
 
+    @staticmethod
+    async def own_id(pull: PullRequestClient) -> int | None:
+        """The id of the pending review the client's own token holds, read over every page.
+
+        GitHub lists a pending review only to its author, so whatever pending review the
+        client sees is its own.
+        """
+        reviews = [_GithubReview.model_validate(raw) for raw in await pull.reviews()]
+        return next((review.id for review in reviews if review.state == "PENDING"), None)
+
     @classmethod
     async def reload(cls, pull: PullRequestClient, *, login: str) -> Self:
         if (pending := await cls.load(pull, login=login)) is None:

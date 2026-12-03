@@ -1,6 +1,7 @@
 """Tool: ``publish_review``. Post the findings list to GitHub as a PR Review."""
 
 import asyncio
+import json
 import logging
 from collections.abc import Mapping
 from typing import Annotated, Any
@@ -15,7 +16,7 @@ from openswe.audit_logs.tools import audit_tool
 from openswe.dashboard.settings import get_settings
 from openswe.github.approval_policy import PullRequestApproval
 from openswe.github.checks import review_check_conclusion
-from openswe.github.http import GitHubClient
+from openswe.github.http import GitHubClient, GitHubError
 from openswe.github.pull_requests import PullRequest
 from openswe.github.thread_token import (
     GitHubAuthError,
@@ -65,14 +66,17 @@ from openswe.review.publish import (
     open_swe_review_exists,
     parse_review_comment_marker,
     post_pull_request_review,
+    render_failed_status_comment,
     render_inline_comment_payload,
     render_resolution_comment,
     render_review_body,
+    replace_status_comment,
     reply_to_review_comment,
     resolve_review_thread,
     settle_review_check_run,
 )
 from openswe.review.reconcile import reconcile_findings_with_review_threads
+from openswe.review.reviews import PendingReview
 from openswe.review.shadow import ReviewShadow
 from openswe.review_apps.apps import ReviewAppResult, ReviewApps
 from openswe.run_config import RunConfig
@@ -81,6 +85,125 @@ from openswe.utils.dashboard_links import dashboard_review_url
 from openswe.utils.langsmith import get_langsmith_trace_url
 
 logger = logging.getLogger(__name__)
+
+
+class ReviewNotPublished(Exception):
+    """GitHub refused the review, so the call failed; its message is the tool's result."""
+
+    def __init__(self, result: Mapping[str, object]) -> None:
+        super().__init__(json.dumps(result))
+
+
+class PendingReviewBlock(Exception):
+    """A failed attempt to recover from a pending review owned by Robin."""
+
+    def __init__(
+        self, error: str, pending_review_id: int | None = None, *, draft_cleared: bool = False
+    ) -> None:
+        super().__init__(error)
+        self.error = error
+        self.pending_review_id = pending_review_id
+        self.draft_cleared = draft_cleared
+
+    @staticmethod
+    def _why(exc: Exception) -> str:
+        return exc.message if isinstance(exc, GitHubError) else f"{type(exc).__name__}: {exc}"
+
+    @classmethod
+    async def clear(cls, *, owner: str, repo: str, pr_number: int, token: str) -> int:
+        """Delete the pending review ``token`` holds on the pull request; its id."""
+        try:
+            async with GitHubClient.connect(token=token) as github:
+                pull = github.repo(owner, repo).pull_request(pr_number)
+                pending_review_id = await PendingReview.own_id(pull)
+                if pending_review_id is None:
+                    raise cls(
+                        "GitHub refused the review because of a pending review, "
+                        "but listing the pull request's reviews found none",
+                        None,
+                    )
+                try:
+                    await pull.delete_review(pending_review_id)
+                except httpx2.HTTPError as exc:
+                    raise cls(
+                        f"Could not delete pending review {pending_review_id}: {cls._why(exc)}",
+                        pending_review_id,
+                    ) from exc
+        except (httpx2.HTTPError, ValueError) as exc:
+            raise cls(
+                f"Could not list the pull request's reviews to find the pending one: "
+                f"{cls._why(exc)}",
+                None,
+            ) from exc
+        logger.warning(
+            "Deleted a pending review that blocked Robin's review",
+            extra={
+                "pending_review_id": pending_review_id,
+                "repository": f"{owner}/{repo}",
+                "pr_number": pr_number,
+            },
+        )
+        return pending_review_id
+
+    async def report(
+        self, *, thread_id: str, owner: str, repo: str, pr_number: int, token: str
+    ) -> dict[str, Any]:
+        """Leave a notice on the pull request; the tool's result, saying how to resolve it."""
+        review_id = self.pending_review_id
+        named = f"pending review {review_id}" if review_id else "a pending review"
+        if self.draft_cleared:
+            reason = "the retry failed after Robin deleted its draft review"
+            follow_up = "Check the error in Robin before requesting another review."
+            hint = (
+                "Robin deleted its draft review, but the retry failed. Do not call "
+                "publish_review again in this run. Report the GitHub error to the requester."
+            )
+        else:
+            reason = (
+                f"Robin's GitHub account holds {named} on this PR, and GitHub accepts no "
+                "other review from it until that one is submitted or deleted"
+            )
+            follow_up = (
+                "Robin couldn't clear it. Once it's gone, push a commit or re-request "
+                "a review from Robin."
+            )
+            reviews = f"repos/{owner}/{repo}/pulls/{pr_number}/reviews"
+            hint = (
+                f"Robin already tried to delete {named} once; do not call publish_review "
+                "again. Report the review as blocked: someone with access to Robin's GitHub "
+                f"identity must submit or delete it (DELETE {reviews}/{review_id or '<id>'}), "
+                "then re-request a review."
+            )
+        body = render_failed_status_comment(
+            pr_number=pr_number,
+            thread_id=thread_id,
+            reason=reason,
+            follow_up=follow_up,
+            reviewed=True,
+        )
+        try:
+            await replace_status_comment(
+                thread_id=thread_id,
+                owner=owner,
+                repo=repo,
+                pr_number=pr_number,
+                body=body,
+                token=token,
+            )
+        except Exception:
+            logger.warning(
+                "Could not leave the review recovery failure notice on the pull request",
+                exc_info=True,
+                extra={"pending_review_id": review_id, "pr_number": pr_number},
+            )
+        return {
+            "success": False,
+            "published": False,
+            "error": self.error,
+            "error_kind": "publish_retry_failed" if self.draft_cleared else "pending_review",
+            "pending_review_id": review_id,
+            "hint": hint,
+        }
 
 
 async def _record_reviewer_usage(**kwargs: Any) -> None:
@@ -186,6 +309,8 @@ async def publish_review(
                 head_sha=head_sha,
                 result=TypeAdapter(dict[str, JsonValue]).validate_python(result),
             )
+        if result.get("published") is False:
+            raise ReviewNotPublished(result)
         return result
     except ReviewerThreadMissingError as exc:
         return thread_missing_tool_result(exc)
@@ -547,6 +672,8 @@ async def _publish_review_async(
     # Robin can't approve a pull request it authored; its decision stands in for the approval.
     self_approved = False
     request_changes = bool(config_errors)
+    # The pending review deleted to make way for this one, once one was.
+    cleared_pending_review: int | None = None
     # GitHub forbids approving or requesting changes on your own pull request; comment instead.
     for _ in range(2):
         review_body = render_review_body(
@@ -564,16 +691,43 @@ async def _publish_review_async(
             apps_only=apps_only,
         )
 
-        review_response = await post_pull_request_review(
-            owner=owner,
-            repo=repo,
-            pr_number=pr_number,
-            head_sha=head_sha,
-            body=review_body,
-            inline_comments=inline_comments,
-            token=token,
-            event="APPROVE" if approved else "REQUEST_CHANGES" if request_changes else "COMMENT",
-        )
+        review_request: dict[str, Any] = {
+            "owner": owner,
+            "repo": repo,
+            "pr_number": pr_number,
+            "head_sha": head_sha,
+            "body": review_body,
+            "inline_comments": inline_comments,
+            "token": token,
+            "event": "APPROVE" if approved else "REQUEST_CHANGES" if request_changes else "COMMENT",
+        }
+        review_response = await post_pull_request_review(**review_request)
+        if (
+            cleared_pending_review is None
+            and isinstance(review_response, dict)
+            and review_response.get("_error_kind") == "pending_review"
+        ):
+            # A pending review of Robin's own blocks every review it posts until it's gone.
+            try:
+                cleared_pending_review = await PendingReviewBlock.clear(
+                    owner=owner, repo=repo, pr_number=pr_number, token=token
+                )
+                review_response = await post_pull_request_review(**review_request)
+                if (
+                    isinstance(review_response, dict)
+                    and "_error" in review_response
+                    and review_response.get("_error_kind")
+                    not in {"self_review", "unresolved_anchor"}
+                ):
+                    raise PendingReviewBlock(
+                        f"Failed to POST PR review after deleting pending review "
+                        f"{cleared_pending_review}: {review_response['_error']}",
+                        draft_cleared=True,
+                    )
+            except PendingReviewBlock as block:
+                return await block.report(
+                    thread_id=thread_id, owner=owner, repo=repo, pr_number=pr_number, token=token
+                )
         if (
             (approved or request_changes)
             and isinstance(review_response, dict)
@@ -636,6 +790,7 @@ async def _publish_review_async(
                 )
                 return {
                     "success": False,
+                    "published": False,
                     "error": f"Failed to POST PR review: {retry_error}",
                     "unresolvable_findings": dropped_ids,
                     "hint": (
@@ -650,6 +805,7 @@ async def _publish_review_async(
             # agent stops retrying with the same args.
             return {
                 "success": False,
+                "published": False,
                 "error": f"Failed to POST PR review: {review_response['_error']}",
                 "unresolvable_findings": dropped_ids,
                 "hint": (
@@ -660,6 +816,7 @@ async def _publish_review_async(
     if isinstance(review_response, dict) and "_error" in review_response:
         return {
             "success": False,
+            "published": False,
             "error": f"Failed to POST PR review: {review_response['_error']}",
         }
     if review_response is None:
@@ -667,6 +824,7 @@ async def _publish_review_async(
         # but keep a clear signal if it does so the agent doesn't retry blindly.
         return {
             "success": False,
+            "published": False,
             "error": "Failed to POST PR review: no response from GitHub",
         }
     review_id = review_response.get("id") if isinstance(review_response, dict) else None

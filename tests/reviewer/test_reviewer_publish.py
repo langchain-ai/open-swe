@@ -5,6 +5,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 from uuid import uuid4
 
+import httpx2
 import pytest
 
 from openswe.dashboard.settings import Settings
@@ -1672,3 +1673,156 @@ async def test_publish_review_fetches_pr_diff_when_diff_line_set_missing() -> No
     assert {c["path"] for c in retry_inline} == {"in_diff.py"}
     assert result["success"] is True
     assert result["unresolvable_findings"] == ["f_bad"]
+
+
+class _GitHubWithPendingReview:
+    """GitHub's review endpoints for o/r#7, where Robin's token holds pending review 55."""
+
+    def __init__(self, *, list_status: int, delete_status: int, retry_status: int) -> None:
+        self.list_status = list_status
+        self.delete_status = delete_status
+        self.retry_status = retry_status
+        self.posts: list[dict[str, object]] = []
+        self.deletes: list[str] = []
+
+    async def __call__(
+        self, client: object, method: str, url: str, **kwargs: Any
+    ) -> httpx2.Response:
+        reviews = "https://api.github.com/repos/o/r/pulls/7/reviews"
+        request = httpx2.Request(method, url)
+        pending = {"errors": ["User can only have one pending review per pull request"]}
+        if method == "POST" and url == reviews:
+            self.posts.append(kwargs["json"])
+            if len(self.posts) == 1:
+                return httpx2.Response(422, json=pending, request=request)
+            ok = self.retry_status == 200
+            return httpx2.Response(
+                self.retry_status,
+                json={"id": 77} if ok else pending if self.retry_status == 422 else {},
+                request=request,
+            )
+        if method == "GET" and url == reviews:
+            if self.list_status != 200:
+                return httpx2.Response(self.list_status, json={}, request=request)
+            if kwargs["params"]["page"] == "1":
+                submitted = {"id": 1, "node_id": "R1", "state": "COMMENTED", "user": {"login": "a"}}
+                return httpx2.Response(
+                    200,
+                    json=[submitted] * 100,
+                    headers={"Link": f'<{reviews}?page=2>; rel="next"'},
+                    request=request,
+                )
+            mine = {"id": 55, "node_id": "R55", "state": "PENDING", "user": {"login": "robin"}}
+            return httpx2.Response(200, json=[mine], request=request)
+        if method == "DELETE" and url.startswith(f"{reviews}/"):
+            self.deletes.append(url.removeprefix(f"{reviews}/"))
+            return httpx2.Response(self.delete_status, json={}, request=request)
+        raise AssertionError(f"unexpected GitHub call {method} {url}")
+
+
+@pytest.mark.parametrize(
+    ("list_status", "delete_status", "retry_status", "deleted", "pending_review_id"),
+    [
+        (200, 200, 200, ["55"], None),
+        (200, 403, 200, ["55"], 55),
+        (200, 200, 422, ["55"], None),
+        (200, 200, 500, ["55"], None),
+        (500, 200, 200, [], None),
+    ],
+    ids=["recovered", "delete-fails", "pending-on-retry", "server-error-on-retry", "listing-fails"],
+)
+async def test_a_pending_review_of_robins_own_is_cleared_once_before_one_retry(
+    list_status: int,
+    delete_status: int,
+    retry_status: int,
+    deleted: list[str],
+    pending_review_id: int | None,
+    registry_db: None,
+) -> None:
+    from openswe.tools.publish_review import _publish_review_async
+
+    github = _GitHubWithPendingReview(
+        list_status=list_status, delete_status=delete_status, retry_status=retry_status
+    )
+    with (
+        patch("openswe.tools.publish_review.get_thread_id_from_runtime", return_value="tid"),
+        patch("openswe.tools.publish_review.list_findings_async", AsyncMock(return_value=[])),
+        patch("openswe.review.publish.github_request", github),
+        patch("openswe.github.http.github_request", github),
+        patch(
+            "openswe.tools.publish_review._resolve_review_trace_url", AsyncMock(return_value=None)
+        ),
+        patch(
+            "openswe.tools.publish_review._resolve_threads_for_resolved_findings",
+            AsyncMock(return_value=0),
+        ),
+        patch("openswe.tools.publish_review.set_reviewer_thread_metadata", AsyncMock()),
+        patch("openswe.tools.publish_review._record_reviewer_usage", AsyncMock()),
+        patch("openswe.tools.publish_review.settle_review_check_run", AsyncMock()),
+        patch("openswe.tools.publish_review.replace_status_comment", AsyncMock()) as notice,
+    ):
+        result = await _publish_review_async(
+            owner="o",
+            repo="r",
+            pr_number=7,
+            head_sha="a" * 40,
+            token="t",
+            severity_threshold="medium",
+            is_re_review=False,
+        )
+
+    assert github.deletes == deleted
+    recovered = retry_status == 200 and delete_status == 200 and list_status == 200
+    assert len(github.posts) == (2 if deleted and delete_status == 200 else 1)
+    assert all(payload == github.posts[0] for payload in github.posts)
+    if recovered:
+        assert result["success"] is True
+        assert result["review_id"] == 77
+        notice.assert_not_awaited()
+    else:
+        assert result["success"] is False
+        assert result["published"] is False
+        assert result["pending_review_id"] == pending_review_id
+        assert "do not call publish_review again" in result["hint"].lower()
+        body = notice.await_args.kwargs["body"]
+        assert "couldn't publish" in body
+        if retry_status != 200:
+            assert result["error_kind"] == "publish_retry_failed"
+            assert f"HTTP {retry_status}" in result["error"]
+            assert "must submit or delete" not in result["hint"]
+            assert "retry failed after Robin deleted its draft review" in body
+            assert "pending review 55" not in body
+        else:
+            assert result["error_kind"] == "pending_review"
+            assert "must submit or delete" in result["hint"]
+
+
+async def test_a_refused_review_fails_the_publish_review_call() -> None:
+    import json
+
+    from openswe.tools.publish_review import ReviewNotPublished, publish_review
+
+    refused = {"success": False, "published": False, "error": "Failed to POST PR review: 422"}
+    with (
+        patch(
+            "openswe.tools.publish_review.get_config",
+            return_value={
+                "configurable": {
+                    "thread_id": "tid",
+                    "repo": {"owner": "o", "name": "r"},
+                    "pr_number": 7,
+                    "head_sha": "sha",
+                },
+                "metadata": {},
+            },
+        ),
+        patch("openswe.tools.publish_review.resolve_thread_github_token", return_value="token"),
+        patch(
+            "openswe.tools.publish_review._publish_review_async", AsyncMock(return_value=refused)
+        ),
+        patch("openswe.tools.publish_review._record_ranking", AsyncMock(return_value=None)),
+        pytest.raises(ReviewNotPublished) as raised,
+    ):
+        await publish_review(ranking=[])
+
+    assert json.loads(str(raised.value)) == refused

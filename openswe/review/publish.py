@@ -524,17 +524,27 @@ FAILED_REVIEW_FOLLOW_UP = "Push a commit or re-request a review from Robin to ru
 
 
 def render_failed_status_comment(
-    *, pr_number: int, thread_id: str, reason: str, follow_up: str = FAILED_REVIEW_FOLLOW_UP
+    *,
+    pr_number: int,
+    thread_id: str,
+    reason: str,
+    follow_up: str = FAILED_REVIEW_FOLLOW_UP,
+    reviewed: bool = False,
 ) -> str:
     """Compose the status comment left by a review run that died before publishing.
 
-    It takes the place of the "in progress" comment, so the next review deletes
-    it when it starts or publishes.
+    ``reviewed`` says the run finished reviewing and only GitHub's refusal of the review
+    kept it off the PR. It takes the place of the "in progress" comment, so the next
+    review deletes it when it starts or publishes.
     """
-    parts = [
-        "## ⚠️ Robin Review: couldn't run\n\n"
+    headline = (
+        "## ⚠️ Robin Review: couldn't publish\n\n"
+        f"Robin reviewed this PR, but GitHub refused the review: {reason}. {follow_up}"
+        if reviewed
+        else "## ⚠️ Robin Review: couldn't run\n\n"
         f"Robin stopped before it could review this PR: {reason}. {follow_up}"
-    ]
+    )
+    parts = [headline]
     if ui_url := dashboard_thread_url(thread_id):
         parts.append(f"[Open in Robin]({ui_url})")
     parts.append(status_comment_marker(pr_number))
@@ -600,11 +610,26 @@ async def post_review_started_comment(
     fresh comment and stores its id so ``clear_review_started_comment`` can
     delete it once the review lands.
     """
+    body = render_status_comment(pr_number=pr_number, thread_id=thread_id, trace_url=trace_url)
+    return await replace_status_comment(
+        thread_id=thread_id, owner=owner, repo=repo, pr_number=pr_number, body=body, token=token
+    )
+
+
+async def replace_status_comment(
+    *,
+    thread_id: str,
+    owner: str,
+    repo: str,
+    pr_number: int,
+    body: str,
+    token: str,
+) -> int | None:
+    """Post ``body`` as the PR's status comment in place of the one the thread tracks."""
     metadata = await get_thread_metadata(thread_id)
     existing_id = metadata.get("status_comment_id")
     if isinstance(existing_id, int):
         await delete_status_comment(owner=owner, repo=repo, comment_id=existing_id, token=token)
-    body = render_status_comment(pr_number=pr_number, thread_id=thread_id, trace_url=trace_url)
     new_id = await post_status_comment(
         owner=owner, repo=repo, pr_number=pr_number, body=body, token=token
     )
@@ -834,6 +859,13 @@ async def post_pull_request_review(
                     message = error.get("message") if isinstance(error, dict) else error
                     if isinstance(message, str) and "your own pull request" in message:
                         error_kind = "self_review"
+                        break
+                    # GitHub allows each user one unsubmitted review per pull request.
+                    if (
+                        isinstance(message, str)
+                        and "one pending review per pull request" in message
+                    ):
+                        error_kind = "pending_review"
                         break
             return {
                 "_error": f"HTTP {e.response.status_code}: {body}",
