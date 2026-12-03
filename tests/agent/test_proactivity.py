@@ -120,8 +120,8 @@ class _CheckIns:
         ) -> CheckInSignals:
             return signals or CheckInSignals(since=since)
 
-        async def notify(_user: User, *, key: str, url: str, **_: object) -> None:
-            self.notified.append(key)
+        async def notify(_user: User, *, key: str, body: str, **_: object) -> None:
+            self.notified.append(f"{key}: {body}")
 
         async def mark(_login: str, thread_id: str, *, viewed: bool, **_: object) -> None:
             if not viewed:
@@ -203,7 +203,11 @@ async def test_posthog_correlates_check_in_engagement_without_sending_private_co
         "thread_id": thread.thread_id,
     }
     check_in_id = posthog.ProactivityAnalytics.check_in_id(user.id, NOW.isoformat())
-    config = {"configurable": configurable, "metadata": {"proactive_check_in_id": check_in_id}}
+    metadata = {
+        "proactive_check_in_id": check_in_id,
+        "proactive_check_in_headline": "1 review request",
+    }
+    config = {"configurable": configurable, "metadata": metadata}
 
     async def person(_cls: type[User], _provider: str, _login: str) -> User:
         return user
@@ -230,7 +234,9 @@ async def test_posthog_correlates_check_in_engagement_without_sending_private_co
     for position in (1, 1, 2):
         assert (await proactivity_tools.record_proactive_offer("one_off", position))["ok"]
     assert thread.thread_id in check_ins.surfaced and thread.thread_id in check_ins.unread
-    assert set(check_ins.notified) == {f"proactive-check-in:{check_in_id}"}
+    assert set(check_ins.notified) == {
+        f"proactive-check-in:{check_in_id}: Robin has suggestions about 1 review request."
+    }
     for _ in range(2):
         await ProactivityEngine.record_engagement(
             user, thread.thread_id, "Proactive Check-in Viewed"
@@ -427,6 +433,7 @@ async def test_signals_keep_only_what_the_person_can_read(
     assert [pull.label for pull in signals.pull_requests] == [readable.label]
     assert signals.pull_requests[0].title == "Fix bbilling/b"
     assert signals.changed
+    assert signals.headline() == "1 pull request update and 1 review request"
     (update,) = signals.pull_requests[0].updates
     assert "@bob changes_requested" in update
     assert "@robin-agent[bot]" in signals.review_requests[0]

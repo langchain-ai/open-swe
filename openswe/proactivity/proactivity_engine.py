@@ -91,7 +91,7 @@ class ProactivityEngine:
         if check_in_id is None or check_in_id == current:
             await ProactivityAnalytics.record(user.id, event, check_in_id=current)
 
-    async def surface(self, thread_id: str, check_in_id: str) -> None:
+    async def surface(self, thread_id: str, check_in_id: str, headline: str = "") -> None:
         """Bring a check-in that has suggestions to the person: unread, on top and notified.
 
         A check-in with nothing for them stays quiet, so this waits for its first suggestion."""
@@ -107,13 +107,18 @@ class ProactivityEngine:
         url = dashboard_thread_url(thread_id)
         if url is None:
             return
+        body = (
+            f"Robin has suggestions about {headline}."
+            if headline
+            else "Robin has suggestions from what changed in your work."
+        )
         await AppNotification.send(
             self.user,
             key=f"proactive-check-in:{check_in_id}",
             title="Robin checked in",
-            body="Robin has suggestions from what changed in your work.",
+            body=body,
             url=url,
-            fallback_text=f"Robin has suggestions from what changed in your work. <{url}|Open>",
+            fallback_text=f"{body} <{url}|Open>",
         )
 
     async def accepted(

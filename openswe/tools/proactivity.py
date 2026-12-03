@@ -31,7 +31,9 @@ async def record_proactive_offer(
     """Record one suggestion prepared for the private check-in reply, surfacing the check-in."""
     config = get_config()
     cfg = RunConfig.from_config(config)
-    check_in_id = (config.get("metadata") or {}).get("proactive_check_in_id")
+    metadata = config.get("metadata") or {}
+    check_in_id = metadata.get("proactive_check_in_id")
+    headline = metadata.get("proactive_check_in_headline")
     subject = RunAuth.of(cfg).person.subject
     if not cfg.proactive_check_in or not isinstance(check_in_id, str) or not subject:
         return {"ok": False, "error": "This is only available during a proactive check-in"}
@@ -50,7 +52,9 @@ async def record_proactive_offer(
         offer_kind=kind,
     )
     if cfg.thread_id:
-        await ProactivityEngine.for_user(person).surface(cfg.thread_id, check_in_id)
+        await ProactivityEngine.for_user(person).surface(
+            cfg.thread_id, check_in_id, headline if isinstance(headline, str) else ""
+        )
     return {"ok": True}
 
 

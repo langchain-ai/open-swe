@@ -212,6 +212,7 @@ class ProactiveHeartbeat:
                     ],
                 ),
                 thread,
+                signals.headline(),
             )
         return outcome, signals.counts()
 
@@ -228,7 +229,9 @@ class ProactiveHeartbeat:
     def _due_for_full_check_in(self) -> bool:
         return self.now - self._since() >= FULL_CHECK_IN_AFTER
 
-    async def _check_in(self, check_in: str, thread: IndexedThread | None) -> BeatOutcome:
+    async def _check_in(
+        self, check_in: str, thread: IndexedThread | None, headline: str
+    ) -> BeatOutcome:
         """Start the check-in run; it surfaces the thread only once it records a suggestion."""
         context: InputMessageContext = {
             "sender_id": _SYSTEM["id"],
@@ -238,6 +241,7 @@ class ProactiveHeartbeat:
         checked_at = self.now.isoformat()
         check_in_run = {"proactive_check_in": True}
         check_in_id = ProactivityAnalytics.check_in_id(self.engine.user.id, checked_at)
+        metadata = {"proactive_check_in_id": check_in_id, "proactive_check_in_headline": headline}
         if thread is not None:
             await dispatch_agent_run(
                 thread.thread_id,
@@ -247,7 +251,7 @@ class ProactiveHeartbeat:
                 thread_title=None,
                 context=context,
                 systems=[_SYSTEM],
-                metadata={"proactive_review": "checking_in", "proactive_check_in_id": check_in_id},
+                metadata={"proactive_review": "checking_in", **metadata},
                 multitask_strategy="enqueue",
             )
             outcome: BeatOutcome = "checking_in"
@@ -262,7 +266,7 @@ class ProactiveHeartbeat:
                 visibility="private",
                 context=context,
                 systems=[_SYSTEM],
-                run_metadata={"proactive_review": "started", "proactive_check_in_id": check_in_id},
+                run_metadata={"proactive_review": "started", **metadata},
                 run_configurable=check_in_run,
             )
             outcome = "started"
