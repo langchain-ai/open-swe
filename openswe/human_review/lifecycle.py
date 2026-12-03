@@ -360,11 +360,27 @@ class ReviewCard:
             )
             return {}
 
+    async def _in_merge_queue(self) -> bool:
+        request = self.request
+        if not request.slack_message_ts:
+            return False
+        pr = request.pull_request
+        try:
+            async with PullRequestClient.as_app(pr.owner, pr.repo, pr.number) as pull:
+                return await pull.in_merge_queue() is True
+        except GitHubAppUnavailable, httpx2.HTTPError, ValueError:
+            logger.warning("Could not read merge queue membership", exc_info=True)
+            return False
+
     async def _render_standard(self, outcome: str | None) -> tuple[str, list[Block]]:
         request = self.request
         pr = request.pull_request
         if outcome is None:
-            author, states = await asyncio.gather(request.author_mention(), self._review_states())
+            author, states, queued = await asyncio.gather(
+                request.author_mention(), self._review_states(), self._in_merge_queue()
+            )
+            if queued:
+                outcome = "queued"
         else:
             author = await request.author_mention()
             states = await self._review_states() if outcome == "merged" else {}

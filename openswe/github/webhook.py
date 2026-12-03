@@ -23,7 +23,7 @@ from openswe.github.http import GitHubClient, RepoClient
 from openswe.github.notifications import notify_slack_review
 from openswe.github.pull_request_status import HeadChecks
 from openswe.github.pull_requests import PullRequest, PullRequestEvent, PullRequestPayload
-from openswe.human_review.lifecycle import close_for_pull_request
+from openswe.human_review.lifecycle import ReviewCard, close_for_pull_request
 from openswe.human_review.requests import HumanReviewRequest
 from openswe.human_review.settling import SettleTarget
 from openswe.input_messages import (
@@ -2467,7 +2467,12 @@ async def settle_human_reviews(payload: dict[str, Any]) -> None:
         return
     owner, repo = event.repository.owner.login, event.repository.name
     for number in event.numbers:
-        await SettleTarget.queue(owner, repo, number)
+        if payload.get("action") in ("enqueued", "dequeued"):
+            request = await HumanReviewRequest.active_for(owner, repo, number)
+            if request is not None and request.kind == "standard" and request.slack_message_ts:
+                await ReviewCard(request).refresh()
+        else:
+            await SettleTarget.queue(owner, repo, number)
 
 
 class _StatusEvent(BaseModel):

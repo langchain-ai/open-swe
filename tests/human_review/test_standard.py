@@ -802,16 +802,18 @@ def test_a_long_description_is_cut_at_a_word_with_an_ellipsis() -> None:
 
 
 @pytest.mark.parametrize(
-    ("states", "collapsed", "auto_merge", "pending", "owner"),
+    ("states", "collapsed", "auto_merge", "pending", "owner", "queue_status"),
     [
-        ({"grace": "APPROVED"}, True, True, False, None),
-        ({"grace": "APPROVED"}, True, False, False, None),
-        ({"grace": "APPROVED"}, False, False, True, None),
-        ({"grace": "APPROVED"}, True, True, True, None),
-        ({}, False, True, False, None),
-        ({"grace": "APPROVED", "linus": "CHANGES_REQUESTED"}, False, True, False, None),
-        ({"grace": "APPROVED"}, False, True, False, "linus"),
-        ({"grace": "APPROVED"}, True, True, False, "grace"),
+        ({"grace": "APPROVED"}, True, True, False, None, False),
+        ({"grace": "APPROVED"}, True, False, False, None, False),
+        ({"grace": "APPROVED"}, False, False, True, None, False),
+        ({"grace": "APPROVED"}, True, True, True, None, False),
+        ({}, False, True, False, None, False),
+        ({"grace": "APPROVED"}, True, False, False, None, True),
+        ({"grace": "APPROVED"}, True, False, False, None, None),
+        ({"grace": "APPROVED", "linus": "CHANGES_REQUESTED"}, False, True, False, None, False),
+        ({"grace": "APPROVED"}, False, True, False, "linus", False),
+        ({"grace": "APPROVED"}, True, True, False, "grace", False),
     ],
 )
 async def test_approved_card_collapses_without_closing_the_request(
@@ -820,6 +822,7 @@ async def test_approved_card_collapses_without_closing_the_request(
     auto_merge: bool,
     pending: bool,
     owner: str | None,
+    queue_status: bool | None,
     github_app: AsyncMock,
 ) -> None:
     from openswe.github.codeowners import CodeOwners
@@ -832,6 +835,7 @@ async def test_approved_card_collapses_without_closing_the_request(
     )
     request.pull_request = pr
     request.requested_by = None
+    request.slack_message_ts = "123.456"
     request.created_at = datetime.now(UTC) - timedelta(hours=3)
     if pending:
         user = User(
@@ -842,6 +846,13 @@ async def test_approved_card_collapses_without_closing_the_request(
         request.participants.append(reviewer)
     with (
         patch.object(Coverage, "load", AsyncMock(return_value=coverage)),
+        patch.object(
+            RepoClient,
+            "graphql",
+            AsyncMock(
+                return_value={"repository": {"pullRequest": {"isInMergeQueue": queue_status}}}
+            ),
+        ),
         patch(
             "openswe.human_review.lifecycle.latest_review_states", AsyncMock(return_value=states)
         ),
@@ -857,7 +868,11 @@ async def test_approved_card_collapses_without_closing_the_request(
         text, blocks = await ReviewCard(request).render(None)
     if collapsed:
         files.assert_not_awaited()
-    assert text.startswith(":white_check_mark: ") is collapsed
+    assert text.startswith(":pr-queued: ") is (queue_status is True)
+    assert (", in merge queue" in text) is (queue_status is True)
+    assert text.startswith(":white_check_mark: ") is (collapsed and queue_status is not True)
+    if queue_status is True:
+        assert "awaiting manual merge" not in text
     assert (len(blocks) == 1) is collapsed
     assert "<@U_ada>" in str(block_payload(blocks))
     if collapsed:

@@ -275,6 +275,16 @@ def _review(action: str = "submitted", body: str = "") -> dict:
             ("wake_merge_queue",),
             id="pr-labeled-wakes-the-queue",
         ),
+        *[
+            pytest.param(
+                "pull_request",
+                {"action": action},
+                _FACTS,
+                ("wake_merge_queue", "settle_human_reviews"),
+                id=f"pr-{action}-refreshes-review-card",
+            )
+            for action in ("enqueued", "dequeued")
+        ],
         pytest.param(
             "pull_request_review_comment",
             {

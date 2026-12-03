@@ -179,11 +179,14 @@ async def closed_card(
     """A finished or approved request collapses to one line; ``outcome`` is our own mrkdwn."""
     pull = f"<{request.pull_request.url}|{_label(request)}> {escape(title)} — authored by {author}"
     approvers = await _approvers(request, review_states)
-    if outcome in ("approved", "merged"):
-        line = f":{'merged' if outcome == 'merged' else 'white_check_mark'}: {pull}"
+    if outcome in ("approved", "queued", "merged"):
+        icon = {"approved": "white_check_mark", "queued": "pr-queued", "merged": "merged"}[outcome]
+        line = f":{icon}: {pull}"
         if approvers:
             line += f", approved by {approvers}"
-        if outcome == "approved" and not request.auto_merge:
+        if outcome == "queued":
+            line += ", in merge queue"
+        elif outcome == "approved" and not request.auto_merge:
             line += ", awaiting manual merge"
     else:
         line = f"Review request: {outcome} — {pull}"

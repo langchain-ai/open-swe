@@ -1530,6 +1530,21 @@ class PullRequestClient:
         ):
             raise ValueError("GitHub did not confirm auto-merge was disabled.")
 
+    async def in_merge_queue(self) -> bool | None:
+        data = await self.repo.graphql(
+            """
+            query($owner: String!, $repo: String!, $number: Int!) {
+              repository(owner: $owner, name: $repo) {
+                pullRequest(number: $number) { isInMergeQueue }
+              }
+            }
+            """,
+            {"number": self.number},
+        )
+        pull = _graphql_pull(data)
+        queued = pull.get("isInMergeQueue") if pull is not None else None
+        return queued if isinstance(queued, bool) else None
+
     async def queue_state(self) -> QueuePull:
         """Fail closed on unreadable or changing PR/review snapshots."""
         query = """
