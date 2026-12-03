@@ -30,6 +30,7 @@ from openswe.dashboard.user_preferences import (
 from openswe.github.repo_names import RepoFullName, normalize_repo_full_name
 from openswe.github.repositories import Repository
 from openswe.plugins.records import PluginApps
+from openswe.proactivity.heartbeat import ProactiveHeartbeat
 from openswe.review.approvals import ApprovalPolicy
 from openswe.review.enabled_repos import set_review_repo_enabled
 from openswe.review.styles import REVIEW_STYLES, ReviewStylePromptUpdate, effective_approval_mode
@@ -183,6 +184,7 @@ class SettingsResource(StrEnum):
         current = await self.personal_values(person)
         update = self.validate({**current, **patch})
         login = f"user:{person.id}"
+        was_on = person.typed_preferences.experimental_proactivity
         match self:
             case self.PROFILE:
                 profile = ProfileUpdate.model_validate(update.model_dump())
@@ -194,15 +196,17 @@ class SettingsResource(StrEnum):
                     },
                     strict=True,
                 )
-                await person.merge_preferences(preferences)
+                saved = await person.merge_preferences(preferences)
                 await upsert_profile(login, person.email or "", profile)
+                await ProactiveHeartbeat.turned_on(person, was_on=was_on, preferences=saved)
             case self.PREFERENCES:
                 await set_user_preferences(
                     login, UserPreferencesUpdate.model_validate(update.model_dump())
                 )
             case self.USER_PREFERENCES:
                 preferences = UserPreferencesPatch.model_validate(patch, strict=True)
-                await person.merge_preferences(preferences)
+                saved = await person.merge_preferences(preferences)
+                await ProactiveHeartbeat.turned_on(person, was_on=was_on, preferences=saved)
             case self.INSTRUCTIONS:
                 instructions = UserInstructionsUpdate.model_validate(update.model_dump())
                 await set_user_instructions(

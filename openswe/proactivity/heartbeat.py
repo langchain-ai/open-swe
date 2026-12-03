@@ -19,6 +19,7 @@ from typing import ClassVar, Final, Literal
 from uuid import UUID
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from openswe.analytics.posthog import ProactivityAnalytics
 from openswe.database import postgres
@@ -40,7 +41,7 @@ from openswe.threads.summary import (
     thread_is_unlisted,
     thread_source,
 )
-from openswe.users import User, UserPreferencesPatch
+from openswe.users import User, UserPreferences, UserPreferencesPatch
 from openswe.utils.thread_participants import participant_search_filters
 
 logger = logging.getLogger(__name__)
@@ -95,7 +96,7 @@ class ProactiveHeartbeat:
         )
 
     @classmethod
-    async def trigger(cls, user: User) -> None:
+    async def trigger(cls, user: User, *, conn: AsyncConnection | None = None) -> None:
         """Queue one beat for this person; triggers while one is queued or running join it."""
         await queue.schedule(
             cls.MANUAL_JOB,
@@ -103,7 +104,23 @@ class ProactiveHeartbeat:
             key=f"{cls.MANUAL_JOB}:{user.id}",
             by=user.id,
             replace=False,
+            conn=conn,
         )
+
+    @classmethod
+    async def turned_on(
+        cls,
+        user: User,
+        *,
+        was_on: bool,
+        preferences: UserPreferences,
+        conn: AsyncConnection | None = None,
+    ) -> None:
+        """Check in right away with someone who just turned Proactive Robin on.
+
+        Otherwise their first check-in waits for the next hourly beat in their working day."""
+        if preferences.experimental_proactivity and not was_on:
+            await cls.trigger(user, conn=conn)
 
     @classmethod
     async def run_for(cls, job: Job) -> None:
@@ -197,6 +214,7 @@ class ProactiveHeartbeat:
                     "proactivity/check-in",
                     now=self.now.isoformat(timespec="minutes"),
                     since=signals.since.isoformat(timespec="minutes"),
+                    first=thread is None,
                     signals=signals,
                     threads=[
                         {

@@ -27,7 +27,7 @@ from openswe.threads.store import THREADS
 from openswe.tools import access as access_module
 from openswe.tools import proactivity as proactivity_tools
 from openswe.tools.access import Access, direct_user_run
-from openswe.users import User, UserPreferencesPatch
+from openswe.users import User, UserPreferences, UserPreferencesPatch
 from openswe.webhooks.event_log import EventLog, LoggedEvent
 
 NOW = datetime(2026, 11, 19, 15, tzinfo=UTC)
@@ -479,6 +479,25 @@ async def test_a_manual_run_beats_only_for_someone_opted_in(
         await ProactiveHeartbeat.run_for(Job.model_construct(payload={"user_id": str(user_id)}))
 
     assert beats == [opted_in]
+
+
+async def test_turning_proactivity_on_checks_in_right_away(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    triggered: list[User] = []
+
+    async def trigger(_cls: type[ProactiveHeartbeat], user: User, **_: object) -> None:
+        triggered.append(user)
+
+    monkeypatch.setattr(ProactiveHeartbeat, "trigger", classmethod(trigger))
+    user = User(id=uuid7())
+    on, off = UserPreferences(experimental_proactivity=True), UserPreferences()
+
+    await ProactiveHeartbeat.turned_on(user, was_on=False, preferences=on)
+    await ProactiveHeartbeat.turned_on(user, was_on=True, preferences=on)
+    await ProactiveHeartbeat.turned_on(user, was_on=True, preferences=off)
+
+    assert triggered == [user]
 
 
 async def test_heartbeat_reads_past_a_page_of_automation_runs(

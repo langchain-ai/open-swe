@@ -412,12 +412,22 @@ async def dismiss_slack_onboarding(reader: DashboardReadDep) -> dict[str, object
 @router.put("/profile")
 @audit_endpoint
 async def put_my_profile(update: ProfileUpdate, reader: DashboardReadDep) -> dict[str, object]:
+    # The heartbeat reaches back into this module through thread and schedule starts.
+    from openswe.proactivity.heartbeat import ProactiveHeartbeat
+
     login = reader.principal.subject
     patch = UserPreferencesPatch(
         concierge_mode=update.concierge_mode,
         thread_title_instructions=update.thread_title_instructions,
         experimental_proactivity=update.experimental_proactivity,
     )
+    was_on = reader.user.typed_preferences.experimental_proactivity
     preferences = await reader.user.merge_preferences(patch, session=reader.session)
+    await ProactiveHeartbeat.turned_on(
+        reader.user,
+        was_on=was_on,
+        preferences=preferences,
+        conn=await reader.session.connection(),
+    )
     profile = await upsert_profile(login, reader.email or "", update, session=reader.session)
     return {**normalize_profile_for_response(profile), **preferences.model_dump()}
