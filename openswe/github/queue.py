@@ -169,6 +169,16 @@ class NativeEntry(Snapshot):
         """GitHub keeps an unmergeable entry queued but builds later entries without it."""
         return self.state == "UNMERGEABLE" and self.head_sha is None
 
+    @property
+    def stale_head(self) -> bool:
+        """Whether GitHub built this queue entry from an older PR commit."""
+        return (
+            self.head_sha is not None
+            and self.parent_count == 2
+            and len(self.parents) == 2
+            and self.parents[1] != {"oid": self.pull.head_sha}
+        )
+
 
 class NativeEntries(Snapshot):
     nodes: tuple[NativeEntry, ...]

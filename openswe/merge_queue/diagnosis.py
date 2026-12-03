@@ -250,6 +250,10 @@ class QueueRecovery:
                 "It may conflict with main or an earlier queued PR.",
                 "Update your branch and resolve conflicts with main or earlier queued PRs",
             ),
+            "stale_head": (
+                "GitHub built this merge queue entry from an older commit than the PR's current head.",
+                "Confirm your latest commit is pushed",
+            ),
             "review_required": (
                 "GitHub requires an approving review.",
                 "Get the required approval",

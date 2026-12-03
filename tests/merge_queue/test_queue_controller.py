@@ -80,7 +80,10 @@ def native_response(
 
 @pytest.mark.parametrize("unresolved,more", [(False, False), (True, False), (False, True)])
 @pytest.mark.parametrize("head", ["main", "stack", "fork"])
-async def test_native_review_probes_do_not_block_later_entries(monkeypatch, unresolved, more, head):
+@pytest.mark.parametrize("blocked", ["unmergeable", "stale_head"])
+async def test_native_review_probes_do_not_block_later_entries(
+    monkeypatch, unresolved, more, head, blocked
+):
     from openswe.jobs import queue as jobs
 
     response = native_response((1, 2, 3))
@@ -89,14 +92,17 @@ async def test_native_review_probes_do_not_block_later_entries(monkeypatch, unre
         "nodes": [{"isResolved": not unresolved}],
         "pageInfo": {"hasNextPage": more},
     }
-    entries[1].update(state="UNMERGEABLE", headCommit=None)
+    if blocked == "unmergeable":
+        entries[1].update(state="UNMERGEABLE", headCommit=None)
+        entries[-1]["baseCommit"] = {"oid": entries[0]["headCommit"]["oid"]}
+        entries[-1]["headCommit"]["parents"]["nodes"][0] = {"oid": entries[0]["headCommit"]["oid"]}
+    else:
+        entries[1]["headCommit"]["parents"]["nodes"][1] = {"oid": "9" * 40}
     entries[1]["pullRequest"]["mergeable"] = "UNKNOWN"
     if head == "stack":
         entries[1]["pullRequest"].update(baseRefName="lower-pr", stack={"baseRefName": "main"})
     elif head == "fork":
         entries[1]["pullRequest"]["headRepository"] = {"nameWithOwner": "contributor/widgets"}
-    entries[-1]["baseCommit"] = {"oid": entries[0]["headCommit"]["oid"]}
-    entries[-1]["headCommit"]["parents"]["nodes"][0] = {"oid": entries[0]["headCommit"]["oid"]}
     entries[-1]["pullRequest"]["mergeable"] = "CONFLICTING"
     queue = MagicMock(
         spec=MergeQueue, id=uuid7(), bound_routing_id=uuid7(), paused=False, target_branch="main"
@@ -110,10 +116,15 @@ async def test_native_review_probes_do_not_block_later_entries(monkeypatch, unre
     requests = [QueueJob.model_validate(call.args[1]).conflict for call in schedule.await_args_list]
     assert [(request.number, request.reason) for request in requests] == (
         [(1, "unresolved_threads")] if unresolved or more else []
-    ) + [(2, "unmergeable"), (3, "conflict")]
+    ) + [(2, blocked), (3, "conflict")]
     for call, request in zip(schedule.await_args_list, requests, strict=True):
         if request.reason == "unmergeable":
             assert call.kwargs["due_at"] <= datetime.now(UTC) < request.expires_at
+        elif request.reason == "stale_head":
+            assert datetime.now(UTC) < call.kwargs["due_at"] < request.expires_at
+            assert call.kwargs["key"] == (
+                f"merge-queue-stale_head:{queue.id}:{request.entry_id}:{request.head_sha}"
+            )
 
 
 @pytest.mark.parametrize("stacked", [False, True])

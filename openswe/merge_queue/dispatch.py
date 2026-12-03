@@ -39,7 +39,12 @@ class ConflictRemoval(RecoveryMember):
     expires_at: AwareDatetime
     receipt_only: bool = False
     reason: Literal[
-        "conflict", "unmergeable", "review_required", "changes_requested", "unresolved_threads"
+        "conflict",
+        "unmergeable",
+        "stale_head",
+        "review_required",
+        "changes_requested",
+        "unresolved_threads",
     ] = Field(default="conflict", exclude_if=lambda value: value == "conflict")
 
 

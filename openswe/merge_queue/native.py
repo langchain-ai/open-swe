@@ -502,8 +502,10 @@ class NativeQueueRuntime:
         for entry in sorted(snapshot.queue.entries.nodes, key=lambda entry: entry.position):
             pull = entry.pull
             unmergeable = entry.state == "UNMERGEABLE"
+            stale_head = entry.stale_head
             if pull.state != "OPEN" or (
                 not unmergeable
+                and not stale_head
                 and (
                     pull.branch != queue.target_branch
                     or (pull.repository or "").lower() != snapshot.repository.lower()
@@ -512,6 +514,8 @@ class NativeQueueRuntime:
                 continue
             if unmergeable:
                 reason = "unmergeable"
+            elif stale_head:
+                reason = "stale_head"
             elif pull.mergeable == "CONFLICTING":
                 reason = "conflict"
             elif pull.review_decision == "REVIEW_REQUIRED":
@@ -534,6 +538,11 @@ class NativeQueueRuntime:
                 expires_at=now + timedelta(minutes=5),
                 reason=reason,
             )
+            key = (
+                f"merge-queue-{reason}:{queue.id}:{entry.id}:{pull.head_sha}"
+                if reason == "stale_head"
+                else f"merge-queue-{reason}:{queue.id}:{entry.id}:{pull.head_sha}:{snapshot.main_sha}"
+            )
             async with queue.native_publication(lease):
                 await jobs.schedule(
                     JOB_KIND,
@@ -543,7 +552,7 @@ class NativeQueueRuntime:
                     due_at=now
                     if reason in {"conflict", "unmergeable"}
                     else now + timedelta(minutes=1),
-                    key=f"merge-queue-{reason}:{queue.id}:{entry.id}:{pull.head_sha}:{snapshot.main_sha}",
+                    key=key,
                     replace=False,
                 )
 

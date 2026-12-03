@@ -3813,6 +3813,7 @@ async def test_operator_controls_preserve_active_batch_and_reject_stale_changes(
         "REVIEW_REQUIRED",
         "CHANGES_REQUESTED",
         "unresolved_threads",
+        "stale_head",
     ],
 )
 async def test_conflict_job_retries_contention_and_respects_pause(queue, state):
@@ -3822,6 +3823,8 @@ async def test_conflict_job_retries_contention_and_respects_pause(queue, state):
     _, lease, operator = await enable_native_validation(queue)
     response = native_response((1,), "a" * 40)
     entry = response["mergeQueue"]["entries"]["nodes"][0]
+    if state == "stale_head":
+        entry["headCommit"]["parents"]["nodes"][1] = {"oid": "9" * 40}
     entry["pullRequest"].update(
         reviewDecision=state if state in {"REVIEW_REQUIRED", "CHANGES_REQUESTED"} else "APPROVED",
         reviewThreads={
@@ -3854,7 +3857,11 @@ async def test_conflict_job_retries_contention_and_respects_pause(queue, state):
     assert queue is not None
     await worker._schedule_conflict(queue, snapshot, lease)
     reason = "conflict" if state == "CONFLICTING" else state.lower()
-    key = f"merge-queue-{reason}:{queue.id}:{entry['id']}:{entry['pullRequest']['headRefOid']}:{snapshot.main_sha}"
+    key = (
+        f"merge-queue-{reason}:{queue.id}:{entry['id']}:{entry['pullRequest']['headRefOid']}"
+        if reason == "stale_head"
+        else f"merge-queue-{reason}:{queue.id}:{entry['id']}:{entry['pullRequest']['headRefOid']}:{snapshot.main_sha}"
+    )
     job = await jobs.get(key)
     if state in {"UNKNOWN", "MERGEABLE", "stack", "paused"}:
         assert job is None
