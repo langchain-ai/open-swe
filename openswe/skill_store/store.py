@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import re
+import unicodedata
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
@@ -23,6 +24,8 @@ if TYPE_CHECKING:
 MAX_SKILL_NAME_CHARS = 64
 MAX_SKILL_DESCRIPTION_CHARS = 1024
 MAX_SKILL_INSTRUCTIONS_CHARS = 20_000
+MAX_SKILL_FILES = 50
+MAX_SKILL_FILE_CHARS = 100_000
 DEFAULT_SKILLS_PAGE_SIZE = 100
 MAX_SKILLS_PAGE_SIZE = 100
 MAX_ORGANIZATION_SKILLS = 1000
@@ -66,6 +69,28 @@ class SkillCreate(SkillUpdate):
         value = value.strip()
         if not _SKILL_NAME_RE.fullmatch(value):
             raise ValueError("name must use lowercase letters, numbers, and single hyphens")
+        return value
+
+
+class SkillFiles(BaseModel):
+    """Text files a skill keeps beside its SKILL.md, keyed by path relative to its folder."""
+
+    files: dict[str, str] = Field(default_factory=dict, max_length=MAX_SKILL_FILES)
+
+    @field_validator("files")
+    @classmethod
+    def _valid_files(cls, value: dict[str, str]) -> dict[str, str]:
+        for path, text in value.items():
+            parts = path.split("/")
+            if (
+                path == "SKILL.md"
+                or unicodedata.normalize("NFC", path) != path
+                or any(char in '\\<>:"|?*' or ord(char) < 32 or char == "\x7f" for char in path)
+                or any(part in {"", ".", ".."} or part[-1:] in {".", " "} for part in parts)
+            ):
+                raise ValueError(f"Invalid skill file path: {path}")
+            if len(text) > MAX_SKILL_FILE_CHARS:
+                raise ValueError(f"{path} exceeds the {MAX_SKILL_FILE_CHARS} character limit")
         return value
 
 
@@ -160,7 +185,9 @@ class HubSkills:
                     found.append(skill)
         return found
 
-    async def save(self, body: SkillCreate, *, create: bool) -> dict[str, JsonValue]:
+    async def save(
+        self, body: SkillCreate, *, create: bool, files: SkillFiles | None = None
+    ) -> dict[str, JsonValue]:
         old = await self.get(body.name)
         if (old is None) != create:
             raise HTTPException(
@@ -168,6 +195,11 @@ class HubSkills:
             )
         if create and self.owner is None and len(await self.listed()) >= MAX_ORGANIZATION_SKILLS:
             raise HTTPException(409, "Skill limit reached")
+        # Files go first so a rejected file leaves the skill's instructions unchanged.
+        if files and files.files:
+            uploads = [(f"/{body.name}/{p}", text.encode()) for p, text in files.files.items()]
+            if any(result.error for result in await self.backend.aupload_files(uploads)):
+                raise HTTPException(409, "Cannot save skill files; reload and retry")
         path, content = f"/{body.name}/SKILL.md", body.content()
         result = (
             await self.backend.awrite(path, content)

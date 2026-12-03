@@ -4,11 +4,13 @@ from uuid import UUID
 
 import pytest
 from deepagents.backends import FilesystemBackend
+from deepagents.backends.protocol import FileUploadResponse
 from fastapi import HTTPException
 
 from openswe.skill_store.store import (
     HubSkills,
     SkillCreate,
+    SkillFiles,
     SkillUpdate,
     create_skill,
     list_skills,
@@ -64,6 +66,32 @@ async def test_skill_crud_is_scoped_to_its_owner_and_preserves_support_files(
             await skills.delete("review")
     assert caught.value.status_code == 404
     assert (hub / "robin-skills" / "review" / "SKILL.md").is_file()
+
+
+async def test_skill_files_are_written_beside_skill_md_and_stay_inside_its_folder(
+    hub: Path,
+) -> None:
+    async with HubSkills.open() as skills:
+        await skills.save(
+            SkillCreate(name="review", description="Review"),
+            create=True,
+            files=SkillFiles(files={"scripts/check.sh": "echo ok"}),
+        )
+        assert (hub / "robin-skills" / "review" / "scripts" / "check.sh").read_text() == "echo ok"
+        rejected = [FileUploadResponse(path="/review/ref.md", error="invalid_path")]
+        with (
+            patch.object(skills.backend, "aupload_files", AsyncMock(return_value=rejected)),
+            pytest.raises(HTTPException),
+        ):
+            await skills.save(
+                SkillCreate(name="review", description="Updated"),
+                create=False,
+                files=SkillFiles(files={"ref.md": "Notes"}),
+            )
+        assert (await skills.get("review"))["description"] == "Review"
+    for path in ("../x", "/etc/passwd", "a//b", "SKILL.md", "a\\b", "./x", "e\u0301.md", "a:b"):
+        with pytest.raises(ValueError, match="Invalid skill file path"):
+            SkillFiles(files={path: "x"})
 
 
 async def test_a_skill_saved_with_windows_line_endings_can_be_edited() -> None:
