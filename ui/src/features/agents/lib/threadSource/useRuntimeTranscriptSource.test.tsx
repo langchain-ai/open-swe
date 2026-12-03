@@ -7,6 +7,12 @@ import { afterEach, expect, it, vi } from "vitest"
 
 import { DELIVERY_STATUS, type Message } from "@/features/agents/lib/types"
 import { INPUT_STATUS } from "@/features/agents/lib/runtimeTranscript/useTranscript"
+import {
+  ensureThreadLoad,
+  resetThreadLoadTracking,
+  threadTranscriptPainted,
+} from "@/lib/perf/threadLoad"
+import { clearPerfSpans, getPerfSpans } from "@/lib/perf/trace"
 import { useRuntimeTranscriptSource } from "./useRuntimeTranscriptSource"
 
 const THREAD_ID = "0a0a1da6-3079-464a-a711-b6854644f93c"
@@ -252,6 +258,8 @@ function read(message: Message) {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  resetThreadLoadTracking()
+  clearPerfSpans()
 })
 
 it("shows a thread's runtime transcript as the conversation, oldest first", async () => {
@@ -327,6 +335,36 @@ it("lists the follow-ups queued behind a running turn, and gives only the viewer
       senderLogin: null,
     },
   ])
+})
+
+it("times the thread's first read and the rows built from it on its load span", async () => {
+  stubRuntime(settledPage)
+  ensureThreadLoad(THREAD_ID)
+
+  const { result } = mount()
+  await waitFor(() => expect(result.current.isHydrating).toBe(false))
+  threadTranscriptPainted(THREAD_ID, {
+    messages: result.current.messages.length,
+    chunks: 0,
+    hasOlder: false,
+    threadSource: "use_transcript",
+    fromSource: true,
+    hydration: result.current.hydration,
+  })
+  await result.current.hydration
+
+  const load = getPerfSpans().find((span) => span.name === "thread_load")
+  expect(load).toMatchObject({
+    status: "ended",
+    attributes: {
+      thread_source: "use_transcript",
+      state_status: 200,
+      state_ttfb_ms: expect.any(Number),
+      build_ms: expect.any(Number),
+      // The rows came from the read, not a cache.
+      thread_cache_hit: false,
+    },
+  })
 })
 
 it("shows how its run ended on a follow-up the agent never read", async () => {

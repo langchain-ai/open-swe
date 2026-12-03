@@ -87,11 +87,16 @@ class ThreadLoad {
     }
     if (
       this.#painted ||
-      (timing.kind !== "thread_detail" && timing.kind !== "thread_state")
+      (timing.kind !== "thread_detail" &&
+        timing.kind !== "thread_state" &&
+        timing.kind !== "thread_transcript")
     )
       return
     // The SDK can show its state read only once it is parsed.
-    if (timing.bodyMs !== undefined) this.#readAnswered = true
+    if (timing.kind === "thread_transcript" || timing.bodyMs !== undefined)
+      this.#readAnswered = true
+    // The transcript's first page is `useTranscript`'s hydration request, so it
+    // reports under the same `state_*` attributes the SDK's state fetch does.
     const prefix = timing.kind === "thread_detail" ? "detail" : "state"
     const attributes: PerfAttributes = {
       [`${prefix}_ttfb_ms`]: Math.round(timing.ttfbMs),

@@ -210,3 +210,8 @@ export interface StreamEvents {
 }
 
 export type Delta = StreamEvents["delta"]
+
+/** One `transcript` stream event, as `onEvent` gets it: the SSE event's name and its data. */
+export type TranscriptEvent = {
+  [Name in keyof StreamEvents]: { event: Name; data: StreamEvents[Name] }
+}[keyof StreamEvents]

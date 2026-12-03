@@ -33,6 +33,9 @@ import {
   startRun as postRunStart,
 } from "@/features/agents/lib/runs/api"
 import { absoluteApiUrl, dashboardFetch } from "@/lib/langgraph-client"
+import { runTranscriptBuilt } from "@/lib/perf/streaming"
+import { threadTranscriptBuilt } from "@/lib/perf/threadLoad"
+import { perfNow } from "@/lib/perf/trace"
 import { useSession } from "@/lib/session"
 import { useCancelRun } from "./useCancelRun"
 import type { RuntimeTranscriptThreadSource, ThreadRunInput } from "./types"
@@ -72,7 +75,14 @@ export function useRuntimeTranscriptSource(
   )
 
   const { turns } = transcript
-  const messages = useMemo(() => toMessages(turns), [turns])
+  const messages = useMemo(() => {
+    const started = perfNow()
+    const built = toMessages(turns)
+    const elapsed = perfNow() - started
+    threadTranscriptBuilt(threadId, elapsed)
+    runTranscriptBuilt(threadId, elapsed)
+    return built
+  }, [threadId, turns])
   const queued = useMemo(() => toQueued(turns, viewer), [turns, viewer])
 
   return {

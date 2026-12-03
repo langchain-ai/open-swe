@@ -15,12 +15,14 @@
  *   again.
  * - Five connections in a row that receive nothing give up, whether they
  *   dropped or reset. Anything received clears the count, heartbeats included.
+ * - Each event goes to `onEvent` as it arrives, before it's applied: a `reset`
+ *   and a delta that doesn't fit included, the hook's own rereads not.
  */
 import type { ClientConfig } from "@langchain/langgraph-sdk"
 import { BytesLineDecoder, SSEDecoder } from "@langchain/langgraph-sdk/utils"
 
 import type { Action } from "./reducer"
-import type { Delta, Page, StreamEvents } from "./types"
+import type { Delta, Page, StreamEvents, TranscriptEvent } from "./types"
 import {
   httpError,
   openStream,
@@ -45,8 +47,8 @@ export interface FollowArgs {
   dispatch: Dispatch
   /** The latest options. Read on every request, so changes apply to the next one. */
   settings: () => { clientOptions: ClientConfig; pageSize: number }
-  /** Called for each `custom` event. Custom events change no state. */
-  onCustomEvent: (data: unknown, meta: { turnId: string }) => void
+  /** Called with each event as it arrives, before it's applied. */
+  onEvent: (event: TranscriptEvent) => void
 }
 
 export interface Following {
@@ -73,7 +75,7 @@ export function follow({
   threadId,
   dispatch,
   settings,
-  onCustomEvent,
+  onEvent,
 }: FollowArgs): Following {
   const stopped = new AbortController()
   const signal = stopped.signal
@@ -211,6 +213,7 @@ export function follow({
             error: new Error("The stream closed without a reset."),
           }
         }
+        emit(part)
         if (part.event === "reset") return { type: "reset", heard }
         heard = true
         if (!apply(part, lengths)) return { type: "reset", heard }
@@ -254,18 +257,20 @@ export function follow({
         send({ type: "deltaReceived", delta })
         return true
       }
-      case "custom": {
-        const { turn_id, data } = part.data as StreamEvents["custom"]
-        try {
-          onCustomEvent(data, { turnId: turn_id })
-        } catch (error) {
-          // The app's bug, not the connection's: report it and carry on.
-          reportError(error)
-        }
-        return true
-      }
+      // Custom events change no state; `emit` passed them on.
       default:
         return true
+    }
+  }
+
+  /** Pass an event the types know to `onEvent`, as it arrives. */
+  function emit(part: StreamPart) {
+    if (signal.aborted || !Object.hasOwn(TRANSCRIPT_EVENTS, part.event)) return
+    try {
+      onEvent({ event: part.event, data: part.data } as TranscriptEvent)
+    } catch (error) {
+      // The app's bug, not the connection's: report it and carry on.
+      reportError(error)
     }
   }
 
@@ -299,6 +304,19 @@ export function follow({
 }
 
 const COLON = ":".charCodeAt(0)
+
+/**
+ * The events `onEvent` gets: every one the types know, which the type checks.
+ * Others are skipped until the types know them, so a handler's `switch` on
+ * `event` narrows `data`.
+ */
+const TRANSCRIPT_EVENTS: Record<TranscriptEvent["event"], true> = {
+  turn: true,
+  item: true,
+  delta: true,
+  custom: true,
+  reset: true,
+}
 
 /**
  * Whether a text or reasoning delta continues text this connection holds, and

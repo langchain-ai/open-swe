@@ -25,7 +25,7 @@ import {
   type Action,
   type TranscriptStatus,
 } from "./reducer"
-import type { Turn } from "./types"
+import type { TranscriptEvent, Turn } from "./types"
 import { apiUrlOf, readPage, toError, type TranscriptError } from "./requests"
 
 export interface UseTranscriptOptions {
@@ -41,11 +41,22 @@ export interface UseTranscriptOptions {
   /** Turns per page, sent as `limit` on every read. Defaults to 20. */
   pageSize?: number
   /**
-   * Called for each `custom` stream event, with the turn it belongs to. The
-   * hook doesn't store them: they aren't in `/transcript`, so they don't
-   * replay after a reload or a reset.
+   * Called with each `transcript` stream event as it arrives, for side effects
+   * such as timing runs or showing `custom` events. The latest callback is the
+   * one called, and a new one never reconnects.
+   *
+   * - It runs before the hook applies the event, so `turns` doesn't hold it yet.
+   * - It gets what the server sends, and only that: a `reset` with its reason,
+   *   but nothing for the rereads the hook starts itself.
+   * - A reconnect can repeat records, text and `custom` events. Records replace
+   *   by id and deltas land at their offset, so applying them twice is safe. A
+   *   counter can skip a text delta that ends within text it has seen for that
+   *   block (`item_id` and `index`).
+   * - The hook doesn't store `custom` events. They aren't in `/transcript`, so
+   *   they don't come back after a reload or a reset.
+   * - If it throws, the error goes to `reportError`, and the event still applies.
    */
-  onCustomEvent?: (data: unknown, meta: { turnId: string }) => void
+  onEvent?: (event: TranscriptEvent) => void
 }
 
 export interface SubmitOptions {
@@ -119,7 +130,7 @@ export function useTranscript({
   assistantId,
   clientOptions,
   pageSize = 20,
-  onCustomEvent,
+  onEvent,
 }: UseTranscriptOptions): UseTranscriptResult {
   const apiUrl = apiUrlOf(clientOptions)
   const threadKey = threadKeyOf(apiUrl, threadId)
@@ -134,9 +145,14 @@ export function useTranscript({
     clientOptions: readOptions,
     pageSize,
   }))
-  const emitCustomEvent = useEffectEvent(
-    (data: unknown, meta: { turnId: string }) => onCustomEvent?.(data, meta)
-  )
+  /**
+   * `onEvent` from the latest render, for a connection to `from`. Between a
+   * switch's commit and the old Effect's cleanup, the old connection can
+   * still deliver an event, and it mustn't reach the new thread's handler.
+   */
+  const emitEvent = useEffectEvent((event: TranscriptEvent, from: string) => {
+    if (from === threadKey) onEvent?.(event)
+  })
   /** The current connection, for `loadPreviousPage`'s signal and its 410. */
   const following = useRef<Following | null>(null)
   /** The previous-page request in flight, so a burst sends one request. */
@@ -156,7 +172,7 @@ export function useTranscript({
           clientOptions: { ...latest.clientOptions, apiUrl },
         }
       },
-      onCustomEvent: (data, meta) => emitCustomEvent(data, meta),
+      onEvent: (event) => emitEvent(event, threadKey),
     })
     following.current = connection
     return () => {
