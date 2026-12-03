@@ -61,7 +61,7 @@ from rt.backend import harness_message
 from rt.gateway import RUN_GATEWAY
 from rt.input_messages import Fields
 from rt.message_times import MessageTimesMiddleware
-from rt.model_retries import ModelOutput, ModelRetriesMiddleware
+from rt.model_retries import ModelCallTimeoutError, ModelOutput, ModelRetriesMiddleware
 from rt.prompts import prompt
 from rt.tracing import MIDDLEWARE_TRACE_POLICY, TurnTrace
 
@@ -69,6 +69,11 @@ logger = logging.getLogger(__name__)
 
 # One attempt on one model, its own retries and reasoning included.
 MODEL_CALL_TIMEOUT_SECONDS: Final = 900.0
+# Each main-agent attempt on OpenAI within that. Its replies finish well inside it; one
+# still streaming past it has run away (another model answers the same turn in seconds),
+# and the gateway would end it at ten minutes. Other providers' long replies are real,
+# so their attempts have no deadline of their own.
+OPENAI_ATTEMPT_TIMEOUT_SECONDS: Final = 300.0
 # As the in-process graphs': a tool call can outlast the 5m default between model calls.
 PROMPT_CACHE_TTL: Final = "1h"
 # Bindings nest a few deep at most; the bound stops a self-referencing chain.
@@ -187,13 +192,6 @@ class GatewayPolicyBlock(BaseModel):
             + " and usage before retrying. Sending the same request again will not "
             "resolve the limit."
         )
-
-
-class ModelCallTimeoutError(TimeoutError):
-    """A model call exceeded its wall-clock deadline.
-
-    The backend's run-complete webhook reads this class name as a provider timeout.
-    """
 
 
 def _chat_model(model: object) -> object:
@@ -796,7 +794,8 @@ class LooseOpenAIToolsMiddleware(_ModelCallGuard):
     """
 
     @staticmethod
-    def _to_openai(model: object) -> bool:
+    def to_openai(model: object) -> bool:
+        """Whether ``model`` calls OpenAI itself, directly or through the gateway."""
         if not isinstance(model, ChatOpenAI):
             return False
         base = urlsplit(model.openai_api_base or "https://api.openai.com/v1")
@@ -807,11 +806,27 @@ class LooseOpenAIToolsMiddleware(_ModelCallGuard):
         request: ModelRequest,
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelResponse:
-        if not request.tools or not self._to_openai(_chat_model(request.model)):
+        if not request.tools or not self.to_openai(_chat_model(request.model)):
             return await handler(request)
         return await handler(
             request.override(model_settings={**request.model_settings, "strict": False})
         )
+
+
+class OpenAIAttemptTimeoutMiddleware(ModelCallTimeoutMiddleware):
+    """Fail an attempt on OpenAI past its deadline, so the retry around it tries OpenAI again."""
+
+    def __init__(self, timeout_seconds: float = OPENAI_ATTEMPT_TIMEOUT_SECONDS) -> None:
+        super().__init__(timeout_seconds)
+
+    async def awrap_model_call(
+        self,
+        request: ModelRequest,
+        handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
+    ) -> ModelResponse:
+        if not LooseOpenAIToolsMiddleware.to_openai(_chat_model(request.model)):
+            return await handler(request)
+        return await super().awrap_model_call(request, handler)
 
 
 class _RunPromptCaching(AnthropicPromptCachingMiddleware):
@@ -869,6 +884,7 @@ def model_call_guards(
         LooseOpenAIToolsMiddleware(),
         ModelCallTimeoutMiddleware(timeout_seconds),
         ModelRetriesMiddleware(),
+        *([] if subagent else [OpenAIAttemptTimeoutMiddleware()]),
         (AnthropicPromptCachingMiddleware if subagent else _RunPromptCaching)(
             ttl=PROMPT_CACHE_TTL, unsupported_model_behavior="ignore"
         ),
