@@ -40,13 +40,15 @@ AUTO_APPROVE_RULES_DIRS = RuleDirectory.paths(AUTO_APPROVE_RULES)
 AUTO_APPROVE_RULES_DIR = AUTO_APPROVE_RULES_DIRS[0]
 APPROVALS_MAX_CHARS = RULE_MAX_CHARS
 _CHANGED_FILE_PAGES = 30
-_APPROVAL_LOGIC_PATHS = (
+_HUMAN_REVIEW_PATH_PREFIXES = (
     "openswe/review/",
     "openswe/expedited_review/",
     "openswe/github/rule_directory.py",
     "openswe/tools/publish_review.py",
     "openswe/reviewer.py",
-    "openswe/resources/prompts/reviewer/",
+    "openswe/resources/prompts/",
+    "mda/prompts/",
+    "mda/skills/",
 )
 
 
@@ -132,19 +134,22 @@ class ApprovalPolicy(BaseModel):
         return any(path.startswith(f"{directory}/") for directory in AUTO_APPROVE_RULES_DIRS)
 
     @classmethod
-    def changes_approval(cls, path: str) -> bool:
-        """Whether ``path`` is auto-approval policy or Robin's approval logic, which never self-approves."""
+    def blocks_auto_approval(cls, path: str) -> bool:
+        """Whether ``path`` is approval policy, approval logic, or a Robin prompt or bundled skill."""
         if cls.changes_rules(path) or path == APPROVALS_PATH:
             return True
-        return path.removeprefix("open-swe/").startswith(_APPROVAL_LOGIC_PATHS)
+        path = path.removeprefix("open-swe/")
+        return path == "openswe/resources/default_prompt.md" or path.startswith(
+            _HUMAN_REVIEW_PATH_PREFIXES
+        )
 
     @classmethod
-    async def changed_by(cls, repo: RepoClient, number: int) -> bool:
-        """Whether pull request ``number`` changes auto approval; an unknown file list counts as yes."""
+    async def requires_human_review(cls, repo: RepoClient, number: int) -> bool:
+        """Require human review for protected paths or when changed paths cannot be verified."""
         changed = await ChangedFile.touched_paths(
             repo.pull_request(number), max_pages=_CHANGED_FILE_PAGES
         )
-        return changed is None or any(cls.changes_approval(path) for path in changed)
+        return not changed or any(cls.blocks_auto_approval(path) for path in changed)
 
     @classmethod
     async def config_errors(cls, repo: RepoClient, number: int, head_sha: str) -> list[str]:

@@ -1,6 +1,7 @@
 import json
 from typing import Annotated, Literal
 from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid7
 
 import httpx2
 import pytest
@@ -35,13 +36,14 @@ def github(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("keep_head", "review_id", "dismissed"),
+    ("keep_head", "review_id", "expected_base", "dismissed"),
     [
-        (True, None, {1, 5, 6}),
-        (False, None, {1, 3, 5, 6, 7}),
-        (False, 4, {1, 3}),
-        (True, 4, {1}),
-        (False, 999, set()),
+        (True, None, None, {1, 5, 6}),
+        (False, None, None, {1, 3, 5, 6, 7}),
+        (False, 4, None, {1, 3}),
+        (True, 4, None, {1}),
+        (False, 999, None, set()),
+        (True, 3, "old-base", {1, 3}),
     ],
     ids=[
         "head-moved",
@@ -49,10 +51,11 @@ def github(monkeypatch):
         "scoped-to-own-login-and-earlier-reviews",
         "head-moved-before-own-review",
         "own-review-missing",
+        "base-moved-with-same-head",
     ],
 )
 async def test_withdrawal_spares_only_the_live_head_and_reports_refusals(
-    keep_head: bool, review_id: int | None, dismissed: set[int]
+    keep_head: bool, review_id: int | None, expected_base: str | None, dismissed: set[int]
 ) -> None:
     from openswe.review.approval_withdrawal import ApprovalWithdrawal
 
@@ -83,7 +86,12 @@ async def test_withdrawal_spares_only_the_live_head_and_reports_refusals(
         return httpx2.Response({5: 404, 6: 403}.get(review_id, 200), json={})
 
     withdrawal = ApprovalWithdrawal(
-        owner="acme", repo="app", number=9, keep_head=keep_head, review_id=review_id
+        owner="acme",
+        repo="app",
+        number=9,
+        keep_head=keep_head,
+        review_id=review_id,
+        expected_base_sha=expected_base,
     )
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(github)) as http:
         pull = GitHubClient(http).repo("acme", "app").pull_request(9)
@@ -91,7 +99,7 @@ async def test_withdrawal_spares_only_the_live_head_and_reports_refusals(
             with pytest.raises(RuntimeError, match=r"\[5, 6\]"):
                 await withdrawal.run(pull)
         else:
-            assert await withdrawal.run(pull) == "new"
+            assert await withdrawal.run(pull) == ("new" if expected_base is None else None)
 
     assert set(dismissals) == dismissed
 
@@ -107,6 +115,7 @@ def _standing_approvals(approvals: list[tuple[str, str]], *, head: str) -> dict[
             "repository": {
                 "pullRequest": {
                     "headRefOid": head,
+                    "baseRefOid": "new-base",
                     "reviews": {"pageInfo": {"hasNextPage": False}, "nodes": nodes},
                 }
             }
@@ -132,6 +141,66 @@ async def test_withdrawal_reads_once_when_robin_has_nothing_to_withdraw(keep_hea
         assert await withdrawal.run(pull) == "new"
 
     assert requests == ["POST /graphql"]
+
+
+@pytest.mark.parametrize(
+    ("expected_base", "identified", "dismissed"),
+    [("old-base", True, [1]), ("new-base", True, []), ("old-base", False, [])],
+    ids=["base-moved", "same-diff", "unidentified-legacy-job"],
+)
+async def test_delayed_cleanup_leaves_newer_approvals_on_the_same_head(
+    expected_base: str, identified: bool, dismissed: list[int]
+) -> None:
+    from openswe.review.approval_withdrawal import ApprovalWithdrawal
+
+    old = ApprovalWithdrawal(
+        owner="acme",
+        repo="app",
+        number=9,
+        expected_base_sha=expected_base,
+        publication_id=uuid7() if identified else None,
+        publication_head_sha="head" if identified else None,
+    )
+    newer = old.model_copy(update={"publication_id": uuid7()})
+    reviews = [
+        {
+            "id": 1,
+            "user": {"id": 10, "login": "robin-agent[bot]"},
+            "state": "APPROVED",
+            "commit_id": "head",
+            "body": f"Approved {old.publication_marker}",
+        },
+        {
+            "id": 2,
+            "user": {"id": 10, "login": "robin-agent[bot]"},
+            "state": "APPROVED",
+            "commit_id": "head",
+            "body": f"Quoted {old.publication_marker} {newer.publication_marker}",
+        },
+        {
+            "id": 3,
+            "user": {"id": 11, "login": "alice"},
+            "state": "APPROVED",
+            "commit_id": "head",
+            "body": old.publication_marker,
+        },
+    ]
+    dismissals: list[int] = []
+
+    def github(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/graphql":
+            return response(_standing_approvals([("robin-agent[bot]", "head")] * 2, head="head"))
+        if request.method == "GET":
+            return response(reviews)
+        assert request.method == "PUT"
+        dismissals.append(int(request.url.path.split("/")[-2]))
+        return response({})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(github)) as http:
+        pull = GitHubClient(http).repo("acme", "app").pull_request(9)
+        await ApprovalWithdrawal.model_validate_json(old.model_dump_json()).run(pull)
+
+    assert dismissals == dismissed
 
 
 class _LegacyMergeAction(BaseModel):

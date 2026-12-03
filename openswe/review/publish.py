@@ -772,8 +772,8 @@ async def open_swe_review_exists(
             params["page"] += 1
 
 
-async def approval_allowed_for_head(
-    *, owner: str, repo: str, pr_number: int, head_sha: str, token: str
+async def approval_allowed_for_diff(
+    *, owner: str, repo: str, pr_number: int, base_sha: str, head_sha: str, token: str
 ) -> bool:
     async with github_client(token=token) as client:
         response = await github_request(
@@ -783,9 +783,12 @@ async def approval_allowed_for_head(
         pr = response.json()
     if not isinstance(pr, dict):
         return False
-    head = pr.get("head")
+    base, head = pr.get("base"), pr.get("head")
     return (
-        pr.get("state") == "open"
+        bool(base_sha)
+        and isinstance(base, dict)
+        and base.get("sha") == base_sha
+        and pr.get("state") == "open"
         and pr.get("draft") is False
         and isinstance(head, dict)
         and head.get("sha") == head_sha

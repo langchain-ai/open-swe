@@ -5,6 +5,7 @@ import json
 import logging
 from collections.abc import Mapping
 from typing import Annotated, Any
+from uuid import uuid7
 
 import httpx2
 from langgraph.config import get_config
@@ -23,9 +24,8 @@ from openswe.github.thread_token import (
     invalidate_cached_github_token,
     resolve_thread_github_token,
 )
-from openswe.jobs import queue
 from openswe.review.approval_withdrawal import ApprovalWithdrawal
-from openswe.review.approvals import approval_mode_for
+from openswe.review.approvals import ApprovalPolicy, approval_mode_for
 from openswe.review.assessment_feedback import PublishedAssessment
 from openswe.review.diff import compute_diff_line_set, fetch_pr_diff, is_range_in_diff
 from openswe.review.events import ReviewEvents
@@ -58,7 +58,7 @@ from openswe.review.findings import (
 from openswe.review.publish import (
     PublishSelection,
     ReviewAssessment,
-    approval_allowed_for_head,
+    approval_allowed_for_diff,
     clear_review_started_comment,
     fetch_pr_review_threads,
     fetch_review_comments,
@@ -484,19 +484,6 @@ async def _publish_review_async(
         if not policy or mode == "off":
             assessment = None
         dry_run = mode != "approve"
-    if (
-        assessment is not None
-        and assessment.decision != "needs_human_review"
-        and (state or {}).get("review_changes_approval")
-    ):
-        assessment = assessment.model_copy(
-            update={
-                "decision": "needs_human_review",
-                "approval_condition": None,
-                "auto_approved": None,
-                "explanation": "This PR changes auto approval, which always needs a person to approve.",
-            }
-        )
     # The run config's head_sha is frozen at run creation; a push that arrived
     # mid-run updated the live head in thread metadata. Prefer that so the
     # review anchors to (and last_reviewed_sha advances to) the commit actually
@@ -512,6 +499,23 @@ async def _publish_review_async(
         live_base_sha = metadata.get("review_base_sha")
         base_sha = live_base_sha if isinstance(live_base_sha, str) else ""
     head_sha = reviewed_head_sha
+    if assessment is not None and assessment.decision != "needs_human_review":
+        async with GitHubClient.connect(token=token) as github:
+            requires_human = await ApprovalPolicy.requires_human_review(
+                github.repo(owner, repo), pr_number
+            )
+        if requires_human:
+            assessment = assessment.model_copy(
+                update={
+                    "decision": "needs_human_review",
+                    "approval_condition": None,
+                    "auto_approved": None,
+                    "explanation": (
+                        "Robin cannot auto-approve changes to its prompts, bundled skills, or "
+                        "approval logic and policy, or changes whose file list could not be verified."
+                    ),
+                }
+            )
     app_results = tuple(result for result in app_results if result.head_sha == head_sha)
     if app_results:
         try:
@@ -659,16 +663,29 @@ async def _publish_review_async(
         not dry_run
         and assessment is not None
         and assessment.decision == "would_approve"
-        and await approval_allowed_for_head(
-            owner=owner, repo=repo, pr_number=pr_number, head_sha=head_sha, token=token
+        and await approval_allowed_for_diff(
+            owner=owner,
+            repo=repo,
+            pr_number=pr_number,
+            base_sha=base_sha,
+            head_sha=head_sha,
+            token=token,
         )
     )
     # Withdraws an approval of a head that moved if this publish stops before its own withdrawal.
-    publication_guard = (
-        await ApprovalWithdrawal(owner=owner, repo=repo, number=pr_number).queue()
+    publication = (
+        ApprovalWithdrawal(
+            owner=owner,
+            repo=repo,
+            number=pr_number,
+            expected_base_sha=base_sha,
+            publication_id=uuid7(),
+            publication_head_sha=head_sha,
+        )
         if approved
         else None
     )
+    publication_guard = await publication.queue() if publication is not None else None
     # Robin can't approve a pull request it authored; its decision stands in for the approval.
     self_approved = False
     request_changes = bool(config_errors)
@@ -691,6 +708,8 @@ async def _publish_review_async(
             apps_only=apps_only,
         )
 
+        if approved and publication is not None:
+            review_body = f"{review_body}\n\n{publication.publication_marker}"
         review_request: dict[str, Any] = {
             "owner": owner,
             "repo": repo,
@@ -701,7 +720,11 @@ async def _publish_review_async(
             "token": token,
             "event": "APPROVE" if approved else "REQUEST_CHANGES" if request_changes else "COMMENT",
         }
-        review_response = await post_pull_request_review(**review_request)
+        try:
+            review_response = await post_pull_request_review(**review_request)
+        except GitHubAuthError:
+            await ApprovalWithdrawal.cancel_guard(publication_guard)
+            raise
         if (
             cleared_pending_review is None
             and isinstance(review_response, dict)
@@ -712,7 +735,11 @@ async def _publish_review_async(
                 cleared_pending_review = await PendingReviewBlock.clear(
                     owner=owner, repo=repo, pr_number=pr_number, token=token
                 )
-                review_response = await post_pull_request_review(**review_request)
+                try:
+                    review_response = await post_pull_request_review(**review_request)
+                except GitHubAuthError:
+                    await ApprovalWithdrawal.cancel_guard(publication_guard)
+                    raise
                 if (
                     isinstance(review_response, dict)
                     and "_error" in review_response
@@ -725,9 +752,17 @@ async def _publish_review_async(
                         draft_cleared=True,
                     )
             except PendingReviewBlock as block:
+                if isinstance(review_response, dict):
+                    await ApprovalWithdrawal.cancel_rejected_guard(
+                        publication_guard, review_response.get("_status")
+                    )
                 return await block.report(
                     thread_id=thread_id, owner=owner, repo=repo, pr_number=pr_number, token=token
                 )
+        if isinstance(review_response, dict):
+            publication_guard = await ApprovalWithdrawal.cancel_rejected_guard(
+                publication_guard, review_response.get("_status")
+            )
         if (
             (approved or request_changes)
             and isinstance(review_response, dict)
@@ -828,6 +863,8 @@ async def _publish_review_async(
             "error": "Failed to POST PR review: no response from GitHub",
         }
     review_id = review_response.get("id") if isinstance(review_response, dict) else None
+    if approved and not unresolvable_findings and not isinstance(review_id, int):
+        return {"success": False, "published": False, "error": "GitHub did not return a review ID"}
     # The anchor retry above posts a plain comment, so only the first post can be an approval.
     approval_id = (
         review_id if approved and not unresolvable_findings and isinstance(review_id, int) else None
@@ -838,19 +875,18 @@ async def _publish_review_async(
             repo=repo,
             number=pr_number,
             keep_head=approval_id is not None,
+            expected_base_sha=base_sha if approval_id is not None or self_approved else None,
             review_id=review_id if isinstance(review_id, int) else None,
         ).attempt(token=token)
-        if publication_guard is not None:
-            try:
-                await queue.cancel(publication_guard.id)
-            except Exception:
-                logger.warning("Could not cancel the publication's approval guard", exc_info=True)
-        if approval_id is not None and live_head != head_sha:
-            # The head moved while this approval was posted, so it was withdrawn or will be.
+        await ApprovalWithdrawal.cancel_guard(publication_guard)
+        if live_head != head_sha:
             approval_id = None
             approved = False
         kept = approval_id is not None or (
-            self_approved and not unresolvable_findings and isinstance(review_id, int)
+            self_approved
+            and live_head == head_sha
+            and not unresolvable_findings
+            and isinstance(review_id, int)
         )
         await PullRequestApproval.record_auto_approval(
             owner, repo, pr_number, head_sha if kept else ""

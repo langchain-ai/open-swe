@@ -222,6 +222,7 @@ async def test_tool_rechecks_private_admin_and_repo_access(
         ("open-swe/openswe/github/rule_directory.py", True),
         ("open-swe/openswe/resources/prompts/reviewer/approval-policy.md.jinja", True),
         ("open-swe/openswe/resources/prompts/reviewer/main.md.jinja", True),
+        ("open-swe/mda/skills/merge-queue-recovery/SKILL.md", True),
         ("open-swe/openswe/review/publish.py", True),
         ("open-swe/openswe/tools/publish_review.py", True),
         ("openswe/reviewer.py", True),
@@ -229,5 +230,5 @@ async def test_tool_rechecks_private_admin_and_repo_access(
         ("docs/auto-approve-rules.md", False),
     ],
 )
-def test_changes_approval_flags_policy_and_approval_logic(path: str, expected: bool) -> None:
-    assert ApprovalPolicy.changes_approval(path) is expected
+def test_blocks_auto_approval_for_policy_and_approval_logic(path: str, expected: bool) -> None:
+    assert ApprovalPolicy.blocks_auto_approval(path) is expected

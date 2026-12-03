@@ -154,8 +154,8 @@ def _isolate_publish_review_pr_state() -> Iterator[None]:
         patch("openswe.tools.publish_review.open_swe_review_exists", AsyncMock(return_value=False)),
         patch("openswe.tools.publish_review.clear_review_started_comment", AsyncMock()),
         patch.object(ApprovalWithdrawal, "attempt", autospec=True, return_value="a" * 40),
-        patch.object(ApprovalWithdrawal, "queue", AsyncMock()),
-        patch("openswe.tools.publish_review.queue.cancel", AsyncMock()),
+        patch.object(ApprovalWithdrawal, "queue", autospec=True),
+        patch("openswe.review.approval_withdrawal.queue.cancel", AsyncMock()),
         patch("openswe.tools.publish_review._withdraw_open_swe_change_requests", AsyncMock()),
         patch(
             "openswe.tools.publish_review.resolve_review_head_sha",
@@ -585,11 +585,15 @@ async def test_published_review_registry_failure_does_not_complete_or_invite_dup
 
     with (
         patch(
+            "openswe.github.pull_request_status.PullRequestClient.files",
+            AsyncMock(return_value=[{"filename": "docs/guide.md"}]),
+        ),
+        patch(
             "openswe.tools.publish_review.approval_mode_for",
             AsyncMock(return_value=assessment_mode),
         ),
         patch(
-            "openswe.tools.publish_review.approval_allowed_for_head", AsyncMock(return_value=True)
+            "openswe.tools.publish_review.approval_allowed_for_diff", AsyncMock(return_value=True)
         ),
         patch("openswe.tools.publish_review.get_thread_id_from_runtime", return_value="tid"),
         patch("openswe.tools.publish_review.list_findings_async", AsyncMock(return_value=[])),
@@ -1350,16 +1354,48 @@ async def test_publish_review_tool_returns_structured_error_when_thread_missing(
 
 
 @pytest.mark.parametrize(
-    "prepared_policy,mode,current_head,expected_event,has_assessment,conditional_enabled,live_head",
+    "prepared_policy,mode,current_head,expected_event,has_assessment,conditional_enabled,live_head,files",
     [
-        (None, "approve", True, "COMMENT", False, None, "a" * 40),
-        ("Docs only", "off", True, "COMMENT", False, None, "a" * 40),
-        ("Docs only", "dry_run", True, "COMMENT", True, None, "a" * 40),
-        ("Docs only", "approve", False, "COMMENT", True, None, "a" * 40),
-        ("Docs only", "approve", True, "APPROVE", True, None, "a" * 40),
-        ("Docs only", "approve", True, "APPROVE", True, None, "b" * 40),
-        ("Docs only", "approve", True, "APPROVE", True, None, None),
-        ("Docs only", "approve", True, "COMMENT", True, True, "a" * 40),
+        (None, "approve", True, "COMMENT", False, None, "a" * 40, []),
+        ("Docs only", "off", True, "COMMENT", False, None, "a" * 40, []),
+        ("Docs only", "dry_run", True, "COMMENT", True, None, "a" * 40, []),
+        ("Docs only", "approve", False, "COMMENT", True, None, "a" * 40, []),
+        ("Docs only", "approve", True, "APPROVE", True, None, "a" * 40, []),
+        ("Docs only", "approve", True, "APPROVE", True, None, "b" * 40, []),
+        ("Docs only", "approve", True, "APPROVE", True, None, None, []),
+        ("Docs only", "approve", True, "COMMENT", True, True, "a" * 40, []),
+        (
+            "Docs only",
+            "approve",
+            True,
+            "COMMENT",
+            True,
+            None,
+            "a" * 40,
+            [
+                {
+                    "filename": "open-swe/openswe/resources/prompts/system/shared-base.md",
+                    "status": "modified",
+                    "additions": 2,
+                }
+            ],
+        ),
+        (
+            "Docs only",
+            "approve",
+            True,
+            "COMMENT",
+            True,
+            True,
+            "a" * 40,
+            [
+                {
+                    "filename": "docs/old-routing.md",
+                    "previous_filename": "open-swe/mda/prompts/phase-routing.md.jinja",
+                    "status": "renamed",
+                }
+            ],
+        ),
     ],
     ids=[
         "no-policy",
@@ -1370,6 +1406,8 @@ async def test_publish_review_tool_returns_structured_error_when_thread_missing(
         "head-moved-while-approving",
         "withdrawal-unconfirmed",
         "conditional",
+        "two-line-prompt-edit",
+        "conditional-prompt-rename",
     ],
 )
 async def test_publication_respects_the_base_policy_and_current_mode(
@@ -1380,6 +1418,7 @@ async def test_publication_respects_the_base_policy_and_current_mode(
     has_assessment: bool,
     conditional_enabled: bool | None,
     live_head: str | None,
+    files: list[dict[str, str | int]],
     registry_db: None,
 ) -> None:
     from openswe.tools.publish_review import _publish_review_async
@@ -1392,13 +1431,17 @@ async def test_publication_respects_the_base_policy_and_current_mode(
 
     with (
         patch(
+            "openswe.github.pull_request_status.PullRequestClient.files",
+            AsyncMock(return_value=files or [{"filename": "open-swe/docs/DEVELOPMENT.md"}]),
+        ),
+        patch(
             "openswe.github.pull_request_status.PullRequestClient.pull",
             AsyncMock(return_value={"user": {"login": "pr-author"}}),
         ),
         patch("openswe.tools.publish_review.get_thread_id_from_runtime", return_value="tid"),
         patch("openswe.tools.publish_review.approval_mode_for", AsyncMock(return_value=mode)),
         patch(
-            "openswe.tools.publish_review.approval_allowed_for_head",
+            "openswe.tools.publish_review.approval_allowed_for_diff",
             AsyncMock(return_value=current_head),
         ),
         patch("openswe.tools.publish_review.list_findings_async", AsyncMock(return_value=[])),
@@ -1465,28 +1508,43 @@ async def test_publication_respects_the_base_policy_and_current_mode(
         assert saved.dry_run is (mode == "dry_run")
         assert saved.approved is approval_stands
 
-        if conditional_enabled is not None:
+        if files:
+            assert saved.decision == "needs_human_review"
+            assert saved.approval_condition is None
+        elif conditional_enabled is not None:
             assert saved.decision == "would_approve_conditionally"
             assert saved.approval_condition
 
 
 @pytest.mark.parametrize(
-    "pr",
+    ("base_sha", "head_sha", "state", "draft", "expected"),
     [
-        {"state": "open", "draft": False, "head": {"sha": "b" * 40}},
-        {"state": "open", "draft": True, "head": {"sha": "a" * 40}},
-        {"state": "closed", "draft": False, "head": {"sha": "a" * 40}},
-        {},
+        ("base", "head", "open", False, True),
+        ("different-base", "head", "open", False, False),
+        (None, "head", "open", False, False),
+        ("base", "different-head", "open", False, False),
+        ("base", "head", "open", True, False),
+        ("base", "head", "closed", False, False),
     ],
 )
-async def test_approval_rechecks_github_head_and_pr_state(pr: dict[str, object]) -> None:
-    from openswe.review.publish import approval_allowed_for_head
+async def test_approval_requires_the_reviewed_diff_and_a_ready_pr(
+    base_sha: str | None, head_sha: str, state: str, draft: bool, expected: bool
+) -> None:
+    from openswe.review.publish import approval_allowed_for_diff
 
     response = MagicMock()
-    response.json.return_value = pr
+    response.json.return_value = {
+        "state": state,
+        "draft": draft,
+        "base": {"sha": base_sha},
+        "head": {"sha": head_sha},
+    }
     with patch("openswe.review.publish.github_request", AsyncMock(return_value=response)):
-        assert not await approval_allowed_for_head(
-            owner="o", repo="r", pr_number=7, head_sha="a" * 40, token="t"
+        assert (
+            await approval_allowed_for_diff(
+                owner="o", repo="r", pr_number=7, base_sha="base", head_sha="head", token="t"
+            )
+            is expected
         )
 
 
@@ -1541,11 +1599,17 @@ async def test_approval_publication_handles_github_rejections(
                 request=request,
             )
         )
+    schedule = ApprovalWithdrawal.queue
     with (
+        patch("openswe.review.approval_withdrawal.queue.cancel", AsyncMock()) as cancel,
+        patch(
+            "openswe.github.pull_request_status.PullRequestClient.files",
+            AsyncMock(return_value=[{"filename": "docs/guide.md"}]),
+        ),
         patch("openswe.tools.publish_review.get_thread_id_from_runtime", return_value="tid"),
         patch("openswe.tools.publish_review.approval_mode_for", AsyncMock(return_value="approve")),
         patch(
-            "openswe.tools.publish_review.approval_allowed_for_head", AsyncMock(return_value=True)
+            "openswe.tools.publish_review.approval_allowed_for_diff", AsyncMock(return_value=True)
         ),
         patch("openswe.tools.publish_review.list_findings_async", AsyncMock(return_value=[])),
         patch("openswe.review.publish.github_request", AsyncMock(side_effect=responses)) as post,
@@ -1576,7 +1640,14 @@ async def test_approval_publication_handles_github_rejections(
     assert [payload["event"] for payload in payloads] == (
         ["APPROVE", "COMMENT"] if retry else ["APPROVE"]
     )
+    publication = schedule.await_args.args[0]
+    assert payloads[0]["body"].endswith(publication.publication_marker)
+    if status == 422:
+        cancel.assert_awaited_once_with(schedule.return_value.id)
+    else:
+        cancel.assert_not_awaited()
     if retry:
+        assert publication.publication_marker not in payloads[1]["body"]
         assert payloads[1]["commit_id"] == "a" * 40
         assert "Would approve" in payloads[1]["body"]
         assert "Approved" not in payloads[1]["body"]
