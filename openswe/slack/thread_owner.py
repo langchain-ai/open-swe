@@ -4,6 +4,8 @@ import logging
 import time
 from enum import StrEnum
 
+from langgraph_sdk.errors import APIStatusError
+
 from openswe.input_messages import SystemIdentity
 from openswe.prompts import prompt
 from openswe.slack import webhook
@@ -31,6 +33,10 @@ class WakeWorkflow(StrEnum):
 
 class ThreadOwnerWakeError(Exception):
     """The Slack thread's agent was not started, so nothing will act on the event."""
+
+
+class ThreadOwnerGone(ThreadOwnerWakeError):
+    """The Slack thread's agent can never run again, as when its sandbox was deleted."""
 
 
 async def wake_thread_owner(
@@ -80,6 +86,13 @@ async def wake_thread_owner(
             repo,
             wait_for_completion=wait_for_completion,
         )
+    except APIStatusError as exc:
+        outcome = webhook.SlackRunOutcome.FAILED
+        if exc.status_code != 410:
+            raise
+        raise ThreadOwnerGone(
+            f"The agent of Slack thread {thread_ts} can never run again: {exc.message}"
+        ) from exc
     except Exception:
         outcome = webhook.SlackRunOutcome.FAILED
         raise

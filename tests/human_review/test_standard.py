@@ -7,8 +7,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+import httpx
 import httpx2
 import pytest
+from langgraph_sdk.errors import APIStatusError
 
 from openswe.expedited_review.eligibility import ChangedFile
 from openswe.expedited_review.readiness import PullRequestSnapshot
@@ -27,6 +29,7 @@ from openswe.human_review.standard import (
 )
 from openswe.slack.blocks import block_payload, section
 from openswe.slack.http import SlackRequestError
+from openswe.slack.payloads import SlackChannelContext
 from openswe.users import User, UserIdentity
 from openswe.utils.json_types import JsonObject
 from tests.conftest import FakeUserRecords, serve_threads_from
@@ -246,6 +249,46 @@ async def test_losing_auto_assignment_does_not_wake_another_picker(author: str) 
     ):
         assert (await _auto_assign(request, asked=True, trigger=None)).status == "claimed"
     wake.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("status", "retried"), [(410, False), (500, True)])
+async def test_picker_stops_retrying_a_slack_thread_that_can_never_run_again(
+    status: int, retried: bool
+) -> None:
+    from openswe.human_review import standard
+    from openswe.slack import thread_owner
+
+    pr = PullRequest(owner="lc", repo="repo", number=7, author="ada")
+    request = HumanReviewRequest(
+        pull_request_id=pr.id,
+        head_sha="abc",
+        kind="standard",
+        slack_channel_id="C1",
+        slack_message_ts="1.0",
+    )
+    request.pull_request = pr
+    request.requested_by = User(identities=[UserIdentity(provider="slack", external_id="U1")])
+    refused = APIStatusError(
+        "This thread's sandbox was deleted",
+        response=httpx.Response(status, request=httpx.Request("POST", "http://api/runs")),
+        body=None,
+    )
+    with (
+        patch.object(thread_owner, "resolve_slack_thread_id", AsyncMock(return_value="t1")),
+        patch.object(
+            thread_owner.SlackChannel,
+            "context_for",
+            AsyncMock(return_value=SlackChannelContext(id="C1")),
+        ),
+        patch.object(thread_owner.common, "get_slack_repo_config", AsyncMock(return_value=None)),
+        patch.object(thread_owner.webhook, "start_slack_run", AsyncMock(side_effect=refused)),
+        patch.object(standard, "_assignment_minutes", AsyncMock(return_value=120)),
+        patch.object(standard, "_schedule", AsyncMock(return_value=True)) as schedule,
+        patch.object(HumanReviewRequest, "log_event", AsyncMock()),
+    ):
+        woken = await standard._wake_picker(request, asked=False, trigger=None, suggestions=[])
+    assert woken is False
+    assert schedule.await_count == int(retried)
 
 
 @pytest.mark.parametrize("source", ["automatic", "named", "forged", "mcp", "unauthorized_mcp"])

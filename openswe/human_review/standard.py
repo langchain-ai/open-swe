@@ -82,7 +82,7 @@ from openswe.slack.client import (
 )
 from openswe.slack.dm import send_dm, send_dm_with_location
 from openswe.slack.http import SlackRequestError
-from openswe.slack.thread_owner import WakeWorkflow, wake_thread_owner
+from openswe.slack.thread_owner import ThreadOwnerGone, WakeWorkflow, wake_thread_owner
 from openswe.threads import index
 from openswe.threads.runtimes import RUNTIMES
 from openswe.users import User
@@ -1480,6 +1480,15 @@ async def _wake_picker(
                 workflow=WakeWorkflow.REVIEWER_PICK,
                 origin=origin or str(request.run_config.get("origin") or "automation"),
             )
+        except ThreadOwnerGone:
+            # Retrying could never start it, and each retry picks a reviewer again.
+            logger.warning(
+                "The Slack thread's agent can never run again, so it won't pick a reviewer",
+                extra={"request_id": str(request.id), "slack_channel": request.slack_channel_id},
+                exc_info=True,
+            )
+            await request.log_event("assignment.wake", sent=False, asked=asked)
+            return False
         except Exception:
             logger.warning(
                 "Could not wake the Slack thread's agent to pick a reviewer; retrying",
