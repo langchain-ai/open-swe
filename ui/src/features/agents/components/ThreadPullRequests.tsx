@@ -642,24 +642,30 @@ export function ThreadPullRequests({
   return (
     <div
       data-testid="thread-pull-requests"
-      className="space-y-space-2 pb-space-2"
+      className="flex min-h-0 shrink flex-col gap-space-2 pb-space-2"
     >
-      {visiblePullRequests.map((pullRequest) => (
-        <PullRequestLink
-          key={healthKey(pullRequest.repoFullName, pullRequest.number)}
-          pullRequest={pullRequest}
-          health={healthByPullRequest.get(
-            healthKey(pullRequest.repoFullName, pullRequest.number)
-          )}
-          healthUnavailable={healthUnavailable}
-          onFix={onFix}
-          fixDisabled={fixDisabled}
-        />
-      ))}
+      <div
+        data-testid="thread-pull-request-list"
+        className="flex max-h-[40vh] min-h-0 flex-col gap-space-2 overflow-y-auto"
+      >
+        {visiblePullRequests.map((pullRequest) => (
+          <PullRequestLink
+            key={healthKey(pullRequest.repoFullName, pullRequest.number)}
+            pullRequest={pullRequest}
+            health={healthByPullRequest.get(
+              healthKey(pullRequest.repoFullName, pullRequest.number)
+            )}
+            healthUnavailable={healthUnavailable}
+            onFix={onFix}
+            fixDisabled={fixDisabled}
+          />
+        ))}
+      </div>
       {hiddenCount > 0 && (
         <Button
           color="secondary"
           variant="plain"
+          className="self-start"
           aria-expanded={expanded}
           leftDecorator={expanded ? CaretUpIcon : CaretDownIcon}
           onClick={() => setExpanded((current) => !current)}
