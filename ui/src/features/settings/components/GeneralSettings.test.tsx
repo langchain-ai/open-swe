@@ -19,6 +19,11 @@ vi.mock("@/lib/theme", () => ({
   useTheme: () => ({ theme: "system", setTheme: vi.fn() }),
 }))
 
+async function whenEnabled(button: HTMLElement) {
+  await waitFor(() => expect(button.getAttribute("aria-disabled")).toBeNull())
+  return button
+}
+
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
@@ -113,7 +118,7 @@ it.each([
     expect(change.parentElement?.textContent).toContain("F4")
     expect(change.parentElement?.textContent).not.toContain(defaultShortcut)
     expect(setKeyboardShortcut).toHaveBeenLastCalledWith("new-thread", "f4")
-    fireEvent.click(reset)
+    fireEvent.click(await whenEnabled(reset))
     await waitFor(() =>
       expect(
         screen.queryByRole("button", { name: "Reset shortcut for New Thread" })
@@ -149,9 +154,11 @@ it("reuses shortcuts across separate inputs without taking over text editing", a
     ],
     ["Send Message", { key: "Enter", ctrlKey: true }, null],
   ] as const) {
-    const change = await screen.findByRole("button", {
-      name: `Change shortcut for ${label}`,
-    })
+    const change = await whenEnabled(
+      await screen.findByRole("button", {
+        name: `Change shortcut for ${label}`,
+      })
+    )
     await act(async () => {
       fireEvent.click(change)
     })
