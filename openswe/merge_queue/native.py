@@ -304,6 +304,17 @@ class NativeQueueRuntime:
             return None
         return (tested, replacement) if original_tree == replacement_tree else None
 
+    @staticmethod
+    def _deferral_prefix(
+        snapshot: NativeQueueSnapshot, cutoff: int
+    ) -> dict[int, dict[str, object]]:
+        assert snapshot.queue is not None
+        return {
+            entry.position: entry.model_dump(exclude={"pull": {"mergeable", "review_threads"}})
+            for entry in snapshot.queue.entries.nodes
+            if entry.position <= cutoff
+        }
+
     async def _recover(
         self,
         queue: MergeQueue,
@@ -396,10 +407,42 @@ class NativeQueueRuntime:
                 }
             )
             current = await repo.native_queue(queue.target_branch)
-            ignored = {"mergeable", "review_threads"}
-            exclude = {"queue": {"entries": {"nodes": {"__all__": {"pull": ignored}}}}}
-            if current.model_dump(exclude=exclude) != snapshot.model_dump(exclude=exclude):
-                raise ValueError("Queue changed during dependency checks; operator review required")
+            if (
+                snapshot.queue is None
+                or current.queue is None
+                or current.queue.id != snapshot.queue.id
+                or current.repository_id != snapshot.repository_id
+                or current.repository != snapshot.repository
+                or current.branch != snapshot.branch
+            ):
+                raise ValueError("Queue identity changed during dependency checks")
+            if current.main_sha != snapshot.main_sha:
+                logger.info(
+                    "Main advanced during deferral checks", extra={"queue_id": str(queue.id)}
+                )
+                return True
+            cutoff = snapshot.buildable[len(candidate.members) - 1].position
+            if self._deferral_prefix(current, cutoff) != self._deferral_prefix(snapshot, cutoff):
+                raise ValueError(
+                    "Queue prefix changed during dependency checks; operator review required"
+                )
+            targets = {member.entry_id for member in await decision.proposal.targets()}
+            checked_heads = {
+                entry.pull.head_sha
+                for entry in snapshot.queue.entries.nodes
+                if entry.id not in targets
+            }
+            unchecked_heads = {
+                entry.pull.head_sha
+                for entry in current.queue.entries.nodes
+                if entry.id not in targets
+            } - checked_heads
+            if unchecked_heads:
+                logger.info(
+                    "New PR heads need deferral dependency checks",
+                    extra={"queue_id": str(queue.id), "unchecked_heads": len(unchecked_heads)},
+                )
+                return True
             await queue.renew(lease, timedelta(seconds=60))
             await queue.start_native_deferral(decision, current, lease)
             member = decision.proposal.member

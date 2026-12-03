@@ -3072,6 +3072,8 @@ class TestNativeRecovery:
             "mergeability_refreshed",
             "review_threads_changed",
             "head_changed_during_checks",
+            "tail_rebuilt_during_checks",
+            "tail_arrival_during_checks",
             "lost_response",
             "publication_timeout",
             "rejected",
@@ -3136,6 +3138,18 @@ class TestNativeRecovery:
                 "nodes": [{"resolved": False}],
                 "has_next": False,
             }
+            current = NativeQueueSnapshot.model_validate(data)
+        elif outcome == "tail_rebuilt_during_checks":
+            data = snapshot.model_dump()
+            tail = data["queue"]["entries"]["nodes"][-1]
+            tail.update(state="QUEUED", base_sha=None, head_sha=None, parents=(), parent_count=0)
+            current = NativeQueueSnapshot.model_validate(data)
+        elif outcome == "tail_arrival_during_checks":
+            data = snapshot.model_dump()
+            arrival = native_snapshot((1, 2, 3, 4, 5, 6, 7)).model_dump()
+            entries = data["queue"]["entries"]
+            entries["nodes"] += (arrival["queue"]["entries"]["nodes"][-1],)
+            entries["total_count"] += 1
             current = NativeQueueSnapshot.model_validate(data)
         if outcome == "advanced_before":
             current = native_snapshot((1, 2, 3, 4, 5, 6), main="d" * 40)
@@ -3229,8 +3243,14 @@ class TestNativeRecovery:
             return
 
         observed = snapshot
-        if outcome == "advanced_before":
+        if outcome in {"advanced_before", "tail_arrival_during_checks"}:
+            assert await runner._recover(queue, repo, snapshot, lease)
+            assert (await queue.history(work.batch.id)).decisions[0].plan["status"] == "pending"
+            assert not (await queue.snapshot(limit=1))[0]
+            gateway.defer.assert_not_awaited()
+            repo.native_queue.side_effect = [current, after]
             observed = current
+        if outcome == "advanced_before":
             assert not await runner._recover(queue, repo, observed, lease)
             assert (
                 await queue.prepare_native_validation(
