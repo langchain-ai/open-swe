@@ -18,6 +18,16 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* The visible screen: `ViewportSync` narrows it to what an on-screen keyboard
+   leaves, which also covers the home indicator, so the bottom inset drops. */
+@utility h-app {
+    height: var(--app-height, 100svh);
+}
+
+@utility pb-safe {
+    padding-bottom: var(--app-safe-bottom, env(safe-area-inset-bottom));
+}
+
 @property --scroll-mask-t-from {
     syntax: "<length-percentage>";
     inherits: false;
@@ -272,9 +282,11 @@ html.dark,
   }
   html {
     @apply font-sans antialiased;
+    overscroll-behavior: none;
   }
   body {
     background-color: var(--bg-surface-level-1);
     color: var(--text-primary);
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
   }
 }

@@ -36,14 +36,14 @@ export function AppShell({
 }: AppShellProps) {
   if (fill) {
     return (
-      <div className="flex h-svh overflow-hidden bg-surface-level-1 text-primary">
+      <div className="flex h-app overflow-hidden bg-surface-level-1 text-primary">
         <AppSidebar user={user} />
         <main className="relative flex min-w-0 flex-1">{children}</main>
       </div>
     )
   }
   return (
-    <div className="flex h-svh overflow-hidden bg-surface-level-1 text-primary">
+    <div className="flex h-app overflow-hidden bg-surface-level-1 text-primary">
       <AppSidebar user={user} />
       <main className="relative flex-1 overflow-y-auto">
         <div

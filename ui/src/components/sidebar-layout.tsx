@@ -434,7 +434,7 @@ export function SidebarFrame({
         variant="plain"
         size="sm"
         onClick={toggle}
-        className="fixed top-2 left-2 z-sidebar size-7"
+        className="fixed top-2 left-[calc(env(safe-area-inset-left)+0.5rem)] z-sidebar size-7"
       />,
       document.body
     )
@@ -458,7 +458,7 @@ export function SidebarFrame({
       onBlur={overlaid ? () => peek.focusPanel(false) : undefined}
       className={cn(
         // Navigation chrome: rows and labels are clicked, never selected.
-        "flex h-svh flex-col select-none",
+        "flex h-app flex-col pb-safe select-none",
         overlaid
           ? [
               "fixed top-0 left-0 z-pane shadow-lg",

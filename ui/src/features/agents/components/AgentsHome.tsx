@@ -405,7 +405,8 @@ export function AgentsHome({
             inert={traceFlight.playing}
             className={cn(
               "flex min-h-0 flex-1 flex-col",
-              !startingThread && "justify-center overflow-y-auto py-space-6"
+              !startingThread &&
+                "justify-center-safe overflow-y-auto py-space-6"
             )}
           >
             {startingThread ? (
@@ -417,7 +418,7 @@ export function AgentsHome({
             ) : (
               <AgentChatEmptyState logo={traceFlight.logo} />
             )}
-            <AgentComposerDock>
+            <AgentComposerDock scrollable={!startingThread}>
               {(startError || modelsError) && (
                 <Banner intent="error" className="mb-space-3 w-full">
                   {startError ??

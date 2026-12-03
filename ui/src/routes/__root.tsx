@@ -23,6 +23,7 @@ import { Text } from "@langchain/macaw-components/Text"
 import { Toaster } from "@/components/Toaster"
 import { AppNotifications } from "@/components/AppNotifications"
 import { ThemeSync } from "@/lib/ThemeSync"
+import { ViewportSync } from "@/lib/ViewportSync"
 import { Favicon } from "@/components/Branding"
 import { AnalyticsIdentity } from "@/lib/AnalyticsIdentity"
 import { InvalidationStream } from "@/lib/invalidations/InvalidationStream"
@@ -60,7 +61,8 @@ export const Route = createRootRouteWithContext<{
       { charSet: "utf-8" },
       {
         name: "viewport",
-        content: "width=device-width, initial-scale=1, maximum-scale=1",
+        content:
+          "width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover",
       },
       { name: "theme-color", content: THEME_COLOR.light },
       { title: "Robin" },
@@ -140,6 +142,7 @@ function RootDocument({ children }: { children: React.ReactNode }) {
             <div aria-hidden data-desktop-drag-strip="" />
           )}
         <ThemeSync />
+        <ViewportSync />
         <Toaster position="bottom-right" closeButton />
         <QueryClientProvider client={queryClient}>
           <AppFavicon />

@@ -1489,14 +1489,14 @@ export function AgentsShell({
     <SidebarLayoutProvider value={layout}>
       <TooltipProvider>
         <SidebarRowHoverProvider>
-          <div className="agents-ui flex h-svh overflow-hidden bg-surface-level-1">
+          <div className="agents-ui flex h-app overflow-hidden bg-surface-level-1">
             <AgentsSidebar
               user={user}
               activeThreadId={activeThreadId}
               layout={layout}
               sidebarHidden={hideThreadSidebar}
             />
-            <main className="relative flex min-w-0 flex-1 overflow-hidden bg-surface-level-1">
+            <main className="relative flex min-w-0 flex-1 overflow-hidden bg-surface-level-1 pb-safe">
               {children}
             </main>
           </div>

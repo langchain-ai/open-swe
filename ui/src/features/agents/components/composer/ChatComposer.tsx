@@ -1129,7 +1129,7 @@ export const ChatComposer = memo(function ChatComposer({
           setFocused(false)
       }}
       className={cn(
-        "relative w-full font-sans text-xs",
+        "relative flex min-h-0 w-full flex-col font-sans text-xs",
         compact ? "max-w-none" : "max-w-2xl"
       )}
     >
@@ -1150,7 +1150,7 @@ export const ChatComposer = memo(function ChatComposer({
         {...run.composer}
         data-chat-composer
         aria-label="Message composer"
-        className="relative z-floating-bar"
+        className="relative z-floating-bar flex min-h-0 flex-col [&>fieldset:last-child]:min-h-0"
         disabled={disabled}
         submitDisabled={!canSubmit}
         onSubmit={(event) => {
@@ -1260,6 +1260,7 @@ export const ChatComposer = memo(function ChatComposer({
         />
 
         <ChatComposerToolbar
+          className="shrink-0"
           modelSelector={
             modelSelectionEnabled && models.length > 0 ? (
               <ModelPicker

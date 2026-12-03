@@ -827,17 +827,14 @@ function ComposerPromptEditorInner({
   )
 
   return (
-    <div className="relative">
+    <div className={cn("relative flex min-h-0 flex-col", className)}>
       <PlainTextPlugin
         ErrorBoundary={LexicalErrorBoundary}
         contentEditable={
           <ContentEditable
             aria-label="Message"
             aria-placeholder={placeholder}
-            className={cn(
-              "block max-h-50 w-full overflow-y-auto bg-transparent text-sm leading-relaxed break-words whitespace-pre-wrap text-primary focus:outline-none",
-              className
-            )}
+            className="block max-h-50 w-full grow overflow-y-auto bg-transparent text-sm leading-relaxed break-words whitespace-pre-wrap text-primary focus:outline-none"
             data-testid="composer-editor"
             onBlur={() => {
               commandTapRef.current = false

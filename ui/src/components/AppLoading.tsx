@@ -8,7 +8,7 @@ export function AppLoading() {
     <main
       role="status"
       aria-label="Loading Robin"
-      className="agents-ui flex h-svh bg-surface-level-1"
+      className="agents-ui flex h-app bg-surface-level-1"
     >
       {!collapsed && (
         <div

@@ -1,12 +1,24 @@
 import type { ReactNode } from "react"
+import { cn } from "@/lib/utils"
 
-export function AgentComposerDock({ children }: { children: ReactNode }) {
+export function AgentComposerDock({
+  children,
+  scrollable = false,
+}: {
+  children: ReactNode
+  scrollable?: boolean
+}) {
   return (
     <div
-      className="shrink-0 px-space-4 pb-space-4"
+      className={cn(
+        "flex shrink-0 flex-col px-space-4 pb-space-4",
+        !scrollable && "max-h-full"
+      )}
       style={{ viewTransitionName: "agent-composer" }}
     >
-      <div className="mx-auto w-full max-w-3xl min-w-0">{children}</div>
+      <div className="mx-auto flex min-h-0 w-full max-w-3xl min-w-0 flex-col">
+        {children}
+      </div>
     </div>
   )
 }
