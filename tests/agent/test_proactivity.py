@@ -250,19 +250,33 @@ async def test_posthog_correlates_check_in_engagement_without_sending_private_co
         await ProactivityEngine.record_engagement(
             user, thread.thread_id, "Proactive Check-in Replied"
         )
+    configurable["proactive_check_in"] = False
+    for _ in range(2):
+        assert (await proactivity_tools.answer_proactive_offer(2, "one_off", "accepted"))["ok"]
+    assert (await proactivity_tools.answer_proactive_offer(1, "automation", "declined"))["ok"]
+    configurable["thread_id"] = "another-thread"
+    assert not (await proactivity_tools.answer_proactive_offer(1, "one_off", "declined"))["ok"]
 
-    beat, first_offer, second_offer, viewed, replied = requests
+    beat, first_offer, second_offer, viewed, replied, accepted, declined = requests
     beat_properties = cast(dict[str, object], beat["properties"])
     assert beat["event"] == "Proactive Beat"
     assert viewed["event"] == "Proactive Check-in Viewed"
     assert replied["event"] == "Proactive Check-in Replied"
-    for offer in (first_offer, second_offer):
+    for offer, position in ((first_offer, 1), (second_offer, 2)):
         assert offer["event"] == "Proactive Offer Recorded"
         assert cast(dict[str, object], offer["properties"])["offer_kind"] == "one_off"
+        assert cast(dict[str, object], offer["properties"])["offer_position"] == position
     assert beat_properties["outcome"] == "started"
     assert beat_properties["pull_requests"] == 1
     assert beat["timestamp"] == NOW.isoformat()
-    for event in (first_offer, second_offer, viewed, replied):
+    assert accepted["event"] == "Proactive Offer Accepted"
+    assert declined["event"] == "Proactive Offer Declined"
+    assert cast(dict[str, object], accepted["properties"])["offer_kind"] == "one_off"
+    assert cast(dict[str, object], declined["properties"])["offer_kind"] == "automation"
+    assert cast(dict[str, object], accepted["properties"])["offer_position"] == 2
+    assert cast(dict[str, object], declined["properties"])["offer_position"] == 1
+    assert "offer_position" not in cast(dict[str, object], beat["properties"])
+    for event in (first_offer, second_offer, viewed, replied, accepted, declined):
         assert (
             cast(dict[str, object], event["properties"])["check_in_id"]
             == (beat_properties["check_in_id"])

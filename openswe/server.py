@@ -173,6 +173,7 @@ from openswe.threads.summary import DASHBOARD_SOURCE
 from openswe.tools import (
     accept_proactive_offer,
     add_managed_tools_server,
+    answer_proactive_offer,
     assign_human_reviewer,
     auto_assign_human_reviewer,
     background_execute,
@@ -655,6 +656,7 @@ def _is_subagent_excluded_tool(name: str) -> bool:
         "discover_managed_tools",
         "save_user_settings",
         "accept_proactive_offer",
+        "answer_proactive_offer",
         "record_proactive_offer",
         "list_projects",
         "create_project",
@@ -726,6 +728,7 @@ AGENT_TOOLS: Final = (
     save_user_instructions,
     save_user_settings,
     accept_proactive_offer,
+    answer_proactive_offer,
     record_proactive_offer,
     list_projects,
     create_project,
@@ -2041,7 +2044,7 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
     )
     withheld = [
         *(() if recovery_thread else MERGE_QUEUE_RECOVERY_TOOLS),
-        *(() if cfg.proactive_check_in else (record_proactive_offer,)),
+        *((answer_proactive_offer,) if cfg.proactive_check_in else (record_proactive_offer,)),
         *((start_thread,) if task_coordination.is_worker else ()),
         *(
             ()

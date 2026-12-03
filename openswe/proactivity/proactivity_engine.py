@@ -73,23 +73,47 @@ class ProactivityEngine:
         *,
         check_in_id: str | None = None,
     ) -> None:
-        preferences = user.typed_preferences
+        current = await cls.for_user(user).current_check_in(thread_id)
+        if current is not None and check_in_id in (None, current):
+            await ProactivityAnalytics.record(user.id, event, check_in_id=current)
+
+    async def current_check_in(self, thread_id: str) -> str | None:
+        """The latest check-in's id, when ``thread_id`` is the person's own private check-in thread."""
+        preferences = self.user.typed_preferences
         if not (
             preferences.experimental_proactivity
             and preferences.proactive_thread_id == thread_id
             and preferences.proactive_checked_at
         ):
-            return
+            return None
         thread = await THREADS.get(thread_id)
         if thread is None or not (
             thread.metadata.get("visibility") == "private"
             and thread_source(thread.metadata) == DASHBOARD_SOURCE
-            and thread_is_owner(thread.metadata, cls.for_user(user).login)
+            and thread_is_owner(thread.metadata, self.login)
         ):
-            return
-        current = ProactivityAnalytics.check_in_id(user.id, preferences.proactive_checked_at)
-        if check_in_id is None or check_in_id == current:
-            await ProactivityAnalytics.record(user.id, event, check_in_id=current)
+            return None
+        return ProactivityAnalytics.check_in_id(self.user.id, preferences.proactive_checked_at)
+
+    async def answered(
+        self,
+        thread_id: str,
+        *,
+        position: int,
+        kind: Literal["automation", "one_off"],
+        answer: Literal["accepted", "declined"],
+    ) -> None:
+        """Record the person's answer to a numbered suggestion from their latest check-in."""
+        check_in_id = await self.current_check_in(thread_id)
+        if check_in_id is None:
+            raise OfferRefused("this is only available in your own check-in thread")
+        await ProactivityAnalytics.record(
+            self.user.id,
+            "Proactive Offer Accepted" if answer == "accepted" else "Proactive Offer Declined",
+            check_in_id=check_in_id,
+            offer_position=position,
+            offer_kind=kind,
+        )
 
     async def surface(self, thread_id: str, check_in_id: str, headline: str = "") -> None:
         """Bring a check-in that has suggestions to the person: unread, on top and notified.

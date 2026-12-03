@@ -54,6 +54,7 @@ async def _capture(
                     "check_in_id",
                     "outcome",
                     "offer_kind",
+                    "offer_position",
                     "pull_requests",
                     "pull_request_updates",
                     "review_requests",
@@ -103,6 +104,7 @@ class ProactivityAnalytics:
             "Proactive Check-in Viewed",
             "Proactive Check-in Replied",
             "Proactive Offer Accepted",
+            "Proactive Offer Declined",
         ],
         *,
         check_in_id: str | None = None,
@@ -126,7 +128,12 @@ class ProactivityAnalytics:
                 return
         await _capture(
             event,
-            {"distinct_id": str(user_id), "check_in_id": check_in_id, **properties},
+            {
+                "distinct_id": str(user_id),
+                "check_in_id": check_in_id,
+                **({"offer_position": offer_position} if offer_position else {}),
+                **properties,
+            },
             timestamp=occurred_at,
         )
 

@@ -1,4 +1,4 @@
-"""Record proactive suggestions and act on accepted automation offers."""
+"""Record proactive suggestions and the person's answers, and act on accepted automation offers."""
 
 import logging
 from typing import Annotated, Literal
@@ -78,7 +78,25 @@ async def accept_proactive_offer(
         return {"ok": False, "error": str(exc)}
     except HTTPException as exc:
         return {"ok": False, "error": str(exc.detail)}
-    await ProactivityAnalytics.record(
-        engine.user.id, "Proactive Offer Accepted", offer_kind="automation"
-    )
     return {"ok": True, "automation": automation}
+
+
+@access(Policy(trusted="private", actor="owner"))
+async def answer_proactive_offer(
+    position: Annotated[int, Field(ge=1, le=100)],
+    kind: Literal["automation", "one_off"],
+    answer: Literal["accepted", "declined"],
+) -> dict[str, object]:
+    """Record the person's answer to one numbered suggestion from their latest check-in."""
+    cfg = RunConfig.from_config(get_config())
+    subject = RunAuth.of(cfg).person.subject
+    person = await ThreadIdentity(subject).user() if subject else None
+    if person is None or not cfg.thread_id:
+        return {"ok": False, "error": "This is only available in your own check-in thread"}
+    try:
+        await ProactivityEngine.for_user(person).answered(
+            cfg.thread_id, position=position, kind=kind, answer=answer
+        )
+    except OfferRefused as exc:
+        return {"ok": False, "error": str(exc)}
+    return {"ok": True}
