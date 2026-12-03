@@ -27,10 +27,41 @@ import type { PerfAttributes, PerfThreadSource, SpanHandle } from "./trace"
 
 export type RunEndReason = "success" | "error" | "interrupt" | "stopped"
 
+/**
+ * What a send knows about the transcript turn it will time; see `submitted`.
+ * Only a source whose stream carries every run on the thread passes one.
+ */
+export interface RunSubmission {
+  /** The message sent, which the server keeps as its turn's input. */
+  messageId: string | null
+  /** The turns the thread held at send, none of which a message-less run starts. */
+  knownTurnIds: ReadonlyArray<string>
+}
+
+/**
+ * An event of one transcript turn, as the source reads it. `generation`: the
+ * model's output (an assistant message, a tool call or a delta); `text`: a
+ * streamed text delta, or assistant text that arrived whole in its message,
+ * which still marks `first_text` but isn't a delta.
+ */
+export interface TurnEvent {
+  turnId: string
+  /** The turn's status as far as the source knows; `finished` covers every end. */
+  turnStatus?: "queued" | "running" | "finished"
+  /** The human messages the event records, by id. */
+  humanMessageIds?: ReadonlyArray<string>
+  generation?: boolean
+  text?: "delta" | "message"
+}
+
 interface RunState {
   span: SpanHandle
+  submission: RunSubmission | null
+  /** The transcript turn this span times, once an event names it. */
+  turnId: string | null
   events: number
   textDeltas: number
+  resets: number
   lagSum: number
   lagMax: number
   lagSamples: number
@@ -93,7 +124,10 @@ export class RunTracker {
     this.threadSource = options.threadSource
   }
 
-  private begin(extra: PerfAttributes): void {
+  private begin(
+    extra: PerfAttributes,
+    submission: RunSubmission | null = null
+  ): void {
     if (this.state && !this.state.span.ended) {
       this.state.span.abandon("superseded")
     }
@@ -102,8 +136,11 @@ export class RunTracker {
         ...extra,
         thread_source: this.threadSource,
       }),
+      submission,
+      turnId: null,
       events: 0,
       textDeltas: 0,
+      resets: 0,
       lagSum: 0,
       lagMax: 0,
       lagSamples: 0,
@@ -120,14 +157,39 @@ export class RunTracker {
     this.threadId = threadId?.toLowerCase() ?? null
   }
 
-  /** The user pressed send on this stream. */
-  submitted(): void {
-    this.begin({ joined: false })
+  /**
+   * The user pressed send on this stream. With a `submission`, the span times
+   * the turn that holds the message sent, or for a message-less run (`/offload`)
+   * the first turn with no inputs that the thread didn't hold at send; other
+   * turns' events
+   * leave it alone.
+   */
+  submitted(submission: RunSubmission | null = null): string | null {
+    this.begin({ joined: false }, submission)
+    return this.state?.span.id ?? null
   }
 
-  /** The server accepted the run. */
-  created(): void {
-    this.state?.span.mark("accepted")
+  /**
+   * The server refused the send: no run will follow, so nothing is sent. With
+   * the id `submitted` returned, a later send's span is left alone.
+   */
+  rejected(sendId?: string | null): void {
+    if (!this.holds(sendId)) return
+    this.state?.span.abandon("rejected")
+    openRuns.delete(this)
+    this.state = null
+  }
+
+  /** The server accepted the run; with a send's id, only that send's. */
+  created(sendId?: string | null): void {
+    if (this.holds(sendId)) this.state?.span.mark("accepted")
+  }
+
+  /** Whether the open span is the send `sendId` names, or any open span without one. */
+  private holds(sendId: string | null | undefined): boolean {
+    const span = this.state?.span
+    if (!span || span.ended) return false
+    return sendId == null || span.id === sendId
   }
 
   /** An event of the `lifecycle` or `messages` channel, as `useChannelEffect` gives it. */
@@ -166,6 +228,53 @@ export class RunTracker {
     state.span.mark("first_text")
   }
 
+  /** An event of a transcript turn reached the browser. */
+  turnEvent(event: TurnEvent): void {
+    // A run this client didn't send opens at its first output, as `event` does;
+    // a finished turn's output, as a reconnect replays it, opens nothing.
+    if (
+      event.generation &&
+      event.turnStatus !== "finished" &&
+      (!this.state || this.state.span.ended)
+    ) {
+      this.begin({ joined: true })
+      this.state?.span.mark("accepted")
+      if (this.state) this.state.turnId = event.turnId
+    }
+    const state = this.state
+    if (!state || state.span.ended) return
+    if (state.turnId === null && claims(state.submission, event))
+      state.turnId = event.turnId
+    if (event.turnId !== state.turnId) return
+    // The wait stays in the span; the tag lets a query leave such runs out.
+    if (event.turnStatus === "queued") state.span.set({ queued: true })
+    state.events += 1
+    state.span.mark("first_event")
+    if (event.generation) state.span.mark("generation_start")
+    if (event.text === "delta") state.textDeltas += 1
+    if (event.text) state.span.mark("first_text")
+  }
+
+  /** The stream couldn't continue, and the source rereads the thread. */
+  reset(): void {
+    if (this.state && !this.state.span.ended) this.state.resets += 1
+  }
+
+  /**
+   * A turn the source holds, as a reread shows it with no event: a send still
+   * looking for its turn may find it here. Nothing is counted.
+   */
+  turnHeld(turn: TurnEvent): void {
+    const state = this.state
+    if (state && !state.span.ended && state.turnId === null)
+      if (claims(state.submission, turn)) state.turnId = turn.turnId
+  }
+
+  /** A transcript turn finished; ends the span if it times that turn. */
+  turnEnded(turnId: string, reason: RunEndReason): void {
+    if (this.state?.turnId === turnId) this.completed(reason)
+  }
+
   transcriptBuilt(durationMs: number): void {
     const state = this.state
     if (!state || state.span.ended) return
@@ -189,6 +298,7 @@ export class RunTracker {
       reason,
       events: state.events,
       text_deltas: state.textDeltas,
+      resets: state.resets,
       builds: state.builds,
       build_ms: Math.round(state.buildMs),
     }
@@ -213,6 +323,19 @@ export class RunTracker {
     openRuns.delete(this)
     this.state = null
   }
+}
+
+function claims(submission: RunSubmission | null, event: TurnEvent): boolean {
+  if (!submission) return false
+  if (submission.messageId !== null)
+    return event.humanMessageIds?.includes(submission.messageId) ?? false
+  // A turn's record, whose inputs are empty: one that holds anyone's message
+  // was started by that message, not by this send.
+  return (
+    event.humanMessageIds !== undefined &&
+    event.humanMessageIds.length === 0 &&
+    !submission.knownTurnIds.includes(event.turnId)
+  )
 }
 
 /** Transcript work for a thread while its run streams. */
