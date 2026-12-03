@@ -50,6 +50,31 @@ export function pendingSenderName(
     : undefined
 }
 
+/** The prompts this person sent in the thread, oldest first, for the composer to recall. */
+export function ownPromptHistory(
+  messages: Array<Message>,
+  viewer: QueueViewer | undefined
+): Array<string> {
+  const prompts: Array<string> = []
+  for (const message of messages) {
+    if (
+      message.author !== "user" ||
+      message.hidden ||
+      message.structuredSenderKind === "system" ||
+      message.structuredSenderIsBot ||
+      (message.structuredSenderId !== undefined &&
+        !isViewerSender(message.structuredSenderId, viewer))
+    )
+      continue
+    const text = message.chunks
+      .flatMap((chunk) => (chunk.kind === "text" ? [chunk.text] : []))
+      .join("")
+      .trim()
+    if (text && text !== prompts.at(-1)) prompts.push(text)
+  }
+  return prompts
+}
+
 export function visiblePendingMessages(
   pendingMessages: Array<PendingThreadMessage> | undefined,
   messages: Array<Message>,

@@ -78,6 +78,8 @@ const DASHBOARD_SHORTCUT_IDS = new Set([
   "composer-new-line",
   "open-model-picker",
   "composer-stop-run",
+  "composer-previous-prompt",
+  "composer-next-prompt",
   "conversation-find",
   "toggle-work-panel",
   "toggle-changes",

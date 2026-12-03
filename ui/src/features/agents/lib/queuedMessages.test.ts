@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import type { PendingThreadMessage } from "@/features/agents/lib/types"
 import {
+  ownPromptHistory,
   queueEntryToTurn,
   visiblePendingMessages,
 } from "@/features/agents/lib/queuedMessages"
@@ -131,6 +132,30 @@ describe("queueEntryToTurn", () => {
       },
       senderLogin: "alice",
     })
+  })
+})
+
+describe("ownPromptHistory", () => {
+  it("keeps only the viewer's prompts, including ones still sending", () => {
+    const prompt = (id: string, text: string, structuredSenderId?: string) => ({
+      id,
+      author: "user" as const,
+      timestamp: "2026-12-03T00:00:00Z",
+      chunks: [{ kind: "text" as const, text }],
+      ...(structuredSenderId ? { structuredSenderId } : {}),
+    })
+
+    expect(
+      ownPromptHistory(
+        [
+          prompt("1", "Mine", "user:u-alice"),
+          prompt("2", "Bob's", "user:u-bob"),
+          prompt("3", "Also mine", "github:alice"),
+          prompt("4", "Sending"),
+        ],
+        ALICE
+      )
+    ).toEqual(["Mine", "Also mine", "Sending"])
   })
 })
 

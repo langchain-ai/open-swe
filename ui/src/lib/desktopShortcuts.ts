@@ -45,6 +45,8 @@ export const DESKTOP_SHORTCUT_GROUPS = {
       "mod+enter",
     ],
     "composer-stop-run": ["Stop Active Run", "escape"],
+    "composer-previous-prompt": ["Recall Previous Message", "arrowup"],
+    "composer-next-prompt": ["Recall Next Message", "arrowdown"],
     "open-model-picker": ["Choose Model", "mod+shift+m"],
   },
   "Pull Request": {
@@ -95,6 +97,8 @@ export const LOCAL_FORM_SHORTCUTS = new Set([
   ...COMPOSER_INPUT_SHORTCUTS,
   ...COMMENT_INPUT_SHORTCUTS,
   "composer-stop-run",
+  "composer-previous-prompt",
+  "composer-next-prompt",
   "review-find",
   "review-find-next",
   "review-find-previous",

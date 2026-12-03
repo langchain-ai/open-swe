@@ -2,6 +2,7 @@
 
 import { TooltipProvider } from "@langchain/macaw-components/Tooltip"
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -593,6 +594,124 @@ describe("ChatComposer drafts", () => {
         expect.anything()
       )
     )
+  })
+})
+
+describe("ChatComposer prompt history", () => {
+  it("recalls earlier prompts with the arrow keys from an empty composer", async () => {
+    Object.defineProperty(Range.prototype, "getBoundingClientRect", {
+      configurable: true,
+      value: () => new DOMRect(),
+    })
+    const onSubmit = vi.fn()
+    renderComposer(false, {
+      promptHistory: ["First prompt", "Second prompt"],
+      onSubmit,
+    })
+    const editor = screen.getByRole("textbox")
+    const shows = (text: string) =>
+      waitFor(() => expect(editor.textContent).toBe(text))
+
+    fireEvent.keyDown(editor, { key: "ArrowUp" })
+    await shows("Second prompt")
+    fireEvent.keyDown(editor, { key: "ArrowUp" })
+    await shows("First prompt")
+    fireEvent.keyDown(editor, { key: "ArrowUp" })
+    await shows("First prompt")
+    fireEvent.keyDown(editor, { key: "ArrowDown" })
+    await shows("Second prompt")
+    fireEvent.keyDown(editor, { key: "ArrowDown" })
+    await shows("")
+    fireEvent.keyDown(editor, { key: "ArrowUp" })
+    await shows("Second prompt")
+    fireEvent.keyDown(editor, { key: "Enter" })
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenCalledWith(
+        { text: "Second prompt", images: [], replies: [] },
+        expect.anything()
+      )
+    )
+  })
+})
+
+describe("ChatComposer prompt history autocomplete", () => {
+  it("keeps stepping through prompts that end in an autocomplete token", async () => {
+    Object.defineProperty(Range.prototype, "getBoundingClientRect", {
+      configurable: true,
+      value: () => new DOMRect(),
+    })
+    renderComposer(false, {
+      promptHistory: ["Older prompt", "check $PATH"],
+      skills: [
+        {
+          name: "patch-notes",
+          description: "Write release notes",
+          instructions: "",
+        },
+      ],
+    })
+    const editor = screen.getByRole("textbox")
+
+    fireEvent.keyDown(editor, { key: "ArrowUp" })
+    await waitFor(() => expect(editor.textContent).toBe("check $PATH"))
+    expect(screen.queryByRole("option", { name: /patch-notes/ })).toBeNull()
+    fireEvent.keyDown(editor, { key: "ArrowUp" })
+    await waitFor(() => expect(editor.textContent).toBe("Older prompt"))
+    fireEvent.keyDown(editor, { key: "ArrowDown" })
+    await waitFor(() => expect(editor.textContent).toBe("check $PATH"))
+    fireEvent.keyDown(editor, { key: "ArrowDown" })
+    await waitFor(() => expect(editor.textContent).toBe(""))
+  })
+})
+
+describe("ChatComposer prompt history shortcuts", () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it("recalls with a remapped desktop shortcut instead of the arrow key", async () => {
+    Object.defineProperty(Range.prototype, "getBoundingClientRect", {
+      configurable: true,
+      value: () => new DOMRect(),
+    })
+    vi.stubGlobal("openSweDesktop", {
+      getKeyboardShortcuts: async () => ({
+        bindings: { "composer-previous-prompt": "f6" },
+        native: [],
+      }),
+      setKeyboardShortcut: vi.fn(),
+    })
+    renderComposer(false, { promptHistory: ["Earlier prompt"] })
+    const editor = screen.getByRole("textbox")
+    await waitFor(() => {
+      fireEvent.keyDown(editor, { key: "F6" })
+      expect(editor.textContent).toBe("Earlier prompt")
+    })
+    fireEvent.keyDown(editor, { key: "ArrowDown" })
+    await waitFor(() => expect(editor.textContent).toBe(""))
+
+    fireEvent.keyDown(editor, { key: "ArrowUp" })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(editor.textContent).toBe("")
+  })
+
+  it("keeps recalling while a remapped key is held", async () => {
+    Object.defineProperty(Range.prototype, "getBoundingClientRect", {
+      configurable: true,
+      value: () => new DOMRect(),
+    })
+    vi.stubGlobal("openSweDesktop", {
+      getKeyboardShortcuts: async () => ({
+        bindings: { "composer-previous-prompt": "f6" },
+        native: [],
+      }),
+      setKeyboardShortcut: vi.fn(),
+    })
+    renderComposer(false, { promptHistory: ["Older prompt", "Newer prompt"] })
+    const editor = screen.getByRole("textbox")
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+    fireEvent.keyDown(editor, { key: "F6" })
+    await waitFor(() => expect(editor.textContent).toBe("Newer prompt"))
+    fireEvent.keyDown(editor, { key: "F6", repeat: true })
+    await waitFor(() => expect(editor.textContent).toBe("Older prompt"))
   })
 })
 

@@ -148,6 +148,15 @@ export class DesktopShortcutKey {
     return captured !== null && this.id(captured) === this.id(shortcut)
   }
 
+  /** Like `matches`, but a held key keeps matching as it repeats. */
+  static matchesHeld(event: DesktopKeyEvent, shortcut: string) {
+    const { key, code, metaKey, ctrlKey, altKey, shiftKey, isComposing } = event
+    return this.matches(
+      { key, code, metaKey, ctrlKey, altKey, shiftKey, isComposing },
+      shortcut
+    )
+  }
+
   static isBrowserReserved(shortcut: string) {
     return ["mod+l", "alt+d", "mod+shift+r", "mod+p", "f11"].some(
       (reserved) => this.id(reserved) === this.id(shortcut)

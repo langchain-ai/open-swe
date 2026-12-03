@@ -230,6 +230,8 @@ export interface ChatComposerProps {
   onCreateProject?: (name: string) => void
   /** Paths offered by `@` autocomplete — in a thread, the files the agent has touched. */
   mentionPaths?: Array<string>
+  /** Prompts the person sent earlier, oldest first; ↑ in an empty composer recalls them. */
+  promptHistory?: ReadonlyArray<string>
   skills?: Array<Skill>
   contextUsage?: ContextWindowMeterProps
   /** Route/model the Auto router picked for the current run. */
@@ -403,6 +405,7 @@ export const ChatComposer = memo(function ChatComposer({
   onProjectChange,
   onCreateProject,
   mentionPaths = [],
+  promptHistory = [],
   skills = [],
   contextUsage,
   routed,
@@ -462,6 +465,20 @@ export const ChatComposer = memo(function ChatComposer({
         id: "composer-new-line",
         label: "New line",
         shortcuts: ["shift+enter"],
+        group: "Composer",
+        showInPalette: false,
+      },
+      {
+        id: "composer-previous-prompt",
+        label: "Recall previous message",
+        shortcuts: ["arrowup"],
+        group: "Composer",
+        showInPalette: false,
+      },
+      {
+        id: "composer-next-prompt",
+        label: "Recall next message",
+        shortcuts: ["arrowdown"],
         group: "Composer",
         showInPalette: false,
       },
@@ -624,6 +641,10 @@ export const ChatComposer = memo(function ChatComposer({
     "composer-alternate-send"
   )
   const newLineOverride = useDesktopShortcutOverride("composer-new-line")
+  const previousPromptOverride = useDesktopShortcutOverride(
+    "composer-previous-prompt"
+  )
+  const nextPromptOverride = useDesktopShortcutOverride("composer-next-prompt")
   const alternateShortcut = useCommandShortcutLabel(
     "composer-alternate-send",
     "mod+enter"
@@ -646,6 +667,37 @@ export const ChatComposer = memo(function ChatComposer({
     setDismissedTriggerKey(null)
     setActiveItemId(null)
   }, [])
+
+  // The history entry on screen; editing it leaves the history.
+  const [recalled, setRecalled] = useState<{
+    index: number
+    text: string
+  } | null>(null)
+  const recallPrompt = useCallback(
+    (direction: "previous" | "next"): boolean => {
+      const browsing = recalled !== null && value === recalled.text
+      if (!browsing && !(direction === "previous" && composerEmpty))
+        return false
+      const index =
+        (browsing ? recalled.index : promptHistory.length) +
+        (direction === "previous" ? -1 : 1)
+      const text = promptHistory[index]
+      if (text !== undefined) {
+        setRecalled({ index, text })
+        applyPrompt(text, text.length)
+        const recalledTrigger = detectComposerTrigger(text, text.length)
+        if (recalledTrigger)
+          setDismissedTriggerKey(
+            `${recalledTrigger.kind}:${recalledTrigger.rangeStart}`
+          )
+      } else if (browsing && direction === "next") {
+        setRecalled(null)
+        applyPrompt("", 0)
+      }
+      return browsing || text !== undefined
+    },
+    [applyPrompt, composerEmpty, promptHistory, recalled, value]
+  )
 
   const restoredKeyRef = useRef<number | null>(null)
   // Kept with the draft, so a suggestion still replaces the last one after a remount.
@@ -851,6 +903,13 @@ export const ChatComposer = memo(function ChatComposer({
         }
       }
 
+      const unmodified =
+        !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey
+      if (key === "ArrowUp" && unmodified && !previousPromptOverride)
+        return recallPrompt("previous")
+      if (key === "ArrowDown" && unmodified && !nextPromptOverride)
+        return recallPrompt("next")
+
       if (key === "Enter" && !event.shiftKey) {
         const alternate = event.metaKey || event.ctrlKey
         if (alternate ? alternateOverride : sendOverride) return false
@@ -875,6 +934,9 @@ export const ChatComposer = memo(function ChatComposer({
       handleSubmit,
       onSteerQueued,
       menuOpen,
+      nextPromptOverride,
+      previousPromptOverride,
+      recallPrompt,
       selectCommandItem,
       triggerKey,
       alternateOverride,
@@ -890,6 +952,18 @@ export const ChatComposer = memo(function ChatComposer({
       return false
     if (newLineOverride && DesktopShortcutKey.matches(event, newLineOverride))
       return "new-line"
+    if (
+      previousPromptOverride &&
+      DesktopShortcutKey.matchesHeld(event, previousPromptOverride) &&
+      recallPrompt("previous")
+    )
+      return true
+    if (
+      nextPromptOverride &&
+      DesktopShortcutKey.matchesHeld(event, nextPromptOverride) &&
+      recallPrompt("next")
+    )
+      return true
     const alternate = Boolean(
       alternateOverride && DesktopShortcutKey.matches(event, alternateOverride)
     )

@@ -67,6 +67,7 @@ import { useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import {
   materializeImages,
+  ownPromptHistory,
   pendingSenderName,
   visiblePendingMessages,
 } from "@/features/agents/lib/queuedMessages"
@@ -1094,6 +1095,10 @@ export function AgentThreadView({
                 selection={activeSelection}
                 onSelectionChange={handleSelectionChange}
                 mentionPaths={mentionPaths}
+                promptHistory={ownPromptHistory(
+                  visibleMessages,
+                  session.data ?? undefined
+                )}
                 skills={skills.data}
                 contextUsage={{
                   usedTokens: contextUsage?.tokens,
