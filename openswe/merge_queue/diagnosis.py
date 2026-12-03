@@ -245,6 +245,11 @@ class QueueRecovery:
         )
         issue, fix = {
             "conflict": ("GitHub reported merge conflicts.", "Resolve the conflicts"),
+            "unmergeable": (
+                "GitHub marked this PR unmergeable in the merge queue. "
+                "It may conflict with main or an earlier queued PR.",
+                "Update your branch and resolve conflicts with main or earlier queued PRs",
+            ),
             "review_required": (
                 "GitHub requires an approving review.",
                 "Get the required approval",

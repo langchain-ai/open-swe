@@ -231,7 +231,7 @@ class TestRecoveryDelivery:
         assert slack.posts == 1
 
     @pytest.mark.parametrize("outcome", ["confirmed", "replacement", "uncertain", "forbidden"])
-    @pytest.mark.parametrize("reason", ["conflict", "unresolved_threads"])
+    @pytest.mark.parametrize("reason", ["conflict", "unmergeable", "unresolved_threads"])
     async def test_conflict_notice_deduplicates_across_ticks(self, monkeypatch, outcome, reason):
         service, _, slack = await self.setup(monkeypatch)
         service.config.repository, service.config.repository_id = "acme/widgets", 42
@@ -284,9 +284,11 @@ class TestRecoveryDelivery:
             "forbidden": "permissions",
         }[outcome] in text
         if outcome == "confirmed":
-            assert (
-                "review conversation" if reason == "unresolved_threads" else "merge conflicts"
-            ) in text
+            assert {
+                "conflict": "merge conflicts",
+                "unmergeable": "unmergeable",
+                "unresolved_threads": "review conversation",
+            }[reason] in text
         if outcome == "uncertain":
             with pytest.raises(TimeoutError):
                 await service.notify_conflict(later, ConflictRemovalResult(removed=removed))

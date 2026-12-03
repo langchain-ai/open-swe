@@ -424,13 +424,18 @@ class NativeQueueRuntime:
         now = datetime.now(UTC)
         for entry in sorted(snapshot.queue.entries.nodes, key=lambda entry: entry.position):
             pull = entry.pull
-            if (
-                pull.state != "OPEN"
-                or pull.branch != queue.target_branch
-                or (pull.repository or "").lower() != snapshot.repository.lower()
+            unmergeable = entry.state == "UNMERGEABLE"
+            if pull.state != "OPEN" or (
+                not unmergeable
+                and (
+                    pull.branch != queue.target_branch
+                    or (pull.repository or "").lower() != snapshot.repository.lower()
+                )
             ):
                 continue
-            if pull.mergeable == "CONFLICTING":
+            if unmergeable:
+                reason = "unmergeable"
+            elif pull.mergeable == "CONFLICTING":
                 reason = "conflict"
             elif pull.review_decision == "REVIEW_REQUIRED":
                 reason = "review_required"
@@ -458,7 +463,9 @@ class NativeQueueRuntime:
                     QueueJob(
                         queue_id=queue.id, routing_id=queue.bound_routing_id, conflict=request
                     ).model_dump(mode="json"),
-                    due_at=now if reason == "conflict" else now + timedelta(minutes=1),
+                    due_at=now
+                    if reason in {"conflict", "unmergeable"}
+                    else now + timedelta(minutes=1),
                     key=f"merge-queue-{reason}:{queue.id}:{entry.id}:{pull.head_sha}:{snapshot.main_sha}",
                     replace=False,
                 )
