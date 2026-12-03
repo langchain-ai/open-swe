@@ -17,7 +17,7 @@ async def test_a_group_that_fails_to_build_leaves_the_others_in_the_catalog() ->
 
     middleware = DynamicToolMiddleware(
         {
-            "Corridor": IntegrationGroup(tool_names=("analyzePlan",), load=load),
+            "Search": IntegrationGroup(tool_names=("search",), load=load),
             "Docs": [_tool("docs-search")],
         }
     )
