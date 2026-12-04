@@ -1,9 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useContext } from "react"
 import { toast } from "sonner"
 
 import { api, type OpenPullRequest } from "@/lib/api"
 import { expiresInBrowser } from "@/lib/query"
+
 import { pullRequestTopic } from "../lib/cache"
+import { PullRequestListActive } from "../lib/listActive"
 import { fixUpAction } from "../lib/threadActions"
 import { PullRequestActionButton } from "./PullRequestActionButton"
 
@@ -28,9 +31,11 @@ export function PullRequestThreadAction({
 }) {
   const queryClient = useQueryClient()
   const key = threadStatusKey(pr, login)
+  const enabled = useContext(PullRequestListActive)
   const thread = useQuery({
     queryKey: key,
     queryFn: () => api.pullRequestThreadStatus(pr.repo, pr.number),
+    enabled,
     ...expiresInBrowser,
     meta: { invalidatedBy: [pullRequestTopic(pr)] },
     refetchOnWindowFocus: false,

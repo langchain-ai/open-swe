@@ -5,7 +5,7 @@ import {
   DropdownMenuSeparator,
 } from "@langchain/macaw-components/DropdownMenu"
 import { useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useRef, useState } from "react"
+import { useContext, useRef, useState } from "react"
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/ConfirmDialog"
@@ -15,6 +15,7 @@ import { expiresInBrowser } from "@/lib/query"
 import { useSession } from "@/lib/session"
 import { SplitButton } from "@/components/SplitButton"
 import { PullRequestCache, pullRequestStatusQuery } from "../lib/cache"
+import { PullRequestListActive } from "../lib/listActive"
 import { actionLabel, githubActions } from "../lib/githubActions"
 import {
   mergeMethodCopy,
@@ -47,9 +48,11 @@ export function MergePullRequest({
   >(null)
   const [checkingRequirements, setCheckingRequirements] = useState(false)
   const checking = useRef(false)
+  const enabled = useContext(PullRequestListActive)
   const allowed = useQuery({
     queryKey: ["repo-merge-methods", pr.repo],
     queryFn: () => api.repoMergeMethods(pr.repo),
+    enabled,
     ...expiresInBrowser,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,

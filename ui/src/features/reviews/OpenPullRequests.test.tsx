@@ -28,6 +28,7 @@ import { makeQueryClient } from "@/lib/query"
 import { OpenPullRequests } from "./OpenPullRequests"
 import { MergePullRequest } from "./components/MergePullRequest"
 import { pullRequestStatusQuery } from "./lib/cache"
+import { PullRequestListActive } from "./lib/listActive"
 import type { ReviewsSearch } from "./search"
 
 vi.mock("@/lib/api", () => ({
@@ -1416,6 +1417,43 @@ describe("My PRs", () => {
         screen.getByLabelText("10 lines added, 3 lines deleted")
       ).toBeTruthy()
     )
+  })
+
+  it("renders the list's rows but reads no per-PR details until active", async () => {
+    vi.mocked(api.openPullRequests).mockResolvedValue({
+      ...payload,
+      pullRequests: payload.pullRequests.map((pr) => ({
+        ...pr,
+        detailsLoading: true,
+      })),
+    })
+    const client = makeQueryClient()
+    client.setDefaultOptions({ queries: { retry: false } })
+    const list = (active: boolean) => (
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <PullRequestListActive value={active}>
+            <OpenPullRequests
+              login="octocat"
+              scope="mine"
+              filters={{}}
+              onSelect={() => {}}
+              onFiltersChange={() => {}}
+            />
+          </PullRequestListActive>
+        </TooltipProvider>
+      </QueryClientProvider>
+    )
+    const { rerender } = render(list(false))
+    await screen.findByText("Change 1")
+    expect(api.openPullRequests).toHaveBeenCalled()
+    expect(api.pullRequestStatus).not.toHaveBeenCalled()
+    expect(api.reviewSummaries).not.toHaveBeenCalled()
+    expect(api.pullRequestThreadStatus).not.toHaveBeenCalled()
+
+    rerender(list(true))
+    await waitFor(() => expect(api.pullRequestStatus).toHaveBeenCalledTimes(2))
+    expect(api.reviewSummaries).toHaveBeenCalled()
   })
 
   it("loads the next GitHub page as soon as the loaded rows run out", async () => {

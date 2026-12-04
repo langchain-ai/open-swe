@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useContext, useState } from "react"
 import { IconButton } from "@langchain/macaw-components/IconButton"
 import {
   Popover,
@@ -14,6 +14,7 @@ import { toast } from "sonner"
 
 import { api, type OpenPullRequest } from "@/lib/api"
 import { pullRequestTopic } from "../lib/cache"
+import { PullRequestListActive } from "../lib/listActive"
 import { pullRequestKey } from "../lib/status"
 import { PullRequestActionButton } from "./PullRequestActionButton"
 
@@ -27,9 +28,10 @@ export function RequestHumanReview({ pr }: { pr: OpenPullRequest }) {
     ...(pr.draft === true ? ["active-only"] : []),
   ]
   const canRequestReview = pr.draft === false
+  const listActive = useContext(PullRequestListActive)
   const availability = useQuery({
     queryKey,
-    enabled: canRequestReview || pr.draft === true,
+    enabled: listActive && (canRequestReview || pr.draft === true),
     queryFn: () =>
       api.humanReviewAvailability({
         repo: pr.repo,

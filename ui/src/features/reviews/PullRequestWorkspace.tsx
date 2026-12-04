@@ -5,12 +5,21 @@ import { SidebarSimpleIcon } from "@phosphor-icons/react/dist/ssr/SidebarSimple"
 import { useRouter } from "@tanstack/react-router"
 import { Skeleton } from "@/components/Skeleton"
 import { SidebarUpdateControl } from "@/components/SidebarUpdateControl"
-import { lazy, Suspense, useLayoutEffect, useRef, type ReactNode } from "react"
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react"
 
 import { useContextReturn } from "@/lib/contextNavigation"
 import { useMediaQuery } from "@/lib/useIsMobile"
 import { cn } from "@/lib/utils"
 import { OpenPullRequestInput } from "./OpenPullRequestInput"
+import { PullRequestListActive } from "./lib/listActive"
 import { PILL_TAB_CLASS } from "./lib/styles"
 import type { PullRequestRef } from "./page/queries"
 import {
@@ -66,6 +75,27 @@ export function PullRequestWorkspace({
     typeof window !== "undefined" && Boolean(window.openSweDesktop)
 
   const sidebarViewport = useRef<HTMLDivElement>(null)
+  const listPane = useRef<HTMLDivElement>(null)
+  // Per-PR reads start once the list is the chosen pane and fully in view,
+  // and keep running after that. Being chosen matters: on a direct PR visit
+  // the list fills the sidebar until the initial scroll moves it aside.
+  const [listSeen, setListSeen] = useState(false)
+
+  useEffect(() => {
+    const pane = listPane.current
+    if (!pane || typeof IntersectionObserver === "undefined") return
+    if (listSeen || !listShown) return
+
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry && entry.intersectionRatio >= 0.99) setListSeen(true)
+      },
+      { root: sidebarViewport.current, threshold: 0.99 }
+    )
+    observer.observe(pane)
+    return () => observer.disconnect()
+  }, [listSeen, listShown])
+
   const swipingSidebar = useRef(false)
   const selectPr = () => {
     if (inline || hasPullRequest) setNavigatorOpen(true)
@@ -192,6 +222,7 @@ export function PullRequestWorkspace({
             )}
           >
             <div
+              ref={listPane}
               inert={!listShown}
               aria-hidden={!listShown}
               className={cn(
@@ -205,7 +236,9 @@ export function PullRequestWorkspace({
                   onSelect={selectPr}
                 />
               )}
-              {children(selectPr)}
+              <PullRequestListActive value={listSeen || listShown}>
+                {children(selectPr)}
+              </PullRequestListActive>
             </div>
             {pr && (
               <div

@@ -10,19 +10,21 @@ import { pullRequestKey } from "./status"
  * Fill in the lightweight listing rows with their per-PR detail reads.
  *
  * `requested` is the window actually on screen, so only those rows cost a
- * request; a row whose detail read comes back null has been closed or merged
- * elsewhere drops out unless a local action retains its row until refresh.
+ * request, and none do until the list is `active`; a row whose
+ * detail read comes back null has been closed or merged elsewhere drops out
+ * unless a local action retains its row until refresh.
  */
 export function usePullRequestDetails(
   login: string,
   rows: OpenPullRequest[],
   requested: OpenPullRequest[],
-  retained: ReadonlySet<string>
+  retained: ReadonlySet<string>,
+  active: boolean
 ) {
   const detailQueries = useQueries({
     queries: requested.map((pr) => ({
       ...pullRequestStatusQuery(login, pr),
-      enabled: pr.detailsLoading === true,
+      enabled: active && pr.detailsLoading === true,
       ...expiresInBrowser,
       refetchOnWindowFocus: false,
       refetchOnReconnect: false,

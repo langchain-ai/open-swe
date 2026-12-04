@@ -11,7 +11,7 @@ import { Typeahead } from "@langchain/macaw-components/Typeahead"
 import { cn } from "@/lib/utils"
 import { CheckIcon } from "@phosphor-icons/react/dist/ssr/Check"
 import { useQueries, useQueryClient } from "@tanstack/react-query"
-import { useEffect, useState } from "react"
+import { useContext, useEffect, useState } from "react"
 
 import { api, type OpenPullRequest, type ReviewSummary } from "@/lib/api"
 import { RepositoryLabels } from "@/lib/repo"
@@ -37,6 +37,7 @@ import {
 } from "./lib/cache"
 import { awaitsViewer } from "./lib/reviewers"
 import { dateLabel } from "./lib/dateLabel"
+import { PullRequestListActive } from "./lib/listActive"
 import { readPreference, writePreference } from "./lib/preferences"
 import { pullRequestKey, statusLabels } from "./lib/status"
 import { useOpenPullRequests } from "./lib/useOpenPullRequests"
@@ -94,6 +95,7 @@ export function OpenPullRequests({
   useEffect(() => {
     writePreference(preferenceKey, `${sort}:${direction}`)
   }, [preferenceKey, sort, direction])
+  const enabled = useContext(PullRequestListActive)
   const queryClient = useQueryClient()
   const query = useOpenPullRequests(login, repo, sort, direction, scope)
   const knownRepos = useRepos()
@@ -174,7 +176,8 @@ export function OpenPullRequests({
     login,
     matchingRows,
     requestedRows,
-    retained
+    retained,
+    enabled
   )
   const filtered = all.filter(
     (pr) =>
@@ -191,6 +194,7 @@ export function OpenPullRequests({
     queries: reviewChunks.map((refs) => ({
       queryKey: ["my-pr-review-summaries", login, refs],
       queryFn: () => api.reviewSummaries(refs),
+      enabled,
       ...expiresInBrowser,
       refetchOnWindowFocus: false,
       refetchOnReconnect: false,
