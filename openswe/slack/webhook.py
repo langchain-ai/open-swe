@@ -621,7 +621,8 @@ async def notify_slack_processing_error(
             thread_id = await common.lookup_slack_thread_id(request.channel_id, request.thread_ts)
         except Exception:  # noqa: BLE001
             thread_id = None
-    if thread_id:
+    # A refused request never ran, so the thread it was refused from is left as it was.
+    if thread_id and not isinstance(exc, SlackRequestError):
         await _mark_slack_thread_errored(thread_id, request, repo)
     await report_slack_failure(request.model_copy(update={"thread_id": thread_id}).target, exc)
 
