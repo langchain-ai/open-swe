@@ -145,3 +145,54 @@ def test_chain_runs_through_records_that_carry_no_message() -> None:
 def test_input_with_no_transcript_records_is_rejected() -> None:
     with pytest.raises(TranscriptError):
         ClaudeTranscript.parse("{not json\nplain text\n")
+
+
+def test_title_skips_continuation_summaries_and_bare_commands() -> None:
+    clear = (
+        "<command-name>/clear</command-name>\n<command-message>clear</command-message>\n"
+        "<command-args></command-args>"
+    )
+    session = ClaudeTranscript.parse(
+        _jsonl(
+            {
+                **_user("u1", None, "This session is being continued from a previous conversation"),
+                "isCompactSummary": True,
+            },
+            _user("u2", "u1", "This session is being continued from a previous conversation."),
+            _user("u3", "u2", clear),
+            _user("u4", "u3", "fix the flaky login test"),
+        )
+    )
+
+    assert session.title == "fix the flaky login test"
+    assert len(session.messages) == 4
+
+
+def test_title_falls_back_to_a_bare_command_when_nothing_else_was_typed() -> None:
+    session = ClaudeTranscript.parse(
+        _jsonl(
+            _user("u1", None, "<command-name>/review</command-name>\n<command-args></command-args>")
+        )
+    )
+
+    assert session.title == "/review"
+
+
+def test_title_keeps_an_opening_path_that_is_not_a_command() -> None:
+    session = ClaudeTranscript.parse(
+        _jsonl(_user("u1", None, "/workspace/src/auth.py"), _user("u2", "u1", "now its tests"))
+    )
+
+    assert session.title == "/workspace/src/auth.py"
+
+
+def test_title_keeps_an_opening_command_with_arguments() -> None:
+    model = (
+        "<command-name>/model</command-name>\n<command-message>model</command-message>\n"
+        "<command-args>opus</command-args>"
+    )
+    session = ClaudeTranscript.parse(
+        _jsonl(_user("u1", None, model), _user("u2", "u1", "Check the login tests"))
+    )
+
+    assert session.title == "/model opus"

@@ -63,3 +63,11 @@ def test_only_injected_context_is_dropped_and_parallel_calls_pair_by_call_id() -
         (AIMessage, "Done"),
     ]
     assert [call["id"] for call in session.messages[1].tool_calls] == ["a", "b"]
+
+
+def test_title_is_the_first_line_of_the_opening_prompt_even_when_it_starts_with_a_slash() -> None:
+    session = CodexTranscript.parse(
+        "\n".join([_user("/review\nFocus on flaky tests"), _user("Summarize the findings")])
+    )
+
+    assert session.title == "/review"

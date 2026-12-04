@@ -42,6 +42,8 @@ _COMMAND = re.compile(
     r"<command-name>(.*?)</command-name>\s*(?:<command-args>(.*?)</command-args>)?", re.DOTALL
 )
 IMAGE_PLACEHOLDER = "[image omitted]"
+# How Claude Code opens the summary it carries into a compacted or continued session.
+_CONTINUATION = "This session is being continued from a previous conversation"
 
 
 class _Model(BaseModel):
@@ -139,6 +141,18 @@ class UserRecord(_Record):
     message: UserMessage
     is_meta: bool = Field(default=False, alias="isMeta")
     is_compact_summary: bool = Field(default=False, alias="isCompactSummary")
+
+    @property
+    def typed(self) -> bool:
+        """Whether the person wrote it, rather than Claude Code summarizing an earlier context."""
+        summary = _content_text(self.message.content).startswith(_CONTINUATION)
+        return not (self.is_compact_summary or summary)
+
+    @property
+    def names_work(self) -> bool:
+        """False for a built-in command run without arguments, such as ``/clear``."""
+        text = _content_text(self.message.content)
+        return _COMMAND.search(text) is None or len(prompt_text(text).split()) > 1
 
 
 class AssistantMessage(_Model):
@@ -352,7 +366,9 @@ def _messages(records: Sequence[ConversationRecord]) -> SessionMessages:
             case UserRecord(is_meta=True, is_compact_summary=False):
                 continue
             case UserRecord(message=UserMessage(content=str() as content)):
-                builder.human(_clean(content), record.uuid)
+                builder.human(
+                    _clean(content), record.uuid, typed=record.typed, names_work=record.names_work
+                )
             case UserRecord(message=UserMessage(content=list() as blocks)):
                 for block in blocks:
                     if isinstance(block, ToolResultBlock):
@@ -366,6 +382,8 @@ def _messages(records: Sequence[ConversationRecord]) -> SessionMessages:
                         [block for block in blocks if not isinstance(block, ToolResultBlock)]
                     ),
                     record.uuid,
+                    typed=record.typed,
+                    names_work=record.names_work,
                 )
             case AttachmentRecord(attachment=QueuedPrompt(command_mode="prompt") as queued):
                 builder.human(_content_text(queued.prompt), record.uuid)
