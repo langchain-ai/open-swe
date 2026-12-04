@@ -113,7 +113,7 @@ Apply everything approved without asking again, in this order.
 - **Preferences and personal repository notes:** `save_user_instructions` replaces their instructions whole, so save their current `standing_instructions` with the approved lines added, skipping lines already there.
 - **Repository instructions**, if they chose to share a note there: read the current text with `read_settings` (`resource="repository_instructions"`), add the approved lines and write the whole result with `patch_settings`; if the read fails, write nothing.
 - **Skills, commands and subagents:** save each with `save_user_skill`.
-  Names are lowercase letters, digits and single hyphens, up to 64 characters; descriptions up to 1,024 and instructions up to 20,000 characters.
+  Names are lowercase letters, digits and single hyphens, up to 64 characters; descriptions up to 1,024 and instructions up to 100,000 characters.
   If the name is taken by a different personal skill, prefix it with `claude-` or `codex-`; never replace one.
   - **Skills:** keep the name, description and instructions, and pass the text files beside `SKILL.md` as `files`, keyed by their path inside the skill's folder; runs read them at `/my-skills/<name>/<path>`.
     A skill keeps up to 50 files of up to 100,000 characters each.

@@ -9206,7 +9206,7 @@
           },
           "instructions": {
             "default": "",
-            "maxLength": 20000,
+            "maxLength": 100000,
             "title": "Instructions",
             "type": "string"
           },
@@ -9234,7 +9234,7 @@
           },
           "instructions": {
             "default": "",
-            "maxLength": 20000,
+            "maxLength": 100000,
             "title": "Instructions",
             "type": "string"
           }
