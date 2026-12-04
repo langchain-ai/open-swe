@@ -16,7 +16,7 @@ from openswe.proactivity.proactivity_engine import OfferRefused, ProactivityEngi
 from openswe.proactivity.signals import CheckInSignals, PullRequestSignal
 from openswe.run_config import RunConfig
 from openswe.schedules.store import ScheduleTrigger
-from openswe.slack.availability import ReviewerAvailability
+from openswe.slack.availability import ReviewerAvailability, WorkHours
 from openswe.slack.thread_mentions import SlackThreadMention
 from openswe.threads.index import IndexedThread, ThreadSearch
 from openswe.threads.read_state import THREAD_READ_STATES
@@ -247,7 +247,10 @@ async def test_quiet_check_ins_wait_until_a_day_has_passed(
 @pytest.mark.parametrize(
     ("now", "zone", "out_of_office", "expected"),
     [
-        (NOW, "America/Los_Angeles", False, "away"),
+        (NOW, "America/Los_Angeles", False, "started"),
+        (datetime(2026, 11, 19, 12, tzinfo=UTC), "America/Los_Angeles", False, "away"),
+        (datetime(2026, 11, 20, 7, 30, tzinfo=UTC), "America/Los_Angeles", False, "started"),
+        (datetime(2026, 11, 20, 8, tzinfo=UTC), "America/Los_Angeles", False, "away"),
         (NOW, "America/New_York", True, "away"),
         (NOW, "America/New_York", None, "started"),
         (NOW, None, False, "started"),
@@ -264,8 +267,10 @@ async def test_check_ins_wait_for_working_hours(
 ) -> None:
     check_ins = _CheckIns(monkeypatch, {}, _changed(now))
 
-    async def availability(_user: User, *, on_shift_at: datetime) -> ReviewerAvailability:
-        return ReviewerAvailability(ZoneInfo(zone) if zone else None, out_of_office)
+    async def availability(
+        _user: User, *, on_shift_at: datetime, hours: WorkHours
+    ) -> ReviewerAvailability:
+        return ReviewerAvailability(ZoneInfo(zone) if zone else None, out_of_office, hours)
 
     monkeypatch.setattr(ReviewerAvailability, "for_user", availability)
     engine = ProactivityEngine(User(id=uuid7(), preferences={}), "alice")

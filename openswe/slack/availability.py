@@ -1,8 +1,8 @@
 import logging
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime, time, timedelta
-from typing import Self
+from datetime import UTC, date, datetime, time, timedelta
+from typing import Final, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -14,9 +14,24 @@ from openswe.utils.jev import JEV
 
 logger = logging.getLogger(__name__)
 
-WORK_START = time(9)
-WORK_END = time(18)
 _WORK_DAYS = frozenset(range(5))
+
+
+@dataclass(frozen=True, slots=True)
+class WorkHours:
+    """Weekday local hours, from ``start`` up to but not including ``end`` (24 is midnight)."""
+
+    start: int
+    end: int
+
+    def contain(self, local: datetime) -> bool:
+        return local.weekday() in _WORK_DAYS and self.start <= local.hour < self.end
+
+    def start_on(self, day: date, zone: ZoneInfo) -> datetime:
+        return datetime.combine(day, time(self.start), tzinfo=zone)
+
+
+WORK_HOURS: Final = WorkHours(9, 18)
 
 
 class SlackProfile(BaseModel):
@@ -73,6 +88,7 @@ class ReviewerAvailability:
 
     zone: ZoneInfo | None
     out_of_office: bool | None = False
+    hours: WorkHours = WORK_HOURS
 
     @property
     def zone_name(self) -> str:
@@ -81,8 +97,7 @@ class ReviewerAvailability:
     def on_shift(self, now: datetime) -> bool:
         if self.zone is None:
             return True
-        local = now.astimezone(self.zone)
-        return local.weekday() in _WORK_DAYS and WORK_START <= local.time() < WORK_END
+        return self.hours.contain(now.astimezone(self.zone))
 
     def next_start(self, now: datetime) -> datetime:
         """``now`` while on shift, otherwise when the next work day starts."""
@@ -91,18 +106,20 @@ class ReviewerAvailability:
         local = now.astimezone(self.zone)
         for offset in range(8):
             day = local.date() + timedelta(days=offset)
-            start = datetime.combine(day, WORK_START, tzinfo=self.zone)
+            start = self.hours.start_on(day, self.zone)
             if day.weekday() in _WORK_DAYS and start > local:
                 return start.astimezone(UTC)
         raise AssertionError("a work day starts within a week")
 
     @classmethod
-    async def for_user(cls, user: User, *, on_shift_at: datetime | None = None) -> Self:
+    async def for_user(
+        cls, user: User, *, on_shift_at: datetime | None = None, hours: WorkHours = WORK_HOURS
+    ) -> Self:
         if not user.slack_user_id:
-            return cls(None)
+            return cls(None, hours=hours)
         info = await get_slack_user_info(user.slack_user_id)
         if info is None:
-            return cls(None, None)
+            return cls(None, None, hours)
         profile = SlackUserInfo.model_validate(info)
         zone = None
         if profile.tz:
@@ -113,7 +130,7 @@ class ReviewerAvailability:
                     "Unknown Slack timezone; treating the person as always on shift",
                     extra={"slack_user_id": user.slack_user_id, "slack_timezone": profile.tz},
                 )
-        availability = cls(zone)
+        availability = cls(zone, hours=hours)
         if on_shift_at is not None and not availability.on_shift(on_shift_at):
-            return cls(zone, None)
-        return cls(zone, await profile.out_of_office(on_shift_at or datetime.now(UTC)))
+            return cls(zone, None, hours)
+        return cls(zone, await profile.out_of_office(on_shift_at or datetime.now(UTC)), hours)

@@ -1,7 +1,7 @@
 """Robin's proactive check-in: gather what changed around a person and suggest what to do.
 
 Once an hour, one job beats for every opted-in person. A beat
-outside their working hours in their Slack timezone, or while Slack says they are out of
+outside 5am to midnight on a weekday in their Slack timezone, or while Slack says they are out of
 office, does nothing. Without a Slack timezone, only UTC weekdays are eligible.
 Otherwise it gathers signals
 Robin already recorded since the last check-in (``CheckInSignals``). When something
@@ -29,7 +29,7 @@ from openswe.jobs.queue import Job
 from openswe.proactivity.proactivity_engine import ProactivityEngine, check_in_id
 from openswe.proactivity.signals import CheckInSignals
 from openswe.prompts import prompt
-from openswe.slack.availability import ReviewerAvailability
+from openswe.slack.availability import ReviewerAvailability, WorkHours
 from openswe.threads.index import IndexedThread, ThreadSearch
 from openswe.threads.runs import start_dashboard_thread
 from openswe.threads.store import THREADS
@@ -51,6 +51,7 @@ FULL_CHECK_IN_AFTER: Final = timedelta(hours=20)
 # How far back the first check-in looks.
 FIRST_CHECK_IN_SINCE: Final = timedelta(days=1)
 CHECK_IN_THREAD_TITLE: Final = "Robin check-ins"
+CHECK_IN_HOURS: Final = WorkHours(5, 24)
 _MAX_THREADS: Final = 20
 _SEARCH_PAGE: Final = 50
 _SEARCH_SCAN_CAP: Final = 500
@@ -117,7 +118,7 @@ class ProactiveHeartbeat:
     ) -> None:
         """Check in right away with someone who just turned Proactive Robin on.
 
-        Otherwise their first check-in waits for the next hourly beat in their working day."""
+        Otherwise their first check-in waits for the next hourly beat in their check-in hours."""
         if preferences.experimental_proactivity and not was_on:
             await cls.trigger(user, conn=conn)
 
@@ -164,8 +165,10 @@ class ProactiveHeartbeat:
         return outcome
 
     async def _at_work(self) -> bool:
-        """Use local working hours, or UTC weekdays when the timezone is unknown."""
-        availability = await ReviewerAvailability.for_user(self.engine.user, on_shift_at=self.now)
+        """Use local check-in hours, or UTC weekdays when the timezone is unknown."""
+        availability = await ReviewerAvailability.for_user(
+            self.engine.user, on_shift_at=self.now, hours=CHECK_IN_HOURS
+        )
         if availability.out_of_office is True:
             return False
         if availability.zone is None:
