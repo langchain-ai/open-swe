@@ -20,6 +20,7 @@ import { reviewQueries, type PullRequestRef } from "./queries"
 import { StandingPanel } from "./Standing"
 import { RelativeTimestamp } from "./RelativeTimestamp"
 import { commentFacts } from "./commentFacts"
+import { reviewPagePath } from "../reviewLocation"
 
 const CLAMP_PX = 320
 
@@ -50,7 +51,7 @@ function linkGithubRefs(
                 target.repo.toLowerCase() === pr.repo.toLowerCase()
               const href =
                 sameRepo && pullRequests.includes(Number(number))
-                  ? `/agents/reviews/${encodeURIComponent(pr.owner)}/${encodeURIComponent(pr.repo)}/${number}`
+                  ? reviewPagePath(pr.owner, pr.repo, number)
                   : `https://github.com/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}/issues/${number}`
               return `${lead}[${text}](${href})`
             }

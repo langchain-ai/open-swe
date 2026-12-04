@@ -1,6 +1,10 @@
 import pytest
 
-from openswe.utils.dashboard_links import dashboard_thread_id
+from openswe.utils.dashboard_links import (
+    dashboard_review_pr_url,
+    dashboard_review_url,
+    dashboard_thread_id,
+)
 
 
 @pytest.mark.parametrize(
@@ -47,3 +51,46 @@ def test_dashboard_thread_id_rejects_invalid_locators(
 ) -> None:
     monkeypatch.setenv("DASHBOARD_BASE_URL", "https://openswe.example")
     assert dashboard_thread_id(locator) is None
+
+
+@pytest.mark.parametrize(
+    "locator",
+    [
+        "https://openswe.example/reviews/Org/repo.js/pull/12",
+        "https://openswe.example/reviews/Org/repo.js/pull/12/",
+        "https://openswe.example/reviews/Org/repo.js/pull/12?tab=changes#files",
+        "https://openswe.example/agents/reviews/Org/repo.js/12",
+        "https://openswe.example/agents/reviews?pr=Org%2Frepo.js%2312",
+    ],
+)
+def test_dashboard_review_pr_url_accepts_clean_and_legacy_review_urls(
+    locator: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://openswe.example")
+    expected = "https://github.com/Org/repo.js/pull/12" if "?pr=" not in locator else None
+    assert dashboard_review_pr_url(locator) == expected
+
+
+def test_dashboard_review_url_is_the_clean_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://openswe.example")
+    url = dashboard_review_url("Org", "repo.js", 12)
+    assert url == "https://openswe.example/reviews/Org/repo.js/pull/12"
+    assert dashboard_review_pr_url(url) == "https://github.com/Org/repo.js/pull/12"
+
+
+@pytest.mark.parametrize(
+    "locator",
+    [
+        "https://openswe.example/reviews/org/repo/12",
+        "https://openswe.example/reviews/org/repo/issues/12",
+        "https://openswe.example/reviews/org/repo/pull/0",
+        "https://openswe.example/reviews/org/repo/pull/abc",
+        "https://evil.example/reviews/org/repo/pull/12",
+        "https://user@openswe.example/reviews/org/repo/pull/12",
+    ],
+)
+def test_dashboard_review_pr_url_rejects_other_urls(
+    locator: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://openswe.example")
+    assert dashboard_review_pr_url(locator) is None

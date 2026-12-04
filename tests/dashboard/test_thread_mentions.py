@@ -55,7 +55,7 @@ async def test_mentions_are_deduplicated_and_do_not_disclose_private_content(
     recipient, text = dm.await_args.args
     assert recipient == "U123BOB"
     assert "secret" not in text
-    assert ("/agents/reviews/acme/demo/1" if review else f"/agents/{thread_id}") in text
+    assert ("/reviews/acme/demo/pull/1" if review else f"/agents/{thread_id}") in text
 
 
 async def test_mentions_cap_and_rate_limit_sender(monkeypatch, registry_db) -> None:

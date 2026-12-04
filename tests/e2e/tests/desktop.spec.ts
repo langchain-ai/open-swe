@@ -149,18 +149,18 @@ test("Desktop links supersede startup loading", async () => {
         {},
         {
           webpageURL:
-            "https://desktop.test/agents/reviews/a/b/1?tab=changes#file-1",
+            "https://desktop.test/reviews/a/b/pull/1?tab=changes#file-1",
         },
       );
     });
     await expect(page.getByText("Ready", { exact: true })).toBeVisible();
     await expect(page).toHaveURL(
-      "robin://app/agents/reviews/a/b/1?tab=changes#file-1",
+      "robin://app/reviews/a/b/pull/1?tab=changes#file-1",
     );
     await page.evaluate(() => window.openSweDesktop!.copyPageLink());
     expect(
       await electronApp.evaluate(({ clipboard }) => clipboard.readText()),
-    ).toBe("https://desktop.test/agents/reviews/a/b/1?tab=changes#file-1");
+    ).toBe("https://desktop.test/reviews/a/b/pull/1?tab=changes#file-1");
     await page.goto("data:text/html,Non-app page");
     await expect
       .poll(() =>

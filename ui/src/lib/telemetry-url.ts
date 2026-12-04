@@ -1,6 +1,8 @@
 function templateDashboardPath(pathname: string): string {
   if (/^\/agents\/reviews\/[^/]+\/[^/]+\/[^/]+\/?$/.test(pathname))
     return "/agents/reviews/:owner/:repo/:number"
+  if (/^\/reviews\/[^/]+\/[^/]+\/pull\/[^/]+\/?$/.test(pathname))
+    return "/reviews/:owner/:repo/pull/:number"
   if (/^\/agents\/automations\/(?!new\/?$)[^/]+\/?$/.test(pathname))
     return "/agents/automations/:scheduleId"
   if (/^\/agents\/[^/]+\/plan\/?$/.test(pathname))

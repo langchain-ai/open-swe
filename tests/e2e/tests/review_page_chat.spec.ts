@@ -4,6 +4,7 @@ import {
   SAME_USER,
   loginAs,
   openReviewChatTab,
+  reviewPageOf,
   readyComposerEditor,
   seedOpenPullRequest,
   typeIntoComposer,
@@ -189,8 +190,7 @@ test.describe("review page", () => {
     page,
   }) => {
     const target = (url: URL) =>
-      url.pathname === "/agents/reviews" &&
-      url.searchParams.get("pr") === `${OWNER}/${REPO}#${pr.number}`;
+      reviewPageOf(url) === `${OWNER}/${REPO}#${pr.number}`;
     const link = `https://github.com/${OWNER}/${REPO}/pull/${pr.number}/files?w=1`;
 
     const input = page.getByLabel("Open a pull request review");
@@ -445,10 +445,7 @@ test.describe("review page", () => {
     for (const name of [`#${pr.number}`, `${OWNER}/${REPO}#${pr.number}`]) {
       await expect(
         description.getByRole("link", { name, exact: true }),
-      ).toHaveAttribute(
-        "href",
-        `/agents/reviews/${OWNER}/${REPO}/${pr.number}`,
-      );
+      ).toHaveAttribute("href", `/reviews/${OWNER}/${REPO}/pull/${pr.number}`);
     }
     await expect(
       description.getByRole("link", { name: "#42", exact: true }),

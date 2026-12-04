@@ -10,6 +10,7 @@ import tailwindcss from "@tailwindcss/vite"
 import { nitro } from "nitro/vite"
 import type { IncomingMessage } from "node:http"
 import type { Plugin } from "vite"
+import { reviewPublicRoutes } from "./src/features/reviews/reviewLocation"
 
 // Backend paths a deployed dashboard fronts: its API, webhook deliveries, and the
 // remote MCP server with the OAuth discovery an MCP client fetches from its origin.
@@ -306,7 +307,10 @@ function buildInfoStamp(): Plugin {
       this.emitFile({
         type: "asset",
         fileName: "desktop-routes.json",
-        source: JSON.stringify({ version: 1, paths }),
+        source: JSON.stringify({
+          version: 1,
+          paths: [...paths, ...reviewPublicRoutes],
+        }),
       })
       const info: Record<string, string> = { built_at: BUNDLE_BUILD_AT }
       const commit = sourceCommit()

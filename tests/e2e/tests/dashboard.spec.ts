@@ -10,6 +10,7 @@ import {
   optIntoQueue,
   openThreadViaSlackLink,
   readyComposerEditor,
+  reviewPageOf,
   threadIdFromUrl,
   threadState,
   typeIntoComposer,
@@ -172,7 +173,7 @@ test.describe("Slack → web handoff (real dashboard UI)", () => {
         .getByRole("heading", { name: "Changes", exact: true }),
     ).toBeVisible();
     await expect(page).toHaveURL(
-      (url) => url.searchParams.get("pr") === "fakeorg/demo#1",
+      (url) => reviewPageOf(url) === "fakeorg/demo#1",
     );
     await page
       .getByRole("button", { name: "Back to thread", exact: true })

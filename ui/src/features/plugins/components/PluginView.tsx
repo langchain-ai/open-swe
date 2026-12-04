@@ -13,6 +13,7 @@ import {
   type InstalledPlugin,
 } from "@/features/plugins/lib/api"
 import { useApproval } from "@/features/plugins/lib/approval"
+import { reviewPagePath } from "@/features/reviews/reviewLocation"
 import type {
   AgentToolOffer,
   ChatTarget,
@@ -116,7 +117,7 @@ export function PluginView({
             })
           else
             window.open(
-              `${import.meta.env.BASE_URL.replace(/\/$/, "")}/agents/reviews/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}`,
+              `${import.meta.env.BASE_URL.replace(/\/$/, "")}${reviewPagePath(owner, repo, number)}`,
               "_blank",
               "noopener,noreferrer"
             )

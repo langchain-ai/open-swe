@@ -414,7 +414,7 @@ test.describe("Human review in Slack", () => {
       .flatMap((block) => block.elements ?? [])
       .find((element) => element.action_id === "open_swe_option_select_review");
     expect(review?.url).toBe(
-      `${(process.env.E2E_UI_SERVER ?? "http://127.0.0.1:3100").replace(/\/$/, "")}/agents/reviews/${REPO.owner}/${REPO.repo}/${seeded.number}`,
+      `${(process.env.E2E_UI_SERVER ?? "http://127.0.0.1:3100").replace(/\/$/, "")}/reviews/${REPO.owner}/${REPO.repo}/pull/${seeded.number}`,
     );
     await shootCard(page, "open");
     await loginAs(page, ALICE);

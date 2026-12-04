@@ -18,6 +18,7 @@ import {
 import { afterEach, expect, it, vi } from "vitest"
 import { api, type ReviewListPayload } from "@/lib/api"
 import { Route } from "@/routes/agents/reviews/index"
+import { reviewLocationRewrite } from "./reviewLocation"
 
 vi.mock("@/lib/api", () => ({ api: { listReviews: vi.fn() } }))
 vi.mock("@/lib/session", () => ({
@@ -29,7 +30,7 @@ vi.mock("./OpenPullRequests", () => ({
 
 afterEach(() => {
   cleanup()
-  window.localStorage.clear()
+  window.sessionStorage.clear()
   vi.resetAllMocks()
 })
 
@@ -40,8 +41,8 @@ it.each([
 ])(
   "restores %s on a bare list visit and honors explicit tabs",
   async (tab, label) => {
-    window.localStorage.setItem("open-swe.reviews.tab", tab)
-    window.localStorage.setItem("open-swe.reviews.repo", '["acme/app"]')
+    window.sessionStorage.setItem("open-swe.reviews.tab", tab)
+    window.sessionStorage.setItem("open-swe.reviews.repo", '["acme/app"]')
     vi.mocked(api.listReviews).mockResolvedValue({
       reviews: [],
       page: 0,
@@ -54,14 +55,12 @@ it.each([
     } as never)
     const router = createRouter({
       isServer: false,
+      rewrite: reviewLocationRewrite,
       routeTree: root.addChildren([pageRoute]),
       history: createMemoryHistory({ initialEntries: ["/agents/reviews/"] }),
     })
     await router.load()
-    expect(router.state.location.search).toMatchObject({
-      tab,
-      repo: ["acme/app"],
-    })
+    expect(router.state.location.search).toEqual({})
     render(
       <QueryClientProvider
         client={
@@ -79,18 +78,23 @@ it.each([
 
     fireEvent.click(screen.getByRole("button", { name: "To Review" }))
     await waitFor(() =>
-      expect(window.localStorage.getItem("open-swe.reviews.tab")).toBe(
+      expect(window.sessionStorage.getItem("open-swe.reviews.tab")).toBe(
         "to-review"
       )
     )
     await router.navigate({ to: "/agents/reviews", search: {} })
     await waitFor(() =>
-      expect(router.state.location.search).toMatchObject({ tab: "to-review" })
+      expect(
+        screen
+          .getByRole("button", { name: "To Review" })
+          .getAttribute("aria-pressed")
+      ).toBe("true")
     )
+    expect(router.state.location.search).toEqual({})
 
     await router.navigate({ to: "/agents/reviews", search: { tab: "mine" } })
     await waitFor(() =>
-      expect(window.localStorage.getItem("open-swe.reviews.tab")).toBe("mine")
+      expect(window.sessionStorage.getItem("open-swe.reviews.tab")).toBe("mine")
     )
     expect(
       screen.getByRole("button", { name: "Mine" }).getAttribute("aria-pressed")
@@ -106,6 +110,7 @@ it("shows immediate progress and prevents double pagination during a slow reques
   } as never)
   const router = createRouter({
     isServer: false,
+    rewrite: reviewLocationRewrite,
     routeTree: root.addChildren([pageRoute]),
     history: createMemoryHistory({
       initialEntries: ["/agents/reviews/?tab=all"],

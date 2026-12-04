@@ -4,6 +4,7 @@ import {
   expectTranscriptVisible,
   latestPrBody,
   loginAs,
+  reviewPageOf,
   openMultiRepoPrThreadViaSlackLink,
   openThreadActionsMenu,
   openThreadViaSlackLink,
@@ -67,9 +68,7 @@ test.describe("thread pull requests", () => {
 
     await companionLink.click();
     await expect(page).toHaveURL(
-      (url) =>
-        url.pathname === "/agents/reviews" &&
-        url.searchParams.get("pr") === "anotherorg/companion#2",
+      (url) => reviewPageOf(url) === "anotherorg/companion#2",
     );
     await expect(
       page.getByRole("heading", { name: /Add companion integration/ }),
@@ -111,7 +110,7 @@ test.describe("thread pull requests", () => {
     await expect(chip).toHaveCount(1);
     await expect(
       chip.getByRole("link", { name: "the greet() PR" }),
-    ).toHaveAttribute("href", "/agents/reviews/fakeorg/demo/1");
+    ).toHaveAttribute("href", "/reviews/fakeorg/demo/pull/1");
     await expect(chip.getByRole("link", { name: github })).toHaveAttribute(
       "href",
       /\/fakeorg\/demo\/pull\/1$/,
@@ -133,7 +132,7 @@ test.describe("thread pull requests", () => {
       }).toPass({ timeout: 30_000 });
       if (!reviewPage) throw new Error("no review tab opened");
       await expect(reviewPage).toHaveURL(
-        /\/agents\/reviews\?pr=fakeorg%2Fdemo%231(&|$)/,
+        /\/reviews\/fakeorg\/demo\/pull\/1(\?|$)/,
       );
       await expect(page).toHaveURL(threadUrl);
       await reviewPage.close();
@@ -148,9 +147,7 @@ test.describe("thread pull requests", () => {
       })
       .click();
     await expect(page).toHaveURL(
-      (url) =>
-        url.pathname === "/agents/reviews" &&
-        url.searchParams.get("pr") === "fakeorg/demo#1",
+      (url) => reviewPageOf(url) === "fakeorg/demo#1",
     );
   });
 

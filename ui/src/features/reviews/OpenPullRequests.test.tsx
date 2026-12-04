@@ -1941,7 +1941,7 @@ describe("My PRs", () => {
     const link = await screen.findByRole("link", {
       name: "Open review: 2 bugs, 3 flags",
     })
-    expect(link.getAttribute("href")).toBe("/agents/reviews/acme/app/1")
+    expect(link.getAttribute("href")).toBe("/reviews/acme/app/pull/1")
     expect(within(link).getByText("Reviewing…")).toBeTruthy()
     expect(screen.getByText("Not reviewed")).toBeTruthy()
   })

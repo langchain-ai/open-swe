@@ -2,6 +2,7 @@ import { test, expect, type Locator, type Page } from "@playwright/test";
 import {
   SAME_USER,
   loginAs,
+  reviewPageOf,
   readPullRequest,
   seedOpenPullRequest,
   setRepoMergeMethods,
@@ -115,9 +116,7 @@ test.describe("my pull requests", () => {
     await expect(result).toBeVisible();
     await result.click();
     await expect(page).toHaveURL(
-      (url) =>
-        url.pathname === "/agents/reviews" &&
-        url.searchParams.get("pr") === `fakeorg/demo#${own.number}`,
+      (url) => reviewPageOf(url) === `fakeorg/demo#${own.number}`,
     );
   });
 
@@ -273,8 +272,7 @@ test.describe("my pull requests", () => {
     ).toBeVisible();
     await expect(page).toHaveURL(
       (url) =>
-        url.pathname === "/agents/reviews" &&
-        url.searchParams.get("pr") === `fakeorg/demo#${theirs.number}` &&
+        reviewPageOf(url) === `fakeorg/demo#${theirs.number}` &&
         url.searchParams.get("q") === "no-matches" &&
         url.hash === "#discussion",
     );
@@ -307,7 +305,7 @@ test.describe("my pull requests", () => {
     await expect(
       page.getByRole("textbox", { name: "Search pull requests" }),
     ).toHaveValue("no-matches");
-    await expect(page).toHaveURL((url) => !url.searchParams.has("pr"));
+    await expect(page).toHaveURL((url) => reviewPageOf(url) === null);
     await page.getByRole("button", { name: "Back to threads" }).click();
     await expect(page).toHaveURL(/\/agents$/);
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -408,7 +406,7 @@ test.describe("my pull requests", () => {
     );
     await page.getByText("Review one by one (2)").click();
     await expect(page).toHaveURL(
-      (url) => url.searchParams.get("pr") === `fakeorg/demo#${assigned.number}`,
+      (url) => reviewPageOf(url) === `fakeorg/demo#${assigned.number}`,
     );
     const changes = page.locator(".review-code-view");
     await expect
@@ -424,7 +422,7 @@ test.describe("my pull requests", () => {
       .getByRole("button", { name: "Approve & next", exact: true })
       .click();
     await expect(page).toHaveURL(
-      (url) => url.searchParams.get("pr") === `fakeorg/demo#${mine.number}`,
+      (url) => reviewPageOf(url) === `fakeorg/demo#${mine.number}`,
     );
     await expect.poll(() => changes.evaluate((node) => node.scrollTop)).toBe(0);
     const readyResponse = page.waitForResponse(
@@ -442,7 +440,7 @@ test.describe("my pull requests", () => {
       page.getByRole("button", { name: "Finish", exact: true }),
     ).toBeVisible();
     await expect(page).toHaveURL(
-      (url) => url.searchParams.get("pr") === `fakeorg/demo#${mine.number}`,
+      (url) => reviewPageOf(url) === `fakeorg/demo#${mine.number}`,
     );
     await page.getByRole("button", { name: "Finish", exact: true }).click();
     await expect(page).toHaveURL(/tab=to-review/);

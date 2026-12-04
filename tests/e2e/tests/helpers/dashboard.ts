@@ -22,6 +22,16 @@ export const SAME_ORIGIN_HEADERS = {
   referer: `${BASE_URL}/`,
 };
 
+/** The `owner/repo#number` a review page URL names, or null off a review page. */
+export function reviewPageOf(url: URL): string | null {
+  const match = /^\/reviews\/([^/]+)\/([^/]+)\/pull\/(\d+)\/?$/.exec(
+    url.pathname,
+  );
+  return match
+    ? `${decodeURIComponent(match[1]!)}/${decodeURIComponent(match[2]!)}#${match[3]}`
+    : null;
+}
+
 export async function loginAs(
   page: Page,
   user: { login: string; email: string },

@@ -13,6 +13,7 @@ import { useNavigate, useSearch } from "@tanstack/react-router"
 import { MenuCheckItem } from "@/features/agents/components/MenuCheckItem"
 import { cn } from "@/lib/utils"
 import { PILL_TAB_CLASS } from "./lib/styles"
+import { reviewFilterMemory } from "./reviewFilters"
 
 const tabs = [
   ["mine", "Mine"],
@@ -28,6 +29,7 @@ type ReviewTabsProps =
 export function ReviewTabs(props: ReviewTabsProps) {
   const tab =
     useSearch({ from: "/agents/reviews/", select: (search) => search.tab }) ??
+    reviewFilterMemory.tab() ??
     "mine"
   const navigate = useNavigate({ from: "/agents/reviews/" })
 

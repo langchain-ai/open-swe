@@ -233,8 +233,8 @@ def dashboard_review_url(owner: str, repo: str, pr_number: int) -> str | None:
     if not base_url or not owner or not repo or not pr_number:
         return None
     return (
-        f"{base_url}/agents/reviews/"
-        f"{quote(owner, safe='')}/{quote(repo, safe='')}/{quote(str(pr_number), safe='')}"
+        f"{base_url}/reviews/"
+        f"{quote(owner, safe='')}/{quote(repo, safe='')}/pull/{quote(str(pr_number), safe='')}"
     )
 
 
@@ -251,9 +251,12 @@ def dashboard_review_pr_url(locator: str) -> str | None:
     ):
         return None
     segments = parsed.path.rstrip("/").split("/")
-    if len(segments) != 6 or segments[:3] != ["", "agents", "reviews"]:
+    if len(segments) == 6 and segments[:3] == ["", "agents", "reviews"]:
+        owner, repo, number = segments[3:]
+    elif len(segments) == 6 and segments[:2] == ["", "reviews"] and segments[4] == "pull":
+        owner, repo, number = segments[2], segments[3], segments[5]
+    else:
         return None
-    owner, repo, number = segments[3:]
     if not owner or not repo or not number.isascii() or not number.isdecimal() or int(number) < 1:
         return None
     return f"https://github.com/{owner}/{repo}/pull/{int(number)}"

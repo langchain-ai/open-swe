@@ -157,6 +157,7 @@ describe("initializeDatadogRum", () => {
         { url: "/agents/instructions" },
         { url: "/agents/sandbox" },
         { url: "/agents/connections?tab=tools" },
+        { url: "/reviews/langchain-ai/open-swe/pull/2203?tab=files" },
       ],
       urlClasses: [
         { url: "https://github.com/langchain-ai/open-swe/pull/2203?tab=files" },
@@ -193,6 +194,7 @@ describe("initializeDatadogRum", () => {
         { url: "/agents/instructions" },
         { url: "/agents/sandbox" },
         { url: "/agents/connections" },
+        { url: "/reviews/:owner/:repo/pull/:number" },
       ],
       urlClasses: [
         { url: "https://github.com/langchain-ai/open-swe/pull/2203" },

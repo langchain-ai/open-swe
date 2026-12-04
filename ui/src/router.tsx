@@ -6,6 +6,7 @@ import { onRouterNavigation } from "./lib/perf/threadLoad"
 import { makeQueryClient } from "./lib/query"
 import { routeTree } from "./routeTree.gen"
 import { LoadError } from "./components/LoadError"
+import { reviewLocationRewrite } from "./features/reviews/reviewLocation"
 
 export function getRouter() {
   const queryClient = makeQueryClient()
@@ -14,6 +15,7 @@ export function getRouter() {
     context: { queryClient },
     // Vite's `base`, so a build made for a mount prefix routes under it.
     basepath: import.meta.env.BASE_URL,
+    rewrite: reviewLocationRewrite,
 
     scrollRestoration: ({ location }): boolean =>
       !router

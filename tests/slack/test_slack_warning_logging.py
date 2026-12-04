@@ -74,7 +74,7 @@ async def test_operational_alerts_share_a_channel_cooldown(
     assert await SlackAlertLogger("C1").warning("Another issue", details={"pull_request": url})
     assert len(slack_api.calls) == 2
     details = slack_api.calls[-1][1]["blocks"][1]["elements"][0]["text"]
-    assert "https://openswe.example/agents/reviews/acme/app/7" in details
+    assert "https://openswe.example/reviews/acme/app/pull/7" in details
     assert f"<{url}|(GitHub)>" in details
 
 

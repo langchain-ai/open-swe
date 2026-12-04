@@ -42,7 +42,7 @@ it("opens the review for the pull request the bookmark is clicked on", () => {
     "https://github.com/langchain-ai/open-swe/pull/3187/files?w=1#diff-abc"
   )
   expect(open).toHaveBeenCalledWith(
-    "https://swe.example/agents/reviews/langchain-ai/open-swe/3187",
+    "https://swe.example/reviews/langchain-ai/open-swe/pull/3187",
     "_blank"
   )
 })
@@ -56,7 +56,7 @@ it("opens the latest linked PR review from an agent thread", () => {
     ]
   )
   expect(open).toHaveBeenCalledWith(
-    "https://swe.example/agents/reviews/langchain-ai/open-swe/4024",
+    "https://swe.example/reviews/langchain-ai/open-swe/pull/4024",
     "_blank"
   )
 })

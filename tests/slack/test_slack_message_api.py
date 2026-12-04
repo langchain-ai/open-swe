@@ -82,7 +82,7 @@ async def test_review_claim_callback_opens_robin_and_preserves_delivery_controls
 ) -> None:
     monkeypatch.setenv("DASHBOARD_BASE_URL", "https://openswe.example")
     url = "https://github.com/acme/app/pull/7"
-    target = "https://openswe.example/agents/reviews/acme/app/7"
+    target = "https://openswe.example/reviews/acme/app/pull/7"
     payload = {
         "response_type": "ephemeral",
         "replace_original": False,
@@ -401,7 +401,7 @@ async def test_review_links_default_to_open_swe_without_changing_code_or_button_
 ) -> None:
     monkeypatch.setenv("DASHBOARD_BASE_URL", "https://openswe.example/prefix/")
     url = "https://github.com/acme/app/pull/7"
-    target = "https://openswe.example/prefix/agents/reviews/acme/app/7"
+    target = "https://openswe.example/prefix/reviews/acme/app/pull/7"
     unchanged = (
         f"{url}/files {url}?diff=split {url}#discussion https://example.com/acme/app/pull/7"
         f" <https://openswe.example/prefix/agents/automations/a1|Watch {url}>"
@@ -528,11 +528,9 @@ async def test_direct_github_reply_override_is_scoped_to_one_delivery(
     assert slack_api.calls[-1][1]["blocks"] == blocks
     await slack_utils.post_slack_top_level_message_with_ts("C1", url)
     sent = slack_api.calls[-1][1]["text"]
-    assert sent == f"<https://openswe.example/agents/reviews/acme/app/7|app#7> - <{url}|(GitHub)>"
+    assert sent == f"<https://openswe.example/reviews/acme/app/pull/7|app#7> - <{url}|(GitHub)>"
     assert await review_links.pr_review_links(sent, None) == (sent, None)
-    fetched = (
-        f"<https://openswe.example/agents/reviews/acme/app/7|app#7><{url}|:arrow_upper_right:>"
-    )
+    fetched = f"<https://openswe.example/reviews/acme/app/pull/7|app#7><{url}|:arrow_upper_right:>"
     assert await review_links.pr_review_links(fetched, None) == (fetched, None)
 
 
