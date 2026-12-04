@@ -12,7 +12,7 @@ result and its state updates. The file and shell tools are this runtime's own
 
 import logging
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from functools import partial
 from typing import Final
 from uuid import uuid4
@@ -364,21 +364,25 @@ def backend_tool(
     name: str,
     backend: OpenSweBackend,
     resolve: Callable[[str], Awaitable[ToolSpec | None]],
+    close_code_names: Callable[[str], Awaitable[Sequence[str]]],
 ) -> StructuredTool:
     """A tool the run's catalog leaves out, called as ``name``.
 
     The run calls it by the name ``search_tools`` gave, from code mode or directly;
-    ``resolve`` asks the backend which tool that is, with the run's grant of it.
+    ``resolve`` asks the backend which tool that is, with the run's grant of it, and for
+    a name that is none, ``close_code_names`` gives the nearest code names the run may call.
     Made for no run in particular: the call finds its run.
     """
 
     async def operate(runtime: ToolRuntime, **arguments: JsonValue) -> ToolMessage | Command:
         spec = await resolve(name)
         if spec is None:
+            hint = "find the tool you want with search_tools"
+            if near := await close_code_names(name):
+                named = " or ".join(f"tools.{code_name}" for code_name in near)
+                hint = f"did you mean {named}? Call a tool by its exact code name, or {hint}"
             # Code mode throws it as a TypeError, as for any name that is not a function.
-            raise UnresolvedToolError(
-                f"{name} is not one of this run's tools; find the tool you want with search_tools"
-            )
+            raise UnresolvedToolError(f"{name} is not one of this run's tools; {hint}")
         return await run_operation(backend, spec, arguments, runtime)
 
     return StructuredTool.from_function(

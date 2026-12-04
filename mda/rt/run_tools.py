@@ -44,7 +44,7 @@ from rt.gateway import RUN_GATEWAY
 from rt.loop import latest_with_id, visible_messages
 from rt.mcp import McpTools
 from rt.models import build_model
-from rt.search_tools import resolve_tool, search_tools_tool
+from rt.search_tools import resolve_tool, run_tool_index, search_tools_tool
 from rt.slack_move import MOVE_TOOL, SlackMoveMiddleware
 from rt.tools import backend_tool, operation_tool, run_id
 from rt.tracing import MIDDLEWARE_TRACE_POLICY
@@ -232,7 +232,9 @@ class BackendTools:
     def tool(self, name: str) -> BaseTool:
         """The tool called as ``name``, whichever run calls it."""
         if name not in self._tools:
-            self._tools[name] = backend_tool(name, self._backend, self.resolve)
+            self._tools[name] = backend_tool(
+                name, self._backend, self.resolve, self.close_code_names
+            )
         return self._tools[name]
 
     async def resolve(self, name: str) -> ToolSpec | None:
@@ -243,6 +245,15 @@ class BackendTools:
         if name not in run.backend_tools:
             run.backend_tools[name] = await resolve_tool(self._backend, name)
         return run.backend_tools[name]
+
+    async def close_code_names(self, name: str) -> list[str]:
+        """The code names nearest ``name``, which resolves to no tool, that the calling run
+        may call, read from its set here: the backend hears of no name the run did not call."""
+        run = current_run()
+        if not run.catalog.search_tools:
+            return []
+        index = await run_tool_index(self._backend)
+        return [] if index is None else index.close_code_names(name, run.catalog.disabled)
 
 
 class RunToolsMiddleware(AgentMiddleware):

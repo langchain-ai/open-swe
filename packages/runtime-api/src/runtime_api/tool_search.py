@@ -8,11 +8,13 @@ calls one by the name a search gave it, from code mode or directly; only the gra
 a tool it calls comes from the backend (``RESOLVE``).
 """
 
+import difflib
 import math
 import re
 from collections import Counter
-from collections.abc import Iterable, Sequence
-from typing import Final
+from collections.abc import Container, Iterable, Sequence
+from functools import cached_property
+from typing import Final, NamedTuple
 
 from pydantic import BaseModel, JsonValue
 
@@ -27,6 +29,33 @@ _BRIEF: Final = 200
 _WORD: Final = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
 # A `+word` the tool's name must contain, such as `+linear issue`.
 _REQUIRED: Final = re.compile(r"(?:^|[\s,])\+([\w-]+(?:\.[\w-]+)*)")
+# How many code names a name that is no tool's is told of, and how alike each must read.
+_CLOSE: Final = 3
+_CLOSE_RATIO: Final = 0.8
+# An MCP tool's name and the first segment of the service it acts on:
+# `mcp_<connection>_<tool>`, or for the managed tools connection,
+# `mcp_lmt_<service>_<tool>`, where a built-in service's tool is
+# `mcp_lmt_langsmith_<key>_<tool>` and a key may have more than one segment.
+_MCP_TOOL: Final = re.compile(r"mcp_(?:lmt_(?:langsmith_)?)?(?P<service>[^_]+)_(?P<tool>.+)")
+# The words that start a guess at an MCP tool's code name before its service's.
+_MCP_PREFIXES: Final = (("mcp", "lmt"), ("mcp",))
+# The word before a managed built-in service's.
+_BUILTIN: Final = "langsmith"
+
+
+class _CodeName(NamedTuple):
+    """A tool code mode calls, as ``ToolIndex.close_code_names`` compares it."""
+
+    name: str
+    code_name: str
+    # Its whole code name, as ``ToolIndex._code_key`` reads it.
+    key: str
+    # The service an MCP tool acts on, its words joined; None for any other tool.
+    service: str | None
+    # An MCP tool's service and tool words, without its connection's.
+    service_key: str
+    # An MCP tool's own words, without its service's.
+    tool_key: str
 
 
 def _tokens(text: str) -> list[str]:
@@ -120,6 +149,115 @@ class ToolIndex:
     def resolve(self, name: str) -> ToolSpec | None:
         """The tool a run calls as ``name``: its own name, or ``tools.<name>`` from code mode."""
         return self._by_name.get(name)
+
+    def close_code_names(self, name: str, excluding: Container[str] = ()) -> list[str]:
+        """The code names nearest ``name``, which resolves to no tool, compared but for case,
+        ``_``, ``-`` and a word said twice over (``notion_notion``): the one that reads the
+        same, else up to three MCP tools of the service ``name`` names that are alike
+        enough. A name that names no service gets only the tools whose own words it is.
+        Never another service's tool, which could act on the wrong system. ``excluding``
+        names tools the caller may not call."""
+        tools = [tool for tool in self._code_names if tool.name not in excluding]
+        key = self._code_key(name)
+        if exact := [tool for tool in tools if tool.key == key]:
+            return self._listed(exact)
+        words = _tokens(name)
+        prefix = next(
+            (p for p in _MCP_PREFIXES if tuple(words[: len(p)]) == p and len(words) > len(p)),
+            (),
+        )
+        rest = words[len(prefix) :]
+        if rest[:1] == [_BUILTIN] and len(rest) > 1:
+            rest = rest[1:]
+        services = {tool.service for tool in tools if tool.service}
+        # The service the name starts with, spelled in as many words as it takes (`GitHub`).
+        starts = [(run, service) for service in services if (run := self._run(rest, service))]
+        if starts:
+            run, service = max(starts)
+            after = rest[run:]
+            guess = self._joined([service, *after[self._run(after, service) :]])
+            scoped = [tool for tool in tools if tool.service == service]
+        elif prefix:
+            # It names a service none of the run's tools act on.
+            return []
+        elif in_name := {
+            service
+            for service in services
+            if any(self._run(words[at:], service) for at in range(len(words)))
+        }:
+            guess = self._joined(words)
+            scoped = [tool for tool in tools if tool.service in in_name]
+        else:
+            return self._listed([tool for tool in tools if tool.tool_key == key])
+        close = difflib.get_close_matches(
+            guess, {tool.service_key for tool in scoped}, n=_CLOSE, cutoff=_CLOSE_RATIO
+        )
+        return self._listed(
+            [tool for match in close for tool in scoped if tool.service_key == match]
+        )
+
+    @cached_property
+    def _code_names(self) -> list[_CodeName]:
+        """Each tool code mode calls, as ``close_code_names`` compares it."""
+        code_names: list[_CodeName] = []
+        for tool in self._candidates:
+            if tool.code_name is None:
+                continue
+            key = self._code_key(tool.code_name)
+            mcp = _MCP_TOOL.fullmatch(tool.name)
+            if mcp is None:
+                code_names.append(_CodeName(tool.name, tool.code_name, key, None, key, key))
+                continue
+            words = _tokens(f"{mcp['service']}_{mcp['tool']}")
+            # A built-in key of more than one word, such as `google_calendar`, shows as
+            # the words its tool's own name repeats; otherwise the service is one segment.
+            spelled = next(
+                (
+                    size
+                    for size in range(1, len(words) // 2 + 1)
+                    if words[size : 2 * size] == words[:size]
+                ),
+                len(_tokens(mcp["service"])),
+            )
+            service = "".join(words[:spelled])
+            own = words[spelled:]
+            # A managed tool's own name often starts with its service's, as `notion-fetch`.
+            own = own[self._run(own, service) :]
+            code_names.append(
+                _CodeName(
+                    tool.name,
+                    tool.code_name,
+                    key,
+                    service,
+                    self._joined([service, *own]),
+                    self._joined(own),
+                )
+            )
+        return code_names
+
+    @staticmethod
+    def _run(words: Sequence[str], service: str) -> int:
+        """How many of ``words``, from the first, spell ``service``; 0 when they don't."""
+        spelled = ""
+        for count, word in enumerate(words, 1):
+            spelled += word
+            if spelled == service:
+                return count
+            if not service.startswith(spelled):
+                return 0
+        return 0
+
+    @staticmethod
+    def _listed(tools: Iterable[_CodeName]) -> list[str]:
+        return list(dict.fromkeys(tool.code_name for tool in tools))[:_CLOSE]
+
+    @classmethod
+    def _code_key(cls, name: str) -> str:
+        return cls._joined(_tokens(name))
+
+    @staticmethod
+    def _joined(words: Sequence[str]) -> str:
+        return "".join(word for at, word in enumerate(words) if at == 0 or words[at - 1] != word)
 
     @staticmethod
     def match(tool: ToolSpec) -> ToolMatch:

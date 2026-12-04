@@ -1,6 +1,7 @@
 import asyncio
 import gc
 import json
+import re
 import threading
 import weakref
 from collections import OrderedDict
@@ -215,12 +216,33 @@ def operation_contents() -> dict[str, str]:
 
 
 @pytest.fixture
+def kept_tools() -> KeptTools:
+    """The set the backend answers a run's ``tool_set`` with, under the digest its catalog names."""
+    return KeptTools(
+        digest="",
+        tools=[
+            ToolSpec(name="lookup", description="An operation.", parameters={}),
+            ToolSpec(
+                name="withheld_lookup",
+                description="Look up what the catalog leaves out.",
+                parameters={},
+                code_name="withheldLookup",
+            ),
+            ToolSpec(name="load_integration_tools", description="Load.", parameters={}),
+            _STRICT_LOOKUP,
+        ],
+        excluded=["load_integration_tools"],
+    )
+
+
+@pytest.fixture
 def backend_calls(
     monkeypatch: pytest.MonkeyPatch,
     prepared: Prepared,
     bound: Bound,
     browsers: Browsers,
     operation_contents: dict[str, str],
+    kept_tools: KeptTools,
 ) -> BackendCalls:
     """Every call the runs make on the backend: its endpoint, its bearer and, for an
     operation, the name and grant it was called with."""
@@ -284,21 +306,7 @@ def backend_calls(
             return httpx2.Response(200, request=request, json=resolved.model_dump(mode="json"))
         if hook == "tool_set":
             digest = _CATALOGS[headers["Authorization"].removeprefix("Bearer ")].tool_set
-            kept = KeptTools(
-                digest=str(digest),
-                tools=[
-                    ToolSpec(name="lookup", description="An operation.", parameters={}),
-                    ToolSpec(
-                        name="withheld_lookup",
-                        description="Look up what the catalog leaves out.",
-                        parameters={},
-                        code_name="withheldLookup",
-                    ),
-                    ToolSpec(name="load_integration_tools", description="Load.", parameters={}),
-                    _STRICT_LOOKUP,
-                ],
-                excluded=["load_integration_tools"],
-            )
+            kept = kept_tools.model_copy(update={"digest": str(digest)})
             return httpx2.Response(200, request=request, json=kept.model_dump(mode="json"))
         if hook == "reports":
             taken = {"replies": [{} for _ in Reports.model_validate(json).items]}
@@ -1387,6 +1395,112 @@ async def test_runs_search_and_resolve_the_set_their_catalog_names_read_once(
         ("resolve_tool", "withheldLookup"),
         ("operation", "withheld_lookup:found-grant"),
     ]
+
+
+async def test_a_name_that_is_no_tool_throws_with_the_nearest_code_names_the_run_may_call(
+    monkeypatch: pytest.MonkeyPatch, backend_calls: BackendCalls, kept_tools: KeptTools
+) -> None:
+    """The nearest code names come from the run's set, read here: never one of a tool the
+    graph excludes, the run's catalog disables or code cannot call, and none for a name
+    near no tool's."""
+
+    def spec(name: str, code_name: str | None) -> ToolSpec:
+        return ToolSpec(name=name, description=f"{name}.", parameters={}, code_name=code_name)
+
+    # As the backend names an MCP connection's tools: `mcp_<connection>_<tool>`, where a
+    # managed (`lmt`) tool is `<server>_<tool>`.
+    kept_tools.tools = [
+        spec("mcp_lmt_notion_notion-fetch", "mcpLmtNotionNotionFetch"),
+        spec("mcp_lmt_notion_notion-search", "mcpLmtNotionNotionSearch"),
+        spec("mcp_lmt_linear_list_issues", "mcpLmtLinearListIssues"),
+        spec("mcp_lmt_linear_get_issue", "mcpLmtLinearGetIssue"),
+        spec("mcp_lmt_linear_save_issue", None),
+        spec("mcp_lmt_linear_create_issue", "mcpLmtLinearCreateIssue"),
+        spec("mcp_lmt_github_create_issue", "mcpLmtGithubCreateIssue"),
+        spec("mcp_lmt_slack_slack_send_message", "mcpLmtSlackSlackSendMessage"),
+        # A built-in managed service's tool: `mcp_lmt_langsmith_<key>_<tool>`.
+        spec("mcp_lmt_langsmith_gmail_send_email", "mcpLmtLangsmithGmailSendEmail"),
+        # A built-in key of two words, which the backend puts before the tool's own name.
+        spec(
+            "mcp_lmt_langsmith_google_calendar_google_calendar_get_event",
+            "mcpLmtLangsmithGoogleCalendarGoogleCalendarGetEvent",
+        ),
+        spec("mcp_datadog_search_logs", "mcpDatadogSearchLogs"),
+    ]
+    kept_tools.excluded = ["mcp_lmt_linear_get_issue"]
+    seen: list[ToolMessage] = []
+    generate = GenericFakeChatModel._agenerate
+
+    async def answering(
+        model: GenericFakeChatModel,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: AsyncCallbackManagerForLLMRun | None = None,
+        **kwargs: object,
+    ) -> ChatResult:
+        seen.extend(m for m in messages if isinstance(m, ToolMessage) and m not in seen)
+        return await generate(model, messages, stop, run_manager)
+
+    monkeypatch.setattr(GenericFakeChatModel, "_agenerate", answering)
+    # Each name the model guesses, with the code names its error gives, nearest first.
+    hints = {
+        # The same but for `_` against `-`, or with the server's name once, not twice.
+        "mcp_lmt_notion_notion_fetch": ["mcpLmtNotionNotionFetch"],
+        "mcp_lmt_notion_fetch": ["mcpLmtNotionNotionFetch"],
+        # Without the connection's prefix, whichever connection it is.
+        "notionFetch": ["mcpLmtNotionNotionFetch"],
+        "notion_fetch": ["mcpLmtNotionNotionFetch"],
+        "datadog_search_logs": ["mcpDatadogSearchLogs"],
+        # Alike enough.
+        "mcp_lmt_notion_search_pages": ["mcpLmtNotionNotionSearch"],
+        "notionSearchPages": ["mcpLmtNotionNotionSearch"],
+        "mcp_lmt_notion_serch": ["mcpLmtNotionNotionSearch", "mcpLmtNotionNotionFetch"],
+        # A built-in service named by its key, and a service spelled in two words.
+        "mcp_lmt_gmail_send_email": ["mcpLmtLangsmithGmailSendEmail"],
+        "mcpLmtGitHubCreateIssu": ["mcpLmtGithubCreateIssue"],
+        "mcp_lmt_google_calendar_get_event": [
+            "mcpLmtLangsmithGoogleCalendarGoogleCalendarGetEvent"
+        ],
+        "googleCalendarGetEvent": ["mcpLmtLangsmithGoogleCalendarGoogleCalendarGetEvent"],
+        # A service with no tools in the set: never another service's alike tool.
+        "mcp_lmt_jira_search_issues": [],
+        "jiraSearchIssues": [],
+        "mcp_lmt_jira_create_issue": [],
+        "jira_create_issue": [],
+        "mcp_lmt_teams_send_message": [],
+        # Near only tools the run may not call.
+        "mcp_lmt_linear_list_issue": [],
+        "linearListIssue": [],
+    }
+    replies = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                ToolCall(name="eval", args={"code": f"await tools.{guess}({{}})"}, id=guess)
+            ],
+        )
+        for guess in hints
+    ]
+    replies.append(AIMessage(content="done"))
+    monkeypatch.setattr(agent, "_DEFAULT_MODEL", GenericFakeChatModel(messages=iter(replies)))
+    catalog = _catalog("lookup", "grant").model_copy(
+        update={
+            "search_tools": True,
+            "tool_set": "near-names",
+            "disabled": ["mcp_lmt_linear_list_issues"],
+        }
+    )
+
+    await _run(InMemoryStore(), "near-names", _context("agent", "token", catalog))
+
+    thrown = {m.tool_call_id: m.text for m in seen}
+    for guess, code_names in hints.items():
+        error = thrown[guess]
+        assert f"{guess} is not one of this run's tools" in error
+        assert "find the tool you want with search_tools" in error
+        assert re.findall(r"\btools\.(\w+)", error) == code_names
+    # The run's set says it has none of them, so the backend hears of no name.
+    assert "resolve_tool" not in [hook for hook, _, _ in backend_calls]
 
 
 async def test_concurrent_runs_offer_and_call_only_their_own_operations(
