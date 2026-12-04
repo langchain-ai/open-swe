@@ -64,12 +64,13 @@ def _not_found(method: str = "GET") -> Exception:
 
 def test_filter_findings_for_publish_orders_by_rank_before_severity() -> None:
     findings = [
+        _f(id="f_low", severity="low", file="d.py"),
         _f(id="f_unranked", severity="critical", file="a.py"),
         _f(id="f_second", severity="critical", file="b.py", rank=2),
         _f(id="f_first", severity="medium", file="c.py", rank=1),
     ]
-    surfaced = filter_findings_for_publish(findings, severity_threshold="medium")
-    assert [f["id"] for f in surfaced] == ["f_first", "f_second", "f_unranked"]
+    surfaced = filter_findings_for_publish(findings)
+    assert [f["id"] for f in surfaced] == ["f_first", "f_second", "f_unranked", "f_low"]
 
 
 @pytest.mark.usefixtures("registry_db")

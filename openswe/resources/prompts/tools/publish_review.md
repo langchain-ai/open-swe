@@ -20,9 +20,8 @@ Args:
   The host may submit an approval only when an admin has set the repository to approve and the reviewed commit is still current; otherwise it posts the assessment as a comment.
   No merge is performed.
   Assessments are omitted in eval mode and when publication retries with only a subset of findings.
-- severity_threshold: Lowest severity to surface as inline GitHub comments (default ``medium``).
-  Lower-severity findings stay in state and are mentioned in the review summary with a link to the web app, but are not posted as inline PR comments.
-  Returns: Dictionary with ``success``, ``review_id``, ``surfaced_count``, ``hidden_count``, ``resolved_thread_count``, and sometimes ``unresolvable_findings``, plus the flags below.
+
+Returns: Dictionary with ``success``, ``review_id``, ``surfaced_count``, ``hidden_count``, ``resolved_thread_count``, and sometimes ``unresolvable_findings``, plus the flags below.
 
   ``success: true`` alone does NOT mean a GitHub Review was posted — check the flags:
 
@@ -34,5 +33,5 @@ Args:
 
     Only a numeric ``review_id`` (with neither flag set) confirms a real GitHub Review was created.
 
-  When GitHub refuses the review, the call fails with the result as its error.
-  ``error_kind: pending_review`` means an unsubmitted review of Robin's own blocked it and could not be cleared: follow its ``hint`` instead of calling again.
+When GitHub refuses the review, the call fails with the result as its error.
+``error_kind: pending_review`` means an unsubmitted review of Robin's own blocked it and could not be cleared: follow its ``hint`` instead of calling again.

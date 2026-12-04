@@ -48,7 +48,6 @@ async def test_stale_assessment_does_not_publish_or_advance_reviewed_commit() ->
             pr_number=7,
             head_sha="a" * 40,
             token="t",
-            severity_threshold="medium",
             is_re_review=False,
             assessment=_assessment(),
             state={"review_approval_policy": "Docs only"},
@@ -83,7 +82,6 @@ async def test_invalid_open_swe_config_requests_changes_instead_of_assessing() -
             pr_number=7,
             head_sha="a" * 40,
             token="t",
-            severity_threshold="medium",
             is_re_review=True,
             assessment=_assessment(),
             state={
@@ -222,7 +220,7 @@ async def test_a_run_for_a_deployed_preview_ranks_only_the_findings_it_added() -
     from openswe.tools.publish_review import publish_review
 
     head = "b" * 40
-    # The code review recorded one at this head and left it unpublished, below its threshold.
+    # The code review recorded one at this head and left it unpublished.
     findings = [
         _f(id="f_review", sha=head, file="a.py", start_line=1, end_line=1),
         _f(id="f_visual", sha=head, file="b.py", start_line=2, end_line=2),
@@ -325,7 +323,6 @@ async def test_a_run_for_a_deployed_preview_comments_its_findings_and_changes_no
             pr_number=7,
             head_sha=head,
             token="t",
-            severity_threshold="medium",
             is_re_review=True,
             assessment=_assessment(head),
             apps_only=True,
@@ -372,7 +369,6 @@ async def test_a_run_for_a_deployed_preview_comments_its_findings_and_changes_no
                 pr_number=7,
                 head_sha=head,
                 token="t",
-                severity_threshold="medium",
                 is_re_review=True,
                 apps_only=True,
                 app_results=(saved,),
@@ -541,7 +537,6 @@ async def test_publish_review_skips_findings_already_published(
             pr_number=7,
             head_sha="sha",
             token="t",
-            severity_threshold="medium",
             is_re_review=False,
             app_results=(saved,) if app_history_unavailable else (),
         )
@@ -609,7 +604,6 @@ async def test_published_review_registry_failure_does_not_complete_or_invite_dup
                 pr_number=7,
                 head_sha="a" * 40,
                 token="t",
-                severity_threshold="medium",
                 is_re_review=False,
                 assessment=_assessment("a" * 40) if assessment_mode else None,
                 state={"review_approval_policy": "Docs only"},
@@ -717,7 +711,6 @@ async def test_publish_review_skips_post_on_re_review_with_no_new_findings(
                 pr_number=7,
                 head_sha="newsha",
                 token="t",
-                severity_threshold="medium",
                 is_re_review=True,
                 state={"review_skills_unavailable": skills_unavailable},
             )
@@ -798,7 +791,6 @@ async def test_publish_review_does_not_surface_out_of_diff_finding() -> None:
             pr_number=7,
             head_sha="newsha",
             token="t",
-            severity_threshold="medium",
             is_re_review=True,
         )
 
@@ -842,7 +834,6 @@ async def test_publish_review_dedup_keys_off_durable_last_reviewed_sha() -> None
             pr_number=7,
             head_sha="newsha",
             token="t",
-            severity_threshold="medium",
             is_re_review=False,
         )
 
@@ -920,7 +911,6 @@ async def test_re_review_backfills_and_resolves_duplicate_existing_threads() -> 
             pr_number=7,
             head_sha="newsha",
             token="t",
-            severity_threshold="medium",
             is_re_review=True,
         )
 
@@ -993,7 +983,6 @@ async def test_publish_review_backfills_from_threads_when_review_comments_are_em
             pr_number=7,
             head_sha="sha",
             token="t",
-            severity_threshold="medium",
             is_re_review=False,
         )
 
@@ -1042,7 +1031,6 @@ async def test_re_review_only_posts_current_head_unpublished_findings() -> None:
             pr_number=7,
             head_sha="newsha",
             token="t",
-            severity_threshold="medium",
             is_re_review=True,
         )
 
@@ -1097,7 +1085,6 @@ async def test_publish_review_matches_comment_ids_by_marker_not_path_line_body()
             pr_number=7,
             head_sha="sha",
             token="t",
-            severity_threshold="medium",
             is_re_review=False,
         )
 
@@ -1174,7 +1161,6 @@ async def test_publish_review_drops_unresolvable_findings_and_retries_once(
             pr_number=7,
             head_sha="a" * 40,
             token="t",
-            severity_threshold="medium",
             is_re_review=False,
             assessment=_assessment(),
             state={"review_approval_policy": "Docs only"},
@@ -1245,7 +1231,6 @@ async def test_publish_review_reports_unresolvable_when_retry_still_fails() -> N
             pr_number=7,
             head_sha="sha",
             token="t",
-            severity_threshold="medium",
             is_re_review=False,
         )
 
@@ -1303,7 +1288,6 @@ async def test_publish_review_does_not_retry_when_no_findings_can_be_dropped() -
             pr_number=7,
             head_sha="sha",
             token="t",
-            severity_threshold="medium",
             is_re_review=False,
         )
 
@@ -1465,7 +1449,6 @@ async def test_publication_respects_the_base_policy_and_current_mode(
             pr_number=7,
             head_sha="a" * 40,
             token="t",
-            severity_threshold="medium",
             is_re_review=False,
             assessment=(
                 _assessment()
@@ -1625,7 +1608,6 @@ async def test_approval_publication_handles_github_rejections(
             pr_number=7,
             head_sha="a" * 40,
             token="t",
-            severity_threshold="medium",
             is_re_review=False,
             assessment=_assessment(),
             state={"review_approval_policy": "Docs only"},
@@ -1730,7 +1712,6 @@ async def test_publish_review_fetches_pr_diff_when_diff_line_set_missing() -> No
             pr_number=7,
             head_sha="sha",
             token="t",
-            severity_threshold="medium",
             is_re_review=False,
         )
 
@@ -1833,7 +1814,6 @@ async def test_a_pending_review_of_robins_own_is_cleared_once_before_one_retry(
             pr_number=7,
             head_sha="a" * 40,
             token="t",
-            severity_threshold="medium",
             is_re_review=False,
         )
 

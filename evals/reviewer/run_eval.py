@@ -31,9 +31,7 @@ logger = logging.getLogger(__name__)
 CONFIG_PATH = Path(__file__).with_name("config.toml")
 DEFAULT_LANGSMITH_PROJECT = "open-swe-evals"
 ScoreMode = Literal["all_findings", "surfaced_findings"]
-Severity = Literal["low", "medium", "high", "critical"]
 _VALID_SCORE_MODES: set[str] = {"all_findings", "surfaced_findings"}
-_VALID_SEVERITIES: set[str] = {"low", "medium", "high", "critical"}
 
 _ENV_MAPPING: dict[str, str] = {
     "dataset_name": "REVIEWER_EVAL_DATASET_NAME",
@@ -46,7 +44,6 @@ _ENV_MAPPING: dict[str, str] = {
     "model_id": "REVIEWER_EVAL_MODEL_ID",
     "reasoning_effort": "REVIEWER_EVAL_REASONING_EFFORT",
     "score_mode": "REVIEWER_EVAL_SCORE_MODE",
-    "severity_threshold": "REVIEWER_EVAL_SEVERITY_THRESHOLD",
 }
 
 
@@ -61,7 +58,6 @@ class ReviewerEvalConfig(TypedDict, total=False):
     model_id: str
     reasoning_effort: str
     score_mode: ScoreMode
-    severity_threshold: Severity
 
 
 DEFAULT_CONFIG: ReviewerEvalConfig = {
@@ -74,7 +70,6 @@ DEFAULT_CONFIG: ReviewerEvalConfig = {
     "model_id": "anthropic:claude-opus-5-5",
     "reasoning_effort": "high",
     "score_mode": "surfaced_findings",
-    "severity_threshold": "low",
 }
 
 
@@ -134,10 +129,6 @@ def _coerce_config(raw: dict[str, Any]) -> ReviewerEvalConfig:
     score_mode = raw.get("score_mode")
     if score_mode in _VALID_SCORE_MODES:
         config["score_mode"] = score_mode
-
-    severity_threshold = raw.get("severity_threshold")
-    if severity_threshold in _VALID_SEVERITIES:
-        config["severity_threshold"] = severity_threshold
     return config
 
 
@@ -252,11 +243,6 @@ async def main() -> None:
     ap.add_argument("--reasoning-effort", dest="reasoning_effort")
     ap.add_argument("--score-mode", dest="score_mode", choices=sorted(_VALID_SCORE_MODES))
     ap.add_argument(
-        "--severity-threshold",
-        dest="severity_threshold",
-        choices=sorted(_VALID_SEVERITIES),
-    )
-    ap.add_argument(
         "--no-cleanup",
         action="store_true",
         help="Skip deleting LangGraph threads after the experiment finishes.",
@@ -275,7 +261,7 @@ async def main() -> None:
     max_concurrency = config["max_concurrency"]
     logger.info(
         "Starting reviewer eval: dataset=%s experiment_prefix=%s max_concurrency=%s "
-        "model=%s effort=%s score_mode=%s severity_threshold=%s project=%s "
+        "model=%s effort=%s score_mode=%s project=%s "
         "assistant_id=%s langgraph_url=%s limit=%s",
         dataset_name,
         experiment_prefix,
@@ -283,7 +269,6 @@ async def main() -> None:
         config["model_id"],
         config["reasoning_effort"],
         config["score_mode"],
-        config["severity_threshold"],
         config["langsmith_project"],
         config["assistant_id"],
         config["langgraph_url"] or "(default)",

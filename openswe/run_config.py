@@ -228,7 +228,6 @@ class RunConfig(BaseModel):
     # Eval harness
     eval: bool | None = None
     reviewer_eval: bool | None = None
-    reviewer_eval_severity_threshold: str | None = None
     # A shadow review, which records what it would publish (``openswe.review.shadow``).
     review_shadow: bool | None = None
 

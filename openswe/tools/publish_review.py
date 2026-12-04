@@ -31,10 +31,8 @@ from openswe.review.diff import compute_diff_line_set, fetch_pr_diff, is_range_i
 from openswe.review.events import ReviewEvents
 from openswe.review.findings import (
     REVIEWER_EVAL_PUBLICATION_KEY,
-    SEVERITY_ORDER,
     Finding,
     ReviewerThreadMissingError,
-    Severity,
     comment_ids_for_finding,
     get_thread_id_from_runtime,
     get_thread_last_reviewed_sha,
@@ -216,14 +214,10 @@ async def _record_reviewer_usage(**kwargs: Any) -> None:
 @audit_tool()
 async def publish_review(
     ranking: list[str],
-    severity_threshold: Severity = "medium",
     state: Annotated[dict[str, Any] | None, InjectedState] = None,
     assessment: ReviewAssessment | None = None,
 ) -> dict[str, Any]:
     """Implement the `publish_review` tool."""
-    if severity_threshold not in {"low", "medium", "high", "critical"}:
-        return {"success": False, "error": f"Invalid severity_threshold: {severity_threshold}"}
-
     config = get_config()
     cfg = RunConfig.from_config(config)
     apps_only = cfg.reviewer_event == "preview_ready"
@@ -249,18 +243,14 @@ async def publish_review(
             get_thread_id_from_runtime(),
             head_sha=head_sha,
             re_review=is_re_review,
-            severity_threshold=severity_threshold,
             assessment=assessment,
         )
 
     if cfg.is_eval:
-        if cfg.reviewer_eval_severity_threshold in {"low", "medium", "high", "critical"}:
-            severity_threshold = cfg.reviewer_eval_severity_threshold
         try:
             return await _publish_review_eval_dry_run_async(
                 head_sha=head_sha,
                 base_sha=cfg.base_sha or "",
-                severity_threshold=severity_threshold,
             )
         except ReviewerThreadMissingError as exc:
             return thread_missing_tool_result(exc)
@@ -283,7 +273,6 @@ async def publish_review(
             head_sha=head_sha,
             token=token,
             base_sha=cfg.base_sha or "",
-            severity_threshold=severity_threshold,
             is_re_review=is_re_review,
             langgraph_run_id=_current_run_id(config),
             reviewer_run_id=cfg.run_id,
@@ -392,7 +381,6 @@ async def _resolve_review_trace_url(thread_id: str, config_override: bool | None
 async def _publish_review_eval_dry_run_async(
     *,
     head_sha: str,
-    severity_threshold: Severity,
     base_sha: str = "",
 ) -> dict[str, Any]:
     """Simulate publish_review for benchmark runs without posting to GitHub."""
@@ -403,7 +391,6 @@ async def _publish_review_eval_dry_run_async(
         destination="eval",
         re_review=False,
         head_sha=head_sha,
-        severity_threshold=severity_threshold,
     )
     eligible_with_payload = selection.postable
     finding_ids = [
@@ -414,7 +401,6 @@ async def _publish_review_eval_dry_run_async(
     publication = {
         "finding_ids": finding_ids,
         "findings": [finding for finding, _payload in eligible_with_payload],
-        "severity_threshold": severity_threshold,
     }
 
     await set_reviewer_thread_metadata(
@@ -441,7 +427,6 @@ async def _publish_review_async(
     pr_number: int,
     head_sha: str,
     token: str,
-    severity_threshold: Severity,
     is_re_review: bool,
     langgraph_run_id: str | None = None,
     reviewer_run_id: str | None = None,
@@ -540,22 +525,10 @@ async def _publish_review_async(
         destination="github",
         re_review=is_re_review,
         head_sha=head_sha,
-        severity_threshold=severity_threshold,
         earlier=_state_errors(state, "review_earlier_finding_ids") if apps_only else (),
     )
     open_unpublished = selection.open
-    in_diff_unpublished = selection.in_diff
     eligible = selection.eligible
-
-    severity_rank = SEVERITY_ORDER[severity_threshold]
-    eligible_ids = {f.get("id") for f in eligible}
-    additional_findings_count = sum(
-        1
-        for f in in_diff_unpublished
-        if f.get("id") not in eligible_ids
-        and f.get("status", "open") == "open"
-        and SEVERITY_ORDER.get(f.get("severity", "low"), 0) < severity_rank
-    )
 
     inline_comments: list[dict[str, Any]] = []
     eligible_with_payload: list[tuple[Finding, dict[str, Any]]] = []
@@ -687,7 +660,6 @@ async def _publish_review_async(
             surfaced_count=len(inline_comments),
             trace_url=review_trace_url,
             ui_url=review_ui_url,
-            additional_findings_count=additional_findings_count,
             assessment=assessment,
             approved=approved,
             dry_run=dry_run,
@@ -786,7 +758,6 @@ async def _publish_review_async(
                 surfaced_count=len(retry_inline),
                 trace_url=review_trace_url,
                 ui_url=review_ui_url,
-                additional_findings_count=additional_findings_count,
                 approval_errors=approval_errors,
                 config_errors=config_errors,
                 skills_unavailable=skills_unavailable,

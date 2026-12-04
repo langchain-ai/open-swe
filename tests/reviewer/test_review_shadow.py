@@ -108,7 +108,7 @@ async def test_a_shadow_keeps_its_findings_apart_and_publishes_only_a_snapshot()
         control = await list_findings("tid")
 
     assert [finding["id"] for finding in control] == ["f_control"]
-    assert (first["dry_run"], first["review_id"], first["surfaced_count"]) == (True, None, 1)
+    assert (first["dry_run"], first["review_id"], first["surfaced_count"]) == (True, None, 2)
     assert second["surfaced_count"] == 1
     post.assert_not_awaited()
     token.assert_not_awaited()
@@ -116,7 +116,7 @@ async def test_a_shadow_keeps_its_findings_apart_and_publishes_only_a_snapshot()
     assert [finding["id"] for finding in shadow.findings] == ["f_a", "f_low", "f_stale", "f_new"]
     assert [
         (p["reviewed_from_sha"], p["head_sha"], p["finding_ids"]) for p in shadow.publications
-    ] == [(None, "h1", ["f_a"]), ("h1", "h2", ["f_new"])]
+    ] == [(None, "h1", ["f_a", "f_low"]), ("h1", "h2", ["f_new"])]
     # As on GitHub, open findings keep an assessment from approving.
     assessment = shadow.publications[1]["assessment"]
     assert assessment is not None and assessment["decision"] == "needs_human_review"

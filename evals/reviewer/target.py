@@ -18,7 +18,6 @@ from openswe.input_messages import build_run_input
 from openswe.review.findings import (
     REVIEWER_EVAL_PUBLICATION_KEY,
     Finding,
-    Severity,
 )
 
 logger = logging.getLogger(__name__)
@@ -27,7 +26,6 @@ DEFAULT_REVIEWER_ASSISTANT_ID = "reviewer"
 DEFAULT_LANGGRAPH_URL = "http://localhost:2024"
 ScoreMode = Literal["all_findings", "surfaced_findings"]
 _VALID_SCORE_MODES: set[ScoreMode] = {"all_findings", "surfaced_findings"}
-_VALID_SEVERITIES: set[Severity] = {"low", "medium", "high", "critical"}
 _ADD_FINDING_TOOL_NAMES = frozenset({"add_finding"})
 
 _THREAD_IDS: set[str] = set()
@@ -105,7 +103,6 @@ def _build_configurable(inputs: dict[str, Any]) -> dict[str, Any]:
         "base_sha": inputs.get("base_sha", ""),
         "head_sha": inputs.get("head_sha", ""),
         "branch_name": inputs.get("head_ref", ""),
-        "reviewer_eval_severity_threshold": _score_severity_threshold(),
     }
     model_id = get_reviewer_model_id()
     if model_id:
@@ -267,10 +264,3 @@ def _normalize_finding(finding: Finding) -> dict[str, Any]:
         "body": finding.get("description", ""),
         "severity": finding.get("severity"),
     }
-
-
-def _score_severity_threshold() -> Severity:
-    value = os.getenv("REVIEWER_EVAL_SEVERITY_THRESHOLD", "low")
-    if value in _VALID_SEVERITIES:
-        return cast(Severity, value)
-    return "low"

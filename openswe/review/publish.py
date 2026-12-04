@@ -1,7 +1,7 @@
 """GitHub Reviews API + GraphQL resolveReviewThread for the reviewer agent.
 
 The reviewer agent calls ``publish_review`` at the end of a run. That tool
-batches eligible findings (severity ≥ threshold, status=open) into a
+batches eligible findings (status=open) into a
 single GitHub PR Review:
 
 - Review body: a host-formatted findings summary and optional advisory assessment.
@@ -38,7 +38,6 @@ from openswe.github.thread_token import GitHubAuthError
 from openswe.review.findings import (
     DiffSide,
     Finding,
-    Severity,
     comment_ids_for_finding,
     filter_findings_for_publish,
     get_thread_metadata,
@@ -341,7 +340,6 @@ class PublishSelection:
         destination: ReviewDestination,
         re_review: bool,
         head_sha: str,
-        severity_threshold: Severity = "medium",
         earlier: Collection[str] = (),
     ) -> None:
         """``earlier`` names findings this publish leaves alone, such as the code review's
@@ -353,7 +351,6 @@ class PublishSelection:
             and (not re_review or finding.get("first_seen_sha") == head_sha)
             and finding.get("id") not in earlier
         ]
-        self.severity_threshold: Severity = severity_threshold
 
     @staticmethod
     def _published(finding: Finding, destination: ReviewDestination) -> bool:
@@ -384,7 +381,7 @@ class PublishSelection:
 
     @property
     def eligible(self) -> list[Finding]:
-        return filter_findings_for_publish(self.in_diff, severity_threshold=self.severity_threshold)
+        return filter_findings_for_publish(self.in_diff)
 
     @property
     def postable(self) -> list[tuple[Finding, dict[str, Any]]]:
@@ -403,7 +400,6 @@ def render_review_body(
     trace_url: str | None = None,
     ui_url: str | None = None,
     out_of_diff_findings: list[Finding] | None = None,
-    additional_findings_count: int = 0,
     assessment: ReviewAssessment | None = None,
     approved: bool = False,
     dry_run: bool = False,
@@ -413,14 +409,8 @@ def render_review_body(
     app_results: Sequence[ReviewAppResult] = (),
     apps_only: bool = False,
 ) -> str:
-    """Compose the top-level review body.
-
-    When ``surfaced_count`` is 0 but ``additional_findings_count`` is > 0,
-    the headline says "No issues found" and a second line directs the reader
-    to the web app for the remaining sub-threshold findings.
-    """
+    """Compose the top-level review body."""
     out_of_diff_findings = out_of_diff_findings or []
-    has_additional = additional_findings_count > 0
     if surfaced_count == 0 and not out_of_diff_findings:
         headline = (
             "## ✅ Robin Review: No issues found\n\n"
@@ -453,9 +443,6 @@ def render_review_body(
             "could not be applied:\n\n"
             + "\n".join(f"- {escape(error)}" for error in approval_errors)
         )
-    if has_additional:
-        noun = "finding" if additional_findings_count == 1 else "findings"
-        parts.append(f"{additional_findings_count} additional {noun} can be viewed in the web app.")
     if out_of_diff_findings:
         parts.append(render_out_of_diff_section(out_of_diff_findings))
     if assessment is not None:

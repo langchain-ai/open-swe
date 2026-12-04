@@ -29,7 +29,6 @@ from openswe.input_messages import build_run_input
 from openswe.review.findings import (
     REVIEWER_SHADOW_THREAD_KIND,
     Finding,
-    Severity,
     mark_surfaced,
 )
 from openswe.review.publish import PublishSelection, ReviewAssessment
@@ -52,7 +51,6 @@ class ShadowPublication(TypedDict):
 
     head_sha: str
     reviewed_from_sha: str | None
-    severity_threshold: Severity
     finding_ids: list[str]
     assessment: dict[str, object] | None
     published_at: str
@@ -244,7 +242,6 @@ class ReviewShadow(Base):
         *,
         head_sha: str,
         re_review: bool,
-        severity_threshold: Severity,
         assessment: ReviewAssessment | None,
     ) -> dict[str, object]:
         """Record what this review would post, by the rules a published review follows."""
@@ -260,7 +257,6 @@ class ReviewShadow(Base):
                 destination="shadow",
                 re_review=re_review,
                 head_sha=head_sha,
-                severity_threshold=severity_threshold,
             )
             surfaced = [finding for finding, _payload in selection.postable]
             for finding in surfaced:
@@ -268,7 +264,6 @@ class ReviewShadow(Base):
             publication: ShadowPublication = {
                 "head_sha": head_sha,
                 "reviewed_from_sha": shadow.last_reviewed_sha,
-                "severity_threshold": severity_threshold,
                 "finding_ids": [finding["id"] for finding in surfaced],
                 "assessment": assessment.settled(findings).model_dump() if assessment else None,
                 "published_at": now_iso(),

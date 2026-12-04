@@ -120,9 +120,8 @@ SURFACE_STATE_ORDER: dict[SurfaceState, int] = {
     "resolved": 3,
 }
 
-# Confidence is recorded on every finding for post-hoc calibration analysis
-# but does not gate publication — the system prompt's defensibility bar is
-# the discipline.
+# Severity and confidence are recorded on every finding for display and
+# analysis, but neither gates publication.
 
 
 class Finding(TypedDict):
@@ -1171,25 +1170,13 @@ def get_thread_slack_ref(metadata: dict[str, Any]) -> ReviewerSlackThread | None
     return cast(ReviewerSlackThread, slack_thread)
 
 
-def filter_findings_for_publish(
-    findings: list[Finding],
-    *,
-    severity_threshold: Severity = "medium",
-) -> list[Finding]:
-    """Return findings to surface to GitHub.
+def filter_findings_for_publish(findings: list[Finding]) -> list[Finding]:
+    """Return open findings ordered for GitHub publication.
 
-    - status must be ``open``
-    - severity must be at or above ``severity_threshold``
-    - sorted by the reviewer's ``rank``; unranked findings follow by severity
-      descending, then file/start_line for stable ordering
+    Sorted by the reviewer's ``rank``; unranked findings follow by severity
+    descending, then file/start_line for stable ordering.
     """
-    severity_rank = SEVERITY_ORDER[severity_threshold]
-    eligible = [
-        finding
-        for finding in findings
-        if finding.get("status", "open") == "open"
-        and SEVERITY_ORDER.get(finding.get("severity", "low"), 0) >= severity_rank
-    ]
+    eligible = [finding for finding in findings if finding.get("status", "open") == "open"]
     eligible.sort(
         key=lambda f: (
             f.get("rank") is None,

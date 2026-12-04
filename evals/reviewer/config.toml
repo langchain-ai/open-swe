@@ -20,4 +20,3 @@ reasoning_effort = "high"
 # - "all_findings" — diagnostic mode for deduplicated add_finding calls.
 # - "surfaced_findings" — score the exact final eval publication snapshot.
 score_mode = "surfaced_findings"
-severity_threshold = "low"
