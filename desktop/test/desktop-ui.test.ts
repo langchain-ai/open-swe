@@ -61,6 +61,7 @@ function server(
       ],
     }),
   },
+  bridgeVersion = 1,
 ): Fetch {
   const archive = archiveOf(bodies);
   return async (url, init) => {
@@ -69,7 +70,7 @@ function server(
     assert.equal(init.headers, undefined);
     if (url.endsWith("/desktop-ui.json"))
       return Response.json({
-        bridge_version: 1,
+        bridge_version: bridgeVersion,
         url: `https://github.com/langchain-ai/open-swe/releases/download/desktop-ui-${"a".repeat(40)}/ui.json.gz`,
         sha256: createHash("sha256").update(archive).digest("hex"),
       });
@@ -234,10 +235,22 @@ test("rejects untrusted archive URLs", async (t) => {
   }
 });
 
+test("installs a UI on either bridge version this shell provides", async (t) => {
+  for (const bridgeVersion of [1, 2]) {
+    const ui = new DesktopUi(
+      "https://backend.example",
+      server("v1", undefined, undefined, bridgeVersion),
+      await fixture(t),
+      serveFile,
+    );
+    assert.equal(await (await ui.serve(page())).text(), "shell v1");
+  }
+});
+
 test("reports a bridge mismatch as a desktop update, on first install and over a cached UI", async (t) => {
   const root = await fixture(t);
   const incompatible: Fetch = async () =>
-    Response.json({ bridge_version: 2, url: "", sha256: "" });
+    Response.json({ bridge_version: 3, url: "", sha256: "" });
   await assert.rejects(
     new DesktopUi(
       "https://backend.example",
@@ -267,7 +280,7 @@ test("reports a bridge mismatch as a desktop update, on first install and over a
     await ui.refresh().catch(() => {});
   }
   assert.equal(warnings.length, 1);
-  assert.match(warnings[0].message, /bridge version 2/);
+  assert.match(warnings[0].message, /bridge version 3/);
 });
 
 test("rejects archive traversal before extracting a checksum-valid download", async (t) => {

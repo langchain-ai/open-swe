@@ -32,6 +32,11 @@ function validAsset(pathname: string): boolean {
 // with something this app cannot use.
 class IncompatibleUiError extends Error {}
 
+// The renderer APIs a UI may rely on. 1 is the cookie-session bridge; 2 adds
+// `getLangSmithAccess` and `getBackendUrl`, which the LangSmith-authenticated UI
+// needs. A shell that predates a version keeps its cached UI and asks for an update.
+const SUPPORTED_BRIDGE_VERSIONS: ReadonlySet<unknown> = new Set([1, 2]);
+
 function firstLoadFailure(error: unknown): string {
   if (error instanceof IncompatibleUiError)
     return "This version of Robin cannot run the UI your backend selected. Update the Robin desktop app, then use View → Reload.";
@@ -231,7 +236,7 @@ class DesktopUi {
       descriptor &&
       typeof descriptor === "object" &&
       "bridge_version" in descriptor &&
-      descriptor.bridge_version !== 1
+      !SUPPORTED_BRIDGE_VERSIONS.has(descriptor.bridge_version)
     )
       throw new IncompatibleUiError(
         `Unsupported desktop UI bridge version ${String(descriptor.bridge_version)}`,
