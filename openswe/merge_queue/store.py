@@ -176,6 +176,11 @@ class NativeWork:
     accepted_candidates: tuple[str, ...] = ()
     dispatch_deferred: bool = False
     test_exception: str | None = None
+    rerun: bool = False
+
+    @property
+    def run_attempt(self) -> int:
+        return 2 if self.rerun else 1
 
     async def shrunk_candidate(self, snapshot: NativeQueueSnapshot) -> NativeCandidate | None:
         if (
@@ -219,6 +224,7 @@ class NativeWork:
             or self.request.workflow_sha == snapshot.main_sha
             or self.attempt.number <= superseded
             or self.dispatch_deferred
+            or self.rerun
             or self.attempt.state not in {"running", "succeeded", "failed"}
             or not self.members
         ):
@@ -264,6 +270,7 @@ class NativeWork:
             test_exception=TypeAdapter(str).validate_python(references["test-exception"]["summary"])
             if "test-exception" in references
             else None,
+            rerun="suite-rerun" in references,
         )
 
 
@@ -755,6 +762,12 @@ class MergeQueue(Record):
                         )
                     )
                 return replace(work, dispatch=deferred)
+            if attempts and attempts[-1].number == superseded:
+                rerun = await self._rerun_failed_suite(
+                    session, batch, attempts[-1], snapshot, candidate, members, now
+                )
+                if rerun is not None:
+                    return rerun
             if len(attempts) >= batch.max_attempts:
                 return None
             validation = policy.validation
@@ -794,6 +807,56 @@ class MergeQueue(Record):
                     {"members": [member.model_dump(mode="json") for member in members]},
                 )
             return NativeWork(batch, attempt, request, None, dispatch=True, members=members)
+
+    async def _rerun_failed_suite(
+        self,
+        session: AsyncSession,
+        batch: Batch,
+        attempt: Attempt,
+        snapshot: NativeQueueSnapshot,
+        candidate: NativeCandidate,
+        members: tuple[RecoveryMember, ...],
+        now: datetime,
+    ) -> NativeWork | None:
+        """Reopen an approved failure of the unchanged candidate to rerun its suite in place."""
+        if attempt.state != "failed" or attempt.deadline <= now:
+            return None
+        references = {
+            row.key: row.reference
+            for row in await session.scalars(
+                select(Evidence).where(Evidence.attempt_id == attempt.id)
+            )
+        }
+        work = await NativeWork.restore(batch, attempt, references)
+        if (
+            work.rerun
+            or "retry-approved" not in references
+            or references.get("validation-result", {}).get("rerunnable") is not True
+            or work.run_id is None
+            or work.request.candidate_sha != candidate.head_sha
+            or work.request.workflow_sha != snapshot.main_sha
+            or work.members != members
+        ):
+            return None
+        await session.execute(
+            delete(Evidence).where(
+                Evidence.attempt_id == attempt.id,
+                Evidence.key.in_(("validation-result", "check-recovering")),
+            )
+        )
+        await self._save_evidence(session, attempt, "suite-rerun", references["validation-result"])
+        attempt.state, attempt.finished_at = "running", None
+        batch.policy = {**batch.policy, "superseded_attempts": attempt.number - 1}
+        return replace(work, dispatch=True, rerun=True)
+
+    async def abandon_rerun(self, work: NativeWork, lease: Lease) -> None:
+        """Fall back to a fresh attempt when the gateway refuses to rerun the suite."""
+        async with self._locked(lease) as (session, _, now):
+            attempt = await self._attempt(session, work.attempt.id)
+            batch = await self._batch(session, attempt.batch_id)
+            if attempt.state == "running":
+                attempt.state, attempt.finished_at = "failed", now
+                batch.policy = {**batch.policy, "superseded_attempts": attempt.number}
 
     @staticmethod
     async def _native_batch(
@@ -843,7 +906,7 @@ class MergeQueue(Record):
                 if (
                     run is None
                     or evidence.get("run_id") != run.reference["run_id"]
-                    or evidence.get("run_attempt") != 1
+                    or evidence.get("run_attempt") != work.run_attempt
                     or evidence.get("tested_sha") != work.request.candidate_sha
                     or any(
                         evidence.get(key) != value
@@ -2034,6 +2097,7 @@ class MergeQueue(Record):
                 await session.scalars(select(Decision).where(Decision.batch_id == batch.id))
             )
             await self.require_recovery_budget(batch, decisions)
+            await self._save_evidence(session, attempt, "quarantine-requested", {})
 
     async def decide_native_recovery(
         self,
@@ -2099,6 +2163,20 @@ class MergeQueue(Record):
                     raise ValueError(
                         "Workflow exceptions require enabled policy and a failed attempt"
                     )
+                candidate = NativeSelection.model_validate(batch.candidate).candidate(snapshot)
+                if (
+                    candidate is None
+                    or candidate.head_sha != proposal.candidate_sha
+                    or snapshot.main_sha != batch.base_sha
+                ) and await session.scalar(
+                    select(Evidence.id).where(
+                        Evidence.attempt_id == attempt.id, Evidence.key == "suite-rerun"
+                    )
+                ):
+                    raise ValueError(
+                        "A rerun's workflow exception requires its unchanged candidate; "
+                        "the controller validates the new candidate"
+                    )
                 run = await session.scalar(
                     select(Evidence).where(
                         Evidence.attempt_id == attempt.id, Evidence.key == "validation-run"
@@ -2116,6 +2194,7 @@ class MergeQueue(Record):
                 )
                 attempt.state = "succeeded"
             if proposal.action == "retry":
+                await self._save_evidence(session, attempt, "retry-approved", {})
                 batch.policy = {**batch.policy, "superseded_attempts": attempt.number}
             elif proposal.action == "pause":
                 queue.paused = True

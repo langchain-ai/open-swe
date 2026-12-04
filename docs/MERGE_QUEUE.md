@@ -145,15 +145,23 @@ Omitting `recovery` preserves existing configuration hashes and disables automat
 A failed validation binds one durable MDA/Slack thread to its sequence.
 The dashboard investigation is private to its configured operator; outcome notices are posted to the configured Slack channel.
 The minute reconciler recovers missed job deliveries; keyed jobs deliver changes and scheduled investigations to the same owner.
-The `merge-queue-recovery` skill uses read tools for diagnosis and guarded tools for exact-PR deferral, policy-enabled workflow exceptions, optional full retry, and rare escalation.
-For a confirmed pre-existing flake in a quarantine-aware LangChainPlus job, the recovery agent can quarantine the exact tracked test in Homebase before requesting a full retry.
+The `merge-queue-recovery` skill uses read tools for diagnosis and guarded tools for exact-PR deferral, policy-enabled workflow exceptions, retries, and rare escalation.
+For a confirmed pre-existing flake in a quarantine-aware LangChainPlus job, the recovery agent can quarantine the exact tracked test in Homebase before requesting a retry.
 The quarantine is shared with CI, not limited to the batch.
 Quarantine alone does not waive required checks: the new run fetches a fresh quarantine snapshot and requires passing validation or a separately recorded workflow exception before landing.
 The bound recovery tool uses Robin's bot credential for dev Homebase, not the operator's Engineering kit.
 It checks the current failed candidate and both retry budgets before writing.
-Set the workflow quarantine endpoint to dev Homebase and verify in a controlled queue run that a fresh retry picks up only the intended new identity.
+Set the workflow quarantine endpoint to dev Homebase and verify in a controlled queue run that a retry picks up only the intended new identity.
 
-The dispatch gateway owns GitHub writes: workflow dispatch, passing-check publication, and native queue removal.
+For an approved retry whose candidate, base and queue members are unchanged, the controller reopens the failed attempt once and asks the gateway to rerun the failed suite in the same GitHub run.
+The gateway accepts it only for its own failed service-validation dispatch when every failed job belongs to one suite, and reruns that suite's trusted setup job.
+GitHub repeats the setup job and everything that depends on it, so the suite fetches a fresh quarantine snapshot and passing suites and smoke are not repeated.
+The attempt keeps its contract, deadline and check; the rerun spends a recovery decision but no attempt.
+Both services then require attempt 2's result artifact and passing jobs from that run.
+A refused rerun, failures in smoke or several suites, or a second retry falls back to a fresh dispatch.
+Deploy the gateway before the controller; until then reruns are refused and retries stay fresh.
+
+The dispatch gateway owns GitHub writes: workflow dispatch and reruns, passing-check publication, and native queue removal.
 Robin's controller retains diagnosis, pause/resume state, dependency checks, and outcome reconciliation; its native-queue GitHub token is read-only.
 
 The gateway policy `allow_main_advance` (default false; enable with a new policy revision) permits successful tests to approve a replacement candidate after main advances, only for the same ordered queue entries and PR heads under unchanged validation policy.

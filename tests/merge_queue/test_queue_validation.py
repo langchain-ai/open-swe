@@ -119,6 +119,42 @@ def validation() -> tuple[CandidateValidation, ValidationWork, Lease]:
     )
 
 
+@pytest.mark.parametrize("result_attempt", [1, 2])
+async def test_failed_only_retry_checks_effective_jobs_and_requires_new_result(
+    validation: tuple[CandidateValidation, ValidationWork, Lease], result_attempt: int
+) -> None:
+    controller, work, _ = validation
+    request = work.request
+    assert request is not None
+    repo = controller.repo
+    initial = await repo.validation_run(42)
+    controller.repo.validation_run.return_value = initial.model_copy(update={"run_attempt": 2})
+    smoke, result = await repo.validation_jobs(42)
+    controller.repo.validation_jobs.return_value = (
+        smoke,
+        result.model_copy(update={"id": 3, "run_attempt": result_attempt}),
+    )
+    controller.repo.validation_artifacts.return_value = (
+        *(await repo.validation_artifacts(42)),
+        Artifact(id=8, name=f"merge-queue-result-{request.attempt_id}-2", expired=False),
+    )
+    controller.repo.artifact_json.return_value = {
+        **(await repo.artifact_json(7, "result.json")),
+        "run_attempt": 2,
+    }
+    run = await controller.evidence.verified_run(request, 42, run_attempt=2)
+    assert await controller.evidence.result(request, initial, run_attempt=2) is None
+    if result_attempt == 1:
+        with pytest.raises(InvalidValidation, match="belongs to another run"):
+            await controller.evidence.result(request, run, run_attempt=2)
+    else:
+        evidence = await controller.evidence.result(request, run, run_attempt=2)
+        assert evidence is not None and evidence["artifact_id"] == 8
+        assert evidence["job_ids"] == [smoke.id, 3]
+        with pytest.raises(InvalidValidation, match="identity"):
+            await controller.evidence.verified_run(request, 42)
+
+
 async def test_discovers_run_when_database_clock_is_ahead(
     validation: tuple[CandidateValidation, ValidationWork, Lease],
     monkeypatch: pytest.MonkeyPatch,

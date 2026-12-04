@@ -595,7 +595,7 @@ class TestRecoveryDelivery:
         if action == "retry":
             key = f"decision:{row.id}:applied"
             message = (await service.notices(history, state))[key]
-            assert "approved a full validation retry" in message and proposal.evidence in message
+            assert "approved a validation retry" in message and proposal.evidence in message
             assert "<@UNTRUSTED>" not in message
             state = state.model_copy(update={"notices": {key: "123.456"}})
             assert await service.notices(history, state) == {}

@@ -256,7 +256,9 @@ class DispatchGateway:
         workflow_policy_revision: int | None = None,
         workflow_digest: str | None = None,
         members: tuple[RecoveryMember, ...] = (),
+        rerun: bool = False,
     ) -> None:
+        """Dispatch a new run, or rerun the failed suite of this attempt's run."""
         body = (
             DispatchEnvelope(
                 contract=contract,
@@ -268,14 +270,14 @@ class DispatchGateway:
             .model_dump_json(exclude_none=True)
             .encode()
         )
-        signature = hmac.digest(self.secret.get_secret_value().encode(), body, "sha256").hex()
+        signature = self._signature(body, b"rerun:" if rerun else b"")
         retry_signature = hmac.digest(
             self.secret.get_secret_value().encode(), b"retry:" + body, "sha256"
         ).hex()
         async with httpx2.AsyncClient(transport=pooled_transport(), timeout=30) as client:
             for delivery in range(3):
                 response = await client.post(
-                    self.url,
+                    self._sibling_url("reruns") if rerun else self.url,
                     content=body,
                     headers={
                         "Content-Type": "application/json",

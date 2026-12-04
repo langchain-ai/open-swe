@@ -2849,6 +2849,7 @@ class TestNativeRecovery:
         *,
         bind: bool = True,
         allow_main_advance: bool = False,
+        rerunnable: bool = False,
     ) -> tuple[QueuePolicy, Lease, User, NativeQueueSnapshot, NativeWork, RecoveryProposal]:
         policy, lease, operator = await enable_native_validation(queue)
         snapshot = native_snapshot((1, 2, 3, 4, 5, 6))
@@ -2861,8 +2862,13 @@ class TestNativeRecovery:
             allow_main_advance=allow_main_advance,
         )
         assert work is not None
+        if rerunnable:
+            await queue.bind_validation_run(work.attempt.id, 42, lease)
         await queue.finish_native_validation(
-            work, {"error": "test fixture failure"}, lease, succeeded=False
+            work,
+            {"error": "test fixture failure", **({"rerunnable": True} if rerunnable else {})},
+            lease,
+            succeeded=False,
         )
         if bind:
             await queue.bind_native_recovery(work.batch.id, "recovery-thread", lease)
@@ -2891,9 +2897,14 @@ class TestNativeRecovery:
                 retry, "recovery-thread", snapshot, lease, trust="trusted-policy"
             )
 
-    async def test_workflow_exception_preserves_failure_and_follows_compatible_main(self, queue):
+    @pytest.mark.parametrize("rerun", [False, True])
+    async def test_workflow_exception_preserves_failure_and_follows_compatible_main(
+        self, queue, rerun
+    ):
         policy, lease, _, tested, work, retry = await self.failed(queue, allow_main_advance=True)
         await queue.record_evidence(work.attempt.id, "validation-run", {"run_id": 42}, lease)
+        if rerun:
+            await queue.record_evidence(work.attempt.id, "suite-rerun", {"run_id": 42}, lease)
         snapshot = native_snapshot((1, 2, 3, 4, 5, 6), main="d" * 40)
         assert (
             await queue.prepare_native_validation(
@@ -2921,6 +2932,19 @@ class TestNativeRecovery:
             await queue.decide_native_recovery(
                 proposal, "recovery-thread", snapshot, lease, trust="trusted-policy"
             )
+        if rerun:
+            with pytest.raises(ValueError, match="unchanged candidate"):
+                await queue.decide_native_recovery(
+                    proposal,
+                    "recovery-thread",
+                    snapshot,
+                    lease,
+                    trust="trusted-policy",
+                    allow_test_exceptions=True,
+                )
+            history = await queue.history(work.batch.id)
+            assert not history.decisions and history.attempts[-1].state == "failed"
+            return
         saved = await queue.decide_native_recovery(
             proposal,
             "recovery-thread",
@@ -3036,6 +3060,91 @@ class TestNativeRecovery:
             await restarted.decide_native_recovery(
                 proposal, "other-thread", snapshot, lease, trust="trusted-policy"
             )
+
+    @pytest.mark.parametrize(
+        "outcome", ["passed", "refused", "failed_again", "greenlit", "quarantine"]
+    )
+    async def test_retry_reruns_the_failed_suite_of_the_same_attempt_once(self, queue, outcome):
+        policy, lease, _, snapshot, work, proposal = await self.failed(queue, rerunnable=True)
+        if outcome == "quarantine":
+            await queue.check_native_retry(
+                proposal, "recovery-thread", snapshot, lease, trust="trusted-policy"
+            )
+        await queue.decide_native_recovery(
+            proposal, "recovery-thread", snapshot, lease, trust="trusted-policy"
+        )
+        restarted = await MergeQueue.load(queue.id, queue.bound_routing_id)
+        assert restarted is not None
+
+        async def prepare() -> NativeWork | None:
+            return await restarted.prepare_native_validation(
+                snapshot, 600, lease, policy=policy, trust="trusted-policy"
+            )
+
+        rerun = await prepare()
+        assert rerun is not None and rerun.dispatch
+        assert rerun.rerun and rerun.run_attempt == 2 and rerun.run_id == 42
+        assert rerun.attempt.id == work.attempt.id
+        assert rerun.attempt.deadline == work.attempt.deadline
+        resumed = await prepare()
+        assert resumed is not None and resumed.rerun and not resumed.dispatch
+        result = {
+            **work.request.model_dump(mode="json"),
+            "run_id": 42,
+            "run_attempt": 1,
+            "tested_sha": work.request.candidate_sha,
+        }
+        with pytest.raises(ValueError, match="does not match"):
+            await restarted.finish_native_validation(resumed, result, lease, succeeded=True)
+        if outcome == "refused":
+            await restarted.abandon_rerun(resumed, lease)
+        else:
+            await restarted.finish_native_validation(
+                resumed,
+                {"error": "failed again", "rerunnable": True}
+                if outcome in {"failed_again", "greenlit"}
+                else {**result, "run_attempt": 2},
+                lease,
+                succeeded=outcome in {"passed", "quarantine"},
+            )
+        history = await restarted.history(work.batch.id)
+        assert len(history.attempts) == 1 and len(history.decisions) == 1
+        if outcome in {"passed", "quarantine"}:
+            assert history.attempts[0].state == "succeeded"
+            return
+        assert history.attempts[0].state == "failed"
+        if outcome == "greenlit":
+            await restarted.decide_native_recovery(
+                proposal.model_copy(
+                    update={
+                        "request_key": uuid7(),
+                        "action": "except_tests",
+                        "tests": ("candidate-services / backend",),
+                        "evidence": "The rerun failed on an unrelated pre-existing test.",
+                        "suggested_fix": "Fix the failing test.",
+                    }
+                ),
+                "recovery-thread",
+                snapshot,
+                lease,
+                trust="trusted-policy",
+                allow_test_exceptions=True,
+            )
+            greenlit = (await restarted.native_validation_history(lease))[0]
+            assert greenlit.rerun and greenlit.attempt.state == "succeeded"
+            assert greenlit.test_exception is not None
+            return
+        if outcome == "failed_again":
+            await restarted.decide_native_recovery(
+                proposal.model_copy(update={"request_key": uuid7()}),
+                "recovery-thread",
+                snapshot,
+                lease,
+                trust="trusted-policy",
+            )
+        fresh = await prepare()
+        assert fresh is not None and fresh.dispatch and not fresh.rerun
+        assert fresh.attempt.number == 2
 
     @pytest.mark.parametrize(
         "fault",

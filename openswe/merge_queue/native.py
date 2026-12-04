@@ -28,7 +28,7 @@ from openswe.merge_queue.dispatch import (
 from openswe.merge_queue.models import Batch, Lease
 from openswe.merge_queue.runtime import JOB_KIND, QueueJob
 from openswe.merge_queue.store import LeaseLost, MergeQueue, NativeSelection, NativeWork
-from openswe.merge_queue.validation import InvalidValidation, ValidationEvidence
+from openswe.merge_queue.validation import FailedValidation, InvalidValidation, ValidationEvidence
 from openswe.merge_queue.validation_contract import WORKFLOW
 
 logger = logging.getLogger(__name__)
@@ -145,7 +145,7 @@ class NativeQueueRuntime:
         if work is None:
             return
         if work.dispatch:
-            if config.sync_workflow_policy:
+            if config.sync_workflow_policy and not work.rerun:
                 await queue.record_evidence(
                     work.attempt.id,
                     "workflow-policy",
@@ -165,8 +165,12 @@ class NativeQueueRuntime:
                     workflow_policy_revision=revision,
                     workflow_digest=workflow_digest,
                     members=work.members,
+                    rerun=work.rerun,
                 )
             except WorkflowPolicyMismatch:
+                if work.rerun:
+                    await queue.abandon_rerun(work, lease)
+                    return
                 logger.info(
                     "Queue dispatch deferred until gateway policy agrees",
                     extra={"attempt_id": str(work.attempt.id)},
@@ -174,6 +178,9 @@ class NativeQueueRuntime:
                 await queue.record_evidence(work.attempt.id, "dispatch-policy-deferred", {}, lease)
                 return
             except DispatchRejected as exc:
+                if work.rerun:
+                    await queue.abandon_rerun(work, lease)
+                    return
                 if exc.status == 409 and await self._discard_outdated_dispatch(
                     queue, repo, work, lease
                 ):
@@ -203,14 +210,22 @@ class NativeQueueRuntime:
                 run_id = await evidence.find_run(work.request, work.attempt.created_at, run_id)
                 if run_id is None:
                     return
-                run = await evidence.verified_run(work.request, run_id)
+                run = await evidence.verified_run(
+                    work.request, run_id, run_attempt=work.run_attempt
+                )
                 await queue.bind_validation_run(work.attempt.id, run_id, lease)
-                result = await evidence.result(work.request, run)
+                result = await evidence.result(work.request, run, run_attempt=work.run_attempt)
                 if result is None:
                     return
             except InvalidValidation as exc:
                 await queue.finish_native_validation(
-                    work, {"error": str(exc)}, lease, succeeded=False
+                    work,
+                    {
+                        "error": str(exc),
+                        **({"rerunnable": True} if isinstance(exc, FailedValidation) else {}),
+                    },
+                    lease,
+                    succeeded=False,
                 )
                 return
             await queue.finish_native_validation(work, result, lease, succeeded=True)

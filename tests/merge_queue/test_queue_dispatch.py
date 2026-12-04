@@ -74,8 +74,9 @@ async def test_workflow_policy_requires_fresh_authenticated_response(monkeypatch
         (503, "always"),
     ],
 )
+@pytest.mark.parametrize("rerun", [False, True])
 async def test_dispatch_retries_only_authenticated_preflight_failures(
-    monkeypatch: pytest.MonkeyPatch, status: int, retry: str
+    monkeypatch: pytest.MonkeyPatch, status: int, retry: str, rerun: bool
 ) -> None:
     sent: list[httpx2.Request] = []
     secret = "s" * 32
@@ -91,9 +92,12 @@ async def test_dispatch_retries_only_authenticated_preflight_failures(
 
     def handle(request: httpx2.Request) -> httpx2.Response:
         sent.append(request)
+        assert request.url.path == ("/reruns" if rerun else "/queue")
         assert (
             request.headers["X-Merge-Queue-Signature"]
-            == hmac.digest(secret.encode(), request.content, "sha256").hex()
+            == hmac.digest(
+                secret.encode(), (b"rerun:" if rerun else b"") + request.content, "sha256"
+            ).hex()
         )
         assert json.loads(request.content)["contract"] == contract.model_dump(mode="json")
         headers = {"Location": "https://other.example/"}
@@ -116,7 +120,7 @@ async def test_dispatch_retries_only_authenticated_preflight_failures(
     monkeypatch.setattr(dispatch, "pooled_transport", lambda: httpx2.MockTransport(handle))
     gateway = DispatchGateway("https://dispatcher.example/queue", SecretStr(secret))
     if status == 204 or retry == "once":
-        await gateway.dispatch(contract, deadline)
+        await gateway.dispatch(contract, deadline, rerun=rerun)
     else:
         with pytest.raises(
             WorkflowPolicyMismatch
@@ -125,7 +129,7 @@ async def test_dispatch_retries_only_authenticated_preflight_failures(
             if status == 403 or retry == "always"
             else RuntimeError
         ):
-            await gateway.dispatch(contract, deadline)
+            await gateway.dispatch(contract, deadline, rerun=rerun)
     assert len(sent) == {"once": 2, "always": 3}.get(retry, 1)
     assert all(request.content == sent[0].content for request in sent)
 

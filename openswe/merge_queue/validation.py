@@ -18,6 +18,10 @@ class InvalidValidation(ValueError):
     pass
 
 
+class FailedValidation(InvalidValidation):
+    pass
+
+
 class CandidateValidation:
     def __init__(
         self, queue: MergeQueue, repo: RepoClient, policy: QueuePolicy, dispatcher: DispatchGateway
@@ -98,22 +102,32 @@ class ValidationEvidence:
     def __init__(self, repo: RepoClient):
         self.repo = repo
 
-    async def verified_run(self, request: ValidationRequest, run_id: int) -> ValidationRun:
+    async def verified_run(
+        self, request: ValidationRequest, run_id: int, *, run_attempt: int = 1
+    ) -> ValidationRun:
+        """The run, which may still show attempt 1 until a requested rerun starts."""
         run = await self.repo.validation_run(run_id)
-        self._validate_run_identity(run, request, run_id)
+        if run_attempt == 2 and run.run_attempt == 1:
+            self._validate_run_identity(run, request, run_id)
+        else:
+            self._validate_run_identity(run, request, run_id, run_attempt=run_attempt)
         return run
 
     async def result(
-        self, request: ValidationRequest, run: ValidationRun
+        self, request: ValidationRequest, run: ValidationRun, *, run_attempt: int = 1
     ) -> dict[str, JsonValue] | None:
         run_id = run.id
+        if run.run_attempt != run_attempt:
+            return None
         if run.status != "completed":
             return None
+        if run.conclusion in {"failure", "timed_out"}:
+            raise FailedValidation("Validation workflow did not succeed")
         if run.conclusion != "success":
             raise InvalidValidation("Validation workflow did not succeed")
-        evidence = await self._collect_evidence(request, run_id)
+        evidence = await self._collect_evidence(request, run_id, run_attempt)
         latest = await self.repo.validation_run(run_id)
-        self._validate_run_identity(latest, request, run_id)
+        self._validate_run_identity(latest, request, run_id, run_attempt=run_attempt)
         if latest.status != "completed" or latest.conclusion != "success":
             raise InvalidValidation("Workflow changed while collecting results")
         return evidence
@@ -138,7 +152,9 @@ class ValidationEvidence:
         return run_id
 
     @staticmethod
-    def _validate_run_identity(run: ValidationRun, request: ValidationRequest, run_id: int) -> None:
+    def _validate_run_identity(
+        run: ValidationRun, request: ValidationRequest, run_id: int, *, run_attempt: int = 1
+    ) -> None:
         if (
             run.id != run_id
             or run.actor_id != request.dispatch_actor_id
@@ -150,12 +166,12 @@ class ValidationEvidence:
             or run.path.split("@", 1)[0] != f".github/workflows/{WORKFLOW}"
             or run.event != "workflow_dispatch"
             or run.display_title != request.title
-            or run.run_attempt != 1
+            or run.run_attempt != run_attempt
         ):
             raise InvalidValidation("Workflow identity does not match the validation request")
 
     async def _collect_evidence(
-        self, request: ValidationRequest, run_id: int
+        self, request: ValidationRequest, run_id: int, run_attempt: int
     ) -> dict[str, JsonValue]:
         jobs = await self.repo.validation_jobs(run_id)
         required = (*request.expected_jobs, "candidate-result")
@@ -163,7 +179,12 @@ class ValidationEvidence:
             raise InvalidValidation("Required validation jobs are missing or duplicated")
         optional_results = {"success", "skipped"} if request.version == 2 else {"skipped"}
         for job in jobs:
-            if job.run_id != run_id or job.run_attempt != 1 or job.status != "completed":
+            if (
+                job.run_id != run_id
+                or not 1 <= job.run_attempt <= run_attempt
+                or (job.name == "candidate-result" and job.run_attempt != run_attempt)
+                or job.status != "completed"
+            ):
                 raise InvalidValidation("Validation job is incomplete or belongs to another run")
             if job.name in required:
                 if job.conclusion != "success":
@@ -176,7 +197,7 @@ class ValidationEvidence:
         matches = [
             artifact
             for artifact in await self.repo.validation_artifacts(run_id)
-            if artifact.name == f"merge-queue-result-{request.attempt_id}-1"
+            if artifact.name == f"merge-queue-result-{request.attempt_id}-{run_attempt}"
         ]
         if len(matches) != 1 or matches[0].expired:
             raise InvalidValidation("Missing or ambiguous validation artifact")
@@ -184,7 +205,7 @@ class ValidationEvidence:
         expected: dict[str, JsonValue] = {
             **request.model_dump(mode="json"),
             "run_id": run_id,
-            "run_attempt": 1,
+            "run_attempt": run_attempt,
             "tested_sha": request.candidate_sha,
         }
         if await self.repo.artifact_json(artifact.id, "result.json") != expected:

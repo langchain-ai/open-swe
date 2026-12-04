@@ -520,7 +520,7 @@ class QueueRecovery:
                     f"{reason}\n{escape(decision.detail)}\nNext step: {next_step or reason}"
                 )
             elif proposal.action == "retry":
-                text = f"{prefix}Robin approved a full validation retry.\nIssue: {reason}"
+                text = f"{prefix}Robin approved a validation retry.\nIssue: {reason}"
             elif proposal.action == "except_tests":
                 published = any(
                     e.attempt_id == proposal.attempt_id and e.key == "test-exception-published"
