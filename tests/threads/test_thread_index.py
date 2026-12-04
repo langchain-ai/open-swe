@@ -56,6 +56,32 @@ async def test_activity_commits_invalidate_sidebar_lists() -> None:
         assert await outbox.invalidated_since({topic: 60}) == {topic}
 
 
+async def test_starting_or_stopping_work_invalidates_only_its_owners_lists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openswe.database import postgres
+    from openswe.ui_invalidations import Topic, outbox
+    from openswe.users import User
+
+    monkeypatch.setenv("ALLOWED_GITHUB_USERS", "ada")
+    ada = await User.sign_in("github", "1", login="ada")
+    lists = {Topic.THREADS.keyed(str(ada.id)): 60, Topic.THREADS.keyed("public"): 60}
+    await index.create("t1", runtime="mda", metadata={"owner_login": "ada"})
+    await index.create("t2", runtime="mda", metadata={"owner_login": "ada", "unlisted": True})
+    for thread_id, status, invalidates in [
+        ("t1", "busy", True),
+        ("t1", "busy", False),
+        ("t1", "idle", True),
+        ("t1", "error", False),
+        ("t2", "busy", False),
+    ]:
+        async with postgres.transaction() as conn:
+            await conn.execute(text("DELETE FROM ui_invalidation"))
+        await index.set_status(thread_id, status)
+        owner = {Topic.THREADS.keyed(str(ada.id))}
+        assert await outbox.invalidated_since(lists) == (owner if invalidates else set())
+
+
 async def test_creating_an_indexed_thread_raises_or_returns_it() -> None:
     first = await index.create("t1", runtime="local", metadata={"title": "first"})
 

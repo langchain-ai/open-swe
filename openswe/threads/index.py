@@ -525,7 +525,8 @@ async def update(
 
 
 async def set_status(thread_id: str, status: ThreadStatus) -> None:
-    """Record the thread's status; starting or stopping work makes its pull requests' pages stale."""
+    """Record the thread's status; starting or stopping work makes its owner's thread lists and
+    its pull requests' pages stale."""
     async with transaction() as conn:
         row = (
             (
@@ -545,7 +546,9 @@ async def set_status(thread_id: str, status: ThreadStatus) -> None:
         )
         if row is None or (row["previous_status"] == "busy") == (status == "busy"):
             return
-        for key in await IndexedThread.from_row(row).pull_requests(conn):
+        thread = IndexedThread.from_row(row)
+        await Topic.THREADS.run_status(conn, thread.metadata)
+        for key in await thread.pull_requests(conn):
             await Topic.PULL_REQUESTS.invalidate(conn, key=key)
 
 

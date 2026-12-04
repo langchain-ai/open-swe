@@ -278,16 +278,28 @@ class KeyedTopic[K: str](BaseTopic):
 
 class ThreadListsTopic(KeyedTopic[str]):
     async def activity(self, conn: Connection, metadata: Mapping[str, JsonValue]) -> None:
-        from openswe.threads.identity import ThreadIdentity
         from openswe.threads.summary import thread_is_private
 
         topics = [] if thread_is_private(metadata) else [self.keyed("public")]
+        topics.extend(await self._owner_topics(metadata))
+        if topics:
+            await self._publish(conn, *topics)
+
+    async def run_status(self, conn: Connection, metadata: Mapping[str, JsonValue]) -> None:
+        """A listed thread starting or stopping work makes its owner's lists stale."""
+        from openswe.threads.summary import thread_is_unlisted
+
+        if not thread_is_unlisted(metadata) and (topics := await self._owner_topics(metadata)):
+            await self._publish(conn, *topics)
+
+    async def _owner_topics(self, metadata: Mapping[str, JsonValue]) -> list[str]:
+        from openswe.threads.identity import ThreadIdentity
+
         if isinstance(owner := metadata.get("owner_login"), str) and owner:
             user = await ThreadIdentity(owner).user()
             if user is not None:
-                topics.append(self.keyed(str(user.id)))
-        if topics:
-            await self._publish(conn, *topics)
+                return [self.keyed(str(user.id))]
+        return []
 
     async def authorize(self, session: Session, keys: set[str]) -> set[str]:
         from openswe.dashboard.oauth import session_user_id

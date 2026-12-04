@@ -736,6 +736,7 @@ export function useSidebarPinnedThreads({
   refetchOnMount?: boolean | "always"
 } = {}) {
   const queryClient = useQueryClient()
+  const { data: user } = useSession()
   const query = useQuery({
     queryKey: agentThreadKeys.pinned,
     queryFn: () =>
@@ -747,8 +748,10 @@ export function useSidebarPinnedThreads({
     refetchOnWindowFocus: "always",
     refetchInterval: (current) => sidebarRefreshInterval(current.state.data),
     meta: {
-      invalidatedBy: (data) =>
-        taskWorkerTopics(data as Array<AgentThread> | undefined),
+      invalidatedBy: (data) => [
+        ...(user?.user_id ? [invalidationTopic("threads", user.user_id)] : []),
+        ...taskWorkerTopics(data as Array<AgentThread> | undefined),
+      ],
     },
   })
   useThreadListLoad({

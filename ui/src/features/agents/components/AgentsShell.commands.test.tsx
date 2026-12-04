@@ -134,6 +134,7 @@ vi.mock("@/features/agents/lib/prChecks", () => ({
 }))
 
 vi.mock("@/features/agents/lib/useRunCompletionNotifier", () => ({
+  RunCompletions: class {},
   useRunCompletionNotifier: () => {},
 }))
 
