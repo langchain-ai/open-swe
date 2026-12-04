@@ -66,3 +66,24 @@ it("does not overwrite a thread's own initial position with another thread's off
   await waitFor(() => expect(el.scrollTop).toBe(1700))
   expect(router.state.location.pathname).toBe("/agents/second")
 })
+
+it("navigates between routes when served from the desktop app's robin:// origin", async () => {
+  vi.stubGlobal("origin", "robin://app")
+  const router = getRouter()
+  router.update({
+    context: router.options.context,
+    history: createMemoryHistory({ initialEntries: ["/agents/first"] }),
+    isServer: false,
+  })
+  await router.load()
+  const next = router.buildLocation({
+    to: "/agents/$threadId",
+    params: { threadId: "second" },
+  })
+  expect(next.publicHref).toBe("/agents/second")
+  await router.navigate({
+    to: "/agents/$threadId",
+    params: { threadId: "second" },
+  })
+  expect(router.state.location.pathname).toBe("/agents/second")
+})

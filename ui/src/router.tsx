@@ -16,6 +16,13 @@ export function getRouter() {
     // Vite's `base`, so a build made for a mount prefix routes under it.
     basepath: import.meta.env.BASE_URL,
     rewrite: reviewLocationRewrite,
+    // With a rewrite, the router treats any location whose origin isn't http(s)
+    // as external and blocks navigating to it, which would block every route in
+    // the desktop app's `robin://app`. Parse paths against an http origin there.
+    origin:
+      typeof window !== "undefined" && /^https?:\/\//.test(window.origin)
+        ? window.origin
+        : "http://localhost",
 
     scrollRestoration: ({ location }): boolean =>
       !router
