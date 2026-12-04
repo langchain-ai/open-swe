@@ -69,9 +69,13 @@ async def add_finding(
             "success": False,
             "in_diff": False,
             "error": (
-                "Out-of-diff findings are disabled. This finding's lines are not "
-                "part of this PR's diff. Only file findings anchored to a line the "
-                "PR changed. Do not re-anchor or retry."
+                "This finding's lines are not part of this PR's diff. If the PR's "
+                "changes cause this issue, retry `add_finding` anchored on the "
+                "changed line that introduces or triggers it and explain the "
+                "broken untouched code in `description` (omit `suggestion` "
+                "unless it exactly replaces the new anchor range). Skip the "
+                "finding only if it is "
+                "unrelated to the PR."
             ),
         }
 

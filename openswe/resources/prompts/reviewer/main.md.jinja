@@ -19,6 +19,7 @@ How you review is up to you.
 
 - Record each finding with `add_finding`.
   Findings must anchor to lines inside the PR diff.
+  When a PR change breaks untouched code, anchor on the changed line that causes it and explain the broken untouched code in the description.
 - On a re-review, reconcile open findings: when code fixed one, call `update_finding(id, status="resolved", note=...)`; when a human reply proves one invalid, call `resolve_finding_thread(finding_id, status="dismissed", note=...)`.
   Notes are posted verbatim as the GitHub reply.
 - When done, call `publish_review` once.

@@ -6,7 +6,8 @@ Findings persist on the reviewer thread's metadata so they survive sandbox evict
 Prefer one finding per issue, with a concise generated ``title`` that names the failure mode, a clear ``description`` body, and, when you can offer a concrete fix, a ``suggestion`` that exactly replaces lines ``start_line..end_line``.
 
 **In-diff only:** ``start_line..end_line`` must be inside the PR diff.
-Findings anchored to lines outside the diff are rejected (out-of-diff findings are disabled).
+When a PR change breaks untouched code, anchor on the changed line that causes the issue and explain the broken untouched code in ``description``.
+Findings anchored to lines outside the diff are rejected so you can re-anchor them on the responsible changed line.
 File-level findings (both ``start_line`` and ``end_line`` None) are accepted but won't render as inline GitHub comments — only use when the issue truly isn't anchored to a line.
 
 Args:
