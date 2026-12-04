@@ -14,7 +14,12 @@ import {
   writeCachedRepos,
 } from "./repoCache"
 import { useSession } from "./session"
-import type { Profile, ProfileUpdate, ReposPayload } from "./api"
+import type {
+  AgentPreferencesPatch,
+  Profile,
+  ProfileUpdate,
+  ReposPayload,
+} from "./api"
 
 const profileQueryKey = (login: string | undefined) => [
   "profile",
@@ -26,6 +31,11 @@ const saveProfileMutationKey = (login: string | undefined) => [
   login ?? null,
 ]
 
+const saveAgentPreferencesMutationKey = (login: string | undefined) => [
+  ...saveProfileMutationKey(login),
+  "agentPreferences",
+]
+
 interface ProfilePatch {
   login: string | undefined
   patch: Partial<ProfileUpdate>
@@ -35,14 +45,13 @@ function applyProfileWrite(profile: Profile, write: ProfilePatch): Profile {
   return { ...profile, ...write.patch }
 }
 
-/** The profile, with saves still in flight already applied. */
+/** The profile, with saves still in flight, preference saves included, already applied. */
 export function useProfile() {
   const session = useSession()
   const login = session.data?.login
   const pending = useMutationState({
     filters: {
       mutationKey: saveProfileMutationKey(login),
-      exact: true,
       status: "pending",
     },
     select: (m) => m.state.variables as ProfilePatch,
@@ -155,6 +164,39 @@ export function usePatchProfile() {
     patch: (patch: Partial<ProfileUpdate>) => mutation.mutate({ login, patch }),
     isPending: mutation.isPending,
   }
+}
+
+/**
+ * Saves only the given preferences, so a stale cached profile can't revert
+ * other settings, queued behind the account's other profile saves so they
+ * land in the order they were made.
+ */
+export function usePatchAgentPreferences() {
+  const qc = useQueryClient()
+  const session = useSession()
+  const login = session.data?.login
+  const mutation = useMutation({
+    mutationKey: saveAgentPreferencesMutationKey(login),
+    scope: { id: JSON.stringify(saveProfileMutationKey(login)) },
+    meta: { errorTitle: "Couldn't save preferences" },
+    mutationFn: (write: ProfilePatch) => api.saveAgentPreferences(write.patch),
+    onMutate: async (write) => {
+      await qc.cancelQueries({ queryKey: profileQueryKey(write.login) })
+    },
+    onSuccess: (saved, write) => {
+      qc.setQueryData<Profile>(profileQueryKey(write.login), (profile) =>
+        profile ? { ...profile, ...saved } : profile
+      )
+    },
+    onSettled: async (_saved, _error, write) => {
+      if (
+        qc.isMutating({ mutationKey: saveProfileMutationKey(write.login) }) > 1
+      )
+        return
+      await qc.invalidateQueries({ queryKey: profileQueryKey(write.login) })
+    },
+  })
+  return (patch: AgentPreferencesPatch) => mutation.mutate({ login, patch })
 }
 
 /**

@@ -13,6 +13,7 @@ import { Switch } from "@langchain/macaw-components/Switch"
 import type { Theme } from "@/lib/theme"
 import { SettingsRow, SettingsSection } from "@/components/AppShell"
 import { ThreadTitleSettings } from "./ThreadTitleSettings"
+import { useProfileSettings } from "./ProfileSwitchRow"
 import { useDesktopShortcutOverride } from "@/lib/desktopShortcuts"
 import { useShortcutLabel } from "@/lib/hotkeys"
 import {
@@ -25,6 +26,7 @@ import { agentsApi } from "@/features/agents/lib/api"
 import { api } from "@/lib/api"
 import type {
   FollowUpBehavior,
+  ProgressUpdates,
   ThreadVisibility,
   UserPreferences,
 } from "@/lib/api"
@@ -49,11 +51,18 @@ const FOLLOW_UP_BEHAVIORS: Array<{ value: FollowUpBehavior; label: string }> = [
   { value: "steer", label: "Steer" },
 ]
 
+const PROGRESS_UPDATES: Array<{ value: ProgressUpdates; label: string }> = [
+  { value: "quiet", label: "Quiet" },
+  { value: "balanced", label: "Balanced" },
+  { value: "detailed", label: "Detailed" },
+]
+
 const PREFERENCES_KEY = ["myPreferences"]
 const SAVE_PREFERENCES_KEY = ["saveMyPreferences"]
 
 export function GeneralSettings() {
   const { theme, setTheme } = useTheme()
+  const profileSettings = useProfileSettings()
   const alternateSendOverride = useDesktopShortcutOverride(
     "composer-alternate-send"
   )
@@ -183,6 +192,23 @@ export function GeneralSettings() {
                 v && savePreferences.mutate({ follow_up_behavior: v })
               }
               disabled={preferences.isLoading}
+              triggerClassName="w-40"
+            />
+          }
+        />
+        <SettingsRow
+          label="Progress updates"
+          description="How much Robin writes while it works. Quiet says what it's starting, then answers. Balanced adds a line at each finding or change of plan. Detailed narrates every step."
+          control={
+            <Select
+              aria-label="Progress updates"
+              options={PROGRESS_UPDATES}
+              value={profileSettings.profile?.progress_updates ?? "quiet"}
+              onChange={(v) =>
+                v &&
+                profileSettings.saveAgentPreferences({ progress_updates: v })
+              }
+              disabled={!profileSettings.ready}
               triggerClassName="w-40"
             />
           }

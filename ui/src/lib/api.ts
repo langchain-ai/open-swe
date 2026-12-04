@@ -382,6 +382,7 @@ export interface Profile {
   review_draft_prs?: boolean | null
   slack_onboarding_dismissed?: boolean
   thread_title_instructions?: string
+  progress_updates?: ProgressUpdates
   updated_at?: string
 }
 
@@ -399,7 +400,17 @@ export interface ProfileUpdate {
   review_draft_prs?: boolean | null
   slack_onboarding_dismissed?: boolean
   thread_title_instructions?: string
+  progress_updates?: ProgressUpdates
 }
+
+/** How much Robin writes in the dashboard while it works, before its answer. */
+export type ProgressUpdates = "quiet" | "balanced" | "detailed"
+
+/** Preferences saved on their own, without resending the rest of the profile. */
+export type AgentPreferencesPatch = Pick<
+  ProfileUpdate,
+  "thread_title_instructions" | "progress_updates"
+>
 
 export interface SlackBotOption {
   team_id: string
@@ -1414,6 +1425,11 @@ export const api = {
     request<Profile>("/profile/slack-onboarding-dismissal", { method: "POST" }),
   saveProfile: (body: ProfileUpdate) =>
     request<Profile>("/profile", { method: "PUT", body: JSON.stringify(body) }),
+  saveAgentPreferences: (body: AgentPreferencesPatch) =>
+    request<AgentPreferencesPatch>("/profile/agent-preferences", {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
   triggerProactivity: () =>
     request<{ ok: boolean }>("/proactivity/trigger", { method: "POST" }),
   repos: (options?: { refresh?: boolean }) =>

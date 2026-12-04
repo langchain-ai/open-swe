@@ -7,6 +7,7 @@ Model selection uses shared defaults and per-thread overrides, not personal sett
 Supported profile fields:
 - `thread_title_instructions`: how Robin titles threads the user starts, such as a tag prefix like `research:` or `pr:`; at most 2,000 characters.
   An empty string restores Robin's default titles.
+- `progress_updates`: `quiet` (default), `balanced` or `detailed`; how much Robin writes in the dashboard while it works, before its answer.
 - `default_repo`, `base_branch`, `branch_prefix`: repository/branch defaults; null clears them.
 - `auto_fix_ci`: boolean preference.
 - `auto_human_review_enabled`: allow automatic review picks (default true); false opts out, but people can still explicitly name the user as a reviewer.

@@ -1,8 +1,11 @@
 """Per-person preferences stored on the ``users`` row."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+# How much Robin writes in the dashboard while it works, before its answer.
+type ProgressUpdates = Literal["quiet", "balanced", "detailed"]
 
 
 class UserPreferences(BaseModel):
@@ -11,20 +14,24 @@ class UserPreferences(BaseModel):
     # The person's Slack DM with the bot is one conversation instead of a thread per message.
     concierge_mode: bool = False
     thread_title_instructions: str = ""
+    progress_updates: ProgressUpdates = "quiet"
     experimental_proactivity: bool = False
     # The private thread Robin's proactive check-ins report in, and when one last started.
     proactive_thread_id: str = ""
     proactive_checked_at: str = ""
 
 
-class ThreadTitlePreference(BaseModel):
+class AgentPreferencesPatch(BaseModel):
+    """How Robin works for this person, saved from the profile form or a preferences patch."""
+
     # How Robin titles the threads this person starts; blank keeps Robin's own style.
     thread_title_instructions: (
         Annotated[str, StringConstraints(strip_whitespace=True, max_length=2_000)] | None
     ) = None
+    progress_updates: ProgressUpdates | None = None
 
 
-class UserPreferencesPatch(ThreadTitlePreference):
+class UserPreferencesPatch(AgentPreferencesPatch):
     concierge_mode: bool | None = None
     experimental_proactivity: bool | None = Field(
         default=None, json_schema_extra={"agent_feature_flag": True}

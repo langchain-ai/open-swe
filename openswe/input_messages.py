@@ -40,6 +40,7 @@ class PersonIdentity(TypedDict):
     open_swe_account: NotRequired[Literal["linked", "unlinked"]]
     workspace_admin: NotRequired[Literal["yes", "no"]]
     new_prs: NotRequired[Literal["as drafts", "ready for review"]]
+    progress_updates: NotRequired[Literal["balanced", "detailed"]]
     standing_instructions: NotRequired[str]
 
 
@@ -113,6 +114,7 @@ _ENTITY_FIELDS: dict[EntityKind, tuple[str, ...]] = {
         "open_swe_account",
         "workspace_admin",
         "new_prs",
+        "progress_updates",
         "standing_instructions",
     ),
     "channel": (

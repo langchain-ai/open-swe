@@ -18,7 +18,7 @@ from openswe.users import User, UserPreferencesPatch
 from openswe.utils.time import now_iso
 
 SQL_FLAG_KEYS = feature_flag_names(UserPreferencesPatch)
-SQL_SETTING_KEYS = SQL_FLAG_KEYS | {"thread_title_instructions"}
+SQL_SETTING_KEYS = SQL_FLAG_KEYS | {"thread_title_instructions", "progress_updates"}
 
 PROFILE_SETTING_KEYS = frozenset(
     {

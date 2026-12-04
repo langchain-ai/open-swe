@@ -39,6 +39,7 @@ async def test_participant_context_resolves_canonical_identity(
             UserIdentity(provider="slack", external_id="U_LINKED"),
             UserIdentity(provider="github", external_id="123", login="mason"),
         ],
+        preferences={"progress_updates": "detailed"},
     )
     monkeypatch.setattr(User, "get", AsyncMock(return_value=user if canonical_found else None))
     monkeypatch.setattr(User, "for_login", AsyncMock(return_value=user))
@@ -63,6 +64,7 @@ async def test_participant_context_resolves_canonical_identity(
     assert "github_login: mason" in content
     assert "commit_email: mason@users.noreply.github.com" in content
     assert f"slack_user_id: {source_slack_id or 'U_LINKED'}" in content
+    assert "progress_updates: detailed" in content
 
 
 async def test_participant_identity_ignores_users_table_email(

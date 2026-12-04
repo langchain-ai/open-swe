@@ -4,8 +4,17 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react"
 import type { ReactNode } from "react"
 import { afterEach, expect, it, vi } from "vitest"
 
-import { api, type Profile, type ProfileUpdate } from "./api"
-import { usePatchProfile, useProfile } from "./profile"
+import {
+  api,
+  type AgentPreferencesPatch,
+  type Profile,
+  type ProfileUpdate,
+} from "./api"
+import {
+  usePatchAgentPreferences,
+  usePatchProfile,
+  useProfile,
+} from "./profile"
 
 vi.mock("./session", () => ({
   useSession: () => ({ data: { login: "alice" } }),
@@ -125,4 +134,39 @@ it("does not resend a failed save's field with the next one", async () => {
       review_draft_prs: true,
     })
   )
+})
+
+it("saves preference changes in the order they were made", async () => {
+  mockServer()
+  const sent: Array<{ body: AgentPreferencesPatch; resolve: () => void }> = []
+  vi.spyOn(api, "saveAgentPreferences").mockImplementation(
+    (body) =>
+      new Promise((resolve) =>
+        sent.push({ body, resolve: () => resolve(body) })
+      )
+  )
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  )
+  const { result } = renderHook(
+    () => ({ profile: useProfile(), save: usePatchAgentPreferences() }),
+    { wrapper }
+  )
+  await waitFor(() => expect(result.current.profile.data).toBeDefined())
+
+  act(() => {
+    result.current.save({ progress_updates: "balanced" })
+    result.current.save({ progress_updates: "detailed" })
+  })
+
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0]!.body).toEqual({ progress_updates: "balanced" })
+  expect(result.current.profile.data?.progress_updates).toBe("detailed")
+
+  act(() => sent[0]!.resolve())
+  await waitFor(() => expect(sent).toHaveLength(2))
+  expect(sent[1]!.body).toEqual({ progress_updates: "detailed" })
 })

@@ -110,6 +110,35 @@
         "title": "AgentInstructionsUpdate",
         "type": "object"
       },
+      "AgentPreferencesPatch": {
+        "description": "How Robin works for this person, saved from the profile form or a preferences patch.",
+        "properties": {
+          "progress_updates": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProgressUpdates"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "thread_title_instructions": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thread Title Instructions"
+          }
+        },
+        "title": "AgentPreferencesPatch",
+        "type": "object"
+      },
       "AllowSlackBot": {
         "additionalProperties": false,
         "properties": {
@@ -5572,6 +5601,16 @@
             ],
             "title": "Experimental Proactivity"
           },
+          "progress_updates": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProgressUpdates"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "review_draft_prs": {
             "anyOf": [
               {
@@ -5608,6 +5647,14 @@
         },
         "title": "ProfileUpdate",
         "type": "object"
+      },
+      "ProgressUpdates": {
+        "enum": [
+          "quiet",
+          "balanced",
+          "detailed"
+        ],
+        "type": "string"
       },
       "Project": {
         "description": "A project as one of its members sees it.",
@@ -18603,6 +18650,56 @@
           }
         ],
         "summary": "Put My Profile",
+        "tags": [
+          "dashboard",
+          "profiles"
+        ]
+      }
+    },
+    "/dashboard/api/profile/agent-preferences": {
+      "patch": {
+        "description": "Save only the preferences sent, so a stale profile on another page can't revert others.",
+        "operationId": "patch_my_agent_preferences_dashboard_api_profile_agent_preferences_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentPreferencesPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Patch My Agent Preferences Dashboard Api Profile Agent Preferences Patch",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "DashboardSession": []
+          }
+        ],
+        "summary": "Patch My Agent Preferences",
         "tags": [
           "dashboard",
           "profiles"

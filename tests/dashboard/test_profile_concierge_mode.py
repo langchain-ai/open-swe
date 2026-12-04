@@ -1,4 +1,4 @@
-"""PostgreSQL regressions for concierge mode on the dashboard profile endpoint."""
+"""PostgreSQL regressions for the dashboard profile endpoints."""
 
 from contextlib import AsyncExitStack
 
@@ -6,9 +6,15 @@ import pytest
 
 from openswe.dashboard.deps import DashboardRead
 from openswe.dashboard.principal import AuthorizedClaims, DashboardPrincipal
-from openswe.dashboard.profiles import ProfileUpdate, get_my_profile, put_my_profile
+from openswe.dashboard.profiles import (
+    ProfileUpdate,
+    get_my_profile,
+    patch_my_agent_preferences,
+    put_my_profile,
+)
 from openswe.database import postgres
 from openswe.users import User, UserPreferences
+from openswe.users.preferences import AgentPreferencesPatch
 
 pytestmark = pytest.mark.usefixtures("registry_db")
 
@@ -42,3 +48,16 @@ async def test_turning_concierge_mode_on(reader: DashboardRead) -> None:
     assert saved["concierge_mode"] is True
     await reader.close()
     assert await User.preferences_for_login("ada") == UserPreferences(concierge_mode=True)
+
+
+async def test_saving_agent_preferences_keeps_newer_profile_settings(
+    reader: DashboardRead,
+) -> None:
+    await put_my_profile(ProfileUpdate(default_repo="org/new"), reader)
+    saved = await patch_my_agent_preferences(
+        AgentPreferencesPatch(progress_updates="detailed"), reader
+    )
+    assert saved == {"thread_title_instructions": "", "progress_updates": "detailed"}
+    assert (await get_my_profile(reader))["default_repo"] == "org/new"
+    await reader.close()
+    assert (await User.preferences_for_login("ada")).progress_updates == "detailed"

@@ -9,7 +9,7 @@ const MAX_INSTRUCTIONS_CHARS = 2000
 
 /** How Robin titles the threads this person starts. */
 export function ThreadTitleSettings() {
-  const { profile, ready, save } = useProfileSettings()
+  const { profile, ready, saveAgentPreferences: save } = useProfileSettings()
   const [draft, setDraft] = useState<string | null>(null)
   const saved = profile?.thread_title_instructions ?? ""
   const value = draft ?? saved

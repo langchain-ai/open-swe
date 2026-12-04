@@ -475,6 +475,7 @@ async def _thread_participant(
             if user
             else identity,
             person_id=person_id or "",
+            progress_updates=user.typed_preferences.progress_updates if user else "quiet",
             instructions=instructions or "",
             email=user.email if user else "",
             timezone=timezone,
@@ -498,6 +499,7 @@ async def _thread_participant(
         person_id=person_id or (f"user:{user.id}" if user else f"github:{login}"),
         workspace_admin=workspace_admin,
         draft_prs=profile_draft_prs(profile),
+        progress_updates=user.typed_preferences.progress_updates if user else "quiet",
         instructions=instructions or "",
         email=(user.email if user else "") or "",
         timezone=timezone,

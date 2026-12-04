@@ -3,7 +3,11 @@ import { Switch } from "@langchain/macaw-components/Switch"
 
 import { SettingsRow } from "@/components/AppShell"
 import type { ProfileUpdate } from "@/lib/api"
-import { usePatchProfile, useProfile } from "@/lib/profile"
+import {
+  usePatchAgentPreferences,
+  usePatchProfile,
+  useProfile,
+} from "@/lib/profile"
 
 type ProfileFlag = {
   [K in keyof ProfileUpdate]-?: NonNullable<ProfileUpdate[K]> extends boolean
@@ -15,10 +19,12 @@ type ProfileFlag = {
 export function useProfileSettings() {
   const profile = useProfile()
   const patch = usePatchProfile()
+  const saveAgentPreferences = usePatchAgentPreferences()
   return {
     profile: profile.data,
     ready: profile.isSuccess,
     save: (update: Partial<ProfileUpdate>) => patch.patch(update),
+    saveAgentPreferences,
   }
 }
 

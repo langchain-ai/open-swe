@@ -13,6 +13,7 @@ from runtime_api import sandbox_setup
 from openswe.analytics.identity import DisplayNameSource
 from openswe.config import ENV
 from openswe.input_messages import PersonIdentity
+from openswe.users.preferences import ProgressUpdates
 from openswe.utils import ttl_cache
 
 if TYPE_CHECKING:
@@ -105,6 +106,7 @@ class ThreadParticipant:
     person_id: str
     workspace_admin: bool = False
     draft_prs: bool = True
+    progress_updates: ProgressUpdates = "quiet"
     instructions: str = ""
     email: str = ""
     timezone: str = ""
@@ -129,6 +131,8 @@ class ThreadParticipant:
         person["open_swe_account"] = "linked" if self.linked else "unlinked"
         person["workspace_admin"] = "yes" if self.workspace_admin else "no"
         person["new_prs"] = "as drafts" if self.draft_prs else "ready for review"
+        if self.progress_updates != "quiet":
+            person["progress_updates"] = self.progress_updates
         if self.instructions.strip():
             person["standing_instructions"] = self.instructions.strip()
         return person
