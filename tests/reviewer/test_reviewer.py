@@ -1,6 +1,7 @@
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from langchain.agents.middleware import AgentMiddleware, AgentState
 from langgraph.graph.state import RunnableConfig
@@ -209,6 +210,47 @@ def test_format_pr_overview_neutralizes_whitespace_padded_closers() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sources", "extraction_failed", "load_error", "expected_error"),
+    [
+        ([], False, None, None),
+        ([], True, None, "SkillsExtractionFailed"),
+        (["/skills/"], False, httpx.ReadTimeout("listing hung"), "ReadTimeout"),
+        (["/skills/"], False, None, "SkillsSourceLoadFailed"),
+    ],
+)
+async def test_trusted_skills_prompt_reports_fallback(
+    sources: list[str],
+    extraction_failed: bool,
+    load_error: Exception | None,
+    expected_error: str | None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with (
+        patch(
+            "openswe.reviewer.materialize_trusted_skills", return_value=(sources, extraction_failed)
+        ),
+        patch(
+            "openswe.reviewer.SkillsMiddleware.abefore_agent",
+            side_effect=load_error,
+            return_value={"skills_load_errors": ["source failed"]},
+        ) as load,
+    ):
+        prompt, failed = await reviewer._trusted_skills_prompt(
+            MagicMock(), cast(Runtime, MagicMock()), {}, repo_dir="/work/repo", trusted_ref="base"
+        )
+
+    assert failed is (expected_error is not None)
+    assert bool(prompt) is (expected_error == "SkillsSourceLoadFailed")
+    assert load.await_count == bool(sources)
+    fallback_errors = [
+        record.__dict__["error_type"]
+        for record in caplog.records
+        if record.__dict__.get("review_skills_fallback")
+    ]
+    assert fallback_errors == ([expected_error] if expected_error else [])
+
+
 async def test_reviewer_continues_when_thread_fetch_raises() -> None:
     config: RunnableConfig = {
         "configurable": {
@@ -355,7 +397,7 @@ async def test_re_review_context_appends_after_history_without_changing_system_p
         "ensure_reviewer_sandbox_for_thread": MagicMock(),
         "resolve_sandbox_work_dir": "/workspace",
         "prepare_review_repo": repo_ready,
-        "materialize_trusted_skills": [],
+        "materialize_trusted_skills": ([], False),
         "fetch_pr_diff": None,
         "fetch_pr_metadata": ("Title", "Body"),
         "fetch_pr_review_threads": [],

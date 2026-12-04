@@ -671,11 +671,14 @@ async def test_published_review_registry_failure_does_not_complete_or_invite_dup
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("storage_fails", [False, True])
+@pytest.mark.parametrize(
+    ("storage_fails", "skills_unavailable"), [(False, False), (True, False), (False, True)]
+)
 async def test_publish_review_skips_post_on_re_review_with_no_new_findings(
     storage_fails: bool,
+    skills_unavailable: bool,
 ) -> None:
-    """Re-review with nothing new to surface must not spam another comment."""
+    """An empty re-review only posts if there is a skill-loading warning."""
     from openswe.tools.publish_review import _publish_review_async
 
     # All findings already carry a review comment id from the prior publish
@@ -699,7 +702,7 @@ async def test_publish_review_skips_post_on_re_review_with_no_new_findings(
         },
     ]
     list_async = AsyncMock(return_value=findings)
-    post_review = AsyncMock()
+    post_review = AsyncMock(return_value={"id": 101})
     set_metadata = AsyncMock()
     resolve_threads = AsyncMock(return_value=1)
     completion = AsyncMock(
@@ -709,6 +712,8 @@ async def test_publish_review_skips_post_on_re_review_with_no_new_findings(
 
     with (
         patch("openswe.tools.publish_review.PullRequest.link_review", completion),
+        patch("openswe.tools.publish_review.PullRequestApproval.record_auto_approval", AsyncMock()),
+        patch("openswe.tools.publish_review._record_reviewer_usage", AsyncMock()),
         patch("openswe.tools.publish_review.settle_review_check_run", settle_check),
         patch("openswe.tools.publish_review.get_thread_id_from_runtime", return_value="tid"),
         patch("openswe.tools.publish_review.list_findings_async", list_async),
@@ -733,6 +738,7 @@ async def test_publish_review_skips_post_on_re_review_with_no_new_findings(
                 token="t",
                 severity_threshold="medium",
                 is_re_review=True,
+                state={"review_skills_unavailable": skills_unavailable},
             )
 
         if storage_fails:
@@ -745,19 +751,27 @@ async def test_publish_review_skips_post_on_re_review_with_no_new_findings(
         result = await publish()
 
     completion.assert_awaited_once_with(
-        reviewer_thread_id="tid", head_sha="newsha", finding_count=0
+        reviewer_thread_id="tid",
+        head_sha="newsha",
+        finding_count=0,
+        **({"github_review_id": 101} if skills_unavailable else {}),
     )
     settle_check.assert_awaited_once()
     assert settle_check.await_args is not None
     assert settle_check.await_args.kwargs["conclusion"] == "success"
-    post_review.assert_not_called()
+    if skills_unavailable:
+        post_review.assert_awaited_once()
+        assert post_review.await_args is not None
+        assert "> [!WARNING]" in post_review.await_args.kwargs["body"]
+    else:
+        post_review.assert_not_called()
     resolve_threads.assert_awaited_once()
     set_metadata.assert_awaited_once()
     assert result["success"] is True
-    assert result["review_id"] is None
+    assert result["review_id"] == (101 if skills_unavailable else None)
     assert result["surfaced_count"] == 0
     assert result["resolved_thread_count"] == 1
-    assert result["skipped_empty_re_review"] is True
+    assert result.get("skipped_empty_re_review", False) is not skills_unavailable
 
 
 @pytest.mark.asyncio

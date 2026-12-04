@@ -65,6 +65,7 @@ class PublishedAssessment(ReviewAssessment):
     dry_run: bool = False
     run_id: str | None = None
     policy_sha256: str | None = None
+    skills_unavailable: bool = False
 
     @classmethod
     async def get(cls, github_review_id: int) -> Self | None:
@@ -179,6 +180,7 @@ class PublishedAssessment(ReviewAssessment):
             ui_url=dashboard_review_url(self.owner, self.repo, number),
             assessment=self,
             approved=True,
+            skills_unavailable=self.skills_unavailable,
         )
         current = PullRequestPayload.model_validate(await pull.pull())
         if (

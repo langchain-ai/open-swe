@@ -465,6 +465,7 @@ class PrepareReviewerRunState(PrepareRunState):
     review_approval_policy: NotRequired[str | None]
     review_approval_errors: NotRequired[list[str]]
     review_config_errors: NotRequired[list[str]]
+    review_skills_unavailable: NotRequired[bool]
     # A run for a deployed preview: the findings there were when it started, which its
     # publish leaves to the review that recorded them.
     review_earlier_finding_ids: NotRequired[list[str] | None]
@@ -513,31 +514,59 @@ class _ReviewCheckout(NamedTuple):
     repo_ready: bool
     sandbox_backend: SandboxBackendProtocol
     skills_prompt: str | None = None
+    skills_unavailable: bool = False
+
+
+_TRUSTED_SKILLS_TIMEOUT_SECONDS: Final = 30
 
 
 async def _trusted_skills_prompt(
     sandbox_backend: SandboxBackendProtocol,
-    sources: list[str],
     runtime: Runtime,
     config: RunnableConfig,
-) -> str | None:
-    """The skills section of the system prompt, listing the trusted skills in ``sources``."""
-    skill_middleware = SkillsMiddleware(backend=sandbox_backend, sources=sources)
-    skill_update = (
-        await skill_middleware.abefore_agent(cast(SkillsState, {}), runtime, config) or {}
-    )
-    if not skill_middleware.system_prompt_template:
-        return None
-    # Deepagents exposes no public formatter for the skills prompt sections.
-    return skill_middleware.system_prompt_template.format(
-        skills_locations=skill_middleware._format_skills_locations(),  # noqa: SLF001
-        skills_load_warnings=skill_middleware._format_skills_load_warnings(  # noqa: SLF001
-            skill_update.get("skills_load_errors", [])
-        ),
-        skills_list=skill_middleware._format_skills_list(  # noqa: SLF001
-            skill_update.get("skills_metadata", [])
-        ),
-    )
+    *,
+    repo_dir: str,
+    trusted_ref: str,
+) -> tuple[str | None, bool]:
+    """Load the pinned skills prompt and report whether any source failed."""
+    prompt = None
+    error_type = None
+    try:
+        async with asyncio.timeout(_TRUSTED_SKILLS_TIMEOUT_SECONDS):
+            sources, extraction_failed = await materialize_trusted_skills(
+                sandbox_backend, repo_dir=repo_dir, trusted_ref=trusted_ref
+            )
+            if extraction_failed:
+                error_type = "SkillsExtractionFailed"
+            if sources:
+                middleware = SkillsMiddleware(backend=sandbox_backend, sources=sources)
+                update = (
+                    await middleware.abefore_agent(cast(SkillsState, {}), runtime, config) or {}
+                )
+                errors = update.get("skills_load_errors", [])
+                if errors and error_type is None:
+                    error_type = "SkillsSourceLoadFailed"
+                if middleware.system_prompt_template:
+                    prompt = middleware.system_prompt_template.format(
+                        skills_locations=middleware._format_skills_locations(),  # noqa: SLF001
+                        skills_load_warnings=middleware._format_skills_load_warnings(errors),  # noqa: SLF001
+                        skills_list=middleware._format_skills_list(  # noqa: SLF001
+                            update.get("skills_metadata", [])
+                        ),
+                    )
+    except Exception as exc:  # noqa: BLE001
+        error_type = type(exc).__name__
+    if error_type is not None:
+        cfg = RunConfig.from_config(config)
+        logger.warning(
+            "Failed to load some or all trusted skills",
+            extra={
+                "thread_id": cfg.thread_id,
+                "error_type": error_type,
+                "review_skills_fallback": not (cfg.review_shadow or cfg.is_eval),
+            },
+        )
+    return prompt, error_type is not None
 
 
 class PrepareReviewerRunMiddleware(BasePrepareRunMiddleware):
@@ -646,15 +675,18 @@ async def prepare_reviewer_run(
                 base_sha=base_sha,
             )
             skills_prompt = None
+            skills_unavailable = False
             if repo_ready and repo_name:
-                skill_sources = await materialize_trusted_skills(
-                    sandbox_backend, repo_dir=f"{work_dir}/{repo_name}", trusted_ref=base_sha
+                skills_prompt, skills_unavailable = await _trusted_skills_prompt(
+                    sandbox_backend,
+                    runtime,
+                    config,
+                    repo_dir=f"{work_dir}/{repo_name}",
+                    trusted_ref=base_sha,
                 )
-                if skill_sources:
-                    skills_prompt = await _trusted_skills_prompt(
-                        sandbox_backend, skill_sources, runtime, config
-                    )
-            return _ReviewCheckout(work_dir, repo_ready, sandbox_backend, skills_prompt)
+            return _ReviewCheckout(
+                work_dir, repo_ready, sandbox_backend, skills_prompt, skills_unavailable
+            )
 
     pr_url = cfg.pr_url or ""
     last_reviewed_sha = cfg.last_reviewed_sha or ""
@@ -1016,6 +1048,7 @@ async def prepare_reviewer_run(
         "review_approval_policy": approval_policy,
         "review_approval_errors": policy.errors if policy is not None else [],
         "review_config_errors": config_errors,
+        "review_skills_unavailable": checkout.skills_unavailable,
         "review_earlier_finding_ids": earlier_finding_ids,
         "diff_text": pr_diff_text,
         "diff_line_set": pr_diff_line_set,

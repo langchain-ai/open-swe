@@ -100,12 +100,13 @@ async def test_prepare_review_repo_returns_false_on_nonzero_exit() -> None:
 
 async def test_materialize_trusted_skills_extracts_from_trusted_ref() -> None:
     backend = _FakeSandboxBackend(outputs=["/work/.review-skills/.agents/skills\n"])
-    sources = await materialize_trusted_skills(
+    sources, failed = await materialize_trusted_skills(
         cast(SandboxBackendProtocol, backend), repo_dir="/work/widget", trusted_ref="def456"
     )
     assert sources == ["/work/.review-skills/.agents/skills/"]
+    assert not failed
     [cmd] = backend.commands
-    assert "git cat-file -e def456:" in cmd
+    assert "git ls-tree def456 --" in cmd
     assert "git archive def456" in cmd
 
 

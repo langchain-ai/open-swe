@@ -409,6 +409,7 @@ def render_review_body(
     dry_run: bool = False,
     approval_errors: Sequence[str] = (),
     config_errors: Sequence[str] = (),
+    skills_unavailable: bool = False,
     app_results: Sequence[ReviewAppResult] = (),
     apps_only: bool = False,
 ) -> str:
@@ -434,6 +435,12 @@ def render_review_body(
     if apps_only and surfaced_count == 0 and not out_of_diff_findings:
         headline = "**Robin app review completed.**"
     parts = [headline]
+    if skills_unavailable:
+        parts.append(
+            "> [!WARNING]\n"
+            "> **Robin could not load all of this repository’s trusted skills.** "
+            "The review continued, but may have missed repository-specific issues."
+        )
     if config_errors:
         parts.append(
             "**Changes requested: invalid Robin configuration.** "

@@ -183,36 +183,34 @@ async def materialize_trusted_skills(
     repo_dir: str,
     trusted_ref: str,
     skill_dirs: Sequence[str] = DEFAULT_SKILL_DIRS,
-) -> list[str]:
-    """Extract skill dirs from ``trusted_ref`` into a path outside the checkout.
-
-    Skills are sourced from the PR's base sha -- never the PR head, which the
-    PR author controls -- so a PR cannot inject instructions into the reviewer
-    prompt by adding or editing a ``SKILL.md``. Returns the extracted source
-    dirs (with a trailing slash, as SkillsMiddleware expects).
-    """
+) -> tuple[list[str], bool]:
+    """Extract skills from the pinned base SHA and report any extraction failure."""
     if not trusted_ref:
-        return []
+        return [], False
     dest_root = posixpath.join(posixpath.dirname(repo_dir), TRUSTED_SKILLS_DIRNAME)
     q_ref = shlex.quote(trusted_ref)
     dests = {skill_dir: posixpath.join(dest_root, skill_dir) for skill_dir in skill_dirs}
-    # One round trip for every dir; each extraction stands alone, so one failing
-    # leaves the others.
     extractions = [
-        f"( git cat-file -e {q_ref}:{shlex.quote(skill_dir)} 2>/dev/null && "
-        f"rm -rf {shlex.quote(dest)} && mkdir -p {shlex.quote(dest)} && "
+        f"if ! entry=$(git ls-tree {q_ref} -- {shlex.quote(skill_dir)}); then failed=1; "
+        'elif [ -n "$entry" ]; then '
+        f"(rm -rf {shlex.quote(dest)} && mkdir -p {shlex.quote(dest)} && "
         f"git archive {q_ref} {shlex.quote(skill_dir)} | "
         f"tar -x --strip-components={len(skill_dir.split('/'))} -C {shlex.quote(dest)} && "
-        f"echo {shlex.quote(dest)} )"
+        f"echo {shlex.quote(dest)}) || failed=1; fi"
         for skill_dir, dest in dests.items()
     ]
-    command = f"cd {shlex.quote(repo_dir)} || exit 1\n" + "\n".join(extractions)
-    try:
-        result = await sandbox_backend.aexecute(command)
-    except Exception:  # noqa: BLE001
-        logger.warning(
-            "Failed to extract trusted skills", extra={"repo_dir": repo_dir}, exc_info=True
-        )
-        return []
+    command = "\n".join(
+        [
+            "set -o pipefail",
+            f"cd {shlex.quote(repo_dir)} || exit 1",
+            "failed=0",
+            *extractions,
+            'exit "$failed"',
+        ]
+    )
+    result = await sandbox_backend.aexecute(f"bash -c {shlex.quote(command)}")
     extracted = set(result.output.splitlines())
-    return [f"{dest}/" for dest in dests.values() if dest in extracted]
+    return [f"{dest}/" for dest in dests.values() if dest in extracted], result.exit_code not in (
+        0,
+        None,
+    )

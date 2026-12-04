@@ -471,6 +471,7 @@ async def _publish_review_async(
     policy: object = None
     approval_errors = _state_errors(state, "review_approval_errors")
     config_errors = _state_errors(state, "review_config_errors")
+    skills_unavailable = not apps_only and (state or {}).get("review_skills_unavailable") is True
     if apps_only:
         approval_errors = config_errors = []
         assessment = None
@@ -602,6 +603,7 @@ async def _publish_review_async(
         and not app_results
         and not approval_errors
         and not config_errors
+        and not skills_unavailable
         and await _open_swe_already_reviewed(
             thread_id=thread_id,
             owner=owner,
@@ -704,6 +706,7 @@ async def _publish_review_async(
             dry_run=dry_run,
             approval_errors=approval_errors,
             config_errors=config_errors,
+            skills_unavailable=skills_unavailable,
             app_results=app_results,
             apps_only=apps_only,
         )
@@ -799,6 +802,7 @@ async def _publish_review_async(
                 additional_findings_count=additional_findings_count,
                 approval_errors=approval_errors,
                 config_errors=config_errors,
+                skills_unavailable=skills_unavailable,
                 app_results=app_results,
                 apps_only=apps_only,
             )
@@ -917,6 +921,7 @@ async def _publish_review_async(
                 policy_sha256=PublishedAssessment.policy_digest(
                     policy if isinstance(policy, str) else None
                 ),
+                skills_unavailable=skills_unavailable,
             ).save()
             await set_reviewer_thread_metadata(thread_id, extra={"review_assessment_id": review_id})
         except Exception:

@@ -146,6 +146,7 @@ async def test_pr_ready_for_review_submits_approval_withheld_on_draft(
         decision="would_approve",
         explanation="Dead code removal.",
         policy_sha256=PublishedAssessment.policy_digest(policy.render()),
+        skills_unavailable=True,
     ).save()
     fake_client = MagicMock()
     fake_client.runs.create = AsyncMock()
@@ -247,6 +248,7 @@ async def test_pr_ready_for_review_submits_approval_withheld_on_draft(
     assert len(approvals) == 1
     assert approvals[0]["event"] == "APPROVE"
     assert approvals[0]["commit_id"] == head
+    assert "> [!WARNING]" in approvals[0]["body"]
     latest = await PublishedAssessment.latest("lc", "repo", 7)
     assert latest is not None and latest.review_id == 11 and latest.approved
 
