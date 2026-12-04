@@ -12,6 +12,7 @@ proxy calls for every request, and each call is counted before it is answered.
 """
 
 import logging
+import time
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -58,12 +59,17 @@ CALLBACK_TTL_SECONDS: Final = 300
 _BOUND_SCAN: Final = 200
 _LOOKUP_SECONDS: Final = 10.0
 _NAME_CACHE_LIMIT: Final = 4096
+# While LangSmith does not serve the sandbox callback keys, how often to look again.
+_CALLBACK_KEYS_RECHECK_SECONDS: Final = 300.0
 
 
 class SandboxProxyCallback:
     """The callback a thread's sandbox's proxy config names, and the config itself."""
 
     _verifier: ClassVar[SandboxTokenVerifier | None] = None
+    # Set while ``_verifier`` reads the platform JWKS because LangSmith did not serve the
+    # sandbox callback keys: when to look for them again (``time.monotonic()``).
+    _recheck_callback_keys_at: ClassVar[float | None] = None
     # A sandbox's name by its id; neither ever changes.
     _names: ClassVar[OrderedDict[str, str]] = OrderedDict()
 
@@ -157,12 +163,50 @@ class SandboxProxyCallback:
             await sandbox.meter(callback.host, callback.request)
         return await sandbox.headers_for(callback.host)
 
+    @staticmethod
+    async def _jwks_served(url: str) -> bool | None:
+        """Whether LangSmith answers ``url`` with a JWKS: False when it says it does not
+        (401, 403 or 404; older versions answer 401 there), None when the lookup failed and
+        says nothing either way."""
+        try:
+            async with httpx2.AsyncClient(timeout=_LOOKUP_SECONDS) as client:
+                response = await client.get(url)
+        except httpx2.HTTPError:
+            return None
+        if response.status_code == 200:
+            return True
+        if response.status_code in (401, 403, 404):
+            return False
+        return None
+
     @classmethod
-    async def _verified(cls, body: bytes, signature: str | None, url: str) -> SandboxCallback:
+    async def _callback_verifier(cls) -> SandboxTokenVerifier:
+        """A verifier of the sandbox callback keys, or of the platform JWKS, which lists
+        them too, on a LangSmith that does not serve them on their own yet."""
+        recheck = cls._recheck_callback_keys_at
+        if cls._verifier is not None and (recheck is None or time.monotonic() < recheck):
+            return cls._verifier
+        url = SandboxAPI.from_env().callback_jwks_url
+        served = await cls._jwks_served(url)
+        if served:
+            cls._verifier, cls._recheck_callback_keys_at = SandboxTokenVerifier(jwks_url=url), None
+            return cls._verifier
+        if served is None and cls._verifier is None:
+            # Settle on the platform JWKS only on a definite answer: once LangSmith stops
+            # listing the callback keys there, it would refuse every callback until the
+            # recheck. Leave the choice open so the next callback looks again.
+            logger.warning("Could not tell whether LangSmith serves the sandbox callback keys")
+            raise HTTPException(503, "Sandbox callback keys unavailable")
         if cls._verifier is None:
             cls._verifier = SandboxTokenVerifier(jwks_url=service_identity_jwks_url())
+        cls._recheck_callback_keys_at = time.monotonic() + _CALLBACK_KEYS_RECHECK_SECONDS
+        return cls._verifier
+
+    @classmethod
+    async def _verified(cls, body: bytes, signature: str | None, url: str) -> SandboxCallback:
+        verifier = await cls._callback_verifier()
         try:
-            return await cls._verifier.averify_callback(
+            return await verifier.averify_callback(
                 body=body, signature=signature or "", aud=url, issuer=langsmith_issuer()
             )
         except SandboxTokenVerificationError as exc:

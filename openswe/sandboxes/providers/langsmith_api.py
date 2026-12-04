@@ -36,6 +36,16 @@ class SandboxAPI:
         """
         return f"{self.api_root}{_SANDBOX_API_SUFFIX}"
 
+    @property
+    def callback_jwks_url(self) -> str:
+        """Where LangSmith serves the keys sandbox hosts sign proxy callbacks with.
+
+        Only those keys: a user token signed with one is not a login. Older LangSmith
+        versions answer 401 here (the path falls into their authenticated sandbox routes)
+        and list the keys in the platform JWKS.
+        """
+        return f"{self.endpoint}/jwks.json"
+
     def headers(self) -> dict[str, str]:
         """Headers that authenticate this deployment to the sandbox API, sockets included."""
         if not self.api_key:
