@@ -793,7 +793,8 @@ export function AgentsSidebar({
         )}
       >
         <Link
-          to="/my-settings"
+          to="/agents"
+          onClick={layout.closeOnMobile}
           className="min-w-0 truncate font-heading text-lg font-semibold tracking-tight text-primary"
         >
           Robin
