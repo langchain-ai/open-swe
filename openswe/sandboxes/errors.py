@@ -27,7 +27,8 @@ class SandboxUnreachableError(RuntimeError):
 class SandboxDeletedError(SandboxUnreachableError):
     """LangSmith can't find the thread's sandbox: deleted, or in a workspace Robin's key can't
     see, which it answers the same way. Nothing replaces it, so the thread can never run
-    again, and a new thread is the way on."""
+    again, and a new thread is the way on; only a sandbox LangSmith's old delete-after-stop
+    timer deleted is replaced (``ThreadSandbox.replace_expired``)."""
 
 
 class SandboxHandedOverError(SandboxUnreachableError):

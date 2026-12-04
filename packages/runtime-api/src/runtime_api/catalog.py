@@ -175,6 +175,9 @@ class SandboxSpec(BaseModel):
 
     create: SandboxCreate
     sandbox_id: str | None = None
+    # Whether the backend accepted losing the thread's sandbox, set only without
+    # ``sandbox_id``: once LangSmith confirms it gone, MDA creates the thread's sandbox again.
+    recreate_if_missing: bool = False
     # The sandbox's whole proxy config, which MDA creates it with and writes before its
     # commands. It is the same on every run, so it holds no credential: commands get
     # GitHub's and the tool channel's from the backend's proxy callback, which LangSmith

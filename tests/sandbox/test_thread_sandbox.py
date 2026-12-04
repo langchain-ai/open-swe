@@ -1,5 +1,6 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from types import TracebackType
 from unittest.mock import AsyncMock, MagicMock
 
@@ -7,11 +8,17 @@ import httpx2
 import pytest
 from langsmith.sandbox import ResourceNotFoundError
 
+from openswe.dashboard.settings_records import SettingsRecords
 from openswe.github.http import GitHubAppUnavailable, GitHubError
 from openswe.github.pull_request_status import PullRequestClient
 from openswe.jobs import queue
 from openswe.review.sandboxes import ReviewSandboxes
-from openswe.sandboxes.thread_sandbox import ThreadSandbox
+from openswe.sandboxes.thread_sandbox import (
+    DELETE_TIMER_DROPPED_AT,
+    SANDBOX_REPLACED_KEY,
+    ThreadSandbox,
+)
+from openswe.sandboxes.tool_access import SANDBOX_FEDERATED_RULES_KEY
 from openswe.thread_ids import mda_successor_thread_id, reviewer_thread_id
 from openswe.threads import index, succession
 from openswe.threads.runtimes import Runtimes
@@ -97,6 +104,73 @@ async def test_deleting_a_thread_deletes_only_the_sandbox_it_owns(
 
     assert await queue.get(f"{ThreadSandbox.DELETE_JOB}:ext-box") is None
     assert sandboxes.names == {"shared-box", "ext-box", "review-box"}
+
+
+@pytest.mark.asyncio
+async def test_only_a_sandbox_the_old_timer_deleted_is_replaced(
+    registry_db, sandboxes: _Sandboxes
+) -> None:
+    """A thread from before the delete-after-stop timer was dropped is unbound from its deleted
+    sandbox, records it as the one its runs replace, and forgets its creation authority and
+    cloud identity rules, so MDA may create a fresh one under the same name and the backend
+    can bind it; a live sandbox, a newer thread's, a review's and a task worker's
+    coordinator's stay bound."""
+    before = DELETE_TIMER_DROPPED_AT - timedelta(days=10)
+    own = {
+        "sandbox_owner": "mda",
+        "sandbox_id": "gone-box",
+        SANDBOX_FEDERATED_RULES_KEY: {"sandbox_id": "gone-box", "rules": []},
+    }
+    authority = SettingsRecords("execution")
+    for thread_id in ("expired", "newer"):
+        await authority.put(f"sandbox:{thread_id}:gone-box", {"execution": "old"})
+    for thread_id, metadata, created_at in (
+        ("expired", own, before),
+        ("live", {"sandbox_owner": "mda", "sandbox_id": "own-box"}, before),
+        ("newer", own, DELETE_TIMER_DROPPED_AT + timedelta(days=1)),
+        ("review", {**own, "kind": "reviewer"}, before),
+        (
+            "worker",
+            {
+                **own,
+                "task_id": "00000000-0000-0000-0000-000000000001",
+                "sandbox_host_thread_id": "expired",
+            },
+            before,
+        ),
+    ):
+        await index.create(thread_id, runtime="mda", metadata=metadata, created_at=created_at)
+
+    replaced = {
+        thread_id: await ThreadSandbox(thread_id, sandbox_id).replace_expired()
+        for thread_id, sandbox_id in (
+            ("expired", "gone-box"),
+            ("live", "own-box"),
+            ("newer", "gone-box"),
+            ("review", "gone-box"),
+            ("worker", "gone-box"),
+        )
+    }
+
+    assert replaced == {
+        "expired": True,
+        "live": False,
+        "newer": False,
+        "review": False,
+        "worker": False,
+    }
+    expired = await THREADS.get("expired")
+    assert expired is not None
+    assert expired.metadata["sandbox_id"] is None
+    assert expired.metadata[SANDBOX_REPLACED_KEY] == "gone-box"
+    assert expired.metadata[SANDBOX_FEDERATED_RULES_KEY] is None
+    for thread_id in ("live", "newer", "review", "worker"):
+        kept = await THREADS.get(thread_id)
+        assert kept is not None
+        assert isinstance(kept.metadata["sandbox_id"], str)
+        assert SANDBOX_REPLACED_KEY not in kept.metadata
+    assert await authority.get("sandbox:expired:gone-box") is None
+    assert await authority.get("sandbox:newer:gone-box") == {"execution": "old"}
 
 
 class _GitHub:

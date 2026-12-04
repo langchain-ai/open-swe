@@ -140,5 +140,11 @@ class SandboxExecutionBindings:
             )
         await THREADS.update(thread_id=thread_id, metadata=metadata)
 
+    async def release(self, thread_id: str, sandbox_id: str) -> None:
+        """Forget the creation authority of ``thread_id``'s sandbox ``sandbox_id``, only once
+        LangSmith confirms it deleted: MDA creates its replacement under the same name, bound
+        with the authority of the run that creates it."""
+        await _records.delete(f"sandbox:{thread_id}:{sandbox_id}")
+
 
 SANDBOX_EXECUTION = SandboxExecutionBindings()

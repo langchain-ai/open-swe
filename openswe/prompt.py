@@ -192,6 +192,8 @@ class TurnContext:
     local_access: bool = False
     # The thread ran on its owner's machine before it moved to a cloud sandbox.
     moved_off_mac: bool = False
+    # LangSmith's old delete-after-stop timer deleted the thread's sandbox; a fresh one replaced it.
+    sandbox_replaced: bool = False
     # Externally created sandbox (evals): omit /workspace preload and repo-setup assumptions.
     external_sandbox: bool = False
     # Why the run's managed tool catalog could not be read, if it could not.
@@ -210,6 +212,8 @@ class TurnContext:
             environment += "\n\n" + prompt("system/local-access")
         if self.moved_off_mac:
             environment += "\n\n" + prompt("system/moved-off-mac")
+        if self.sandbox_replaced:
+            environment += "\n\n" + prompt("system/sandbox-replaced")
         if self.implementation_walkthrough_enabled:
             environment += "\n\n" + prompt("system/implementation-walkthrough")
         environment += "\n\n" + prompt("system/sandbox-file-downloads")

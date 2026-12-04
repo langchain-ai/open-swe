@@ -8,6 +8,7 @@ from openswe.dashboard.execution_defaults import EXECUTION_DEFAULTS, ExecutionDe
 from openswe.execution import ExecutionProfile
 from openswe.execution_images import EXECUTION_IMAGES, ImageState
 from openswe.sandboxes.lifecycle import SandboxCreateConfig
+from openswe.sandboxes.thread_sandbox import SANDBOX_REPLACED_KEY
 
 
 @pytest.fixture
@@ -60,6 +61,7 @@ async def test_mda_recreation_tracks_the_image_without_changing_bound_authority(
     execution_defaults.create_params = {"proxy_config": {"rules": [{"name": "original"}]}}
     execution_defaults.snapshot_id = "snapshot-1"
     monkeypatch.setattr("openswe.threads.store.THREADS.update", AsyncMock())
+    monkeypatch.setattr("openswe.threads.store.THREADS.get", AsyncMock(return_value=None))
     metadata = {"sandbox_id": "mda-sandbox", "sandbox_owner": "mda"}
     monkeypatch.setattr(
         "openswe.sandboxes.managed.get_sandbox_metadata", AsyncMock(return_value=metadata)
@@ -122,6 +124,8 @@ _UNBOUND = {"sandbox_id": None, "sandbox_base_proxy_config": None}
             "gone-sandbox",
             [],
         ),
+        # A fresh sandbox replaces a deleted one: its runs name that one until MDA binds the new.
+        ({"sandbox_owner": "mda", SANDBOX_REPLACED_KEY: "old-sandbox"}, {}, "own", None, []),
         # A worker shares the sandbox its coordinator is bound to now, whatever its own copy says.
         ({**_WORKER}, {"sandbox_id": "sandbox", "sandbox_owner": "mda"}, _HOST, "sandbox", []),
         (
@@ -181,12 +185,14 @@ async def test_every_run_gets_an_mda_sandbox(
     monkeypatch.setattr("openswe.sandboxes.lifecycle.THREADS.update", write_metadata)
     monkeypatch.setattr("openswe.sandboxes.lifecycle.THREADS.search", AsyncMock(return_value=[]))
     monkeypatch.setattr(TaskWorkerSandbox, "host", AsyncMock(return_value=_HOST))
+    monkeypatch.setattr("openswe.threads.store.THREADS.get", AsyncMock(return_value=None))
 
     sandbox = await ManagedSandbox.for_thread("thread-1", prepare_reaches_sandbox=False)
 
     assert writes == written
     assert sandbox.thread_id == (None if owner == "own" else owner)
     assert sandbox.sandbox_id == sandbox_id
+    assert sandbox.recreate_if_missing is (SANDBOX_REPLACED_KEY in metadata)
     assert sandbox.bind_after_prepare is (owner == "own" and "slack_files_pending" not in metadata)
     # A review prepares in its sandbox, and the deployment can turn the late report off.
     review = await ManagedSandbox.for_thread("thread-1")
@@ -417,6 +423,7 @@ class TestLangSmithSandboxCredentials:
             "openswe.execution_images.EXECUTION_IMAGES.maybe_start_update", AsyncMock()
         )
         monkeypatch.setattr("openswe.threads.store.THREADS.update", AsyncMock())
+        monkeypatch.setattr("openswe.threads.store.THREADS.get", AsyncMock(return_value=None))
         adopted = AdoptedSandbox(rules=[cloud_rule], env_vars={})
         monkeypatch.setattr(LiveSandboxProxy, "adopt", AsyncMock(return_value=adopted))
 

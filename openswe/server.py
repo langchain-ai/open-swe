@@ -148,6 +148,7 @@ from openswe.sandboxes.providers.langsmith import TimeoutLangSmithSandbox, servi
 from openswe.sandboxes.retry import SANDBOX_ATTACH_MAX_ELAPSED, retry_transient_sandbox_errors
 from openswe.sandboxes.state import get_or_create_sandbox_backend_proxy, get_sandbox_metadata
 from openswe.sandboxes.this_mac import MOVED_OFF_MAC_KEY
+from openswe.sandboxes.thread_sandbox import SANDBOX_REPLACED_KEY
 from openswe.sandboxes.tool_runtime import (
     FILESYSTEM_TOOL_NAMES,
     ModelChoice,
@@ -1546,6 +1547,7 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
             is True,
             local_access=bool(cfg.local_access_bridge_id),
             moved_off_mac=bound.get(MOVED_OFF_MAC_KEY) is True,
+            sandbox_replaced=isinstance(bound.get(SANDBOX_REPLACED_KEY), str),
             external_sandbox=external_sandbox,
             tool_catalog_note=self._tool_catalog_note,
             recent_threads=await recent_threads,

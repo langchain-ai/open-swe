@@ -11,7 +11,11 @@ where preparing reaches no sandbox (``bind_after_prepare``). MDA creates every s
 external one with the proxy config the backend works out here, and writes it there before
 its commands: the same on every run, with no credential in it (``SandboxProxyCallback``).
 The backend never creates or replaces a sandbox itself, and neither does MDA: a thread
-whose sandbox LangSmith deleted cannot run again, a review's included.
+whose sandbox LangSmith deleted cannot run again, a review's included. The exception is a
+sandbox made before Robin dropped LangSmith's delete-after-stop timer, which deleted it
+while its thread lived on: that thread is unbound, and its runs let MDA create a fresh one
+(``recreate_if_missing``) instead of refusing to
+(``ThreadSandbox.replace_expired``).
 """
 
 import logging
@@ -32,6 +36,7 @@ from openswe.sandboxes.lifecycle import (
 from openswe.sandboxes.providers.langsmith import LangSmithCreateOptions, LiveSandboxProxy
 from openswe.sandboxes.proxy_callback import SandboxProxyCallback
 from openswe.sandboxes.state import get_sandbox_metadata
+from openswe.sandboxes.thread_sandbox import SANDBOX_REPLACED_KEY, ThreadSandbox
 from openswe.sandboxes.tool_access import SANDBOX_FEDERATED_RULES_KEY
 from openswe.slack.staged_files import slack_files_pending
 from openswe.tasks.schemas import ThreadMetadata
@@ -94,6 +99,9 @@ class ManagedSandbox(BaseModel):
 
     create: LangSmithCreateOptions
     sandbox_id: str | None = None
+    # Whether MDA may create the thread's sandbox again once LangSmith confirms it gone, as
+    # ``ThreadSandbox.replace_expired`` decided; only without ``sandbox_id``.
+    recreate_if_missing: bool = False
     # The thread whose sandbox this one works in, a task worker's coordinator; None for its own.
     thread_id: str | None = None
     # Whether the run may prepare before the sandbox is open and report it afterwards
@@ -119,7 +127,8 @@ class ManagedSandbox(BaseModel):
     ) -> ManagedSandbox:
         """The sandbox the thread's MDA run declares.
 
-        A new thread gets MDA's sandbox, and keeps it: nothing replaces one that is gone.
+        A new thread gets MDA's sandbox, and keeps it: nothing replaces one that is gone, but
+        one LangSmith's old delete-after-stop timer deleted (``ThreadSandbox.replace_expired``).
         A task worker shares its coordinator's, once the backend has
         checked that it may: the one the coordinator is bound to, or, before it has one, the
         one MDA opens for the coordinator's run. ``github_repositories`` narrows the run's
@@ -159,15 +168,24 @@ class ManagedSandbox(BaseModel):
             )
         sandbox_metadata = await cls._owned_by_mda(sandbox_thread, host_metadata)
         sandbox_id = sandbox_metadata.get("sandbox_id")
+        if (
+            owner is None
+            and isinstance(sandbox_id, str)
+            and await ThreadSandbox(thread_id, sandbox_id).replace_expired()
+        ):
+            sandbox_metadata = await get_sandbox_metadata(thread_id)
+            sandbox_id = None
         config = await SandboxCreateConfig.for_thread(sandbox_metadata, thread_id=sandbox_thread)
         env_vars = SandboxProxyCallback.env_vars(
             github=await SandboxCredentialPolicy.reaches_github(sandbox_thread, sandbox_metadata)
         )
         if not isinstance(sandbox_id, str):
             # MDA creates it with this config, the workspace's cloud identity rules in it.
+            replaced = owner is None and isinstance(sandbox_metadata.get(SANDBOX_REPLACED_KEY), str)
             return cls(
                 create=config.langsmith_options(),
                 thread_id=owner,
+                recreate_if_missing=replaced,
                 bind_after_prepare=bind_after_prepare,
                 proxy_config=SandboxProxyCallback.proxy_config(
                     config.proxy_config, metered=await SandboxGitHubBudget.meters()

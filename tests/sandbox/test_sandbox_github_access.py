@@ -280,6 +280,7 @@ async def test_a_run_ends_when_its_sandboxs_cloud_identity_cannot_be_read(
     monkeypatch.setattr(lifecycle, "get_sandbox_metadata", metadata)
     monkeypatch.setattr("openswe.sandboxes.managed.get_sandbox_metadata", metadata)
     monkeypatch.setenv("LANGSMITH_API_KEY", "key")
+    monkeypatch.setattr("openswe.threads.store.THREADS.get", AsyncMock(return_value=None))
     request = httpx2.Request("GET", "https://sandbox.invalid/boxes/box-1")
     failure = (
         httpx2.ConnectError("unavailable")

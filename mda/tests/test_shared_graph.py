@@ -514,6 +514,8 @@ async def test_each_run_on_the_shared_graph_works_in_its_own_threads_sandbox(
     assert unbound.sandbox is not None
     # Keys a record saved before the allow-list may hold never reach MDA.
     unbound.sandbox.create.extra_fields = {"existing_sandbox": "another-box", "region": "us"}
+    # A sandbox the backend accepted losing reaches MDA, which may create it again.
+    unbound.sandbox.recreate_if_missing = True
     first = await _run(store, "thread-1", _context("agent", "token-1", unbound))
     catalog = _catalog("web_search", "g2", snapshot="b")
     assert catalog.sandbox is not None
@@ -536,6 +538,9 @@ async def test_each_run_on_the_shared_graph_works_in_its_own_threads_sandbox(
     options = resolved["thread-2"].options
     assert options["existing_sandbox"] == "recorded-box"
     assert "existing_sandbox" not in resolved["thread-1"].options
+    assert resolved["thread-1"].options["recreate_if_missing"] is True
+    assert "recreate_if_missing" not in options
+    assert "recreate_if_missing" not in mda_runtime._sandbox_create_kwargs(resolved["thread-1"])
     assert options["default_timeout"] == EXECUTE_TIMEOUT_SECONDS
     create = mda_runtime._sandbox_create_kwargs(resolved["thread-2"])
     assert not [key for key in create if key.startswith("_openswe_") or key == "existing_sandbox"]

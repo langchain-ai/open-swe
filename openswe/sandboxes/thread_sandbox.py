@@ -3,6 +3,8 @@
 LangSmith keeps a stopped thread sandbox until Robin deletes it (no ``delete_after_stop``
 timer), so whatever ends a thread's work deletes its sandbox through the job queue: deleting
 the thread, or closing the pull request a review thread works on (``ReviewSandboxes``).
+Sandboxes made before that kept LangSmith's timer, which deletes them while their threads
+live on; such a thread's next run starts in a fresh sandbox (``ThreadSandbox.replace_expired``).
 """
 
 import logging
@@ -12,12 +14,19 @@ from datetime import UTC, datetime, timedelta
 from typing import ClassVar, Final
 
 from langsmith.sandbox import ResourceNotFoundError
+from pydantic import JsonValue
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from openswe.execution import SANDBOX_EXECUTION
 from openswe.jobs import queue
 from openswe.jobs.queue import Job
+from openswe.review.findings import REVIEWER_SHADOW_THREAD_KIND, REVIEWER_THREAD_KIND
 from openswe.sandboxes.state import SANDBOX_BACKENDS, SANDBOX_CONNECTIONS
-from openswe.sandboxes.tool_access import SANDBOX_PROXY_CONFIG_METADATA_KEY
+from openswe.sandboxes.tool_access import (
+    SANDBOX_FEDERATED_RULES_KEY,
+    SANDBOX_PROXY_CONFIG_METADATA_KEY,
+)
+from openswe.tasks.schemas import ThreadMetadata
 from openswe.threads.index import ThreadSearch
 from openswe.threads.store import THREADS
 
@@ -27,6 +36,15 @@ logger = logging.getLogger(__name__)
 _SHARED_SANDBOX_SCAN: Final = 200
 # How long a deletion waits for a run still working in the sandbox before it looks again.
 _BUSY_RETRY: Final = timedelta(minutes=15)
+# Thread sandboxes made before then kept LangSmith's delete-after-stop timer (#68455), with
+# some margin past that change reaching prod.
+DELETE_TIMER_DROPPED_AT: Final = datetime(2026, 12, 1, 12, tzinfo=UTC)
+# The deleted sandbox a fresh one replaced, set on its thread by ``replace_expired``.
+SANDBOX_REPLACED_KEY: Final = "sandbox_replaced_after_expiry"
+# Reviews restart on a successor thread instead (``succession.succeed``).
+_REVIEW_KINDS: Final = frozenset(
+    {REVIEWER_THREAD_KIND, REVIEWER_SHADOW_THREAD_KIND, "review-scout"}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,13 +83,51 @@ class ThreadSandbox:
             for thread in bound
         )
 
-    async def unbind(self) -> None:
-        """Unbind the thread from the sandbox, so its next run starts in a fresh one of MDA's."""
+    async def unbind(self, *, replaced: bool = False) -> None:
+        """Unbind the thread from the sandbox, so its next run starts in a fresh one of MDA's.
+
+        ``replaced`` records this deleted sandbox as the one a fresh one replaces, which lets
+        the thread's runs have MDA create it (``ManagedSandbox.recreate_if_missing``) and
+        tells its agent nothing from the old one came over; the cloud identity rules
+        recorded for it go, since the replacement may carry its name.
+        """
         self._forget()
-        await THREADS.update(
-            thread_id=self.thread_id,
-            metadata={"sandbox_id": None, SANDBOX_PROXY_CONFIG_METADATA_KEY: None},
-        )
+        metadata: dict[str, JsonValue] = {
+            "sandbox_id": None,
+            SANDBOX_PROXY_CONFIG_METADATA_KEY: None,
+        }
+        if replaced:
+            metadata[SANDBOX_REPLACED_KEY] = self.sandbox_id
+            metadata[SANDBOX_FEDERATED_RULES_KEY] = None
+        await THREADS.update(thread_id=self.thread_id, metadata=metadata)
+
+    async def replace_expired(self) -> bool:
+        """Whether the thread's run starts in a fresh sandbox because LangSmith's old
+        delete-after-stop timer deleted this one; if so, the thread is unbound from it.
+
+        Only a thread's own sandbox from before the timer was dropped
+        (``DELETE_TIMER_DROPPED_AT``) qualifies, and not a review's. Any other thread whose
+        sandbox is gone stays bound to it and fails closed, as does one LangSmith can't say
+        about.
+
+        MDA names the replacement as it named this one. Its own record of the thread still
+        names this sandbox, which MDA alone may change, so the run names it as the one it
+        replaces; the creation authority recorded for this name is forgotten first, or binding
+        the replacement with the run's would be refused.
+        """
+        thread = await THREADS.get(self.thread_id)
+        if (
+            thread is None
+            or thread.created_at >= DELETE_TIMER_DROPPED_AT
+            or self.owned_by(self.thread_id, thread.metadata) != self
+            or thread.metadata.get("kind") in _REVIEW_KINDS
+            or not await ThreadMetadata.model_validate(thread.metadata).mda_sandbox_deleted()
+        ):
+            return False
+        await SANDBOX_EXECUTION.release(self.thread_id, self.sandbox_id)
+        await self.unbind(replaced=True)
+        logger.info("Replaced a thread sandbox LangSmith's timer deleted", extra=self._log)
+        return True
 
     async def schedule_delete(
         self, *, due_at: datetime | None = None, conn: AsyncConnection | None = None
@@ -100,7 +156,8 @@ class ThreadSandbox:
 
         A thread that still exists stays bound to it, so like MDA, which never replaces a
         thread's sandbox, it fails closed; a review restarts on a successor thread
-        (``succession.succeed``). While a run of the thread still works in the sandbox, the
+        (``succession.succeed``), and a sandbox the old timer deleted is replaced
+        (``replace_expired``). While a run of the thread still works in the sandbox, the
         deletion waits for it to finish.
         """
         from openswe.sandboxes.providers.langsmith import get_async_sandbox_client

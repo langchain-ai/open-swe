@@ -15,6 +15,8 @@ while the sandbox service fails transiently; otherwise the backend hears why, fr
 or from the call that needed the sandbox. A thread and its sandbox are one: nothing replaces
 a sandbox the thread is bound to, so one that is gone leaves the run unable to open it, and
 the backend says why.
+The one exception is a sandbox the backend accepted losing (``SandboxSpec.recreate_if_missing``):
+once LangSmith confirms it gone, MDA creates the thread's sandbox again.
 
 MDA creates the sandbox with the proxy config the catalog names (``SandboxSpec.proxy_config``)
 and writes it there before each command it runs, once per run: the backend works it out
@@ -126,13 +128,20 @@ def _resolved(runtime: ManagedServerRuntime) -> SandboxDefinition | None:
     if planned is None:
         return None
     spec = planned[1]
-    return definition(spec.create, spec.sandbox_id, spec.proxy_config)
+    return definition(
+        spec.create,
+        spec.sandbox_id,
+        spec.proxy_config,
+        recreate_if_missing=spec.recreate_if_missing,
+    )
 
 
 def definition(
     create: SandboxCreate,
     sandbox_id: str | None = None,
     proxy_config: Mapping[str, JsonValue] | None = None,
+    *,
+    recreate_if_missing: bool = False,
 ) -> SandboxDefinition:
     """The sandbox MDA keeps for the run's thread, created from ``create``.
 
@@ -140,7 +149,8 @@ def definition(
     its coordinator's: MDA opens only that one and never creates it, so one that is gone
     ends the run. Without one MDA opens, or creates, a sandbox for the run's own thread; a
     task worker runs on a thread of its own, so only its adopted catalog's ID shares its
-    coordinator's.
+    coordinator's. ``recreate_if_missing`` says the backend accepted losing the thread's
+    sandbox: once LangSmith confirms it gone, MDA creates it again.
     MDA creates it with ``proxy_config`` and writes that before each command; without one,
     which only an external sandbox has, MDA leaves that existing sandbox's proxy config
     alone. The catalog's ``proxy_config`` carries the workspace's, federated cloud rules
@@ -159,6 +169,7 @@ def definition(
         run_config = {**declared_run, "env_vars": {**env_vars, **create.env_vars}}
     declared = define_sandbox(
         existing_sandbox=sandbox_id,
+        recreate_if_missing=recreate_if_missing,
         proxy_config=None if proxy_config is None else dict(proxy_config),
         run_config=run_config,
         snapshot_id=create.snapshot_id,
