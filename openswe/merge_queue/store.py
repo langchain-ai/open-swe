@@ -687,7 +687,11 @@ class MergeQueue(Record):
                     batch.policy = {**batch.policy, "observed_main_sha": snapshot.main_sha}
                 candidate = selection.candidate(snapshot)
                 assert candidate is not None
-            members = await selection.members(snapshot) if allow_main_advance else ()
+            # Homebase binds a squash candidate to the approved heads only through these.
+            squashed = any(
+                entry.parent_count == 1 for entry in snapshot.buildable[: len(candidate.members)]
+            )
+            members = await selection.members(snapshot) if allow_main_advance or squashed else ()
             superseded = batch.policy.get("superseded_attempts", 0)
             if type(superseded) is not int:
                 raise ValueError("Invalid workflow policy attempt boundary")
@@ -703,6 +707,7 @@ class MergeQueue(Record):
                 work = await NativeWork.restore(batch, attempt, references)
                 if (
                     recovery_enabled
+                    and allow_main_advance
                     and attempt.state in {"failed", "timed_out"}
                     and members
                     and work.members == members

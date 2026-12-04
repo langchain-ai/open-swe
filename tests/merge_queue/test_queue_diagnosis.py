@@ -263,7 +263,8 @@ class TestRecoveryDelivery:
 
     @pytest.mark.parametrize("outcome", ["confirmed", "replacement", "uncertain", "forbidden"])
     @pytest.mark.parametrize(
-        "reason", ["conflict", "unmergeable", "stale_head", "unresolved_threads"]
+        "reason",
+        ["conflict", "unmergeable", "stale_head", "unproven_squash", "unresolved_threads"],
     )
     async def test_conflict_notice_deduplicates_across_ticks(self, monkeypatch, outcome, reason):
         service, _, slack = await self.setup(monkeypatch)
@@ -284,6 +285,7 @@ class TestRecoveryDelivery:
         )
         request = ConflictRemoval(
             reason=reason,
+            candidate_sha="d" * 40 if reason == "unproven_squash" else None,
             repository_id=42,
             entry_id="entry-7",
             number=7,
@@ -321,6 +323,7 @@ class TestRecoveryDelivery:
                 "conflict": "merge conflicts",
                 "unmergeable": "unmergeable",
                 "stale_head": "older commit",
+                "unproven_squash": "could not prove",
                 "unresolved_threads": "review conversation",
             }[reason] in text
         if outcome == "uncertain":

@@ -84,7 +84,7 @@ class NativeQueueRuntime:
         assert validation is not None
         timeout = rule.check_response_timeout_minutes * 60
         if (
-            rule.merge_method != "MERGE"
+            rule.merge_method not in {"MERGE", "SQUASH"}
             or rule.grouping_strategy != "HEADGREEN"
             or rule.min_entries_to_merge != 1
             or policy.max_batch_size > min(rule.max_entries_to_build, rule.max_entries_to_merge)
@@ -349,7 +349,13 @@ class NativeQueueRuntime:
     ) -> dict[int, dict[str, object]]:
         assert snapshot.queue is not None
         return {
-            entry.position: entry.model_dump(exclude={"pull": {"mergeable", "review_threads"}})
+            entry.position: entry.model_dump(
+                exclude={
+                    "squash_proven": True,
+                    "squash_disproven": True,
+                    "pull": {"mergeable", "review_threads"},
+                }
+            )
             for entry in snapshot.queue.entries.nodes
             if entry.position <= cutoff
         }
@@ -584,7 +590,7 @@ class NativeQueueRuntime:
         for entry in sorted(snapshot.queue.entries.nodes, key=lambda entry: entry.position):
             pull = entry.pull
             unmergeable = entry.state == "UNMERGEABLE"
-            stale_head = entry.stale_head
+            stale_head = entry.stale_head or entry.squash_disproven
             if pull.state != "OPEN" or (
                 not unmergeable
                 and not stale_head
@@ -596,8 +602,10 @@ class NativeQueueRuntime:
                 continue
             if unmergeable:
                 reason = "unmergeable"
-            elif stale_head:
+            elif entry.stale_head:
                 reason = "stale_head"
+            elif stale_head:
+                reason = "unproven_squash"
             elif pull.mergeable == "CONFLICTING":
                 reason = "conflict"
             elif pull.review_decision == "REVIEW_REQUIRED":
@@ -619,9 +627,12 @@ class NativeQueueRuntime:
                 enqueued_at=entry.enqueued_at,
                 expires_at=now + timedelta(minutes=5),
                 reason=reason,
+                candidate_sha=entry.head_sha if reason == "unproven_squash" else None,
             )
             key = (
-                f"merge-queue-{reason}:{queue.id}:{entry.id}:{pull.head_sha}"
+                f"merge-queue-{reason}:{queue.id}:{entry.id}:{pull.head_sha}:{entry.head_sha}"
+                if reason == "unproven_squash"
+                else f"merge-queue-{reason}:{queue.id}:{entry.id}:{pull.head_sha}"
                 if reason == "stale_head"
                 else f"merge-queue-{reason}:{queue.id}:{entry.id}:{pull.head_sha}:{snapshot.main_sha}"
             )

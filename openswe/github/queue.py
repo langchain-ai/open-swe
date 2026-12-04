@@ -163,6 +163,8 @@ class NativeEntry(Snapshot):
     parent_count: int = Field(
         default=0, validation_alias=AliasPath("headCommit", "parents", "totalCount")
     )
+    squash_proven: bool = False
+    squash_disproven: bool = False
 
     @property
     def skipped(self) -> bool:
@@ -242,8 +244,13 @@ class NativeQueueSnapshot(Snapshot):
                 or entry.head_sha is None
                 or entry.head_sha in candidates
                 or entry.base_sha != previous
-                or entry.parent_count != 2
-                or entry.parents != ({"oid": previous}, {"oid": pull.head_sha})
+                or not (
+                    entry.parent_count == 2
+                    and entry.parents == ({"oid": previous}, {"oid": pull.head_sha})
+                    or entry.parent_count == 1
+                    and entry.parents == ({"oid": previous},)
+                    and entry.squash_proven
+                )
             ):
                 break
             members.append(pull)

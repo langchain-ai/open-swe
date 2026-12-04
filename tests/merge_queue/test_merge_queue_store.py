@@ -3907,3 +3907,31 @@ async def test_conflict_job_retries_contention_and_respects_pause(queue, state):
     await queue.set_paused(True, actor=operator.id)
     await worker.reconcile(payload)
     assert gateway.remove_conflict.call_args.args[0].receipt_only
+
+
+@pytest.mark.parametrize("squash", [True, False])
+async def test_native_squash_validation_signs_members_without_main_advance(queue, squash):
+    from tests.merge_queue.test_queue_controller import squash_response
+
+    policy, lease, _ = await enable_native_validation(queue)
+    if squash:
+        data = NativeQueueSnapshot.model_validate(squash_response((1, 2))).model_dump()
+        for node in data["queue"]["entries"]["nodes"]:
+            node.update(squash_proven=True, enqueued_at=datetime.now(UTC) - timedelta(seconds=90))
+        snapshot = NativeQueueSnapshot.model_validate(data)
+    else:
+        snapshot = native_snapshot((1, 2))
+
+    work = await queue.prepare_native_validation(
+        snapshot, 600, lease, policy=policy, trust="trusted-policy"
+    )
+
+    assert work is not None and work.dispatch
+    assert [member.number for member in work.members] == ([1, 2] if squash else [])
+    async with postgres.session() as session:
+        saved = await session.scalar(
+            select(Evidence).where(
+                Evidence.attempt_id == work.attempt.id, Evidence.key == "native-members"
+            )
+        )
+    assert (saved is not None) == squash

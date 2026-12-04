@@ -3,12 +3,12 @@
 import asyncio
 import hmac
 from datetime import datetime
-from typing import Literal
+from typing import Literal, Self
 from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID, uuid7
 
 import httpx2
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 from openswe.merge_queue.git import SHA
 from openswe.merge_queue.recovery import RecoveryMember
@@ -42,10 +42,19 @@ class ConflictRemoval(RecoveryMember):
         "conflict",
         "unmergeable",
         "stale_head",
+        "unproven_squash",
         "review_required",
         "changes_requested",
         "unresolved_threads",
     ] = Field(default="conflict", exclude_if=lambda value: value == "conflict")
+    candidate_sha: SHA | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def bound_candidate(self) -> Self:
+        """An unproven squash names the queue commit Robin disproved; nothing else does."""
+        if (self.reason == "unproven_squash") != (self.candidate_sha is not None):
+            raise ValueError("Only an unproven squash removal names its queue commit")
+        return self
 
 
 class ConflictRemovalResult(BaseModel):

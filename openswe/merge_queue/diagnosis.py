@@ -280,6 +280,12 @@ class QueueRecovery:
                 "GitHub built this merge queue entry from an older commit than the PR's current head.",
                 "Confirm your latest commit is pushed",
             ),
+            "unproven_squash": (
+                "Robin could not prove GitHub's squash of this PR is its approved head merged "
+                "into the queue. GitHub may have built it from an older commit, or the change "
+                "is one Robin can't check (such as a rename of a file main also edited).",
+                "Confirm your latest commit is pushed and update your branch",
+            ),
             "review_required": (
                 "GitHub requires an approving review.",
                 "Get the required approval",
