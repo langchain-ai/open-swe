@@ -460,6 +460,7 @@ def _refusal(url: httpx.URL | httpx2.URL) -> str | None:
 @pytest.fixture(autouse=True)
 def _offline(monkeypatch: pytest.MonkeyPatch) -> None:
     """Refuse real network requests; MockTransport, ASGITransport and local fakes still work."""
+    monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
     send_async = httpx.AsyncHTTPTransport.handle_async_request
     send = httpx.HTTPTransport.handle_request
     send_async2 = httpx2.AsyncHTTPTransport.handle_async_request
@@ -469,24 +470,24 @@ def _offline(monkeypatch: pytest.MonkeyPatch) -> None:
         self: httpx.AsyncHTTPTransport, request: httpx.Request
     ) -> httpx.Response:
         if refusal := _refusal(request.url):
-            raise httpx.ConnectError(refusal, request=request)
+            raise httpx.RequestError(refusal, request=request)
         return await send_async(self, request)
 
     def guarded(self: httpx.HTTPTransport, request: httpx.Request) -> httpx.Response:
         if refusal := _refusal(request.url):
-            raise httpx.ConnectError(refusal, request=request)
+            raise httpx.RequestError(refusal, request=request)
         return send(self, request)
 
     async def guarded_async2(
         self: httpx2.AsyncHTTPTransport, request: httpx2.Request
     ) -> httpx2.Response:
         if refusal := _refusal(request.url):
-            raise httpx2.ConnectError(refusal, request=request)
+            raise httpx2.RequestError(refusal, request=request)
         return await send_async2(self, request)
 
     def guarded2(self: httpx2.HTTPTransport, request: httpx2.Request) -> httpx2.Response:
         if refusal := _refusal(request.url):
-            raise httpx2.ConnectError(refusal, request=request)
+            raise httpx2.RequestError(refusal, request=request)
         return send2(self, request)
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", guarded_async)
