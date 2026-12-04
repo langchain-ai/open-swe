@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
+from langchain_core.messages import ToolMessage
 from starlette.requests import Request
 from starlette.types import Message
 
@@ -15,6 +16,28 @@ from tests.conftest import LangSmithUsers
 _TRANSCRIPT = (
     json.dumps({"type": "user", "uuid": "u1", "parentUuid": None, "message": {"content": "hi"}})
     + "\n"
+).encode()
+
+_TOOL_TRANSCRIPT = "".join(
+    json.dumps(record) + "\n"
+    for record in (
+        {"type": "user", "uuid": "u1", "parentUuid": None, "message": {"content": "hi"}},
+        {
+            "type": "assistant",
+            "uuid": "a1",
+            "parentUuid": "u1",
+            "message": {
+                "id": "m1",
+                "content": [{"type": "tool_use", "id": "c1", "name": "Bash", "input": {}}],
+            },
+        },
+        {
+            "type": "user",
+            "uuid": "r1",
+            "parentUuid": "a1",
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "c1", "content": "ok"}]},
+        },
+    )
 ).encode()
 
 
@@ -92,12 +115,14 @@ async def test_a_retry_after_a_partial_seed_replaces_what_it_seeded(
     store_metadata = threads.update
     threads.update = AsyncMock(side_effect=RuntimeError("metadata store down"))
     with pytest.raises(RuntimeError):
-        await _upload(_code("alice"))
+        await _upload(_code("alice"), _TOOL_TRANSCRIPT)
     threads.update = store_metadata
-    assert await _upload(_code("alice")) is not None
+    assert await _upload(_code("alice"), _TOOL_TRANSCRIPT) is not None
 
     first, _, retry, _ = threads.update_state.await_args_list
-    ids = [message.id for message in first.kwargs["values"]["messages"]]
+    seeded = first.kwargs["values"]["messages"]
+    assert any(isinstance(message, ToolMessage) for message in seeded)
+    ids = [message.id for message in seeded]
     assert None not in ids
     assert [message.id for message in retry.kwargs["values"]["messages"]] == ids
 

@@ -17,15 +17,17 @@ dependencies = [
     "httpx2>=2.12.0",
     "orjson>=3.12.0",
     "PyJWT>=2.13.0",
-    "cryptography>=50.0.0",
+    # cryptography 49+ ships no Intel macOS wheels; matches langgraph-api's split.
+    "cryptography>=48.0.1,<49; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+    "cryptography>=50.0.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",
     "langgraph-sdk>=0.4.14",
     "langchain[mcp]>=1.5.2",
     "langgraph>=1.2.25",
     "markdownify>=1.2.3",
     "markdown-it-py==4.3.0",
-    "langchain-anthropic>=1.7.13",
-    "langsmith[sandbox-auth]>=0.16.6",
-    "langchain-openai>=1.8.5,<2.0.0",
+    "langchain-anthropic>=1.8.0",
+    "langsmith[sandbox-auth]>=0.16.8",
+    "langchain-openai>=1.8.6,<2.0.0",
     "openai>=3.10.0",
     "langchain-fireworks>=1.8.0",
     # langchain-fireworks 1.4.2 pins a pre-release fireworks-ai; opt in explicitly so uv resolves it.
@@ -67,7 +69,7 @@ managed-deepagents = { path = "../sdks/managed-deepagents/packages/pypi", editab
 
 [tool.uv]
 constraint-dependencies = [
-    "langgraph-api==0.19.0.dev3",
+    "langgraph-api==0.19.3",
     "langgraph-runtime-inmem==0.39.0",
 ]
 

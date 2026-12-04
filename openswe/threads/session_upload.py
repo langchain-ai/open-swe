@@ -334,6 +334,7 @@ def _upload_note(target: _Target | None, session_type: SessionType) -> list[Huma
                 if isinstance(content, str)
                 else list[str | dict[str, Any]](content),
                 additional_kwargs=message.get("additional_kwargs", {}),
+                id=None,
             )
         )
     return notes

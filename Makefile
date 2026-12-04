@@ -13,6 +13,9 @@ all: help
 ifeq ($(origin POSTGRES_URI),undefined)
 POSTGRES_URI := $(shell sh scripts/dotenv_value.sh .env POSTGRES_URI)
 endif
+# Agent Server 0.19.1+ defaults to Go core on .langgraph_api/core.sqlite, which ignores the
+# Python runtime's saved threads there; keep that runtime unless FF_INMEM_CORE=true.
+dev: export FF_INMEM_CORE ?= false
 dev: $(if $(POSTGRES_URI),,postgres)
 	@if command -v lsof >/dev/null 2>&1 && lsof -nP -iTCP:2024 -sTCP:LISTEN >/dev/null 2>&1; then \
 		echo 'Port 2024 is already in use (a stale container or another backend?):' >&2; \

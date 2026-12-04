@@ -101,6 +101,7 @@ class SessionMessages:
                 tool_call_id=call_id,
                 name=name,
                 status="error" if error else "success",
+                id=None,
             )
         )
         if not self._pending:
@@ -122,7 +123,10 @@ class SessionMessages:
         for call_id in list(self._pending):
             self.messages.append(
                 ToolMessage(
-                    content=MISSING_TOOL_RESULT, tool_call_id=call_id, name=self._calls[call_id]
+                    content=MISSING_TOOL_RESULT,
+                    tool_call_id=call_id,
+                    name=self._calls[call_id],
+                    id=None,
                 )
             )
         self._pending.clear()

@@ -43,6 +43,8 @@ from tests.support.postgres import MigratedTemplate, isolated_database
 # What `langgraph dev` sets for its in-memory runtime; langgraph_api.config reads them on import.
 os.environ.setdefault("REDIS_URI", "fake")
 os.environ.setdefault("DATABASE_URI", ":memory:")
+# The Python in-memory runtime, as `make dev` runs it; Go core would need its gRPC server.
+os.environ.setdefault("FF_INMEM_CORE", "false")
 # A test that wants the stall watchdog turns it back on.
 os.environ.setdefault("EVENT_LOOP_STALL_MS", "0")
 
