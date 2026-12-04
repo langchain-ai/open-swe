@@ -103,19 +103,20 @@ class NativeQueueRuntime:
         trust = config.native_trust
         history = await queue.native_validation_history(lease)
         previous = history[0] if history else None
+        batch = previous.batch if previous else await queue.active_native_batch(lease)
         for work in history:
             if work.attempt.state == "succeeded" and snapshot.main_sha != work.request.workflow_sha:
                 landed = False
                 for candidate_sha in (*work.accepted_candidates, work.request.candidate_sha):
                     if await repo.merge_base(candidate_sha, snapshot.main_sha) == candidate_sha:
                         await queue.record_native_landing(work, lease)
-                        previous, landed = None, True
+                        previous, batch, landed = None, None, True
                         break
                 if landed:
                     break
         policy = (
-            QueuePolicy.model_validate(previous.batch.policy["policy"])
-            if previous is not None and previous.batch.policy.get("trust") == trust
+            QueuePolicy.model_validate(batch.policy["policy"])
+            if batch is not None and batch.policy.get("trust") == trust
             else config.policy
         )
         timeout = await self._timeout(repo, policy)
@@ -127,11 +128,7 @@ class NativeQueueRuntime:
             actual_digest = hashlib.sha256(workflow).hexdigest() if workflow is not None else None
         if config.workflow_digest is not None and actual_digest != config.workflow_digest:
             raise ValueError("Queue workflow changed")
-        main_advance = (
-            await self._validation_advance_from(repo, snapshot, previous.batch)
-            if previous
-            else None
-        )
+        main_advance = await self._validation_advance_from(repo, snapshot, batch) if batch else None
         work = await queue.prepare_native_validation(
             snapshot,
             timeout,
@@ -177,6 +174,10 @@ class NativeQueueRuntime:
                 await queue.record_evidence(work.attempt.id, "dispatch-policy-deferred", {}, lease)
                 return
             except DispatchRejected as exc:
+                if exc.status == 409 and await self._discard_outdated_dispatch(
+                    queue, repo, work, lease
+                ):
+                    return
                 await queue.record_evidence(
                     work.attempt.id, "dispatch-rejected", {"status": exc.status}, lease
                 )
@@ -291,6 +292,36 @@ class NativeQueueRuntime:
                 workflow_digest=config.workflow_digest if config.sync_workflow_policy else None,
                 members=work.members,
             )
+
+    async def _discard_outdated_dispatch(
+        self, queue: MergeQueue, repo: RepoClient, work: NativeWork, lease: Lease
+    ) -> bool:
+        """Drop an attempt the gateway refused because GitHub rebuilt its candidate first.
+
+        The gateway rejects a request whose main or candidate is no longer current before it
+        records a receipt, so nothing ran and the attempt should not spend the batch's budget.
+        """
+        try:
+            snapshot = await repo.native_queue(queue.target_branch)
+        except Exception:
+            logger.exception(
+                "Queue could not reread GitHub after a rejected dispatch",
+                extra={"attempt_id": str(work.attempt.id)},
+            )
+            return False
+        if not work.outdated_by(snapshot) or not await queue.discard_undispatched_attempt(
+            work, lease
+        ):
+            return False
+        logger.info(
+            "Queue dispatch raced a GitHub candidate rebuild; validating the new candidate",
+            extra={
+                "attempt_id": str(work.attempt.id),
+                "tested_main": work.request.workflow_sha,
+                "current_main": snapshot.main_sha,
+            },
+        )
+        return True
 
     async def _main_advance_from(
         self, repo: RepoClient, snapshot: NativeQueueSnapshot, batch: Batch

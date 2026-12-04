@@ -194,6 +194,13 @@ class NativeWork:
             return candidate
         return None
 
+    def outdated_by(self, snapshot: NativeQueueSnapshot) -> bool:
+        """Whether GitHub moved main or rebuilt this request's candidate since it was made."""
+        return (
+            snapshot.main_sha != self.request.workflow_sha
+            or self.request.candidate_sha not in snapshot.candidates
+        )
+
     async def replacement(
         self,
         snapshot: NativeQueueSnapshot,
@@ -593,6 +600,11 @@ class MergeQueue(Record):
                     await self._invalidate(session, batch, now, None)
                     return None
                 if batch.deadline <= now:
+                    if (
+                        await session.scalar(select(Attempt.id).where(Attempt.batch_id == batch.id))
+                        is None
+                    ):
+                        await self._invalidate(session, batch, now, None)
                     return None
                 policy = QueuePolicy.model_validate(batch.policy["policy"])
             else:
@@ -841,6 +853,29 @@ class MergeQueue(Record):
                     raise ValueError("Validation evidence does not match its saved request and run")
             await self._save_evidence(session, attempt, "validation-result", evidence)
             attempt.state, attempt.finished_at = "succeeded" if succeeded else "failed", now
+
+    async def discard_undispatched_attempt(self, work: NativeWork, lease: Lease) -> bool:
+        """Forget a running attempt that never started a run, returning its budget."""
+        async with self._locked(lease) as (session, _, _):
+            attempt = await self._attempt(session, work.attempt.id)
+            batch = await self._batch(session, attempt.batch_id)
+            started = await session.scalar(
+                select(Evidence.id).where(
+                    Evidence.attempt_id == attempt.id,
+                    Evidence.key.in_(("validation-run", "validation-result")),
+                )
+            )
+            if batch.state != "active" or attempt.state != "running" or started is not None:
+                return False
+            await session.delete(attempt)
+            return True
+
+    async def active_native_batch(self, lease: Lease) -> Batch | None:
+        """Read the active batch, which has no attempts after a raced dispatch is discarded."""
+        async with self._locked(lease) as (session, _, _):
+            return await session.scalar(
+                select(Batch).where(Batch.queue_id == self.id, Batch.state == "active")
+            )
 
     async def native_validation_history(self, lease: Lease) -> list[NativeWork]:
         """Read the active batch's attempts, newest first, including superseded successes."""

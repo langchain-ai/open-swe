@@ -1504,6 +1504,26 @@ async def enable_native_validation(
     return policy, await claim(queue), operator
 
 
+async def test_expired_batch_without_attempts_makes_way_for_a_new_batch(queue):
+    policy, lease, _ = await enable_native_validation(queue)
+    snapshot = native_snapshot((1, 2, 3, 4, 5, 6))
+    kwargs = {"policy": policy, "trust": "trusted-policy", "allow_main_advance": True}
+    work = await queue.prepare_native_validation(snapshot, 600, lease, **kwargs)
+    assert work is not None and await queue.discard_undispatched_attempt(work, lease)
+    async with postgres.session() as session:
+        await session.execute(
+            update(Batch)
+            .where(Batch.id == work.batch.id)
+            .values(deadline=func.clock_timestamp() - timedelta(seconds=1))
+        )
+    advance = {"main_advance_from": work.batch.base_sha}
+    assert await queue.prepare_native_validation(snapshot, 600, lease, **kwargs, **advance) is None
+    assert (await queue.history(work.batch.id)).batch.state == "invalidated"
+    fresh = await queue.prepare_native_validation(snapshot, 600, lease, **kwargs)
+    assert fresh is not None and fresh.dispatch
+    assert fresh.batch.id != work.batch.id and fresh.attempt.number == 1
+
+
 async def test_native_selection_survives_restart_and_recovers_ac_before_def(queue):
     policy, lease, _ = await enable_native_validation(queue)
     work = await queue.prepare_native_validation(
@@ -1850,6 +1870,8 @@ async def test_native_success_cannot_authorize_stale_or_paused_work(queue, fault
         "dispatch_response_lost",
         "dispatch_policy_mismatch",
         "rejected_dispatch_cleanup",
+        "dispatch_raced_main",
+        "dispatch_raced_dequeue",
         "report_policy_mismatch",
         "policy_discovery",
         "policy_requires_recovery",
@@ -1903,6 +1925,8 @@ async def test_native_runtime_recovers_publication_without_revoking_verified_suc
         "force_merge_failed_run",
         "policy_adoption_with_main_advance",
         "policy_revokes_main_advance",
+        "dispatch_raced_main",
+        "dispatch_raced_dequeue",
     }:
         config = config.model_copy(update={"allow_main_advance": True})
     if fault == "protected_main":
@@ -2011,6 +2035,13 @@ async def test_native_runtime_recovers_publication_without_revoking_verified_suc
                 return httpx2.Response(report_status)
         elif fault == "rejected_dispatch_cleanup" and len(sent) == 1:
             return httpx2.Response(409)
+        elif fault == "dispatch_raced_main" and len(sent) == 1:
+            repo.native_queue.return_value = native_snapshot((1, 2, 3, 4, 5, 6), main="d" * 40)
+            repo.merge_base = AsyncMock(side_effect=lambda base, head: base)
+            return httpx2.Response(409)
+        elif fault == "dispatch_raced_dequeue" and len(sent) == 1:
+            repo.native_queue.return_value = native_snapshot((2, 3, 4, 5, 6))
+            return httpx2.Response(409)
         elif fault == "slow_dispatch":
             await asyncio.sleep(6)
         elif fault == "dispatch_tuning":
@@ -2099,6 +2130,17 @@ async def test_native_runtime_recovers_publication_without_revoking_verified_suc
         assert len(sent) == count
         assert await QueueConfiguration.load(queue.bound_routing_id) == configured
         policy_revision = 2
+    if fault in {"dispatch_raced_main", "dispatch_raced_dequeue"}:
+        raced = ValidationRequest.model_validate(json.loads(sent[0].content)["contract"])
+        deadline = (await queue.history(raced.batch_id)).batch.deadline
+        assert (await queue.history(raced.batch_id)).attempts == []
+        await reconcile()
+        retry = [r for r in sent if r.url.path.endswith("/dispatch")][-1]
+        retried = ValidationRequest.model_validate(json.loads(retry.content)["contract"])
+        history = await queue.history(raced.batch_id)
+        assert retried.batch_id == raced.batch_id and retried.candidate_sha != raced.candidate_sha
+        assert history.batch.deadline == deadline
+        assert [attempt.number for attempt in history.attempts] == [1]
     if fault == "rejected_dispatch_cleanup":
         rejected = ValidationRequest.model_validate(json.loads(sent[0].content)["contract"])
         # Older rejected attempts lack the marker that suppresses receipt-less cleanup.
@@ -2259,7 +2301,15 @@ async def test_native_runtime_recovers_publication_without_revoking_verified_suc
     assert history.attempts[-1].state == "succeeded"
     assert all(evidence.key != "validation-revoked" for evidence in history.evidence)
     assert len([r for r in sent if r.url.path.endswith("/dispatch")]) == (
-        2 if fault in {"dispatch_policy_mismatch", "rejected_dispatch_cleanup"} else 1
+        2
+        if fault
+        in {
+            "dispatch_policy_mismatch",
+            "rejected_dispatch_cleanup",
+            "dispatch_raced_main",
+            "dispatch_raced_dequeue",
+        }
+        else 1
     )
     successes = [
         r
