@@ -576,14 +576,30 @@ class PendingReview(BaseModel):
         """Edit a pending comment; REST answers 404 for comments that are not yet submitted."""
         if not body.strip():
             raise HTTPException(422, "comment body is required")
+        comment = await cls._own_comment(pull, comment_id, login=login)
+        await pull.edit_pending_comment(comment.node_id, body)
+        return await cls.reload(pull, login=login)
+
+    @classmethod
+    async def delete_comment(
+        cls, repository: RepoClient, pull: PullRequestClient, comment_id: int, *, login: str
+    ) -> Self | None:
+        """Delete a comment of the viewer's pending review, never a submitted or someone else's."""
+        await cls._own_comment(pull, comment_id, login=login)
+        await repository.delete_review_comment(comment_id)
+        return await cls.load(pull, login=login)
+
+    @classmethod
+    async def _own_comment(
+        cls, pull: PullRequestClient, comment_id: int, *, login: str
+    ) -> PendingReviewComment:
         pending = await cls.load(pull, login=login)
         comment = (
             next((c for c in pending.comments if c.id == comment_id), None) if pending else None
         )
         if comment is None:
             raise HTTPException(404, "comment is not in your pending review")
-        await pull.edit_pending_comment(comment.node_id, body)
-        return await cls.reload(pull, login=login)
+        return comment
 
     @classmethod
     async def discard(cls, pull: PullRequestClient, *, login: str) -> bool:
