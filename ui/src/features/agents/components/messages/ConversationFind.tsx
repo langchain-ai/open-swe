@@ -43,7 +43,7 @@ class ConversationSearch {
         !(node instanceof Text) ||
         !parent ||
         parent.closest(
-          'button, time, svg, [hidden], [inert], [aria-hidden="true"], .sr-only, [role="status"], [role="timer"]'
+          'button, time, svg, [hidden], [inert], [aria-hidden="true"], .sr-only, [role="status"], [role="timer"], [data-find-ignore]'
         )
       )
         continue

@@ -1,20 +1,8 @@
-import { useEffect, useState } from "react"
-
-import { formatRelativeTime } from "@/lib/utils"
+import { useRelativeTime } from "@/lib/useRelativeTime"
 
 export function RelativeTimestamp({ value }: { value: string }) {
   const timestamp = new Date(value).getTime()
-  const [label, setLabel] = useState(() => formatRelativeTime(timestamp))
-
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>
-    const update = () => {
-      setLabel(formatRelativeTime(timestamp))
-      timer = setTimeout(update, 1000)
-    }
-    update()
-    return () => clearTimeout(timer)
-  }, [timestamp])
+  const label = useRelativeTime(timestamp)
 
   return (
     <time

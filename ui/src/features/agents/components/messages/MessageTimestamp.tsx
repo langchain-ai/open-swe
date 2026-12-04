@@ -1,8 +1,9 @@
-import { Button } from "@langchain/macaw-components/Button"
-import { toast } from "sonner"
+import { Tooltip } from "@langchain/macaw-components/Tooltip"
 
 import { formatCost } from "@/features/agents/lib/contextUsage"
 import type { Cost } from "@/features/agents/lib/contextUsage"
+import { useRelativeTime } from "@/lib/useRelativeTime"
+import { cn } from "@/lib/utils"
 
 type MessageTimestampProps = {
   timestamp: string
@@ -13,23 +14,9 @@ type MessageTimestampProps = {
   className?: string
 }
 
-const timeFormatter = new Intl.DateTimeFormat(undefined, {
-  hour: "numeric",
-  minute: "2-digit",
-  second: "2-digit",
-})
-
-const datedTimeFormatter = new Intl.DateTimeFormat(undefined, {
-  month: "short",
-  day: "numeric",
-  hour: "numeric",
-  minute: "2-digit",
-  second: "2-digit",
-})
-
-const fullFormatter = new Intl.DateTimeFormat(undefined, {
+const absoluteFormatter = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
-  timeStyle: "medium",
+  timeStyle: "short",
 })
 
 function parseTimestamp(value?: string | null): Date | null {
@@ -38,62 +25,44 @@ function parseTimestamp(value?: string | null): Date | null {
   return Number.isNaN(date.getTime()) ? null : date
 }
 
-function isSameLocalDay(a: Date, b: Date): boolean {
-  return (
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate()
-  )
-}
-
-function shortTimestamp(date: Date): string {
-  return isSameLocalDay(date, new Date())
-    ? timeFormatter.format(date)
-    : datedTimeFormatter.format(date)
-}
-
 export function MessageTimestamp({
   timestamp,
   startedAt,
   cost,
   align = "left",
-  className = "",
+  className,
 }: MessageTimestampProps) {
   const date = parseTimestamp(timestamp)
-  if (!date) return null
+  const label = useRelativeTime(date?.getTime() ?? null)
+  if (!date || !label) return null
 
+  const updated = absoluteFormatter.format(date)
   const startDate = parseTimestamp(startedAt)
+  const started = startDate && absoluteFormatter.format(startDate)
   const title =
-    startDate && Math.abs(date.getTime() - startDate.getTime()) >= 1000
-      ? `Started ${fullFormatter.format(startDate)} · Last updated ${fullFormatter.format(date)}`
-      : fullFormatter.format(date)
+    started && started !== updated
+      ? `Started ${started} · Last updated ${updated}`
+      : updated
 
   return (
     <div
-      className={`flex ${align === "right" ? "justify-end" : "justify-start"} ${className}`}
+      className={cn(
+        "flex",
+        align === "right" ? "justify-end" : "justify-start",
+        className
+      )}
     >
-      <Button
-        color="secondary"
-        variant="plain"
-        size="xs"
-        type="button"
-        aria-label={`Copy timestamp: ${title}`}
-        title={`${title} · Click to copy`}
-        onClick={async () => {
-          try {
-            await navigator.clipboard.writeText(date.toISOString())
-            toast.success("Timestamp copied")
-          } catch {
-            toast.error(
-              "Unable to copy timestamp. Check clipboard permissions."
-            )
-          }
-        }}
-        className="h-auto cursor-pointer rounded-xs border-0 px-0 leading-4 text-tertiary tabular-nums select-none hover:text-primary focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"
-      >
-        <time dateTime={date.toISOString()}>{shortTimestamp(date)}</time>
-        {cost && ` · ${formatCost(cost)}`}
-      </Button>
+      <Tooltip title={title}>
+        <span
+          tabIndex={0}
+          data-find-ignore
+          className="cursor-default rounded-xs text-xxs leading-4 text-tertiary tabular-nums select-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"
+        >
+          <time dateTime={date.toISOString()}>{label}</time>
+          <span className="sr-only">, {title}</span>
+          {cost && ` · ${formatCost(cost)}`}
+        </span>
+      </Tooltip>
     </div>
   )
 }

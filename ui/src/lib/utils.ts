@@ -22,10 +22,9 @@ export function formatElapsed(ms: number): string {
   return `${Math.floor(secs / 3600)}h ${Math.floor((secs % 3600) / 60)}m ${secs % 60}s`
 }
 
-/**
- * Intl.RelativeTimeFormat instance for formatting relative times.
- */
-const rtf = new Intl.RelativeTimeFormat("en", { numeric: "auto" })
+const secondsFormat = new Intl.RelativeTimeFormat("en", { numeric: "auto" })
+/** Durations are rounded, so calendar words like "yesterday" could name the wrong day. */
+const rtf = new Intl.RelativeTimeFormat("en", { numeric: "always" })
 
 /**
  * Format a timestamp as a relative time string.
@@ -33,7 +32,7 @@ const rtf = new Intl.RelativeTimeFormat("en", { numeric: "auto" })
  * @returns The relative time string.
  *
  * @example
- * formatRelativeTime(Date.now()) // "just now"
+ * formatRelativeTime(Date.now()) // "now"
  * formatRelativeTime(Date.now() - 1000) // "1 second ago"
  * formatRelativeTime(Date.now() - 60 * 1000) // "1 minute ago"
  * formatRelativeTime(Date.now() - 60 * 60 * 1000) // "1 hour ago"
@@ -44,7 +43,8 @@ export function formatRelativeTime(ts: number): string {
   const diffMs = ts - Date.now() // negative for past
   const absMs = Math.abs(diffMs)
 
-  if (absMs < 60_000) return rtf.format(Math.round(diffMs / 1000), "second")
+  if (absMs < 60_000)
+    return secondsFormat.format(Math.round(diffMs / 1000), "second")
   if (absMs < 60 * 60_000)
     return rtf.format(Math.round(diffMs / 60_000), "minute")
   if (absMs < 24 * 60 * 60_000) {

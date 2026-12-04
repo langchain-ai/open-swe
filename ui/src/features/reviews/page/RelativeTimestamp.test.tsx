@@ -34,6 +34,9 @@ it("updates as time passes, retains the full timestamp, and cleans up on replace
   act(() => vi.advanceTimersByTime(1000))
   expect(screen.getByText("11 seconds ago")).toBeTruthy()
 
+  rerender(<RelativeTimestamp value="2026-10-19T11:04:01Z" />)
+  expect(screen.getByText("1 day ago")).toBeTruthy()
+
   unmount()
   expect(vi.getTimerCount()).toBe(0)
 })
