@@ -1574,12 +1574,13 @@ async function handleNavigation(tab: Tab, event, url, inNewTab = false) {
   }
 }
 
-function showEditContextMenu(tab: Tab, params) {
+function showEditContextMenu(tab: Tab, params: Electron.ContextMenuParams) {
   const { editFlags, isEditable, misspelledWord, dictionarySuggestions } =
     params;
   const linkURL = params.linkURL;
   const hasSelection = params.selectionText.trim().length > 0;
-  if (!isEditable && !hasSelection && !linkURL) return;
+  const canCopyImage = params.mediaType === "image" && params.hasImageContents;
+  if (!isEditable && !hasSelection && !linkURL && !canCopyImage) return;
   const template = [];
   if (isEditable && misspelledWord) {
     for (const suggestion of dictionarySuggestions)
@@ -1620,6 +1621,13 @@ function showEditContextMenu(tab: Tab, params) {
     template.push({
       label: "Copy Link Address",
       click: () => clipboard.writeText(linkURL),
+    });
+  }
+  if (canCopyImage) {
+    if (template.length) template.push({ type: "separator" });
+    template.push({
+      label: "Copy Image",
+      click: () => tab.webContents.copyImageAt(params.x, params.y),
     });
   }
   Menu.buildFromTemplate(template).popup();
