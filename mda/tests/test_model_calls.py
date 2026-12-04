@@ -22,6 +22,7 @@ from langchain.agents.middleware.types import (
     ModelResponse,
 )
 from langchain_anthropic import ChatAnthropic
+from langchain_anthropic import StreamChunkTimeoutError as AnthropicStreamChunkTimeoutError
 from langchain_anthropic.chat_models import AnthropicConnectionError, AnthropicTimeoutError
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
 from langchain_core.exceptions import ModelRefusalError
@@ -39,7 +40,6 @@ from langchain_core.outputs import ChatGenerationChunk
 from langchain_core.runnables import RunnableBinding
 from langchain_core.tools import tool
 from langchain_fireworks import ChatFireworks
-from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_google_genai.chat_models import ChatGoogleGenerativeAIError
 from langchain_openai import ChatOpenAI
 from langchain_openai.chat_models._client_utils import StreamChunkTimeoutError
@@ -69,7 +69,7 @@ from rt.model_calls import (
     model_call_guards,
 )
 from rt.model_retries import ModelCallTimeoutError, ModelRetriesMiddleware
-from rt.models import ModelSpec, build_model, streams_promptly
+from rt.models import ModelSpec, build_model
 from rt.run_prompt import RunPromptMiddleware, ThreadPromptMiddleware
 from rt.run_tools import RunModelCallLimit
 from rt.tracing import TurnTrace
@@ -433,13 +433,40 @@ _RETRIED_ANTHROPIC = ChatAnthropic(
         (_RETRIED_OPENAI, ["runaway"], 2, True),
         # A reply that runs away again goes to the fallback rather than a third attempt.
         (_RETRIED_OPENAI, ["runaway"] * 6, 2, False),
-        # A stalled stream is not a deadline: the runaway after it still gets its retry.
+        # A stream that stalls after its first chunk is not a deadline: the runaway after
+        # it still gets its retry.
         (_RETRIED_OPENAI, ["stall", "runaway"], 3, True),
         (_RETRIED_ANTHROPIC, ["runaway"], 1, True),
+        # The integration's `stream_chunk_timeout` firing before any chunk counts as one.
+        (_RETRIED_OPENAI, ["silent"], 2, True),
+        (_RETRIED_OPENAI, ["silent"] * 6, 2, False),
+        (_RETRIED_OPENAI, ["silent", "runaway"], 2, False),
+        (_RETRIED_ANTHROPIC, ["silent-anthropic"] * 6, 2, False),
+        (
+            ChatOpenAI(
+                model="grok-4.7",
+                api_key=SecretStr("test"),
+                base_url="https://gateway.smith.langchain.com/xai/v1",
+                max_retries=0,
+            ),
+            ["silent", "silent"],
+            3,
+            True,
+        ),
     ],
-    ids=["openai-recovers", "openai-runs-away-again", "stall-then-runaway", "anthropic-unbounded"],
+    ids=[
+        "openai-recovers",
+        "openai-runs-away-again",
+        "stall-then-runaway",
+        "anthropic-unbounded",
+        "silent-then-answers",
+        "silent-again",
+        "silent-then-runaway",
+        "anthropic-silent-again",
+        "grok-silent-twice-then-answers",
+    ],
 )
-async def test_a_runaway_openai_attempt_is_retried_once_on_openai(
+async def test_model_timeout_retry_policy(
     monkeypatch: pytest.MonkeyPatch,
     model: BaseChatModel,
     script: list[str],
@@ -454,7 +481,13 @@ async def test_a_runaway_openai_attempt_is_retried_once_on_openai(
         models.append(request.model)
         step = script[len(models) - 1] if len(models) <= len(script) else "answer"
         if step == "stall":
+            raise StreamChunkTimeoutError(120.0, model_name="gpt-6.2-sol", chunks_received=3)
+        if step == "silent":
             raise StreamChunkTimeoutError(120.0, model_name="gpt-6.2-sol")
+        if step == "silent-anthropic":
+            raise AnthropicStreamChunkTimeoutError(
+                120.0, model_name="claude-opus-5-5", phase="stream_open"
+            )
         if step == "runaway":
             await asyncio.sleep(0.2)
         return ModelResponse(result=[AIMessage(content="answered")])
@@ -468,7 +501,7 @@ async def test_a_runaway_openai_attempt_is_retried_once_on_openai(
     if answered:
         assert (await call).result[0].content == "answered"
     else:
-        with pytest.raises(ModelCallTimeoutError):
+        with pytest.raises(TimeoutError):
             await call
     assert models == [model] * attempts
 
@@ -1598,7 +1631,6 @@ async def test_streamed_partial_output_is_superseded_on_retry_or_fallback(
     monkeypatch: pytest.MonkeyPatch,
     outcome: str,
 ) -> None:
-    from langchain_core.messages import AIMessageChunk
     from langchain_core.outputs import ChatGenerationChunk
 
     attempts = 0
@@ -1693,7 +1725,7 @@ async def test_streamed_partial_output_is_superseded_on_retry_or_fallback(
         ),
         AnthropicTimeoutError(request=httpx2.Request("POST", "https://gateway")),
         # Streams that keep stalling are retried like any other transient failure.
-        StreamChunkTimeoutError(120.0, model_name="gpt-6.2-sol"),
+        StreamChunkTimeoutError(120.0, model_name="gpt-6.2-sol", chunks_received=3),
     ],
     ids=type,
 )
@@ -1804,127 +1836,3 @@ async def test_credential_and_policy_failures_do_not_retry_models(
         assert "private-policy" not in text
     if status == 424:
         assert "ANTHROPIC_API_KEY" in text
-
-
-def _streaming_openai(name: str, *, streaming: bool = True) -> ChatOpenAI:
-    return ChatOpenAI(model=name, api_key=SecretStr("test"), max_retries=0, streaming=streaming)
-
-
-async def _openai_stream(
-    self: ChatOpenAI,
-    messages: list[BaseMessage],
-    stop: list[str] | None = None,
-    run_manager: object = None,
-    **kwargs: object,
-) -> AsyncIterator[ChatGenerationChunk]:
-    """Hangs on ``hangs``; otherwise opens the stream empty, thinks, then answers."""
-    if self.model_name == "hangs":
-        await asyncio.sleep(60)
-    opening = ChatGenerationChunk(message=AIMessageChunk(content=""))
-    if isinstance(run_manager, AsyncCallbackManagerForLLMRun):
-        await run_manager.on_llm_new_token("", chunk=opening)
-    yield opening
-    await asyncio.sleep(0.2)
-    yield ChatGenerationChunk(message=AIMessageChunk(content=f"answered by {self.model_name}"))
-
-
-async def _first_output_call(
-    model: BaseChatModel, fallback: BaseChatModel
-) -> tuple[str, list[str]]:
-    """The reply, and the models tried, through an agent's retries with a 50ms first-output wait."""
-    tried: list[str] = []
-
-    async def call(request: ModelRequest) -> ModelResponse:
-        tried.append(cast(ChatOpenAI, request.model).model_name)
-        reply = await request.model.ainvoke([HumanMessage(content="hi")])
-        return ModelResponse(result=[reply])
-
-    retries = next(g for g in model_call_guards() if isinstance(g, ModelRetriesMiddleware))
-    retries._first_output_seconds = 0.05
-    answer = await call_with_fallback(
-        ModelRequest(model=model, messages=[]),
-        lambda request: retries.awrap_model_call(request, call),
-        lambda: fallback,
-        backoff_schedule=(0.0,),
-    )
-    return answer.result[0].text, tried
-
-
-@pytest.mark.parametrize(
-    ("model", "tried"),
-    [
-        # Nothing back, twice: the fallback answers, minutes before the request timeout.
-        pytest.param("hangs", ["hangs", "hangs", "backup"], id="hangs"),
-        # The empty start of the stream is the provider answering; thinking may follow.
-        pytest.param("thinks", ["thinks"], id="streamed-start"),
-    ],
-)
-async def test_an_attempt_that_hears_nothing_back_is_retried_once_then_fails_over(
-    monkeypatch: pytest.MonkeyPatch, model: str, tried: list[str]
-) -> None:
-    monkeypatch.setattr(ChatOpenAI, "_astream", _openai_stream)
-    monkeypatch.setattr("rt.model_retries.random.uniform", lambda *args: 0.0)
-    monkeypatch.setattr("rt.model_retries.get_stream_writer", lambda: lambda event: None)
-
-    text, models = await _first_output_call(_streaming_openai(model), _streaming_openai("backup"))
-
-    assert models == tried
-    assert text == f"answered by {tried[-1]}"
-
-
-def test_a_subagent_waits_on_its_provider_as_before() -> None:
-    retries = next(
-        g for g in model_call_guards(subagent=True) if isinstance(g, ModelRetriesMiddleware)
-    )
-
-    assert retries._first_output_seconds is None
-
-
-@pytest.mark.parametrize(
-    ("model", "timed"),
-    [
-        pytest.param(_streaming_openai("gpt"), True, id="openai"),
-        pytest.param(
-            ChatAnthropic(model_name="opus", api_key=SecretStr("test"), streaming=True),
-            True,
-            id="anthropic",
-        ),
-        pytest.param(_streaming_openai("gpt").bind_tools([]), True, id="bound"),
-        # A model that does not stream sends nothing until its whole reply is written.
-        pytest.param(_streaming_openai("gpt", streaming=False), False, id="not-streaming"),
-        # xAI and Baseten models are ChatOpenAI too, but their providers are not measured.
-        pytest.param(
-            ChatOpenAI(
-                model="grok-4.7",
-                api_key=SecretStr("test"),
-                base_url="https://api.x.ai/v1",
-                streaming=True,
-            ),
-            False,
-            id="xai",
-        ),
-        pytest.param(
-            ChatOpenAI(
-                model="gpt",
-                api_key=SecretStr("test"),
-                base_url="https://gateway.smith.langchain.com/openai/v1",
-                streaming=True,
-            ),
-            True,
-            id="openai-through-gateway",
-        ),
-        pytest.param(_FIREWORKS, False, id="fireworks"),
-        # Gemini thinks for minutes at times before it streams.
-        pytest.param(
-            ChatGoogleGenerativeAI(
-                model="gemini-4-neon", api_key=SecretStr("test"), streaming=True
-            ),
-            False,
-            id="gemini",
-        ),
-    ],
-)
-def test_only_promptly_streaming_providers_wait_for_first_output(
-    model: object, timed: bool
-) -> None:
-    assert streams_promptly(model) is timed

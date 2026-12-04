@@ -78,19 +78,12 @@ def calls_openai(model: object) -> bool:
     return base.hostname == "api.openai.com" or base.path.rstrip("/").endswith("/openai/v1")
 
 
-def streams_promptly(model: object) -> bool:
-    """Whether a healthy call to ``model`` streams something back within seconds.
-
-    Only OpenAI and Anthropic are measured to. A model that does not stream sends
-    nothing until its whole reply is written, and Gemini thinks before it streams, for
-    minutes at times.
-    """
+def is_first_chunk_deadline(model: object, error: Exception) -> bool:
+    """Use the shorter retry budget only for first-chunk stalls on OpenAI or Anthropic."""
+    if not isinstance(error, TimeoutError) or getattr(error, "chunks_received", None) != 0:
+        return False
     model = _unbound(model)
-    return (
-        (isinstance(model, ChatAnthropic) or calls_openai(model))
-        and getattr(model, "streaming", False) is True
-        and getattr(model, "disable_streaming", True) is False
-    )
+    return isinstance(model, ChatAnthropic) or calls_openai(model)
 
 
 def build_model(spec: ModelSpec) -> BaseChatModel:
