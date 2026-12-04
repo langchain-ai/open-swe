@@ -14,6 +14,8 @@ function isDesktopCommandId(value) {
 
 contextBridge.exposeInMainWorld("openSweDesktop", {
   isDesktop: true,
+  getLangSmithAccess: () => ipcRenderer.invoke("desktop:langsmith-access"),
+  getBackendUrl: () => ipcRenderer.invoke("desktop:backend-url"),
   onCommand: (callback) => {
     const listener = (_event, commandId) => {
       if (isDesktopCommandId(commandId)) callback(commandId);

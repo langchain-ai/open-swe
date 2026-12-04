@@ -119,11 +119,47 @@ const server = http.createServer(async (request, response) => {
     return send(response, 200, { session: pending.session, expires_in: 3600 });
   }
 
+  if (
+    url.pathname === "/runs/query" &&
+    request.headers.origin === "robin://app"
+  ) {
+    const cors = { "access-control-allow-origin": "robin://app" };
+    if (request.method === "OPTIONS") {
+      response.writeHead(204, {
+        ...cors,
+        "access-control-allow-methods": "POST",
+        "access-control-allow-headers":
+          "authorization, content-type, x-langsmith-client, x-organization-id, x-tenant-id, x-user-id",
+      });
+      return response.end();
+    }
+    if (request.method === "POST") {
+      return request.headers.authorization === "Bearer stub-access-token"
+        ? send(response, 200, { runs: [] }, cors)
+        : send(response, 401, { detail: "not authenticated" }, cors);
+    }
+  }
+
   const signedIn = (request.headers.cookie || "").includes("osw_session=");
   if (!signedIn) {
     if (url.pathname === "/dashboard/api/me")
       console.log("  ✗ /me without a session cookie");
     return send(response, 401, { detail: "not authenticated" });
+  }
+  if (
+    url.pathname === "/dashboard/api/auth/desktop/langsmith-access" &&
+    request.method === "POST"
+  ) {
+    return send(response, 200, {
+      api_url: `http://127.0.0.1:${port}`,
+      expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+      headers: {
+        Authorization: "Bearer stub-access-token",
+        "X-Organization-Id": "stub-org",
+        "X-Tenant-Id": "stub-workspace",
+        "X-User-Id": "stub-user",
+      },
+    });
   }
   if (url.pathname === "/dashboard/api/me") {
     console.log("  ✓ /me carried the session cookie — desktop login works");

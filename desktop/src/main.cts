@@ -42,6 +42,7 @@ const { DesktopLinks } = require("./desktop-links.cjs");
 const { DesktopEnvironments } = require("./desktop-environments.cjs");
 const { CloseConfirmation } = require("./close-confirmation.cjs");
 const { LifecycleLog } = require("./lifecycle-log.cjs");
+const { LangSmithAccessCache } = require("./langsmith-access.cjs");
 const {
   APP_ORIGIN,
   APP_URL,
@@ -58,6 +59,7 @@ const {
   isAppUrl,
   headersFramedByApp,
   isConnectProvider,
+  isCredentialRequestUrl,
   isTrustedPermissionRequest,
   isTrustedProxyRequest,
   localCallbackUrl,
@@ -123,6 +125,22 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 let backendUrl = null;
+
+const langsmithAccess = new LangSmithAccessCache();
+
+/** The LangSmith access the current backend grants the signed-in session, if any. */
+async function currentLangSmithAccess() {
+  const backend = backendUrl;
+  if (!backend) return null;
+  const [cookie] = await session.defaultSession.cookies.get({
+    url: backend,
+    name: SESSION_COOKIE_NAME,
+  });
+  if (!cookie || backend !== backendUrl) return null;
+  const access = await langsmithAccess.forSession(backend, cookie.value);
+  return backend === backendUrl ? access : null;
+}
+
 // The backend the app started on; `backendUrl` differs only while switched to
 // one of its alternate environments, which lasts until the app restarts.
 let primaryBackendUrl = null;
@@ -461,6 +479,30 @@ function configureDesktopIpc() {
       else if (capturing === false) keyboardShortcutCapture.clear(event.sender);
     },
   );
+
+  ipcMain.handle("desktop:langsmith-access", async (event) => {
+    requireTrustedDesktopIpc(event);
+    if (
+      !appTabs?.tabFor(event.sender) ||
+      event.senderFrame !== event.sender.mainFrame
+    )
+      throw new Error("Forbidden");
+    const access = await currentLangSmithAccess();
+    if (!access) return null;
+    return {
+      apiUrl: access.apiUrl,
+      headers: access.headers,
+      workspaceId: access.headers["X-Tenant-Id"],
+    };
+  });
+
+  // The app calls the backend directly with its LangSmith access, so it needs
+  // the backend the shell is connected to, which can change while it runs.
+  ipcMain.handle("desktop:backend-url", (event) => {
+    requireTrustedDesktopIpc(event);
+    return backendUrl;
+  });
+
   ipcMain.handle("desktop:set-menu-commands", (event, commands) => {
     requireTrustedDesktopIpc(event);
     const tab = appTabs?.tabFor(event.sender);
@@ -832,6 +874,7 @@ async function loadAlternativeEnvironments() {
 /** Point the app at `url` and reload it there, dropping the last backend's page state. */
 async function connectToBackend(url) {
   const previousUrl = backendUrl;
+  if (previousUrl !== url) langsmithAccess.clear();
   backendUrl = url;
   void desktopEnvironments.response(url).catch(() => {});
   if (previousUrl && previousUrl !== url)
@@ -918,6 +961,9 @@ async function proxyBackendRequest(
 ) {
   const source = new URL(request.url);
   const headers = new Headers(request.headers);
+  if (isCredentialRequestUrl(request.url)) {
+    return new Response("Forbidden", { status: 403 });
+  }
   const pageUrls = (appTabs?.tabs ?? [])
     .filter((tab) => !tab.webContents.isDestroyed())
     .map((tab) => tab.webContents.getURL());
@@ -1015,6 +1061,7 @@ async function storeResponseCookies(targetUrl, response) {
       }
     }
     const cookieUrl = new URL(details.path, targetUrl).toString();
+    if (name === SESSION_COOKIE_NAME && remove) langsmithAccess.clear();
     if (remove) await session.defaultSession.cookies.remove(cookieUrl, name);
     else await session.defaultSession.cookies.set(details);
   }
@@ -1446,9 +1493,10 @@ async function backendFetch(url, init: any = {}) {
 }
 
 async function completeExternalLogin(verifier, code, exchanged?: Response) {
+  const loginBackend = backendUrl;
   const response =
     exchanged ??
-    (await fetch(desktopExchangeUrl(backendUrl), {
+    (await fetch(desktopExchangeUrl(loginBackend), {
       method: "POST",
       headers: { "content-type": "application/json", origin: APP_ORIGIN },
       body: JSON.stringify({ code, verifier }),
@@ -1460,15 +1508,22 @@ async function completeExternalLogin(verifier, code, exchanged?: Response) {
   if (typeof payload?.session !== "string") {
     throw new Error("Backend returned no session");
   }
+  if (backendUrl !== loginBackend) {
+    throw new Error("Backend changed during sign-in");
+  }
   await session.defaultSession.cookies.set({
-    url: backendUrl,
+    url: loginBackend,
     name: SESSION_COOKIE_NAME,
     value: payload.session,
     path: "/",
     httpOnly: true,
-    secure: new URL(backendUrl).protocol === "https:",
+    secure: new URL(loginBackend).protocol === "https:",
     expirationDate: Date.now() / 1000 + Number(payload.expires_in),
   });
+  if (backendUrl !== loginBackend) {
+    throw new Error("Backend changed during sign-in");
+  }
+  langsmithAccess.clear();
   if (exchanged) return;
 
   const window =
@@ -1477,7 +1532,7 @@ async function completeExternalLogin(verifier, code, exchanged?: Response) {
   window.show();
   window.focus();
   app.focus({ steal: true });
-  if (activeTab) await loadApp(activeTab);
+  if (activeTab) await loadApp(activeTab, activeTab.webContents.getURL());
 }
 
 async function handleNavigation(tab: Tab, event, url, inNewTab = false) {

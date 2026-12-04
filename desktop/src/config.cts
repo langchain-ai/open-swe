@@ -16,6 +16,8 @@ const SESSION_COOKIE_NAME = "osw_session";
 const LOGIN_PATH = "/dashboard/api/auth/login";
 const DESKTOP_EXCHANGE_PATH = "/dashboard/api/auth/desktop/exchange";
 const DESKTOP_ENVIRONMENTS_PATH = "/dashboard/api/desktop/environments";
+const DESKTOP_LANGSMITH_ACCESS_PATH =
+  "/dashboard/api/auth/desktop/langsmith-access";
 const CONNECT_PROVIDERS = new Set(["slack", "github"]);
 
 function resolveAppRuntime({ argv, isPackaged, appDataPath }) {
@@ -134,6 +136,10 @@ function desktopEnvironmentsUrl(backendUrl) {
   return new URL(DESKTOP_ENVIRONMENTS_PATH, backendUrl).toString();
 }
 
+function desktopLangsmithAccessUrl(backendUrl) {
+  return new URL(DESKTOP_LANGSMITH_ACCESS_PATH, backendUrl).toString();
+}
+
 /** The alternate backends a response names, skipping any that are malformed. */
 function parseDesktopEnvironments(payload) {
   const entries = Array.isArray(payload?.environments)
@@ -185,14 +191,48 @@ function headersFramedByApp(headers: Record<string, string[]>) {
   );
 }
 
-function backendRequestUrl(backendUrl, appRequestUrl) {
-  if (!isAppUrl(appRequestUrl)) throw new Error("Invalid desktop request URL");
+/** The backend URL the proxy sends an app request to, resolved the way `fetch` will. */
+function backendTarget(backendUrl, appRequestUrl) {
   const source = new URL(appRequestUrl);
   const target = new URL(`${source.pathname}${source.search}`, backendUrl);
+  // A path such as `//host/…` or `/\\host/…` would otherwise name another host.
+  if (target.origin !== new URL(backendUrl).origin)
+    throw new Error("Desktop request leaves the backend");
+  return target;
+}
+
+function backendRequestUrl(backendUrl, appRequestUrl) {
+  if (!isAppUrl(appRequestUrl)) throw new Error("Invalid desktop request URL");
+  const target = backendTarget(backendUrl, appRequestUrl);
   if (isAppLoginUrl(appRequestUrl)) {
     target.searchParams.set("desktop", "true");
   }
   return target.toString();
+}
+
+/**
+ * Whether an app request reaches an endpoint that answers with credentials,
+ * which only the main process may call.
+ *
+ * Checks the path the proxy would send, after the `https:` resolution that
+ * turns `\` into `/`, and matches it loosely: decoded, with repeated slashes
+ * merged and case ignored, since a server or proxy in front of it may route
+ * those spellings to the same handler. Anything that does not parse fails closed.
+ */
+function isCredentialRequestUrl(appRequestUrl) {
+  let pathname;
+  try {
+    pathname = decodeURIComponent(
+      backendTarget("https://backend.invalid", appRequestUrl).pathname,
+    );
+  } catch {
+    return true;
+  }
+  const normalized = pathname
+    .replace(/[\\/]+/g, "/")
+    .replace(/\/$/, "")
+    .toLowerCase();
+  return normalized === DESKTOP_LANGSMITH_ACCESS_PATH;
 }
 
 function localCallbackUrl(navigationUrl, backendUrl) {
@@ -256,6 +296,7 @@ export = {
   connectExchangeUrl,
   connectLoginUrl,
   desktopEnvironmentsUrl,
+  desktopLangsmithAccessUrl,
   desktopExchangeUrl,
   desktopLoginUrl,
   desktopDeepLinkUrl,
@@ -264,6 +305,7 @@ export = {
   isAppLoginUrl,
   isAppUrl,
   isConnectProvider,
+  isCredentialRequestUrl,
   isTrustedPermissionRequest,
   headersFramedByApp,
   isTrustedProxyRequest,

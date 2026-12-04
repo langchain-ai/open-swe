@@ -13,6 +13,7 @@ const {
   connectLoginUrl,
   headersFramedByApp,
   isAppLoginUrl,
+  isCredentialRequestUrl,
   isTrustedPermissionRequest,
   isTrustedProxyRequest,
   localCallbackUrl,
@@ -250,6 +251,37 @@ test("maps desktop API requests to the selected backend", () => {
       `${APP_URL}dashboard/api/auth/login`,
     ),
     "https://backend.example/dashboard/api/auth/login?desktop=true",
+  );
+});
+
+test("never proxies app requests to another host", () => {
+  for (const spelling of [
+    "//evil.example/x",
+    "/\\evil.example/x",
+    "\\\\evil.example/x",
+  ])
+    assert.throws(
+      () =>
+        backendRequestUrl("https://backend.example", `${APP_URL}${spelling}`),
+      /leaves the backend/,
+      spelling,
+    );
+  assert.equal(isCredentialRequestUrl(`${APP_URL}/evil.example/x`), true);
+});
+
+test("keeps the credential endpoint away from the app proxy", () => {
+  for (const item of [
+    "dashboard/api/auth/desktop/langsmith-access",
+    "dashboard/api/auth/desktop/langsmith-access/?next=1",
+    // The proxy resolves the path against https:, which reads `\` as `/`.
+    "dashboard\\api\\auth\\desktop\\langsmith-access",
+    "dashboard/api/auth//desktop/langsmith-access",
+    "dashboard/api/auth/desktop/%E0%A4%A",
+  ])
+    assert.equal(isCredentialRequestUrl(`${APP_URL}${item}`), true, item);
+  assert.equal(
+    isCredentialRequestUrl(`${APP_URL}dashboard/api/auth/desktop/exchange`),
+    false,
   );
 });
 
