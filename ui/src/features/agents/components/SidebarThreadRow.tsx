@@ -30,7 +30,6 @@ import { DotsThreeIcon } from "@phosphor-icons/react/dist/ssr/DotsThree"
 import { FolderIcon } from "@phosphor-icons/react/dist/ssr/Folder"
 import { GitMergeIcon } from "@phosphor-icons/react/dist/ssr/GitMerge"
 import { GitPullRequestIcon } from "@phosphor-icons/react/dist/ssr/GitPullRequest"
-import { LockIcon } from "@phosphor-icons/react/dist/ssr/Lock"
 import { RobotIcon } from "@phosphor-icons/react/dist/ssr/Robot"
 import { WarningCircleIcon } from "@phosphor-icons/react/dist/ssr/WarningCircle"
 import { Link, useSearch } from "@tanstack/react-router"
@@ -1010,19 +1009,16 @@ function ThreadHoverCard({
 
   return (
     <div className="flex min-w-0 flex-col gap-space-2">
-      <div className="flex items-start gap-space-2">
+      <div className="flex items-baseline gap-space-2">
         <span className="min-w-0 flex-1 text-xs font-medium text-primary">
           {item.title}
         </span>
-        {item.thread.visibility === "private" && (
-          <LockIcon
-            size={ICON_SIZE}
-            weight="regular"
-            className="mt-0.5 shrink-0 text-icon-secondary"
-            aria-label="Private thread"
-          />
+        {item.thread.visibility === "public" && (
+          <Badge size="xxs" color="secondary" className="shrink-0">
+            Shared
+          </Badge>
         )}
-        <span className="mt-px shrink-0 text-xxs text-secondary">
+        <span className="shrink-0 text-xxs text-secondary">
           {compactAge(item.updatedAt)}
         </span>
       </div>
