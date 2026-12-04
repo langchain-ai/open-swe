@@ -107,7 +107,7 @@ const state = (
   checkpoint: { checkpoint_id: id, checkpoint_ns: "" },
 })
 
-function stubAgentServer() {
+function stubAgentServer({ messages = root, running = true } = {}) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -138,7 +138,7 @@ function stubAgentServer() {
         return json({ run_id: RUN_ID, thread_id: THREAD.id, status: "running" })
       if (pathname.endsWith("/runs"))
         return json(
-          url.searchParams.get("status") === "running"
+          running && url.searchParams.get("status") === "running"
             ? [{ run_id: RUN_ID, thread_id: THREAD.id, status: "running" }]
             : []
         )
@@ -150,7 +150,7 @@ function stubAgentServer() {
           return json([state(subagent)])
         if (checkpoint?.checkpoint_ns) return json([])
         return json([
-          state(root),
+          state(messages),
           state(root.slice(0, 2), "dispatch", [
             {
               id: SAVED_UNDER.slice("tools:".length),
@@ -163,7 +163,7 @@ function stubAgentServer() {
         ])
       }
       await new Promise((resolve) => setTimeout(resolve, 30))
-      return json(state(root))
+      return json(state(messages))
     })
   )
 }
@@ -173,8 +173,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it("shows an earlier run's failed subagent, timed as its messages carry, on a page that opens while a later run streams", async () => {
-  stubAgentServer()
+function renderSubagentPage() {
   const router = createRouter({
     routeTree: createRootRoute({
       component: () => (
@@ -190,6 +189,11 @@ it("shows an earlier run's failed subagent, timed as its messages carry, on a pa
       <RouterProvider router={router} />
     </QueryClientProvider>
   )
+}
+
+it("shows an earlier run's failed subagent, timed as its messages carry, on a page that opens while a later run streams", async () => {
+  stubAgentServer()
+  renderSubagentPage()
 
   await waitFor(
     () =>
@@ -204,4 +208,14 @@ it("shows an earlier run's failed subagent, timed as its messages carry, on a pa
       ]),
     { timeout: 5_000 }
   )
+})
+
+it("shows a subagent whose run ended without a result as stopped", async () => {
+  stubAgentServer({ messages: root.slice(0, 2), running: false })
+  renderSubagentPage()
+
+  expect(
+    await screen.findByText("Subagent stopped", undefined, { timeout: 5_000 })
+  ).toBeTruthy()
+  expect(screen.queryByText("Subagent finished")).toBeNull()
 })

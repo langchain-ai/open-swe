@@ -73,7 +73,13 @@ export type AcpToolKind =
   | "code"
   | "other"
 
-export type AcpToolStatus = "pending" | "in_progress" | "completed" | "error"
+/** `stopped`: no result, and no run can still give one. */
+export type AcpToolStatus =
+  | "pending"
+  | "in_progress"
+  | "completed"
+  | "error"
+  | "stopped"
 
 export interface AcpToolLocation {
   path: string

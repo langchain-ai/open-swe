@@ -212,6 +212,20 @@ describe("buildRenderItems", () => {
     expect(collapsedWorkItems(items, true)).toEqual(items)
   })
 
+  it("keeps a call its run stopped visible while a later run streams", () => {
+    const items = buildRenderItems([
+      {
+        kind: "tool-execution",
+        toolCallId: "stopped-1",
+        title: "edit_file",
+        toolKind: "edit",
+        status: "stopped",
+      },
+    ])
+
+    expect(collapsedWorkItems(items)).toEqual(items)
+  })
+
   it("counts tool actions without counting reasoning or final output", () => {
     const items = buildRenderItems([
       { kind: "reasoning", text: "Inspecting" },

@@ -11,7 +11,10 @@ import { ConversationLoading } from "@/features/agents/components/ConversationLo
 import { useSidebarCollapsed } from "@/components/sidebar-layout"
 import { Messages } from "@/features/agents/components/messages"
 import type { MessagesProps } from "@/features/agents/components/messages"
-import { asString } from "@/features/agents/components/subagents/SubagentCard"
+import {
+  asString,
+  SUBAGENT_STATUS,
+} from "@/features/agents/components/subagents/SubagentCard"
 import { MessageClock } from "@/features/agents/lib/messageTimestamps"
 import type { AgentStream } from "@/features/agents/lib/stream/connection"
 import { streamMessagesToUi } from "@/features/agents/lib/streamMessagesToUi"
@@ -150,20 +153,8 @@ export function SubagentThreadView({
                 announce={false}
                 key={task.toolCallId}
                 variant="simple"
-                status={
-                  isRunning
-                    ? "streaming"
-                    : task.status === "error"
-                      ? "failed"
-                      : "completed"
-                }
-                label={
-                  isRunning
-                    ? "Subagent running"
-                    : task.status === "error"
-                      ? "Subagent failed"
-                      : "Subagent finished"
-                }
+                status={SUBAGENT_STATUS[task.status].state}
+                label={`Subagent ${SUBAGENT_STATUS[task.status].verb}`}
                 showElapsed={false}
               />
             )}
@@ -175,6 +166,17 @@ export function SubagentThreadView({
       </div>
     </div>
   )
+}
+
+const SNAPSHOT_STATUS: Record<
+  AcpToolStatus,
+  SubagentDiscoverySnapshot["status"]
+> = {
+  pending: "running",
+  in_progress: "running",
+  completed: "complete",
+  error: "error",
+  stopped: "incomplete",
 }
 
 /**
@@ -200,12 +202,7 @@ function StreamSubagentMessages({
     stream.subagents.get(toolCallId) ?? {
       id: toolCallId,
       namespace: [`tools:${toolCallId}`],
-      status:
-        status === "completed"
-          ? "complete"
-          : status === "error"
-            ? "error"
-            : "running",
+      status: SNAPSHOT_STATUS[status],
     }
   const messages = useMessages(stream, target)
   const toolCalls = useToolCalls(stream, target)

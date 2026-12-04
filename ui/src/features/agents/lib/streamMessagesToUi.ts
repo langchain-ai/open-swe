@@ -301,6 +301,7 @@ function toolStatus(
   if (assembled) {
     if (assembled.status === "finished") return "completed"
     if (assembled.status === "error") return "error"
+    if (assembled.status === "incomplete") return "stopped"
     return "in_progress"
   }
   if (toolMessage) return toolMessage.status === "error" ? "error" : "completed"

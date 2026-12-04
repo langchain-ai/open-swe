@@ -48,6 +48,7 @@ const TOOL_STATUS = {
   in_progress: "running",
   completed: "succeeded",
   error: "failed",
+  stopped: "canceled",
 } satisfies Record<
   Exclude<WorkEntryView["status"], "unknown">,
   ChatToolCallStatus

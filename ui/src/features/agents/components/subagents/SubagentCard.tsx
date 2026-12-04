@@ -4,14 +4,20 @@ import {
   CaretDownIcon,
   CaretRightIcon,
 } from "@langchain/macaw-components/icons"
-import { ChatState } from "@langchain/macaw-components/ChatState"
+import {
+  ChatState,
+  type ChatStateStatus,
+} from "@langchain/macaw-components/ChatState"
 
 import { SubagentActivity } from "./SubagentActivity"
 import {
   ToolResultBody,
   useLazyOutput,
 } from "@/features/agents/components/messages/timeline/ToolResultBody"
-import type { ToolExecutionChunk } from "@/features/agents/lib/types"
+import type {
+  AcpToolStatus,
+  ToolExecutionChunk,
+} from "@/features/agents/lib/types"
 import { useIsInAgentThreadStream } from "@/features/agents/lib/provider/useIsInAgentThreadStream"
 
 function SubagentResultDisclosure({ chunk }: { chunk: ToolExecutionChunk }) {
@@ -61,6 +67,18 @@ export function asString(value: unknown): string {
   return typeof value === "string" ? value.trim() : ""
 }
 
+/** How a subagent's `task` call status reads, on its card and its page. */
+export const SUBAGENT_STATUS: Record<
+  AcpToolStatus,
+  { state: ChatStateStatus; verb: string }
+> = {
+  pending: { state: "streaming", verb: "running" },
+  in_progress: { state: "streaming", verb: "running" },
+  completed: { state: "completed", verb: "finished" },
+  error: { state: "failed", verb: "failed" },
+  stopped: { state: "canceled", verb: "stopped" },
+}
+
 /**
  * A single subagent spawned via the `task` tool. Shows the subagent type and
  * the task input (its `description`) as a compact rectangle.
@@ -79,6 +97,7 @@ export const SubagentCard = memo(function SubagentCard({
     inLiveStream && namespace && namespace.length > 0 ? (
       <SubagentActivity namespace={namespace} />
     ) : null
+  const status = SUBAGENT_STATUS[chunk.status]
 
   return (
     <div className="flex min-w-0 flex-col gap-space-2 overflow-hidden rounded-lg border border-default bg-surface-level-2 p-space-2">
@@ -87,20 +106,8 @@ export const SubagentCard = memo(function SubagentCard({
           announce={false}
           key={chunk.toolCallId}
           variant="simple"
-          status={
-            chunk.status === "error"
-              ? "failed"
-              : chunk.status === "completed"
-                ? "completed"
-                : "streaming"
-          }
-          label={
-            chunk.status === "error"
-              ? `${subagentType} failed`
-              : chunk.status === "completed"
-                ? `${subagentType} finished`
-                : `${subagentType} running`
-          }
+          status={status.state}
+          label={`${subagentType} ${status.verb}`}
           showElapsed={false}
         />
         <span className="truncate text-xxs font-medium text-secondary">

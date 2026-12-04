@@ -109,6 +109,40 @@ describe("ReplyCard", () => {
     }
   )
 
+  it.each([
+    {
+      toolKind: "slack",
+      stopped: "Run stopped, Slack delivery not confirmed",
+      delivered: "Sent to Slack",
+    },
+    {
+      toolKind: "linear",
+      stopped: "Run stopped, Linear comment not confirmed",
+      delivered: "Commented on Linear",
+    },
+  ] as const)(
+    "does not show a $toolKind reply its run stopped as delivered",
+    ({ toolKind, stopped, delivered }) => {
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <ReplyCard
+            chunk={{
+              kind: "tool-execution",
+              toolCallId: "reply-stopped",
+              title: "Reply",
+              toolKind,
+              status: "stopped",
+              input: { message: "Fixed", body: "Fixed" },
+            }}
+          />
+        </QueryClientProvider>
+      )
+
+      expect(screen.getByText(stopped)).toBeTruthy()
+      expect(screen.queryByText(delivered)).toBeNull()
+    }
+  )
+
   it("shows a rejected reply that carried images as not sent", () => {
     const rejection = JSON.stringify({
       success: false,

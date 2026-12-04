@@ -1,11 +1,22 @@
-import { ChatState } from "@langchain/macaw-components/ChatState"
-import { useToolCalls } from "@langchain/react"
+import {
+  ChatState,
+  type ChatStateStatus,
+} from "@langchain/macaw-components/ChatState"
+import { useToolCalls, type ToolCallStatus } from "@langchain/react"
 
 import { humanizeToolName } from "@/features/agents/lib/toolNames"
 import { useThreadSource } from "@/features/agents/lib/threadSource/ThreadSourceProvider"
 import type { AgentStream } from "@/features/agents/lib/stream/connection"
 
-type ActivityStatus = "in_progress" | "completed" | "error"
+const ACTIVITY_STATUS: Record<
+  ToolCallStatus,
+  { state: ChatStateStatus; label: string }
+> = {
+  running: { state: "streaming", label: "running" },
+  finished: { state: "completed", label: "completed" },
+  error: { state: "failed", label: "failed" },
+  incomplete: { state: "canceled", label: "stopped" },
+}
 
 /**
  * Live status for a single subagent: its current activity plus a running step
@@ -39,13 +50,7 @@ function StreamActivity({
   return (
     <ActivityLine
       name={current.name}
-      status={
-        current.status === "finished"
-          ? "completed"
-          : current.status === "error"
-            ? "error"
-            : "in_progress"
-      }
+      status={current.status}
       steps={toolCalls.length}
     />
   )
@@ -57,21 +62,16 @@ function ActivityLine({
   steps,
 }: {
   name: string
-  status: ActivityStatus
+  status: ToolCallStatus
   steps: number
 }) {
+  const { state, label } = ACTIVITY_STATUS[status]
   return (
     <div className="mt-space-1 flex min-w-0 items-center gap-space-2 border-t border-default pt-space-1">
       <ChatState
         announce={false}
-        status={
-          status === "completed"
-            ? "completed"
-            : status === "error"
-              ? "failed"
-              : "streaming"
-        }
-        label={`${humanizeToolName(name)} · ${status === "error" ? "failed" : status === "completed" ? "completed" : "running"}`}
+        status={state}
+        label={`${humanizeToolName(name)} · ${label}`}
         className="min-w-0"
       />
       <span className="ml-auto shrink-0 text-xxs text-tertiary tabular-nums">

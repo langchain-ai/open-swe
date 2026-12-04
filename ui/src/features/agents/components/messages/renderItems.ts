@@ -87,6 +87,7 @@ function toolNeedsAttention(
 ): boolean {
   return (
     chunk.status === "pending" ||
+    chunk.status === "stopped" ||
     (includeUnfinished && chunk.status === "in_progress")
   )
 }
@@ -131,7 +132,7 @@ function attentionItems(
   return []
 }
 
-/** The entries of a folded stretch of work that stay visible: approvals, errors, and optionally unfinished calls. */
+/** The entries of a folded stretch of work that stay visible: approvals, errors, stopped calls, and optionally unfinished ones. */
 export function collapsedWorkItems(
   items: Array<RenderItem>,
   includeUnfinished = false

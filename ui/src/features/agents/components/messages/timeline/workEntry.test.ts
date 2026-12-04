@@ -99,6 +99,22 @@ describe("describeWorkEntry", () => {
     expect(entry.status).toBe("in_progress")
   })
 
+  it("does not report an edit its run stopped as still editing", () => {
+    const entry = describeWorkEntry(
+      chunk({
+        title: "edit_file",
+        toolKind: "edit",
+        status: "stopped",
+        diffData: diff(),
+      }),
+      repoPath
+    )
+
+    expect(entry.heading).toBe("Edit")
+    expect(entry.status).toBe("stopped")
+    expect(entry.diffStats).toEqual({ additions: 1, deletions: 1 })
+  })
+
   it("preserves failed call status", () => {
     const entry = describeWorkEntry(
       chunk({
