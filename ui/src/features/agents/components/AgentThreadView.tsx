@@ -1066,9 +1066,9 @@ export function AgentThreadView({
                 </Banner>
               )}
               <AgentPromptBar
-                key={`${session.data?.user_id}:${thread.id}`}
+                key={`${session.data?.user_id}:${thread.id}:${canPost}`}
                 draftKey={
-                  session.data?.user_id
+                  canPost && session.data?.user_id
                     ? `${session.data.user_id}:thread:${thread.id}`
                     : undefined
                 }

@@ -71,7 +71,8 @@ beforeEach(() => {
 
 function renderComposer(
   running: boolean,
-  props: Partial<ChatComposerProps> = {}
+  props: Partial<ChatComposerProps> = {},
+  Composer = ChatComposer
 ) {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -81,7 +82,7 @@ function renderComposer(
       <AgentThreadStreamBoundary>
         <ThreadSourceProvider threadId="thread-1">
           <section aria-label="Chat" data-chat-drop-zone>
-            <ChatComposer
+            <Composer
               activeRun={{ threadId: "thread-1", running }}
               {...props}
             />
@@ -417,7 +418,7 @@ describe("ChatComposer steering", () => {
 })
 
 describe("ChatComposer drafts", () => {
-  it("restores independent mode drafts and attachments across remounts, but not after sending", async () => {
+  it("restores independent mode drafts and attachments across remounts, keeps their text for page loads, but not after sending", async () => {
     Object.defineProperty(Range.prototype, "getBoundingClientRect", {
       configurable: true,
       value: () => new DOMRect(),
@@ -463,6 +464,31 @@ describe("ChatComposer drafts", () => {
     cleanup()
     renderComposer(false, { draftKey: "draft-user:new:home" })
     expect(screen.getByRole("textbox").textContent).toBe("")
+    expect(
+      JSON.parse(sessionStorage.getItem("robin.composer-drafts") ?? "{}")
+    ).toEqual({ "draft-user:new:code": { text: "Code draft" } })
+  })
+
+  it("replaces an untouched suggestion after a page load", async () => {
+    Object.defineProperty(Range.prototype, "getBoundingClientRect", {
+      configurable: true,
+      value: () => new DOMRect(),
+    })
+    const suggest = (text: string) => ({
+      draftKey: "draft-user:thread:reloaded",
+      restoreDraft: { key: 1, text, images: [], replacesSuggestion: true },
+    })
+    renderComposer(false, suggest("Walk me through it"))
+    await waitFor(() =>
+      expect(screen.getByRole("textbox").textContent).toBe("Walk me through it")
+    )
+    cleanup()
+    vi.resetModules()
+    const reloaded = await import("./ChatComposer")
+    renderComposer(false, suggest("What is riskiest?"), reloaded.ChatComposer)
+    await waitFor(() =>
+      expect(screen.getByRole("textbox").textContent).toBe("What is riskiest?")
+    )
   })
 
   it("replaces an untouched suggestion and its images, even after a remount", async () => {

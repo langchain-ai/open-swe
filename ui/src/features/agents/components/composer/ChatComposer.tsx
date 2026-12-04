@@ -140,16 +140,31 @@ interface Suggestion {
   images: ReadonlyArray<ImageChunk>
 }
 
+interface Draft {
+  text: string
+  images: Array<ImageChunk>
+  replies: Array<PendingReply>
+}
+
+/** What a tab keeps of a draft across page loads: its text, and the suggestion it still matches. */
+interface StoredDraft {
+  text: string
+  suggestion?: string
+}
+
+const DRAFTS_STORAGE_KEY = "robin.composer-drafts"
+
 class ComposerDrafts {
-  private drafts = new Map<
-    string,
-    {
-      text: string
-      images: Array<ImageChunk>
-      replies: Array<PendingReply>
-    }
-  >()
+  private drafts = new Map<string, Draft>()
   private suggestions = new Map<string, Suggestion>()
+
+  constructor() {
+    for (const [key, { text, suggestion }] of ComposerDrafts.stored()) {
+      this.drafts.set(key, { text, images: [], replies: [] })
+      if (suggestion !== undefined)
+        this.suggestions.set(key, { text: suggestion, images: [] })
+    }
+  }
 
   read(key?: string) {
     return key ? this.drafts.get(key) : undefined
@@ -163,11 +178,9 @@ class ComposerDrafts {
   ) {
     if (!key) return
     this.drafts.delete(key)
-    if (!text && !images.length && !replies.length) {
-      this.suggestions.delete(key)
-      return
-    }
-    this.drafts.set(key, { text, images, replies })
+    if (text || images.length || replies.length)
+      this.drafts.set(key, { text, images, replies })
+    else this.suggestions.delete(key)
     if (this.drafts.size > 50) {
       const oldest = this.drafts.keys().next().value
       if (oldest) {
@@ -175,6 +188,7 @@ class ComposerDrafts {
         this.suggestions.delete(oldest)
       }
     }
+    this.persist()
   }
 
   suggestion(key?: string) {
@@ -182,7 +196,62 @@ class ComposerDrafts {
   }
 
   suggest(key: string | undefined, suggestion: Suggestion) {
-    if (key) this.suggestions.set(key, suggestion)
+    if (!key) return
+    this.suggestions.set(key, suggestion)
+    this.persist()
+  }
+
+  /** Draft text survives a full-page navigation and Back, which drop this module's memory; attachments do not. */
+  private static stored(): Array<[string, StoredDraft]> {
+    if (typeof window === "undefined") return []
+    try {
+      const stored: unknown = JSON.parse(
+        window.sessionStorage.getItem(DRAFTS_STORAGE_KEY) ?? "{}"
+      )
+      if (typeof stored !== "object" || stored === null) return []
+      return Object.entries(stored).flatMap(
+        ([key, draft]: [string, unknown]): Array<[string, StoredDraft]> =>
+          typeof draft === "object" &&
+          draft !== null &&
+          "text" in draft &&
+          typeof draft.text === "string"
+            ? [
+                [
+                  key,
+                  {
+                    text: draft.text,
+                    suggestion:
+                      "suggestion" in draft &&
+                      typeof draft.suggestion === "string"
+                        ? draft.suggestion
+                        : undefined,
+                  },
+                ],
+              ]
+            : []
+      )
+    } catch (error) {
+      console.warn("Could not restore composer drafts", error)
+      return []
+    }
+  }
+
+  private persist() {
+    if (typeof window === "undefined") return
+    const stored = [...this.drafts].flatMap(
+      ([key, { text }]): Array<[string, StoredDraft]> =>
+        text
+          ? [[key, { text, suggestion: this.suggestions.get(key)?.text }]]
+          : []
+    )
+    try {
+      window.sessionStorage.setItem(
+        DRAFTS_STORAGE_KEY,
+        JSON.stringify(Object.fromEntries(stored))
+      )
+    } catch (error) {
+      console.warn("Could not save composer drafts", error)
+    }
   }
 }
 
