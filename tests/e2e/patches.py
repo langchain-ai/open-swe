@@ -27,6 +27,10 @@ logger = logging.getLogger(__name__)
 _applied = False
 
 
+# Logins whose GitHub token is gone, as after GitHub revokes it: the person must link GitHub again.
+REVOKED_GITHUB_LOGINS: set[str] = set()
+
+
 def apply() -> None:
     global _applied
     if _applied:
@@ -219,9 +223,11 @@ def apply() -> None:
     from openswe.github import pull_request_actions, pull_request_context, pull_request_status
     from openswe.threads import access as thread_access
 
-    async def _dummy_user_token(login: str, **_kwargs: object) -> str:
+    async def _dummy_user_token(login: str, **_kwargs: object) -> str | None:
         # Carries the login so the fake GitHub can attribute a write (a submitted
         # review) to the person whose token made it, as the real API does.
+        if login in REVOKED_GITHUB_LOGINS:
+            return None
         return f"dummy-user-oauth-token:{login}" if login else "dummy-user-oauth-token"
 
     # Every module that bound the name at import time needs its own rebind, or

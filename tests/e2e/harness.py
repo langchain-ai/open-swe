@@ -927,6 +927,94 @@ async def control_login(request: Request) -> JSONResponse:
     return resp
 
 
+@app.post("/control/langsmith")
+async def control_langsmith(request: Request) -> JSONResponse:
+    """Authenticate LangSmith credentials against another LangSmith, such as the one
+    smith-go's contract tests serve; an empty body restores the fake issuer."""
+    form = await request.json()
+    os.environ["LANGSMITH_ENDPOINT"] = str(form.get("endpoint") or oauth_providers.issuer)
+    os.environ["LANGSMITH_API_KEY"] = str(form.get("api_key") or "e2e-deployment-key")
+    return JSONResponse({"ok": True})
+
+
+@app.post("/control/capability-token")
+async def control_capability_token(request: Request) -> JSONResponse:
+    """Mint a file preview token or a terminal ticket with Robin's own signing, as a
+    signed-in dashboard would, for a thread that has no sandbox in this harness."""
+    import jwt
+
+    from openswe.dashboard.oauth import JWT_ALG, _secret, issue_terminal_ticket
+    from openswe.threads.file_preview import FilePreviewGrant, PreviewIdentity
+
+    body = await request.json()
+    thread_id = str(body["thread_id"])
+    login, email = TEST_USERS[0]["login"], TEST_USERS[0]["email"]
+    if body.get("kind") == "terminal":
+        token = issue_terminal_ticket(login=login, email=email, thread_id=thread_id)
+    else:
+        token = FilePreviewGrant(
+            identity=PreviewIdentity(sub=login, email=email),
+            thread_id=thread_id,
+            sandbox_id="contract-sandbox",
+            root="/workspace",
+            kind="file",
+            path="README.md",
+        ).issue()
+    if body.get("expired"):
+        claims = jwt.decode(token, options={"verify_signature": False})
+        claims["iat"] -= 2 * 60 * 60
+        claims["exp"] = claims["iat"] + 60
+        token = jwt.encode(claims, _secret(), algorithm=JWT_ALG)
+    return JSONResponse({"token": token})
+
+
+@app.post("/control/github-token-revoked")
+async def control_github_token_revoked(request: Request) -> JSONResponse:
+    """Make a login's GitHub token unavailable, so Robin asks that person to link GitHub again."""
+    body = await request.json()
+    patches.REVOKED_GITHUB_LOGINS.add(str(body["login"]))
+    return JSONResponse({"ok": True})
+
+
+@app.post("/control/link-github")
+async def control_link_github(request: Request) -> JSONResponse:
+    """Link a signed-in LangSmith person to a fake GitHub login, as the GitHub link flow would.
+
+    Each contract test signs in new LangSmith people, so the login's earlier LangSmith
+    links are dropped first: the newest link wins instead of Robin refusing it."""
+    from uuid import UUID
+
+    from sqlalchemy import delete, select
+
+    from openswe.database import postgres
+    from openswe.users.models import UserIdentity
+
+    body = await request.json()
+    login = str(body["login"])
+    if any(seeded["login"] == login for seeded in TEST_USERS):
+        raise HTTPException(
+            400, "Link a login that is not a seeded test user; it keeps its own sign-in"
+        )
+    user = await User.get(UUID(str(body["user_id"])))
+    if user is None:
+        raise HTTPException(404, "unknown Robin user")
+    github_id = str(fakes.github_user_id(login))
+    async with postgres.session() as session:
+        owner = await session.scalar(
+            select(UserIdentity.user_id).where(
+                UserIdentity.provider == "github", UserIdentity.external_id == github_id
+            )
+        )
+        if owner is not None and owner != user.id:
+            await session.execute(
+                delete(UserIdentity).where(
+                    UserIdentity.user_id == owner, UserIdentity.provider == "langsmith"
+                )
+            )
+    user = await user.join_github(github_id, login=login, email=f"{login}@example.com")
+    return JSONResponse({"ok": True, "user_id": str(user.id), "login": login})
+
+
 @app.get("/control/login")
 async def control_login_get(login: str = "", email: str = "", next_url: str = "") -> Response:
     """Browser login. With no ``login``, render a dropdown of the test users;
