@@ -1,6 +1,6 @@
 import * as Crypto from "expo-crypto"
 
-import { APIClient, APIError, type StreamEnd } from "./apiClient"
+import { APIClient, APIError, type LangGraphConnection } from "./apiClient"
 import {
   decodeBranchDiff,
   decodeIdentity,
@@ -15,14 +15,6 @@ import {
   type PullRequestHealth,
   type PullRequestSummary,
 } from "./models"
-import { transcriptFromState, type TranscriptItem } from "./transcript"
-import {
-  TranscriptLog,
-  type LogEvent,
-  type Snapshot,
-  type TranscriptStreamEvent,
-  type TurnPage,
-} from "./transcriptLog"
 
 /** Who can see a new agent: just its owner, or everyone in the workspace. */
 export type AgentVisibility = "private" | "workspace"
@@ -35,24 +27,13 @@ export const VISIBILITY_TITLES: Record<AgentVisibility, string> = {
 /** Everything the app reads and changes about the signed-in person's agents. */
 export interface AgentService {
   readonly threadPageBase: string | null
+  /** What a thread's runs stream through, or null without an Agent Server (the demo). */
+  readonly langGraph: LangGraphConnection | null
 
   me(): Promise<Identity>
   threads(): Promise<AgentThread[]>
   pinnedThreadIDs(): Promise<Set<string>>
   thread(id: string): Promise<AgentThread>
-  /** The thread's transcript event log, or null for a thread that predates it. */
-  transcriptLog(id: string): Promise<TranscriptLog | null>
-  /** Events after `version`, until the stream ends or `signal` aborts. */
-  transcriptEvents(
-    id: string,
-    after: number,
-    onEvent: (event: TranscriptStreamEvent) => void,
-    signal: AbortSignal
-  ): Promise<StreamEnd>
-  /** The page of turns before `cursor`, for scrolling back past the snapshot's window. */
-  olderTurns(id: string, before: string): Promise<TurnPage>
-  /** The transcript of a thread without an event log, read from its graph state. */
-  legacyTranscript(id: string): Promise<TranscriptItem[]>
   branchDiff(id: string): Promise<BranchDiff>
   /** Live GitHub health of `pr`, one of the pull requests the thread tracks. */
   pullRequestHealth(
@@ -76,43 +57,44 @@ export interface AgentService {
   rename(id: string, title: string): Promise<void>
   setPinned(id: string, pinned: boolean): Promise<void>
   setResolved(id: string, resolved: boolean): Promise<void>
-  /** Send a follow-up; while the agent works, it queues behind the live run. */
-  sendMessage(id: string, text: string, enqueue: boolean): Promise<void>
+}
+
+/**
+ * The human message a prompt becomes on the graph. Its id is minted here, so
+ * the graph's message and the transcript row share it.
+ */
+export function promptMessage(text: string) {
+  return {
+    id: Crypto.randomUUID().toLowerCase(),
+    type: "human" as const,
+    content: [{ type: "text" as const, text: text.trim() }],
+  }
 }
 
 /** The `run.start` command the dashboard posts to `/threads/{id}/commands`. */
 export function runCommand(
   threadID: string,
   text: string,
-  configurable: Record<string, string | boolean>,
-  enqueue: boolean
+  configurable: Record<string, string | boolean>
 ) {
   return {
     id: 1,
     method: "run.start",
     params: {
-      ...(enqueue ? { multitask_strategy: "enqueue" } : {}),
-      input: {
-        messages: [
-          {
-            // Client-minted, so the graph's message and the transcript row share it.
-            id: Crypto.randomUUID().toLowerCase(),
-            type: "human",
-            content: [{ type: "text", text: text.trim() }],
-          },
-        ],
-      },
+      input: { messages: [promptMessage(text)] },
       config: { configurable: { ...configurable, thread_id: threadID } },
       assistant_id: "agent",
-      // The app reads the transcript log, so the server need keep no replay of the run.
-      stream_resumable: false,
     },
   }
 }
 
 /** The Robin dashboard API, called the way the web dashboard calls it. */
 export class LiveAgentService implements AgentService {
-  constructor(readonly client: APIClient) {}
+  readonly langGraph: LangGraphConnection
+
+  constructor(readonly client: APIClient) {
+    this.langGraph = client.langGraph()
+  }
 
   get threadPageBase(): string {
     return `${this.client.backend}/agents`
@@ -155,65 +137,6 @@ export class LiveAgentService implements AgentService {
 
   async thread(id: string): Promise<AgentThread> {
     return decodeThread(await this.client.get(this.threadPath(id)))
-  }
-
-  async transcriptLog(id: string): Promise<TranscriptLog | null> {
-    try {
-      return new TranscriptLog(
-        (await this.client.get(this.threadPath(id, "/transcript"))) as Snapshot
-      )
-    } catch (error) {
-      if (error instanceof APIError && error.status === 404) return null
-      throw error
-    }
-  }
-
-  transcriptEvents(
-    id: string,
-    after: number,
-    onEvent: (event: TranscriptStreamEvent) => void,
-    signal: AbortSignal
-  ) {
-    return this.client.events(
-      this.threadPath(id, "/transcript/events"),
-      { after: String(after) },
-      (frame) => {
-        switch (frame.name) {
-          case "transcript":
-            onEvent({
-              kind: "event",
-              event: JSON.parse(frame.data) as LogEvent,
-            })
-            break
-          case "snapshot":
-            onEvent({
-              kind: "snapshot",
-              snapshot: JSON.parse(frame.data) as Snapshot,
-            })
-            break
-          case "synchronized":
-            onEvent({ kind: "synchronized" })
-            break
-          case "deleted":
-          case "revoked":
-            onEvent({ kind: "ended" })
-            break
-        }
-      },
-      signal
-    )
-  }
-
-  async olderTurns(id: string, before: string): Promise<TurnPage> {
-    return (await this.client.get(this.threadPath(id, "/transcript/turns"), {
-      before,
-    })) as TurnPage
-  }
-
-  async legacyTranscript(id: string): Promise<TranscriptItem[]> {
-    return transcriptFromState(
-      await this.client.get(this.threadPath(id, "/state"))
-    )
   }
 
   async branchDiff(id: string): Promise<BranchDiff> {
@@ -275,7 +198,7 @@ export class LiveAgentService implements AgentService {
       thread_type: visibility === "private" ? "private" : "workspace",
       ...(repo ? { repo } : { repo_explicitly_none: true }),
     }
-    await this.run(threadID, runCommand(threadID, prompt, configurable, false))
+    await this.run(threadID, runCommand(threadID, prompt, configurable))
     return threadID
   }
 
@@ -303,10 +226,6 @@ export class LiveAgentService implements AgentService {
     await this.client.send("POST", this.threadPath(id, "/resolve"), {
       json: { resolved },
     })
-  }
-
-  async sendMessage(id: string, text: string, enqueue: boolean): Promise<void> {
-    await this.run(id, runCommand(id, text, {}, enqueue))
   }
 
   private async run(threadID: string, command: ReturnType<typeof runCommand>) {

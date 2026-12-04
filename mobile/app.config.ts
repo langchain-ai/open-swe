@@ -24,6 +24,7 @@ const config: ExpoConfig = {
     "expo-secure-store",
     "expo-web-browser",
     "expo-image",
+    "react-native-nitro-fetch",
   ],
   experiments: { typedRoutes: true },
 }

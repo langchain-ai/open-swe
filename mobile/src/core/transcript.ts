@@ -1,5 +1,11 @@
+import {
+  AIMessage,
+  HumanMessage,
+  type BaseMessage,
+} from "@langchain/core/messages"
+
 import { shownText } from "./inputEnvelope"
-import { isObject, messageText, stringAt, type JSONValue } from "./models"
+import { isObject, messageText, stringAt } from "./models"
 
 export type TodoStatus = "pending" | "in_progress" | "completed"
 
@@ -100,7 +106,7 @@ export function activitySummary(group: ActivityGroup): string {
 }
 
 export type TranscriptItem =
-  | { id: string; kind: "user"; text: string }
+  | { id: string; kind: "user"; text: string; queued?: boolean }
   | { id: string; kind: "assistant"; text: string }
   | { id: string; kind: "activity"; group: ActivityGroup }
   | { id: string; kind: "todos"; todos: TodoItem[] }
@@ -115,11 +121,27 @@ export class TranscriptBuilder {
   private pendingID = ""
   private todosIndex: number | null = null
 
-  user(id: string, raw: string) {
+  user(id: string, raw: string, queued = false) {
     const text = shownText(raw)
     if (!text) return
     this.flush()
-    this.items.push({ id, kind: "user", text })
+    this.items.push({ id, kind: "user", text, ...(queued ? { queued } : {}) })
+  }
+
+  /** A thread's messages in order: what people wrote, the agent's replies and its tool calls. */
+  messages(messages: readonly BaseMessage[]): this {
+    messages.forEach((message, index) => {
+      const id = message.id ?? `m${index}`
+      if (HumanMessage.isInstance(message)) {
+        this.user(id, messageText(message.content))
+      } else if (AIMessage.isInstance(message)) {
+        this.assistant(id, messageText(message.content))
+        message.tool_calls?.forEach((call, offset) =>
+          this.tool(call.id ?? `${id}-tools-${offset}`, call.name, call.args)
+        )
+      }
+    })
+    return this
   }
 
   assistant(id: string, raw: string) {
@@ -161,36 +183,4 @@ export class TranscriptBuilder {
     })
     this.pending = []
   }
-}
-
-/** The transcript of a thread without an event log, from its LangGraph `…/state`. */
-export function transcriptFromState(state: unknown): TranscriptItem[] {
-  const values = isObject(state) ? state.values : undefined
-  const messages =
-    isObject(values) && Array.isArray(values.messages) ? values.messages : []
-  const builder = new TranscriptBuilder()
-  messages.forEach((message: JSONValue, index) => {
-    if (!isObject(message)) return
-    const id = stringAt(message, "id") ?? `m${index}`
-    const role = stringAt(message, "type") ?? stringAt(message, "role")
-    if (role === "human" || role === "user") {
-      builder.user(id, messageText(message.content))
-    } else if (
-      role === "ai" ||
-      role === "assistant" ||
-      role === "AIMessageChunk"
-    ) {
-      builder.assistant(id, messageText(message.content))
-      const calls = Array.isArray(message.tool_calls) ? message.tool_calls : []
-      calls.forEach((call, offset) => {
-        if (isObject(call))
-          builder.tool(
-            `${id}-tools-${offset}`,
-            stringAt(call, "name") ?? "tool",
-            call.args
-          )
-      })
-    }
-  })
-  return builder.finish()
 }

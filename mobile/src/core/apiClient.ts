@@ -1,5 +1,7 @@
+import { Client } from "@langchain/langgraph-sdk"
+import { fetch as nitroFetch } from "react-native-nitro-fetch"
+
 import { isObject, stringAt } from "./models"
-import { ServerSentEventParser, type ServerSentEvent } from "./serverSentEvents"
 
 export class APIError extends Error {
   constructor(
@@ -38,8 +40,16 @@ export class APIError extends Error {
 
 type Query = Record<string, string>
 
-/** How an event stream finished without failing. */
-export type StreamEnd = "closed" | "rotated"
+/**
+ * The Agent Server thread API, as `useStream` needs it. The stream's own
+ * requests (the event stream and its thread reads) take `fetch` directly
+ * rather than going through the client's, so both carry it.
+ */
+export interface LangGraphConnection {
+  client: Client
+  fetch: typeof fetch
+  trackRunAcceptance(messageID: string): () => Promise<boolean>
+}
 
 export class InsecureBackendError extends Error {
   constructor() {
@@ -57,13 +67,10 @@ export class InsecureBackendError extends Error {
  * session never follows a redirect to another host.
  */
 export class APIClient {
-  /**
-   * How much of a live event stream to read before reopening it. The response
-   * text keeps every byte received, so a long-lived stream is rotated rather
-   * than left to grow. Rotation waits for a frame boundary, so a single frame
-   * longer than this still arrives whole.
-   */
-  static readonly streamRotationLength = 1_000_000
+  private readonly submissions = new Map<
+    string,
+    { response?: Promise<boolean> }
+  >()
 
   constructor(
     readonly backend: string,
@@ -114,12 +121,103 @@ export class APIClient {
     return `${this.backend}/dashboard/api${path}${search}`
   }
 
+  private get session(): Record<string, string> {
+    return {
+      Cookie: `osw_session=${this.sessionToken}`,
+      Origin: this.backend,
+    }
+  }
+
   private headers(accept: string, json: boolean): Record<string, string> {
     return {
       Accept: accept,
-      Cookie: `osw_session=${this.sessionToken}`,
-      Origin: this.backend,
+      ...this.session,
       ...(json ? { "Content-Type": "application/json" } : {}),
+    }
+  }
+
+  /**
+   * `fetch` for the LangGraph SDK, signed in with the session. It goes through
+   * nitro-fetch, so an event stream's body arrives as a stream the SDK's own
+   * SSE decoder reads. A redirect fails the request: URLSession would carry the
+   * session cookie set here to wherever the redirect points.
+   */
+  readonly fetch = (
+    input: RequestInfo | URL,
+    init?: RequestInit
+  ): Promise<Response> => {
+    const headers = new Headers(init?.headers)
+    for (const [name, value] of Object.entries(this.session))
+      headers.set(name, value)
+    const url =
+      typeof input === "string"
+        ? input
+        : "url" in input
+          ? input.url
+          : input.href
+    const streamed =
+      headers.get("Accept")?.includes("text/event-stream") === true ||
+      new URL(url).pathname.endsWith("/stream")
+    const response = nitroFetch(input, {
+      ...init,
+      headers,
+      credentials: "omit",
+      redirect: "error",
+      stream: streamed,
+    })
+    if (
+      init?.method?.toUpperCase() === "POST" &&
+      /\/threads\/[^/]+\/runs(?:\/stream)?$/.test(new URL(url).pathname) &&
+      typeof init.body === "string"
+    ) {
+      const body: unknown = JSON.parse(init.body)
+      const values = isObject(body) ? body.input : undefined
+      const messages =
+        isObject(values) && Array.isArray(values.messages)
+          ? values.messages
+          : []
+      for (const message of messages) {
+        const id = stringAt(message, "id")
+        const submission = id ? this.submissions.get(id) : undefined
+        if (!submission) continue
+        submission.response = response
+          .then(async (result) => {
+            if (!result.ok) return false
+            if (streamed)
+              return /\/runs\/[^/?]+$/.test(
+                result.headers.get("content-location") ?? ""
+              )
+            return stringAt(await result.clone().json(), "run_id") != null
+          })
+          .catch(() => false)
+      }
+    }
+    return response
+  }
+
+  /** Observe acceptance of this message independently of its run's eventual outcome. */
+  private trackRunAcceptance = (messageID: string) => {
+    const submission: { response?: Promise<boolean> } = {}
+    this.submissions.set(messageID, submission)
+    return async () => {
+      try {
+        return (await submission.response) ?? false
+      } finally {
+        this.submissions.delete(messageID)
+      }
+    }
+  }
+
+  /** The Agent Server thread API the dashboard proxies, which `useStream` reads runs from. */
+  langGraph(): LangGraphConnection {
+    return {
+      client: new Client({
+        apiUrl: `${this.backend}/dashboard/api`,
+        apiKey: null,
+        callerOptions: { fetch: this.fetch },
+      }),
+      fetch: this.fetch,
+      trackRunAcceptance: this.trackRunAcceptance,
     }
   }
 
@@ -159,63 +257,5 @@ export class APIClient {
     const text = await response.text()
     if (!response.ok) throw APIError.fromResponse(text, response.status)
     return text
-  }
-
-  /**
-   * A server-sent event stream, read frame by frame. Resolves `"closed"` when
-   * the server ends it or `signal` aborts, and `"rotated"` when it was closed
-   * here, between frames, after `streamRotationLength` characters, for the
-   * caller to reopen from where it got to. Rejects when the connection fails.
-   */
-  events(
-    path: string,
-    query: Query,
-    onFrame: (frame: ServerSentEvent) => void,
-    signal: AbortSignal
-  ): Promise<StreamEnd> {
-    return new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest()
-      const parser = new ServerSentEventParser()
-      let seen = 0
-      let rotated = false
-      const drain = () => {
-        const text = xhr.responseText ?? ""
-        if (text.length <= seen) return
-        const chunk = text.slice(seen)
-        seen = text.length
-        for (const frame of parser.push(chunk)) onFrame(frame)
-        if (
-          seen >= APIClient.streamRotationLength &&
-          parser.isBetweenFrames &&
-          !rotated
-        ) {
-          rotated = true
-          xhr.abort()
-        }
-      }
-      signal.addEventListener("abort", () => xhr.abort())
-      xhr.open("GET", this.url(path, query))
-      xhr.withCredentials = false
-      for (const [key, value] of Object.entries(
-        this.headers("text/event-stream", false)
-      )) {
-        xhr.setRequestHeader(key, value)
-      }
-      xhr.onprogress = () => {
-        if (xhr.status >= 200 && xhr.status < 300) drain()
-      }
-      xhr.onload = () => {
-        if (xhr.status < 200 || xhr.status >= 300) {
-          reject(APIError.fromResponse(xhr.responseText ?? "", xhr.status))
-          return
-        }
-        drain()
-        resolve("closed")
-      }
-      xhr.onerror = () =>
-        reject(new APIError(0, "The event stream was interrupted."))
-      xhr.onabort = () => resolve(rotated ? "rotated" : "closed")
-      xhr.send()
-    })
   }
 }

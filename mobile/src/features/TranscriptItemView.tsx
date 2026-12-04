@@ -33,7 +33,7 @@ import { Theme } from "../design/theme"
 export function TranscriptItemView({ item }: { item: TranscriptItem }) {
   switch (item.kind) {
     case "user":
-      return <UserBubble text={item.text} />
+      return <UserBubble text={item.text} queued={item.queued ?? false} />
     case "assistant":
       return <MarkdownText source={item.text} />
     case "activity":
@@ -48,14 +48,16 @@ const snappy = () =>
     LayoutAnimation.create(220, "easeInEaseOut", "opacity")
   )
 
-function UserBubble({ text }: { text: string }) {
+/** What someone wrote; a follow-up still waiting for the run to end shows as queued. */
+function UserBubble({ text, queued }: { text: string; queued: boolean }) {
   const [expanded, setExpanded] = useState(false)
   return (
     <View
       style={{
-        flexDirection: "row",
-        justifyContent: "flex-end",
+        alignItems: "flex-end",
+        gap: 4,
         paddingLeft: 40,
+        opacity: queued ? 0.6 : 1,
       }}
     >
       <Pressable
@@ -73,6 +75,9 @@ function UserBubble({ text }: { text: string }) {
           {text}
         </Text>
       </Pressable>
+      {queued ? (
+        <Text style={{ fontSize: 13, color: Theme.textTertiary }}>Queued</Text>
+      ) : null}
     </View>
   )
 }

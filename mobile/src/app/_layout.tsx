@@ -1,3 +1,6 @@
+// Installs the TextDecoder the LangGraph SDK streams through, before anything streams.
+import "../core/textDecoder"
+
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from "expo-router"
 import { StatusBar } from "expo-status-bar"
 import { useEffect, useState } from "react"

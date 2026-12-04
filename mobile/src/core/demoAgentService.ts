@@ -1,7 +1,7 @@
 import * as Crypto from "expo-crypto"
 
 import type { AgentService, AgentVisibility } from "./agentService"
-import { APIError, type StreamEnd } from "./apiClient"
+import { APIError } from "./apiClient"
 import {
   fileName,
   isEmptyDiff,
@@ -16,11 +16,6 @@ import {
   type PullRequestSummary,
 } from "./models"
 import { toolActivity, type TranscriptItem } from "./transcript"
-import type {
-  TranscriptLog,
-  TranscriptStreamEvent,
-  TurnPage,
-} from "./transcriptLog"
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -37,6 +32,7 @@ export class DemoAgentService implements AgentService {
   private startedIDs = new Set<string>()
 
   readonly threadPageBase = "https://robin.example.com/agents"
+  readonly langGraph = null
 
   async me(): Promise<Identity> {
     return { login: "jane", email: "jane@example.com" }
@@ -60,23 +56,8 @@ export class DemoAgentService implements AgentService {
     return { ...thread }
   }
 
-  async transcriptLog(): Promise<TranscriptLog | null> {
-    return null
-  }
-
-  async transcriptEvents(
-    _id: string,
-    _after: number,
-    _onEvent: (event: TranscriptStreamEvent) => void
-  ): Promise<StreamEnd> {
-    return "closed"
-  }
-
-  async olderTurns(): Promise<TurnPage> {
-    return { turns: [], messages: [], tool_calls: [], older_cursor: null }
-  }
-
-  async legacyTranscript(id: string): Promise<TranscriptItem[]> {
+  /** A sample agent's transcript, with what was sent to it here. */
+  async transcript(id: string): Promise<TranscriptItem[]> {
     await sleep(200)
     const thread = await this.thread(id)
     // Agents started in the demo have only their own messages.
