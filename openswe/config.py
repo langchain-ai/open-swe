@@ -228,8 +228,9 @@ ENV.var(
 ENV.var(
     "MDA_DEPLOYMENT_ID",
     "LangSmith deployment id of the deployment at MDA_RUNTIME_URL (its "
-    "LANGSMITH_HOST_PROJECT_ID, `host.project_id` of its /info). Set: the backend reads the "
-    "Slack bot token MDA's Slack channel keeps in Agent Auth (mda/slack-bot-token) in "
+    "LANGSMITH_HOST_PROJECT_ID, shown as Deployment ID in the Deploy MDA workflow summary). "
+    "Set: the backend reads the Slack bot token MDA's Slack channel keeps in Agent Auth "
+    "(mda/slack-bot-token) in "
     "MDA_WORKSPACE_ID, with MDA_RUNTIME_API_KEY. Unset: it reads SLACK_BOT_TOKEN.",
 )
 ENV.var(
