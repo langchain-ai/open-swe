@@ -19,7 +19,7 @@ test.beforeEach(async ({ page }) => {
           thread_category: "interactive",
           trigger_kind: "user",
           created_at_ms: Date.now() - index * 60_000,
-          latest_run_status: "success",
+          latest_run_status: index === 2 ? "error" : "success",
         },
       },
     });
@@ -106,6 +106,33 @@ test("clicking a thread dismisses its preview until the pointer leaves the row",
   await row.hover();
   await page.clock.runFor(600);
   await expect(preview).toBeVisible();
+});
+
+test("failed sidebar threads explain their status on focus and hover", async ({
+  page,
+}) => {
+  const row = page.getByRole("link", {
+    name: "Selection fixture 3, last run failed",
+    exact: true,
+  });
+  const details = page.getByText(
+    "Last run failed. Open the thread for details.",
+  );
+  const actions = row
+    .locator("xpath=ancestor::*[@data-sidebar-thread-row][1]")
+    .getByRole("button", { name: "Thread actions" });
+
+  await row.focus();
+  await expect(row).toBeFocused();
+  await expect(details).toBeVisible();
+  await row.press("Escape");
+  await expect(details).toBeHidden();
+
+  await row.hover();
+  await expect(details).toBeVisible();
+  await actions.click();
+  await expect(page.getByRole("menuitem", { name: "Rename" })).toBeVisible();
+  await expect(page).toHaveURL(/\/agents$/);
 });
 
 for (const action of ["Archive", "Delete"] as const) {

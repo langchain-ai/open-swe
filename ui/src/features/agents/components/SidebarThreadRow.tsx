@@ -548,6 +548,13 @@ export function SidebarThreadRow({
   useScrollIntoView(activeRowRef, rowIsActive && !hidden)
 
   const indicator = threadIndicator.forThread(item, needsApproval)
+  const failure =
+    indicator !== "error"
+      ? undefined
+      : item.reviewPage
+        ? "Review failed"
+        : "Last run failed"
+  const rowLabel = `${item.title}${failure ? `, ${failure.toLowerCase()}` : ""}${selected ? ", selected" : ""}`
   const isDeleting =
     deleteThread.isPending && deleteThread.variables === item.id
 
@@ -701,7 +708,7 @@ export function SidebarThreadRow({
         data-thread-title={item.title}
         data-thread-pinned={pinned}
         data-thread-archived={archived}
-        aria-label={selected ? `${item.title}, selected` : item.title}
+        aria-label={rowLabel}
       >
         {rowContent}
       </Link>
@@ -719,7 +726,7 @@ export function SidebarThreadRow({
         data-thread-title={item.title}
         data-thread-pinned={pinned}
         data-thread-archived={archived}
-        aria-label={selected ? `${item.title}, selected` : item.title}
+        aria-label={rowLabel}
       >
         {rowContent}
       </Link>
@@ -772,7 +779,9 @@ export function SidebarThreadRow({
           >
             <RowHoverCard
               trigger={link}
-              card={<ThreadHoverCard item={item} live={live} />}
+              card={
+                <ThreadHoverCard item={item} live={live} failure={failure} />
+              }
             >
               {titleDraft !== null ? (
                 <IconButton
@@ -991,9 +1000,11 @@ function RowHoverCard({
 function ThreadHoverCard({
   item,
   live,
+  failure,
 }: {
   item: SidebarThreadItem
   live?: PullRequestSnapshot
+  failure?: string
 }) {
   const reference = parsePullRequestReference(item.pr?.url ?? "")
   const prContent = item.pr && (
@@ -1022,6 +1033,12 @@ function ThreadHoverCard({
           {compactAge(item.updatedAt)}
         </span>
       </div>
+      {failure && (
+        <p className="text-xs text-error-secondary">
+          {failure}. Open the {item.reviewPage ? "review" : "thread"} for
+          details.
+        </p>
+      )}
       {item.repoLabel && (
         <div className="flex min-w-0 items-center gap-space-2 text-secondary">
           <FolderIcon size={ICON_SIZE} weight="regular" className="shrink-0" />
