@@ -111,6 +111,21 @@ describe("useRunCompletionNotifier", () => {
     }
   )
 
+  it("notifies for the open thread while another app has focus", () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(false)
+    const running: AgentThread = { ...thread, status: "running" }
+    const completions = new RunCompletions()
+    const { rerender } = renderHook(
+      (threads: Array<AgentThread>) =>
+        useRunCompletionNotifier(completions, threads, thread.id, vi.fn()),
+      { initialProps: [running] }
+    )
+
+    rerender([{ ...running, status: "finished" }])
+
+    expect(FakeNotification.instances).toHaveLength(1)
+  })
+
   it("notifies for the coordinator but keeps independently listed workers quiet", () => {
     const coordinator: AgentThread = {
       ...thread,

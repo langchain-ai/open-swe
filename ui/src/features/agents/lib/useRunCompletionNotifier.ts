@@ -98,7 +98,7 @@ export class RunListing {
   }
 }
 
-/** Notifies on completion outside the visible thread, except Slack threads and workers. */
+/** Notifies on completion outside the focused thread, except Slack threads and workers. */
 export function useRunCompletionNotifier(
   completions: RunCompletions,
   threads: Array<AgentThread> | undefined,
@@ -109,8 +109,7 @@ export function useRunCompletionNotifier(
 
   useEffect(() => {
     if (!threads) return
-    const isViewingThread =
-      !!activeThreadId && document.visibilityState === "visible"
+    const isViewingThread = !!activeThreadId && document.hasFocus()
     for (const thread of listing.ended(threads)) {
       if (
         thread.source !== "slack" &&
