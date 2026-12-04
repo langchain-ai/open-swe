@@ -131,9 +131,11 @@ test.describe("thread pull requests", () => {
         reviewPage = await newTab;
       }).toPass({ timeout: 30_000 });
       if (!reviewPage) throw new Error("no review tab opened");
-      await expect(reviewPage).toHaveURL(
-        /\/reviews\/fakeorg\/demo\/pull\/1(\?|$)/,
-      );
+      // The new tab's load event can stall well past the timeout in CI even after the review
+      // page renders; only the route it opened matters here.
+      await reviewPage.waitForURL(/\/reviews\/fakeorg\/demo\/pull\/1(\?|$)/, {
+        waitUntil: "commit",
+      });
       await expect(page).toHaveURL(threadUrl);
       await reviewPage.close();
     }

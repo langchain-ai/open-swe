@@ -81,17 +81,24 @@ test("context menus copy the link destination separately from selected text", ()
   );
 });
 
-test("context menus open app links in a new tab", () => {
+test("context menus open app links in the browser with their query and hash", async () => {
   const { APP_URL, isAppUrl, isAppLoginUrl } = require("../build/config.cjs");
   const menus: MenuItemConstructorOptions[][] = [];
-  const opened: unknown[][] = [];
+  const opened: string[] = [];
   const tab = { webContents: {} };
   const context = {
     tab,
     isAppUrl,
     isAppLoginUrl,
-    backendUrl: null,
-    handleNavigation: (...args: unknown[]) => opened.push(args),
+    backendUrl: "https://backend.example.com",
+    desktopTabs: { enabled: false },
+    desktopLinks: { slackUrl: () => null },
+    desktopEnvironments: {
+      dashboardPageUrl: async (_backend: string, path: string) =>
+        `https://dashboard.example.com${path}`,
+    },
+    shell: { openExternal: async (url: string) => opened.push(url) },
+    URL,
     clipboard: { writeText: () => {} },
     Menu: {
       buildFromTemplate: (template: MenuItemConstructorOptions[]) => ({
@@ -99,7 +106,7 @@ test("context menus open app links in a new tab", () => {
       }),
     },
     params: {
-      linkURL: `${APP_URL}agents/reviews/acme/app/1`,
+      linkURL: `${APP_URL}agents/reviews/acme/app/1?tab=files#file`,
       selectionText: "",
       isEditable: false,
       editFlags: {},
@@ -113,12 +120,17 @@ test("context menus open app links in a new tab", () => {
     runInNewContext(handler + "\nshowEditContextMenu(tab, params);", context);
     return Array.from(menus.pop() ?? [], (item) => item.label);
   };
-  assert.deepEqual(labels(), ["Open Link in New Tab", "Copy Link Address"]);
+  assert.deepEqual(labels(), ["Open Link in Browser", "Copy Link Address"]);
   runInNewContext(handler + "\nshowEditContextMenu(tab, params);", context);
   const items = menus.pop() ?? [];
   assert.ok(items[0].click);
   Reflect.apply(items[0].click, undefined, []);
-  assert.equal(opened.pop()?.[3], true);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(opened, [
+    "https://dashboard.example.com/agents/reviews/acme/app/1?tab=files#file",
+  ]);
+  context.desktopTabs.enabled = true;
+  assert.deepEqual(labels(), ["Open Link in New Tab", "Copy Link Address"]);
   for (const linkURL of [
     "https://example.com/",
     `${APP_URL}dashboard/api/auth/login`,

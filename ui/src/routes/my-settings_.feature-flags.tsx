@@ -8,6 +8,7 @@ import {
   SettingsRow,
   SettingsSection,
 } from "@/components/AppShell"
+import { DesktopTabsPreference } from "@/features/settings/components/DesktopTabsPreference"
 import { ThreadSourcePreference } from "@/features/settings/components/ThreadSourcePreference"
 import { ProfileSwitchRow } from "@/features/settings/components/ProfileSwitchRow"
 import { api } from "@/lib/api"
@@ -27,6 +28,7 @@ function FeatureFlagsPage() {
     >
       <SettingsSection title="Interface">
         <ThreadSourcePreference />
+        <DesktopTabsPreference />
       </SettingsSection>
       <SettingsSection title="Slack">
         <ProfileSwitchRow

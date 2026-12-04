@@ -52,14 +52,20 @@ contextBridge.exposeInMainWorld("openSweDesktop", {
     ipcRenderer.invoke("desktop:write-clipboard", value),
   copyPageLink: () => ipcRenderer.invoke("desktop:copy-page-link"),
   openInBrowser: (path) => ipcRenderer.invoke("desktop:open-in-browser", path),
-  openThreadTab: (href: string): Promise<void> =>
-    ipcRenderer.invoke("desktop:open-thread-tab", href),
-  onShowParentThread: (callback: (pathname: string) => void) => {
-    const listener = (_event, pathname: string) => callback(pathname);
-    ipcRenderer.on("desktop:show-parent-thread", listener);
-    return () =>
-      ipcRenderer.removeListener("desktop:show-parent-thread", listener);
-  },
+  getDesktopTabsPreference: (): Promise<boolean> =>
+    ipcRenderer.invoke("desktop:get-tabs-preference"),
+  setDesktopTabsPreference: (enabled: boolean): Promise<void> =>
+    ipcRenderer.invoke("desktop:set-tabs-preference", enabled),
+  ...(process.argv.includes("--robin-desktop-tabs") && {
+    openThreadTab: (href: string): Promise<void> =>
+      ipcRenderer.invoke("desktop:open-thread-tab", href),
+    onShowParentThread: (callback: (pathname: string) => void) => {
+      const listener = (_event, pathname: string) => callback(pathname);
+      ipcRenderer.on("desktop:show-parent-thread", listener);
+      return () =>
+        ipcRenderer.removeListener("desktop:show-parent-thread", listener);
+    },
+  }),
   getVersion: () => ipcRenderer.invoke("desktop:version"),
   getUpdateState: () => ipcRenderer.invoke("desktop:update-state"),
   installUpdate: () => ipcRenderer.invoke("desktop:install-update"),

@@ -31,6 +31,7 @@ const {
 const { LocalAccessBridge } = require("./local-access.cjs");
 const { ApprovalQueue } = require("./approval-queue.cjs");
 const { ApprovalPanel } = require("./approval-panel.cjs");
+const { DesktopTabsPreference } = require("./desktop-tabs-preference.cjs");
 const { AppTabs } = require("./tabs.cjs");
 const { DesktopUi } = require("./desktop-ui.cjs");
 const { getUserShellEnv } = require("./shell-env.cjs");
@@ -168,8 +169,12 @@ const desktopUi = {
     return this.instance;
   },
 };
+const desktopTabs = new DesktopTabsPreference(
+  path.join(app.getPath("userData"), "desktop-tabs.json"),
+);
 const keyboardShortcuts = new KeyboardShortcuts(
   path.join(app.getPath("userData"), "keyboard-shortcuts.json"),
+  desktopTabs.enabled,
 );
 
 let shortcutCapture: {
@@ -439,7 +444,7 @@ async function sendBridgeRequest(method, apiPath, { body, signal }) {
   return text ? JSON.parse(text) : null;
 }
 
-const keyboardShortcutIpc = {
+const appTabIpc = {
   requireTab(event: Electron.IpcMainInvokeEvent, active = false) {
     requireTrustedDesktopIpc(event);
     const tab = appTabs?.tabFor(event.sender);
@@ -453,14 +458,22 @@ const keyboardShortcutIpc = {
 };
 
 function configureDesktopIpc() {
+  ipcMain.handle("desktop:get-tabs-preference", (event) => {
+    appTabIpc.requireTab(event);
+    return desktopTabs.saved;
+  });
+  ipcMain.handle("desktop:set-tabs-preference", (event, enabled: unknown) => {
+    appTabIpc.requireTab(event, true);
+    desktopTabs.set(enabled);
+  });
   ipcMain.handle("desktop:get-keyboard-shortcuts", (event) => {
-    keyboardShortcutIpc.requireTab(event);
+    appTabIpc.requireTab(event);
     return keyboardShortcuts.snapshot();
   });
   ipcMain.handle(
     "desktop:set-keyboard-shortcut",
     (event, id: unknown, shortcut: unknown) => {
-      keyboardShortcutIpc.requireTab(event, true);
+      appTabIpc.requireTab(event, true);
       const result = keyboardShortcuts.set(id, shortcut);
       if (result.ok) {
         const commands = activeTab && tabMenuCommands.get(activeTab);
@@ -474,7 +487,7 @@ function configureDesktopIpc() {
   ipcMain.handle(
     "desktop:set-keyboard-shortcut-capture",
     (event, capturing: unknown) => {
-      keyboardShortcutIpc.requireTab(event, capturing === true);
+      appTabIpc.requireTab(event, capturing === true);
       if (capturing === true) keyboardShortcutCapture.start(event.sender);
       else if (capturing === false) keyboardShortcutCapture.clear(event.sender);
     },
@@ -545,11 +558,10 @@ function configureDesktopIpc() {
     );
   });
   ipcMain.handle("desktop:open-thread-tab", (event, href: unknown) => {
-    requireTrustedDesktopIpc(event);
+    appTabIpc.requireTab(event);
     const tabs = appTabs;
     const source = tabs?.tabFor(event.sender);
-    if (!tabs || !source || event.senderFrame !== event.sender.mainFrame)
-      throw new Error("Forbidden");
+    if (!desktopTabs.enabled || !tabs || !source) throw new Error("Forbidden");
     if (
       !backendUrl ||
       typeof href !== "string" ||
@@ -1261,17 +1273,15 @@ function createMenu() {
         { role: "minimize" },
         { role: "zoom" },
         { type: "separator" },
-        ...tabMenuItems(),
+        ...(desktopTabs.enabled ? tabMenuItems() : []),
+        ...((appTabs?.tabs.length ?? 0) <= 1
+          ? [keyboardShortcuts.role("close-tab", "close")]
+          : process.platform === "darwin"
+            ? []
+            : [{ role: "close", registerAccelerator: false }]),
         ...(process.platform === "darwin"
           ? [{ type: "separator" }, { role: "front" }]
-          : [
-              { type: "separator" },
-              // Ctrl+W closes the tab while there is another one.
-              {
-                role: "close",
-                registerAccelerator: (appTabs?.tabs.length ?? 0) <= 1,
-              },
-            ]),
+          : []),
       ],
     },
     {
@@ -1615,8 +1625,10 @@ function showEditContextMenu(tab: Tab, params: Electron.ContextMenuParams) {
     if (template.length) template.push({ type: "separator" });
     if (isAppUrl(linkURL) && !isAppLoginUrl(linkURL))
       template.push({
-        label: "Open Link in New Tab",
-        click: () => openInNewTab(tab, linkURL),
+        label: desktopTabs.enabled
+          ? "Open Link in New Tab"
+          : "Open Link in Browser",
+        click: () => openLinkInNewContext(tab, linkURL),
       });
     template.push({
       label: "Copy Link Address",
@@ -1633,7 +1645,8 @@ function showEditContextMenu(tab: Tab, params: Electron.ContextMenuParams) {
   Menu.buildFromTemplate(template).popup();
 }
 
-function openInNewTab(tab: Tab, url) {
+function openLinkInNewContext(tab: Tab, url: string) {
+  if (!desktopTabs.enabled) return openLinkInBrowser(tab, url);
   const target =
     backendUrl && isAppUrl(url) && !isAppLoginUrl(url)
       ? backendRequestUrl(backendUrl, url) + new URL(url).hash
@@ -1711,6 +1724,31 @@ function tabMenuItems() {
   ];
 }
 
+function openLinkInBrowser(tab: Tab, url: string) {
+  if (isAppLoginUrl(url) || desktopLinks.slackUrl(url)) {
+    void handleNavigation(tab, { preventDefault() {} }, url);
+    return;
+  }
+  if (!isAppUrl(url)) {
+    const target = URL.parse(url);
+    if (target && ["http:", "https:", "mailto:"].includes(target.protocol))
+      void shell
+        .openExternal(target.href)
+        .catch((error: unknown) =>
+          console.warn("Could not open desktop link in the browser", error),
+        );
+    return;
+  }
+  if (!backendUrl) return;
+  const { pathname, search, hash } = new URL(url);
+  void desktopEnvironments
+    .dashboardPageUrl(backendUrl, pathname + search + hash)
+    .then((target) => shell.openExternal(target))
+    .catch((error: unknown) =>
+      console.warn("Could not open desktop link in the browser", error),
+    );
+}
+
 function createTabView(): Tab {
   const tab = new WebContentsView({
     webPreferences: {
@@ -1718,6 +1756,7 @@ function createTabView(): Tab {
       navigateOnDragDrop: false,
       nodeIntegration: false,
       preload: path.join(__dirname, "preload.cjs"),
+      additionalArguments: desktopTabs.enabled ? ["--robin-desktop-tabs"] : [],
       sandbox: true,
     },
   });
@@ -1730,7 +1769,7 @@ function createTabView(): Tab {
   );
   // Cmd-click, middle-click and target="_blank" links.
   contents.setWindowOpenHandler(({ url }) => {
-    openInNewTab(tab, url);
+    openLinkInNewContext(tab, url);
     return { action: "deny" };
   });
   contents.on("will-navigate", (event, url) =>
@@ -1799,20 +1838,22 @@ function createWindow(initialUrl = APP_URL) {
   mainWindow = window;
   appTabs = new AppTabs(window, {
     createTab: createTabView,
-    createStrip: () =>
-      new WebContentsView({
-        webPreferences: {
-          contextIsolation: true,
-          nodeIntegration: false,
-          sandbox: true,
-        },
-      }),
     onActivate: onTabActivated,
     onLaidOut: () => approvalPanel.sync(),
-    onNewTab: () => openTab(APP_URL),
     onTabsChanged: () => createMenu(),
-    showMenu: (items) => Menu.buildFromTemplate(items).popup(),
-    dark: () => nativeTheme.shouldUseDarkColors,
+    ...(desktopTabs.enabled && {
+      createStrip: () =>
+        new WebContentsView({
+          webPreferences: {
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+          },
+        }),
+      onNewTab: () => openTab(APP_URL),
+      showMenu: (items) => Menu.buildFromTemplate(items).popup(),
+      dark: () => nativeTheme.shouldUseDarkColors,
+    }),
   });
   lifecycleLog.record("window-created", { id: window.id });
   window.on("close", () =>
@@ -1836,13 +1877,15 @@ function createWindow(initialUrl = APP_URL) {
   window.on("leave-full-screen", () =>
     sendToTabs("desktop:fullscreen-change", false),
   );
-  const tab = openTab(initialUrl, null);
+  const tab = appTabs.add();
+  appTabs.activateWhenLoaded(tab);
   // Shown once the first page has painted, as a browser window's ready-to-show.
   const show = () => {
     if (!window.isDestroyed() && !window.isVisible()) window.show();
   };
-  tab?.webContents.once("did-finish-load", show);
-  tab?.webContents.once("did-fail-load", show);
+  tab.webContents.once("did-finish-load", show);
+  tab.webContents.once("did-fail-load", show);
+  void loadApp(tab, initialUrl);
   setTimeout(show, 3000);
   return window;
 }

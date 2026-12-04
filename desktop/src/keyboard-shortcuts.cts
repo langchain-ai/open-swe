@@ -23,8 +23,11 @@ const NATIVE_SHORTCUTS: Shortcut[] = [
     label: "Toggle Full Screen",
     shortcuts: [process.platform === "darwin" ? "mod+ctrl+f" : "f11"],
   },
-  { id: "new-tab", label: "New Tab", shortcuts: ["mod+t"] },
   { id: "close-tab", label: "Close Tab", shortcuts: ["mod+w"] },
+].map(({ id, ...rest }) => ({ id: `native:${id}`, ...rest }));
+
+const TAB_SHORTCUTS: Shortcut[] = [
+  { id: "new-tab", label: "New Tab", shortcuts: ["mod+t"] },
   {
     id: "close-other-tabs",
     label: "Close Other Tabs",
@@ -137,19 +140,42 @@ const FIND_SHORTCUTS = new Set([
 class KeyboardShortcuts {
   private bindings = new Map<string, string>();
 
-  constructor(private readonly filename: string) {
+  private readonly native: Shortcut[];
+  private inactiveBindings = new Map<string, string>();
+
+  constructor(
+    private readonly filename: string,
+    tabsEnabled = false,
+  ) {
+    this.native = tabsEnabled
+      ? [...NATIVE_SHORTCUTS, ...TAB_SHORTCUTS]
+      : NATIVE_SHORTCUTS.map((entry) =>
+          entry.id === "native:close-tab"
+            ? { ...entry, label: "Close Window" }
+            : entry,
+        );
+
     try {
       const stored: unknown = JSON.parse(readFileSync(filename, "utf8"));
       if (!stored || typeof stored !== "object" || Array.isArray(stored))
         return;
       const candidates = new Map<string, string>();
       for (const [id, value] of Object.entries(stored)) {
+        if (
+          !tabsEnabled &&
+          typeof value === "string" &&
+          TAB_SHORTCUTS.some((entry) => entry.id === id)
+        ) {
+          this.inactiveBindings.set(id, value);
+          continue;
+        }
         const shortcut = this.parse(id, value);
         if (shortcut) candidates.set(id, shortcut);
       }
       for (const [id, shortcut] of candidates) {
         if (!this.conflicts(id, shortcut, candidates))
           this.bindings.set(id, shortcut);
+        else this.inactiveBindings.set(id, shortcut);
       }
     } catch (error) {
       if (error.code !== "ENOENT")
@@ -160,7 +186,7 @@ class KeyboardShortcuts {
   snapshot() {
     return {
       bindings: Object.fromEntries(this.bindings),
-      native: NATIVE_SHORTCUTS,
+      native: this.native,
     };
   }
 
@@ -219,7 +245,7 @@ class KeyboardShortcuts {
   }
 
   private parse(id: string, value: unknown): string | null {
-    const native = NATIVE_SHORTCUTS.some((entry) => entry.id === id);
+    const native = this.native.some((entry) => entry.id === id);
     if (!native && !DASHBOARD_SHORTCUT_IDS.has(id)) return null;
     const shortcut = KeyboardShortcuts.normalize(value);
     if (
@@ -249,7 +275,7 @@ class KeyboardShortcuts {
     bindings: ReadonlyMap<string, string>,
   ): boolean {
     const key = KeyboardShortcuts.physicalKey(shortcut);
-    for (const entry of NATIVE_SHORTCUTS) {
+    for (const entry of this.native) {
       if (entry.id === id) continue;
       const override = bindings.get(entry.id);
       if (
@@ -274,10 +300,10 @@ class KeyboardShortcuts {
     } as const;
     if (typeof id !== "string") return invalid;
     const next = new Map(this.bindings);
+    const inactive = new Map(this.inactiveBindings);
+    const wasInactive = inactive.delete(id);
     if (value === null) {
-      const defaults = NATIVE_SHORTCUTS.find(
-        (entry) => entry.id === id,
-      )?.shortcuts;
+      const defaults = this.native.find((entry) => entry.id === id)?.shortcuts;
       if (
         defaults &&
         [...next].some(
@@ -291,18 +317,32 @@ class KeyboardShortcuts {
         )
       )
         return invalid;
-      if (!next.delete(id))
+      if (!next.delete(id) && !wasInactive)
         return { ok: true, bindings: Object.fromEntries(next) };
     } else {
       const shortcut = this.parse(id, value);
       if (!shortcut || this.conflicts(id, shortcut, next)) return invalid;
       next.set(id, shortcut);
+      const key = KeyboardShortcuts.physicalKey(shortcut);
+      for (const [other, saved] of inactive) {
+        const normalized = KeyboardShortcuts.normalize(saved);
+        if (
+          normalized &&
+          KeyboardShortcuts.overlaps(id, other) &&
+          KeyboardShortcuts.physicalKey(normalized) === key
+        )
+          inactive.delete(other);
+      }
     }
     const temp = `${this.filename}.tmp`;
     try {
-      writeFileSync(temp, JSON.stringify(Object.fromEntries(next)), {
-        mode: 0o600,
-      });
+      writeFileSync(
+        temp,
+        JSON.stringify(Object.fromEntries([...inactive, ...next])),
+        {
+          mode: 0o600,
+        },
+      );
       renameSync(temp, this.filename);
     } catch (error) {
       console.warn("Could not save keyboard shortcuts", error);
@@ -312,12 +352,13 @@ class KeyboardShortcuts {
       };
     }
     this.bindings = next;
+    this.inactiveBindings = inactive;
     return { ok: true, bindings: Object.fromEntries(next) };
   }
 
   accelerators(name: string): string[] {
     const id = `native:${name}`;
-    const entry = NATIVE_SHORTCUTS.find((item) => item.id === id);
+    const entry = this.native.find((item) => item.id === id);
     return entry
       ? this.effective(entry).flatMap(
           (shortcut) => MenuCommands.accelerator(shortcut, true) ?? [],
@@ -352,7 +393,7 @@ class KeyboardShortcuts {
         : accelerator.replace(/^CmdOrCtrl\+/, "Ctrl+"));
     return (
       BUILTIN_SHORTCUTS.some(equivalent) ||
-      NATIVE_SHORTCUTS.some((entry) => this.effective(entry).some(equivalent))
+      this.native.some((entry) => this.effective(entry).some(equivalent))
     );
   }
 }

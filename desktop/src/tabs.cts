@@ -22,14 +22,14 @@ const ACTION_URL = "robin-tabs://";
 
 interface Options {
   createTab: () => Tab;
-  createStrip: () => Tab;
+  createStrip?: () => Tab;
   onActivate: (tab: Tab | null) => void;
   /** After a tab moves or is raised, for views laid over the front page. */
   onLaidOut: () => void;
-  onNewTab: () => void;
+  onNewTab?: () => void;
   onTabsChanged: () => void;
-  showMenu: (items: MenuItem[]) => void;
-  dark: () => boolean;
+  showMenu?: (items: MenuItem[]) => void;
+  dark?: () => boolean;
 }
 
 /**
@@ -80,9 +80,11 @@ class AppTabs {
     if (background) tab.setBackgroundColor(background);
     // Beneath every other tab, so it loads and draws out of sight.
     this.window.contentView.addChildView(tab, this.strip ? 1 : 0);
-    if (!this.strip) this.createStrip();
-    this.watchCommandKey(tab);
-    tab.webContents.on("page-title-updated", () => this.render());
+    if (this.options.createStrip) {
+      if (!this.strip) this.createStrip(this.options.createStrip());
+      this.watchCommandKey(tab);
+      tab.webContents.on("page-title-updated", () => this.render());
+    }
     tab.webContents.on("did-finish-load", () => this.sendTabbed(tab, true));
     this.layout();
     this.options.onTabsChanged();
@@ -343,13 +345,12 @@ class AppTabs {
       tab.webContents.send("desktop:tabbed", tabbed);
   }
 
-  private createStrip(): void {
-    const strip = this.options.createStrip();
+  private createStrip(strip: Tab): void {
     this.strip = strip;
     // A view shown for the first time paints this before its page draws.
     strip.setBackgroundColor(
       this.color("--strip-background") ??
-        (this.options.dark() ? "#15171c" : "#f4f5f7"),
+        (this.options.dark?.() ? "#15171c" : "#f4f5f7"),
     );
     this.watchCommandKey(strip);
     strip.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -394,20 +395,21 @@ class AppTabs {
   private act(url: string): void {
     if (!url.startsWith(ACTION_URL)) return;
     const action = new URL(url);
-    if (action.hostname === "new") return this.options.onNewTab();
+    if (action.hostname === "new") return this.options.onNewTab?.();
     const tab = this.tabs.find(
       (candidate) =>
         String(candidate.webContents.id) === action.searchParams.get("id"),
     );
     if (action.hostname === "menu" && !action.searchParams.has("id")) {
       const items = this.menu(undefined);
-      if (items.length) this.options.showMenu(items);
+      if (items.length) this.options.showMenu?.(items);
       return;
     }
     if (!tab) return;
     if (action.hostname === "activate") void this.activate(tab);
     else if (action.hostname === "close") this.close(tab);
-    else if (action.hostname === "menu") this.options.showMenu(this.menu(tab));
+    else if (action.hostname === "menu")
+      this.options.showMenu?.(this.menu(tab));
     else if (action.hostname === "move")
       this.move(tab, Number(action.searchParams.get("index")));
   }
