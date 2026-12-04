@@ -1,4 +1,5 @@
 from contextlib import nullcontext
+from datetime import UTC, datetime
 from typing import Literal
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlparse
@@ -144,7 +145,14 @@ def test_slack_callback_links_the_slack_identity_to_the_session_user(
     monkeypatch.setattr(
         LangSmithLogin,
         "complete",
-        AsyncMock(return_value=(LangSmithAccount(sub="ls-person", ls_org_id="org"), {}, "token")),
+        AsyncMock(
+            return_value=(
+                LangSmithAccount(sub="ls-person", ls_org_id="org"),
+                {},
+                "token",
+                datetime.now(UTC),
+            )
+        ),
     )
     monkeypatch.setattr(LangSmithLogin, "save", AsyncMock())
     monkeypatch.setattr(auth_routes, "refresh_guard", lambda *_args: nullcontext())

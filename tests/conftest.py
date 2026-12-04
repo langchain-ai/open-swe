@@ -21,7 +21,7 @@ from pydantic import JsonValue, TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openswe.dashboard import langsmith_api_keys
-from openswe.dashboard.langsmith_login import LangSmithLogin
+from openswe.dashboard.langsmith_login import LangSmithAccessToken, LangSmithLogin
 from openswe.dashboard.principal import DashboardPrincipal
 from openswe.github.changed_files import CHANGED_FILES
 from openswe.sandboxes.state import SANDBOX_BACKENDS, SANDBOX_CONNECTIONS
@@ -216,7 +216,7 @@ class LangSmithUsers:
 
     async def authorize_session(
         self, principal: DashboardPrincipal, *, user: User | None = None
-    ) -> str:
+    ) -> LangSmithAccessToken:
         user = self.people.get(principal.user_id) if principal.user_id else None
         if (
             user is None
@@ -228,7 +228,7 @@ class LangSmithUsers:
             )
         ):
             raise HTTPException(401, "LangSmith login expired — sign in again")
-        return "langsmith-test-token"
+        return LangSmithAccessToken("langsmith-test-token", datetime.now(UTC) + timedelta(hours=1))
 
 
 @pytest.fixture

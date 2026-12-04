@@ -5,7 +5,7 @@ import logging
 import secrets
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import TYPE_CHECKING
@@ -48,6 +48,12 @@ LANGSMITH_STATE_COOKIE_PATH = "/dashboard/api/langsmith"
 # resending it cannot replay an authorization code.
 LANGSMITH_RATE_LIMIT_ATTEMPTS = 3
 LANGSMITH_RATE_LIMIT_MAX_WAIT = 2.0
+
+
+@dataclass(frozen=True)
+class LangSmithAccessToken:
+    token: str
+    expires_at: datetime | None
 
 
 class LangSmithAccount(BaseModel):
@@ -292,7 +298,8 @@ class LangSmithLogin:
 
     async def complete(
         self, state: Mapping[str, object], code: str
-    ) -> tuple[LangSmithAccount, dict[str, object], str]:
+    ) -> tuple[LangSmithAccount, dict[str, object], str, datetime]:
+        """The account, tokens, token endpoint, and the time just before the tokens were requested."""
         if state.get("provider") != "langsmith":
             raise HTTPException(400, "Invalid LangSmith OAuth state")
         encrypted_verifier = state.get("encrypted_code_verifier")
@@ -303,6 +310,7 @@ class LangSmithLogin:
         if not verifier:
             raise HTTPException(400, "Invalid LangSmith OAuth verifier")
         endpoints = await self.metadata()
+        requested_at = datetime.now(UTC)
         data = await self.request(
             "POST",
             endpoints["token_endpoint"],
@@ -320,7 +328,7 @@ class LangSmithLogin:
         account = await self.account(
             str(tokens["access_token"]), userinfo_endpoint=endpoints["userinfo_endpoint"]
         )
-        return account, tokens, endpoints["token_endpoint"]
+        return account, tokens, endpoints["token_endpoint"], requested_at
 
     @staticmethod
     def tokens(data: object) -> dict[str, object]:
@@ -341,7 +349,13 @@ class LangSmithLogin:
         previous: OAuthCredential | None = None,
         email: str | None = None,
         authorized_until: datetime | None = None,
+        requested_at: datetime | None = None,
     ) -> None:
+        """Store `tokens`, expiring `expires_in` after `requested_at`.
+
+        LangSmith starts the lifetime when it issues the token, so `requested_at` is
+        the time just before the token request; it defaults to now.
+        """
         refresh_token = tokens.get("refresh_token")
         expires_in = tokens.get("expires_in")
         if not isinstance(expires_in, int | float) or expires_in <= 0:
@@ -355,7 +369,8 @@ class LangSmithLogin:
             else previous.encrypted_refresh_token
             if previous
             else None,
-            access_token_expires_at=datetime.now(UTC) + timedelta(seconds=expires_in),
+            access_token_expires_at=(requested_at or datetime.now(UTC))
+            + timedelta(seconds=expires_in),
             client_id=self.client_id,
             token_endpoint=self.same_origin(token_endpoint),
             account_email=email,
@@ -383,7 +398,7 @@ class LangSmithLogin:
         principal = DashboardPrincipal(
             "langsmith", f"user:{user.id}", user.id, identity.external_id
         )
-        return await self.authorize_session(principal, user=user)
+        return (await self.authorize_session(principal, user=user)).token
 
     async def user_group_ids(self, user: User, ls_user_id: str) -> set[str]:
         """Resolve the linked user's current workspace and organization group IDs."""
@@ -444,7 +459,7 @@ class LangSmithLogin:
         if account.sub != principal.langsmith_subject:
             raise HTTPException(401, "LangSmith login identity changed — sign in again")
 
-    async def refresh(self, principal: DashboardPrincipal) -> str | None:
+    async def refresh(self, principal: DashboardPrincipal) -> LangSmithAccessToken | None:
         async with refresh_guard("langsmith_login", principal.subject):
             credential = await self.credential(principal.subject)
             if not self.needs_refresh(credential):
@@ -452,6 +467,7 @@ class LangSmithLogin:
             refresh = decrypt_token(credential.encrypted_refresh_token or "")
             if not refresh:
                 raise HTTPException(401, "LangSmith login expired — sign in again")
+            requested_at = datetime.now(UTC)
             data = await self.request(
                 "POST",
                 credential.token_endpoint,
@@ -471,6 +487,7 @@ class LangSmithLogin:
                 previous=credential,
                 email=credential.account_email,
                 authorized_until=None,
+                requested_at=requested_at,
             )
             rotated = await self.credential(principal.subject)
             try:
@@ -542,21 +559,19 @@ class LangSmithLogin:
 
     async def authorize_credential(
         self, credential: OAuthCredential, principal: DashboardPrincipal
-    ) -> str:
+    ) -> LangSmithAccessToken:
         token = self.cached_token(credential)
-        if token is not None:
-            return token
-        token = self.checked_token(credential)
-        now = datetime.now(UTC)
-        authorized_until = now + LANGSMITH_AUTHORIZATION_TTL
-        await self.check_identity(token, principal)
-        if not await credential.authorize_login(self.org_id, authorized_until):
-            raise HTTPException(401, "LangSmith login expired — sign in again")
-        return token
+        if token is None:
+            token = self.checked_token(credential)
+            authorized_until = datetime.now(UTC) + LANGSMITH_AUTHORIZATION_TTL
+            await self.check_identity(token, principal)
+            if not await credential.authorize_login(self.org_id, authorized_until):
+                raise HTTPException(401, "LangSmith login expired — sign in again")
+        return LangSmithAccessToken(token, credential.access_token_expires_at)
 
     async def authorize_session(
         self, principal: DashboardPrincipal, *, user: User | None = None
-    ) -> str:
+    ) -> LangSmithAccessToken:
         await self.require_configured()
         user = user if user is not None else await principal.user()
         if user is not None:
@@ -566,7 +581,7 @@ class LangSmithLogin:
 
     async def authorize_loaded(
         self, principal: DashboardPrincipal, credential: OAuthCredential
-    ) -> str:
+    ) -> LangSmithAccessToken:
         key = principal.subject
         try:
             if self.needs_refresh(credential):

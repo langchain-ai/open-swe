@@ -1122,9 +1122,9 @@ async def test_concurrent_registrations_of_one_launch_make_one_worker(
 async def test_langsmith_task_workers_inherit_uuid_and_sandbox_without_github(
     client: MagicMock, monkeypatch: pytest.MonkeyPatch, launch: Launch
 ) -> None:
-    from openswe.dashboard.langsmith_login import LangSmithLogin
+    from openswe.dashboard.langsmith_login import LangSmithAccessToken, LangSmithLogin
 
-    grant = AsyncMock(return_value="langsmith-token")
+    grant = AsyncMock(return_value=LangSmithAccessToken("langsmith-token", None))
     monkeypatch.setattr(LangSmithLogin, "authorize_session", grant)
     owner = client.owner
     owner.identities = [UserIdentity(provider="langsmith", external_id="ls-subject")]

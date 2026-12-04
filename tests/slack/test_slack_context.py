@@ -14,6 +14,7 @@ from pydantic import JsonValue
 from runtime_api.provenance import PROVENANCE_KEY, Provenance
 from runtime_api.slack import SlackMessageOrigin
 
+from openswe.dashboard.langsmith_login import LangSmithAccessToken
 from openswe.github.token_scope import GITHUB_TOKEN_REPOSITORIES_KEY
 from openswe.routing.store import INTEGRATIONS
 from openswe.run_config import Repo
@@ -512,7 +513,9 @@ def _setup_slack_mention_fakes(
 
     monkeypatch.setattr(User, "for_identity", fake_slack_user)
     monkeypatch.setattr(
-        slack_webhooks.LangSmithLogin, "authorize_session", AsyncMock(return_value="ls_token")
+        slack_webhooks.LangSmithLogin,
+        "authorize_session",
+        AsyncMock(return_value=LangSmithAccessToken("ls_token", None)),
     )
 
     async def fake_slack_accounts(user_ids: list[str]) -> tuple[dict[str, str], dict[str, str]]:

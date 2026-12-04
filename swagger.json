@@ -2404,6 +2404,33 @@
         "title": "DesktopHandoffExchange",
         "type": "object"
       },
+      "DesktopLangSmithAccess": {
+        "properties": {
+          "api_url": {
+            "title": "Api Url",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Headers",
+            "type": "object"
+          }
+        },
+        "required": [
+          "api_url",
+          "expires_at",
+          "headers"
+        ],
+        "title": "DesktopLangSmithAccess",
+        "type": "object"
+      },
       "DisableAutoMergeAction": {
         "properties": {
           "action": {
@@ -12080,6 +12107,29 @@
           }
         },
         "summary": "Auth Desktop Exchange",
+        "tags": [
+          "dashboard",
+          "auth"
+        ]
+      }
+    },
+    "/dashboard/api/auth/desktop/langsmith-access": {
+      "post": {
+        "description": "Return the signed-in person's credential and request context for LangSmith.",
+        "operationId": "auth_desktop_langsmith_access_dashboard_api_auth_desktop_langsmith_access_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesktopLangSmithAccess"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Auth Desktop Langsmith Access",
         "tags": [
           "dashboard",
           "auth"

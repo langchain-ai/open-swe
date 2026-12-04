@@ -2,6 +2,7 @@
 
 import hmac
 import logging
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
 
@@ -21,6 +22,7 @@ from openswe.dashboard.langsmith_login import (
 from openswe.dashboard.langsmith_oauth import langsmith_oauth_configured
 from openswe.dashboard.oauth import (
     COOKIE_NAME,
+    DESKTOP_APP_ORIGINS,
     GITHUB_CALLBACK_PATH,
     MCP_SIGN_IN_CALLBACK_PATH,
     SESSION_TTL_SECONDS,
@@ -261,10 +263,45 @@ async def auth_desktop_exchange(body: DesktopHandoffExchange) -> dict[str, objec
     await DashboardPrincipal.from_session(decode_session(token)).authorize(
         path="/dashboard/api/auth/desktop/exchange"
     )
-    return {
-        "session": token,
-        "expires_in": SESSION_TTL_SECONDS,
-    }
+    return {"session": token, "expires_in": SESSION_TTL_SECONDS}
+
+
+class DesktopLangSmithAccess(BaseModel):
+    api_url: str
+    expires_at: datetime
+    headers: dict[str, str]
+
+
+@router.post("/auth/desktop/langsmith-access")
+async def auth_desktop_langsmith_access(
+    request: Request, response: Response
+) -> DesktopLangSmithAccess:
+    """Return the signed-in person's credential and request context for LangSmith."""
+    if request.headers.get("origin") not in DESKTOP_APP_ORIGINS:
+        raise HTTPException(403, "LangSmith access requires the Robin desktop app")
+    session = optional_session(request)
+    if session is None:
+        raise HTTPException(401, "Sign in with LangSmith to use Robin")
+    principal = DashboardPrincipal.from_session(session)
+    if principal.provider != "langsmith" or principal.langsmith_subject is None:
+        raise HTTPException(401, "Sign in with LangSmith to use Robin")
+
+    login = LangSmithLogin()
+    access_token = await login.authorize_session(principal)
+    if access_token.expires_at is None or access_token.expires_at <= datetime.now(UTC):
+        raise HTTPException(401, "LangSmith login expired — sign in again")
+
+    response.headers["Cache-Control"] = "no-store"
+    return DesktopLangSmithAccess(
+        api_url=login.issuer,
+        expires_at=access_token.expires_at,
+        headers={
+            "Authorization": f"Bearer {access_token.token}",
+            "X-Organization-Id": login.org_id,
+            "X-Tenant-Id": login.workspace_id,
+            "X-User-Id": principal.langsmith_subject,
+        },
+    )
 
 
 @router.post("/auth/logout")
@@ -389,7 +426,7 @@ async def auth_langsmith_callback(
     ):
         raise HTTPException(400, "oauth state mismatch — please retry login")
     login = LangSmithLogin()
-    account, tokens, token_endpoint = await login.complete(payload, code)
+    account, tokens, token_endpoint, requested_at = await login.complete(payload, code)
     user = await User.sign_in(
         "langsmith",
         account.sub,
@@ -400,7 +437,13 @@ async def auth_langsmith_callback(
     )
     key = f"user:{user.id}"
     async with refresh_guard("langsmith_login", key):
-        await login.save(key, tokens, token_endpoint, email=account.email or None)
+        await login.save(
+            key,
+            tokens,
+            token_endpoint,
+            email=account.email or None,
+            requested_at=requested_at,
+        )
         try:
             await AppNotification.resolve(user.id, key_prefix="langsmith-login-lost:")
         except Exception:
