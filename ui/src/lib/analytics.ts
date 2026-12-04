@@ -45,6 +45,23 @@ const FEATURES = [
   "findings",
 ] as const
 export type ProductFeature = (typeof FEATURES)[number]
+const MESSAGE_SURFACES = ["thread", "review"] as const
+export type MessageSurface = (typeof MESSAGE_SURFACES)[number]
+/** A question sent at once, lines attached to the next message, or a reply to selected text. */
+const ASK_LINES_KINDS = ["question", "attach", "reply"] as const
+export type AskLinesKind = (typeof ASK_LINES_KINDS)[number]
+const PR_ACTIONS = [
+  "merge",
+  "enable-auto-merge",
+  "disable-auto-merge",
+  "close",
+  "mark-ready",
+  "update-branch",
+] as const
+export type PullRequestActionKind = (typeof PR_ACTIONS)[number]
+/** Where a PR action was taken, from the page's route. */
+const PR_ACTION_SURFACES = ["review", "thread", "other"] as const
+type PullRequestActionSurface = (typeof PR_ACTION_SURFACES)[number]
 /** An app's name, or an action an app names: a lowercase token, never free text. */
 const APP_TOKEN = /^[a-z][a-z0-9_-]{0,63}$/
 type ActionResult = "accepted" | "failed"
@@ -71,6 +88,15 @@ type ProductEvents = {
   agents_message_submitted: {
     mode: "new_turn" | "queue" | "steer"
     has_attachments: boolean
+    /** Where the message was sent from: a thread, or a PR's review chat. */
+    surface?: MessageSurface
+  }
+  /** Lines of a PR's diff sent to the review chat, and how. */
+  reviews_lines_asked: { kind: AskLinesKind }
+  /** A PR action GitHub confirmed, and the page it was taken on. */
+  reviews_pr_action: {
+    action: PullRequestActionKind
+    surface: PullRequestActionSurface
   }
   /** The hidden game on the new chat page; no per-flap events. */
   trace_flight_opened: Record<string, never>
@@ -256,6 +282,8 @@ export class ProductAnalytics {
         "agents_action_started",
         "agents_action_completed",
         "agents_feature_opened",
+        "reviews_lines_asked",
+        "reviews_pr_action",
         "trace_flight_opened",
         "trace_flight_run_finished",
         "trace_flight_submit_rejected",
@@ -277,6 +305,17 @@ export class ProductAnalytics {
 
   featureOpened(feature: ProductFeature): void {
     this.track("agents_feature_opened", { feature })
+  }
+
+  pullRequestActionTaken(action: PullRequestActionKind): void {
+    const path = this.#path
+    const surface: PullRequestActionSurface =
+      path.startsWith("/agents/reviews") || /^\/:id\/:id\/pull\/:id$/.test(path)
+        ? "review"
+        : /^\/agents\/:id(?:\/|$)/.test(path)
+          ? "thread"
+          : "other"
+    this.track("reviews_pr_action", { action, surface })
   }
 
   async mutation<T>(
@@ -454,8 +493,19 @@ export class ProductAnalytics {
     if (name === "agents_message_submitted") {
       if (key === "mode")
         return value === "new_turn" || value === "queue" || value === "steer"
+      if (key === "surface")
+        return MESSAGE_SURFACES.some((surface) => surface === value)
       return key === "has_attachments" && typeof value === "boolean"
     }
+    if (name === "reviews_pr_action") {
+      if (key === "action") return PR_ACTIONS.some((action) => action === value)
+      return (
+        key === "surface" &&
+        PR_ACTION_SURFACES.some((surface) => surface === value)
+      )
+    }
+    if (name === "reviews_lines_asked")
+      return key === "kind" && ASK_LINES_KINDS.some((kind) => kind === value)
     return false
   }
 

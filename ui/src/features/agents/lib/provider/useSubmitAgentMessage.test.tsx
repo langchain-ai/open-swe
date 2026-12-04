@@ -12,6 +12,7 @@ import type { ThreadsPage } from "@/features/agents/lib/api"
 import { AgentsApiError } from "@/features/agents/lib/api"
 import { reportError } from "@/lib/errorReporting"
 import { productAnalytics } from "@/lib/analytics"
+import { ReviewChatActionsContext } from "@/features/reviews/components/ReviewChatActions"
 import {
   SIDEBAR_PAGE_SIZE,
   agentThreadKeys,
@@ -38,7 +39,7 @@ const SIDEBAR_PARAMS = {
   scope: "interactive" as const,
 }
 
-function setup() {
+function setup({ review = false }: { review?: boolean } = {}) {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   })
@@ -64,7 +65,22 @@ function setup() {
   )
   const { result } = renderHook(() => useSubmitAgentMessage(THREAD_ID), {
     wrapper: ({ children }: { children: React.ReactNode }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      <QueryClientProvider client={client}>
+        {review ? (
+          <ReviewChatActionsContext.Provider
+            value={{
+              owner: "acme",
+              repo: "app",
+              number: 7,
+              showInDiff: vi.fn(),
+            }}
+          >
+            {children}
+          </ReviewChatActionsContext.Provider>
+        ) : (
+          children
+        )}
+      </QueryClientProvider>
     ),
   })
   return { client, result }
@@ -112,11 +128,26 @@ describe("useSubmitAgentMessage", () => {
         {
           mode,
           has_attachments: false,
+          surface: "thread",
         },
         undefined
       )
     }
   )
+
+  it("tags messages sent from a PR's review chat", async () => {
+    const { result } = setup({ review: true })
+    await result.current.mutateAsync({
+      content: "private prompt",
+      images: [],
+      enqueue: false,
+    })
+    expect(productAnalytics.track).toHaveBeenCalledExactlyOnceWith(
+      "agents_message_submitted",
+      { mode: "new_turn", has_attachments: false, surface: "review" },
+      undefined
+    )
+  })
 
   it.each([
     { model: null, changed: false },

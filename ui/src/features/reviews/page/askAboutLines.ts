@@ -9,6 +9,7 @@ import {
   passageAround,
   type PassageReply,
 } from "@/features/agents/utils/passageReply"
+import { productAnalytics } from "@/lib/analytics"
 import { loadReviewFileContents } from "@/features/reviews/lib/fileContents"
 import { commentRangeLabel } from "@/features/reviews/lib/lineRange"
 import { reviewQueries, type PullRequestRef } from "./queries"
@@ -30,6 +31,9 @@ export function useAskAboutLines(pr: PullRequestRef) {
     ) => {
       const question = typeof input === "string" ? input : ""
       const selected = typeof input === "string" ? "" : input.selection.trim()
+      productAnalytics.track("reviews_lines_asked", {
+        kind: selected ? "reply" : question ? "question" : "attach",
+      })
       const startSide = range.side ?? "additions"
       const endSide = range.endSide ?? startSide
       const location =

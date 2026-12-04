@@ -1399,6 +1399,7 @@ async function pullRequestAction(
     throw new Error(
       "GitHub did not confirm the change. Refresh to check the PR."
     )
+  productAnalytics.pullRequestActionTaken(body.action)
   return result
 }
 

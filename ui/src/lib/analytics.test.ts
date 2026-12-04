@@ -398,4 +398,76 @@ describe("product analytics", () => {
     analytics.reset()
     expect(localStorage.getItem("ajs_user_id")).toBeNull()
   })
+
+  it("sends review chat and ask-about-lines events with only their known values", async () => {
+    const network = new SegmentNetwork()
+    vi.stubGlobal("fetch", network.fetch)
+    const analytics = new ProductAnalytics()
+    analytics.identify(alice)
+    await analytics.initialize()
+    vi.useFakeTimers()
+    analytics.track("agents_message_submitted", {
+      mode: "new_turn",
+      has_attachments: false,
+      surface: "review",
+    })
+    analytics.track("reviews_lines_asked", { kind: "reply" })
+    Reflect.apply(analytics.track, analytics, [
+      "agents_message_submitted",
+      { mode: "new_turn", has_attachments: false, surface: "private surface" },
+    ])
+    Reflect.apply(analytics.track, analytics, [
+      "reviews_lines_asked",
+      { kind: "private kind", selection: "private selection" },
+    ])
+    await vi.advanceTimersByTimeAsync(6000)
+    const serialized = JSON.stringify(network.requests)
+    expect(serialized).toContain('"surface":"review"')
+    expect(serialized).toContain('"event":"reviews_lines_asked"')
+    expect(serialized).toContain('"kind":"reply"')
+    for (const forbidden of [
+      "private surface",
+      "private kind",
+      "private selection",
+    ])
+      expect(serialized).not.toContain(forbidden)
+  })
+
+  it("labels a PR action with the page it was taken on", async () => {
+    const network = new SegmentNetwork()
+    vi.stubGlobal("fetch", network.fetch)
+    const analytics = new ProductAnalytics()
+    analytics.identify(alice)
+    await analytics.initialize()
+    vi.useFakeTimers()
+    analytics.page(
+      "/agents/reviews/acme/app/7",
+      "/agents/reviews/$owner/$repo/$number"
+    )
+    analytics.pullRequestActionTaken("merge")
+    analytics.page("/agents/private-thread", "/agents/$threadId")
+    analytics.pullRequestActionTaken("close")
+    analytics.page("/usage", "/usage")
+    analytics.pullRequestActionTaken("mark-ready")
+    await vi.advanceTimersByTimeAsync(6000)
+    const actions = network.requests
+      .flatMap(
+        (request) =>
+          (
+            request as {
+              batch: Array<{
+                event?: string
+                properties: Record<string, unknown>
+              }>
+            }
+          ).batch
+      )
+      .filter((event) => event.event === "reviews_pr_action")
+      .map(({ properties }) => [properties.action, properties.surface])
+    expect(actions).toEqual([
+      ["merge", "review"],
+      ["close", "thread"],
+      ["mark-ready", "other"],
+    ])
+  })
 })

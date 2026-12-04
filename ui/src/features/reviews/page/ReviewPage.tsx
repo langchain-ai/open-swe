@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react"
 
 import { useMediaQuery } from "@/lib/useIsMobile"
 import { RightPanelShell } from "@/features/agents/components/panel/RightPanelShell"
+import { productAnalytics } from "@/lib/analytics"
 import { pageTitle } from "@/lib/pageTitle"
 import { cn } from "@/lib/utils"
 import { markReviewViewed } from "@/features/agents/lib/queries"
@@ -73,6 +74,18 @@ export function ReviewPage({
     if (chatThreadId && detailLoaded)
       markReviewViewed(queryClient, pr, chatThreadId)
   }, [queryClient, pr, chatThreadId, detailLoaded, walkthroughSha])
+
+  // The walkthrough is the default order, so a PR that opens on it counts as a
+  // walkthrough view. Later tab switches are tracked by the tabs, not here.
+  const hasWalkthrough = Boolean(detail.data?.walkthrough)
+  const prKey = `${pr.owner}/${pr.repo}#${pr.number}`
+  const walkthroughSeen = useRef<string | null>(null)
+  useEffect(() => {
+    if (!hasWalkthrough || walkthroughSeen.current === prKey) return
+    walkthroughSeen.current = prKey
+    if (useReviewPage.getState().order === "guide")
+      productAnalytics.featureOpened("walkthrough")
+  }, [hasWalkthrough, prKey])
 
   useReviewPageTools(pr)
 

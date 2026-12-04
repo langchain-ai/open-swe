@@ -132,6 +132,7 @@ export function useSubmitAgentMessage(threadId: string) {
                 ? "steer"
                 : "new_turn",
             has_attachments: Boolean(vars.images?.length),
+            surface: review ? "review" : "thread",
           },
           vars.analyticsActorId
         )
