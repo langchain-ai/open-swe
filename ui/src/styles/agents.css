@@ -33,7 +33,12 @@
   visibility: hidden;
 }
 
-.sidebar-content > [data-sidebar-loading] ~ *,
+/*
+ * The sidebar reveals top-down: whatever follows a section that is still
+ * loading, itself or in one of its folders, stays hidden until it has its
+ * final height, so nothing on screen moves as it fills in.
+ */
+.sidebar-content > :is([data-sidebar-loading], :has([data-sidebar-loading])) ~ *,
 .sidebar-content .sidebar-groups > .sidebar-group[data-sidebar-loading] ~ .sidebar-group {
   visibility: hidden;
 }
