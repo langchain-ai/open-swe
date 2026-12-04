@@ -196,6 +196,9 @@ class LangSmithModelAccess:
 
     async def token(self) -> str:
         """The bearer for one gateway request the backend itself makes for the run."""
+        if ENV.LANGSMITH_LANGGRAPH_API_VARIANT.get() == "local_dev":
+            if key := ENV.LANGSMITH_GATEWAY_API_KEY.optional():
+                return key
         credential = await self.credential()
         if credential.unavailable is not None:
             raise LangSmithSignInRequired(credential.unavailable)

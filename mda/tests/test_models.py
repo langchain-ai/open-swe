@@ -40,6 +40,7 @@ from runtime_api.models import (
 )
 
 _ENV = (
+    "MDA_LOCAL_DEV",
     "LANGSMITH_API_KEY",
     "LANGSMITH_GATEWAY_API_KEY",
     "LANGSMITH_GATEWAY_ENABLED",
@@ -160,6 +161,7 @@ def test_an_xai_model_uses_gateway_responses_and_catalog_window() -> None:
     assert model.profile is not None and model.profile["max_input_tokens"] == 500_000
 
 
+@pytest.mark.parametrize("local", [False, True], ids=["deployed", "local"])
 @pytest.mark.parametrize("subagent", [False, True])
 @pytest.mark.parametrize(
     ("rules", "held_route", "routed"),
@@ -176,6 +178,7 @@ async def test_a_shared_model_calls_the_gateway_as_each_run_acts_for(
     held_route: str,
     routed: str,
     subagent: bool,
+    local: bool,
 ) -> None:
     """A cached model carries each call's credential and Auto attribution, never its builder's."""
     seen: list[tuple[str | None, str | None]] = []
@@ -244,6 +247,8 @@ async def test_a_shared_model_calls_the_gateway_as_each_run_acts_for(
     try:
         monkeypatch.setenv("LANGSMITH_GATEWAY_BASE_URL", f"http://127.0.0.1:{port}")
         monkeypatch.setenv("LANGSMITH_GATEWAY_API_KEY", "lsv2-deployment-key")
+        if local:
+            monkeypatch.setenv("MDA_LOCAL_DEV", "1")
         model = build_model(spec)
         monkeypatch.setattr("rt.loop.get_stream_writer", lambda: lambda _: None)
         monkeypatch.setattr("rt.run_tools.run_id", lambda: "run-1")
@@ -296,8 +301,9 @@ async def test_a_shared_model_calls_the_gateway_as_each_run_acts_for(
                 await model.ainvoke([HumanMessage("summarize after failure")])
             assert seen[-1][1] == "default"
             assert await PhaseRouter().classify([], "balanced") == "performance"
-            token = "person-token" if run is person else "lsv2-deployment-key"
+            token = "person-token" if run is person and not local else "lsv2-deployment-key"
             assert seen[-1] == (f"Bearer {token}", "default")
+        monkeypatch.delenv("LANGSMITH_GATEWAY_API_KEY")
         unavailable = run_for(GatewayCredential(token="person-token"))
         monkeypatch.setattr(gateway_module, "current_run", lambda: unavailable)
         monkeypatch.setattr(
@@ -307,10 +313,11 @@ async def test_a_shared_model_calls_the_gateway_as_each_run_acts_for(
     finally:
         await runner.cleanup()
 
-    assert [token for token, _ in seen] == ["Bearer person-token"] * 12 + [
+    person_token = "lsv2-deployment-key" if local else "person-token"
+    assert [token for token, _ in seen] == [f"Bearer {person_token}"] * 12 + [
         "Bearer lsv2-deployment-key"
     ] * 4
-    assert asked == [GATEWAY_CREDENTIAL.name, GATEWAY_CREDENTIAL.name]
+    assert asked == ([] if local else [GATEWAY_CREDENTIAL.name] * 2)
 
 
 @pytest.mark.parametrize("use_httpx2", [False, True])

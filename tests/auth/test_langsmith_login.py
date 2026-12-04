@@ -1178,6 +1178,23 @@ async def test_a_run_calls_models_as_the_person_who_started_it(
     )
 
 
+@pytest.mark.parametrize("local", [False, True], ids=["deployed", "local"])
+async def test_backend_model_calls_use_the_explicit_gateway_key_locally(
+    monkeypatch: pytest.MonkeyPatch, local: bool
+) -> None:
+    monkeypatch.setenv("LANGSMITH_LANGGRAPH_API_VARIANT", "local_dev" if local else "licensed")
+    monkeypatch.setenv("LANGSMITH_GATEWAY_API_KEY", "test-gateway-key")
+
+    async def access_token(login: str) -> str:
+        return "person-token"
+
+    monkeypatch.setattr(langsmith_oauth, "langsmith_access_token", access_token)
+    access = langsmith_oauth.LangSmithModelAccess(uuid4())
+
+    assert await access.token() == ("test-gateway-key" if local else "person-token")
+    assert await access.credential() == GatewayCredential(token="person-token")
+
+
 @pytest.mark.parametrize("case", ["never_linked", "lapsed", "langsmith_down", "langsmith_blip"])
 async def test_a_billed_run_without_a_usable_login(
     monkeypatch: pytest.MonkeyPatch, case: str
