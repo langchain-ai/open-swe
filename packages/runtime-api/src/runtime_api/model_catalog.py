@@ -155,12 +155,6 @@ assert all(
     target.partition(":")[0] != provider for provider, target in PROVIDER_FALLBACK_MODELS.items()
 ), "Cross-provider fallback must target a different provider"
 
-# Models with verified prompt-cache retention windows for RoutingCache.
-PROMPT_CACHE_1H_ANTHROPIC_MODELS: Final[frozenset[str]] = frozenset({DEFAULT_ANTHROPIC_MODEL})
-PROMPT_CACHE_30M_OPENAI_MODELS: Final[frozenset[str]] = frozenset(
-    {"openai:gpt-6.1-sol", "openai:gpt-6.2-sol"}
-)
-
 
 def _option(model_id: str) -> ModelOption | None:
     return next((m for m in SUPPORTED_MODELS if m["id"] == model_id), None)

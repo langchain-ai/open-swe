@@ -47,12 +47,6 @@ from runtime_api.model_catalog import (
     FABLE_MODEL_IDS as FABLE_MODEL_IDS,
 )
 from runtime_api.model_catalog import (
-    PROMPT_CACHE_1H_ANTHROPIC_MODELS as PROMPT_CACHE_1H_ANTHROPIC_MODELS,
-)
-from runtime_api.model_catalog import (
-    PROMPT_CACHE_30M_OPENAI_MODELS as PROMPT_CACHE_30M_OPENAI_MODELS,
-)
-from runtime_api.model_catalog import (
     PROVIDER_FALLBACK_MODELS as PROVIDER_FALLBACK_MODELS,
 )
 from runtime_api.model_catalog import (

@@ -3,7 +3,7 @@ import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Literal
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 from langchain.agents import create_agent
@@ -19,9 +19,7 @@ from pydantic import BaseModel, JsonValue
 from rt.backend import BackendCallError, OpenSweBackend, Run, RunContext
 from rt.loop import RunLoop
 from rt.middleware import BackendRunMiddleware
-from rt.phase_routing import PhaseRouter
 from rt.routing import Route, RouteClassifier
-from rt.routing_cache import RoutingCache
 from rt.run_tools import RunTools
 from rt.tools import STATE_KEY
 from rt.tracing import TurnTrace
@@ -337,11 +335,12 @@ async def test_a_route_the_classifier_fell_back_to_is_not_kept(
     assert second.call is not None and second.call.model == _MAIN
 
     monkeypatch.setattr("rt.loop.run_id", lambda: "run-2")
-    recovered = await loop.before_model(_state(human, **first.update))
+    followup = HumanMessage(content="The redirect loops after sign-in", id="human-2")
+    recovered = await loop.before_model(_state(human, followup, **first.update))
 
     assert recovered.call is not None and recovered.call.model == _FAST
     assert recovered.update["model_route"] == "fast"
-    assert classified == ["Fix the login", "Fix the login"]
+    assert classified == ["Fix the login", "The redirect loops after sign-in"]
     # The classifier runs here: the backend is never asked for a route.
     assert calls == []
 
@@ -435,15 +434,34 @@ async def test_a_thread_with_a_kept_route_is_not_classified_again(
 
     monkeypatch.setattr(RouteClassifier, "classify", classify)
     backend, _ = _backend(monkeypatch, {}, LoopRules(routing=RoutingRules(mode="auto")))
+    models = {"balanced": _FALLBACK, "performance": _MAIN}
+    monkeypatch.setattr(
+        backend.run.catalog, "models", RunModels(model=_MAIN, subagent_model=_MAIN, routes=models)
+    )
     loop = RunLoop(backend)
-    state = _state(HumanMessage(content="Fix it", id="human-1"), model_route="balanced")
+    followup = HumanMessage(
+        content="Investigate the rollout",
+        id="human-2",
+        additional_kwargs=Provenance(kind="human", sender="user:owner").stamp(),
+    )
+    state = _state(followup, model_route="balanced")
 
     assert loop.classify_ahead(state) is None
     held = state[STATE_KEY]
     assert isinstance(held, dict)
-    assert await loop.routed(held, [], None) == {"model_route": "balanced"}
+    assert await loop.routed(held, [followup], None) == {"model_route": "balanced"}
     # The run's subagents follow the route it took.
     assert backend.run.route == "balanced"
+
+    after_plan = await loop.before_model(
+        _state(
+            followup,
+            ToolMessage(content="Plan saved", name="write_todos", tool_call_id="plan-next"),
+            **held,
+        )
+    )
+    assert after_plan.call is not None and after_plan.call.model == _FALLBACK
+    assert after_plan.update == {"model_route": "balanced"}
 
 
 async def test_a_thread_that_kept_default_before_routing_is_classified(
@@ -832,90 +850,3 @@ async def test_legacy_automation_rules_allow_model_overrides(
     assert result.call is not None
     assert result.call.model == requested
     assert calls == []
-
-
-@pytest.mark.parametrize("swapped_tiers", [False, True])
-@pytest.mark.parametrize(
-    ("incumbent", "route", "age", "inflight", "expected", "decision"),
-    [
-        ("balanced", "performance", 4000, False, "performance", "switched"),
-        ("balanced", "performance", 60, False, "balanced", "deferred_warm_cache"),
-        ("balanced", "performance", 4000, True, "balanced", "deferred_unknown_cache"),
-        ("performance", "balanced", 4000, False, "balanced", "switched"),
-        ("balanced", "balanced", 4000, False, "balanced", "stay"),
-    ],
-)
-async def test_phase_routing_respects_classifier_and_cache(
-    monkeypatch: pytest.MonkeyPatch,
-    incumbent: str,
-    route: str,
-    age: int,
-    inflight: bool,
-    expected: str,
-    decision: str,
-    swapped_tiers: bool,
-) -> None:
-    models = (
-        {"balanced": _MAIN, "performance": _FALLBACK}
-        if swapped_tiers
-        else {"balanced": _FALLBACK, "performance": _MAIN}
-    )
-    backend, _ = _backend(
-        monkeypatch,
-        {},
-        LoopRules(
-            routing=RoutingRules(
-                mode="auto",
-                route_model_ids={key: spec.model_id for key, spec in models.items()},
-            )
-        ),
-    )
-    monkeypatch.setattr(
-        backend.run.catalog, "models", RunModels(model=_MAIN, subagent_model=_MAIN, routes=models)
-    )
-    monkeypatch.setattr("rt.loop.get_stream_writer", lambda: lambda _event: None)
-    monkeypatch.setattr("rt.phase_routing.time.time", lambda: 10000)
-    classify = AsyncMock(return_value=route)
-    monkeypatch.setattr(PhaseRouter, "classify", classify)
-    observed = await RoutingCache.observe(
-        [
-            AIMessage(
-                content="A settled plan with checks",
-                response_metadata={"model_name": models[incumbent].model_id},
-                usage_metadata={
-                    "input_tokens": 100000,
-                    "output_tokens": 4000,
-                    "total_tokens": 104000,
-                    "input_token_details": {"cache_read": 1500},
-                },
-            )
-        ],
-        models[incumbent],
-        10000 - age,
-    )
-    human = HumanMessage(
-        content="Implement the agreed batch",
-        id="human-next",
-        additional_kwargs=Provenance(kind="human", sender="user:owner").stamp(),
-    )
-    held: dict[str, JsonValue] = {
-        "model_route": incumbent,
-        "routing_cache": observed,
-        "routing_cache_inflight": inflight,
-    }
-    loop = RunLoop(backend)
-    state = _state(
-        human,
-        ToolMessage(content="Plan saved", name="write_todos", tool_call_id="plan-next"),
-        **held,
-    )
-    state["_summarization_event"] = {"cutoff_index": 1}
-    result = await loop.before_model(state)
-    assert result.call is not None and result.call.model == models[expected]
-    assert result.update["selected_model_id"] == models[expected].model_id
-    phase = result.update["routing_phase"]
-    assert isinstance(phase, dict) and phase["decision"] == decision
-    held.update(result.update)
-    again = await loop.before_model({**state, STATE_KEY: held})
-    assert again.call is not None and again.call.model == models[expected]
-    assert classify.await_count == 1

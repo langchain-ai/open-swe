@@ -13,7 +13,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from langchain_core.messages import HumanMessage
-from pydantic import JsonValue
 from runtime_api.classifier import Jev
 from runtime_api.provenance import Provenance
 from runtime_api.route_questions import TaskRoute
@@ -33,7 +32,6 @@ class Route:
     # What Jev said the request is, by question, which the trace records. Not part of the
     # route itself, so two routes compare equal without them.
     answers: dict[str, str] = field(default_factory=dict, compare=False)
-    update: dict[str, JsonValue] = field(default_factory=dict, compare=False)
 
     @property
     def task_type(self) -> str | None:

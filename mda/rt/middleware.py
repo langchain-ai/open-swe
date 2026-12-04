@@ -24,7 +24,6 @@ import asyncio
 import dataclasses
 import json
 import logging
-import time
 from collections.abc import (
     Awaitable,
     Callable,
@@ -69,7 +68,7 @@ from langgraph.types import Command
 from langgraph_sdk.errors import APIConnectionError, APIStatusError
 from langsmith import trace
 from pydantic import BaseModel, JsonValue, TypeAdapter
-from runtime_api.catalog import JOINED_TASK_CONTEXT, Catalog, InboxSpec, ModelSpec
+from runtime_api.catalog import JOINED_TASK_CONTEXT, Catalog, InboxSpec
 from runtime_api.endpoint import call
 from runtime_api.loop import (
     INBOX,
@@ -112,7 +111,6 @@ from rt.model_calls import OutputLimitContinuationMiddleware, call_with_fallback
 from rt.models import build_model
 from rt.offload import RequestedOffload
 from rt.outbox import OUTBOX_KEY, carry
-from rt.routing_cache import RoutingCache
 from rt.sandbox_binding import SandboxBinding
 from rt.sandbox_setup import sandbox_setup
 from rt.tools import STATE_KEY, run_id, tool_report
@@ -665,30 +663,12 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
     ) -> ModelResponse | ExtendedModelResponse:
         await self._ensure_adopted(request.state)
         with self._labeled():
-            response, attempted = await self._call_model(request, handler)
+            response = await self._call_model(request, handler)
         update: dict[str, object] = {}
-        held_update: dict[str, JsonValue] = {}
-        rules = self._loop.rules.routing
-        held = request.state.get(STATE_KEY)
-        held = held if isinstance(held, Mapping) else {}
-        if (
-            not namespace()
-            and rules is not None
-            and rules.mode == "auto"
-            and not held.get("requested_model")
-        ):
-            observed = (
-                None
-                if attempted is None
-                else (await RoutingCache.observe(response.result, attempted, time.time()))
-            )
-            held_update |= {"routing_cache": observed, "routing_cache_inflight": False}
         # A web follow-up the run took just now moves its answers there before any tool the
         # reply calls, or a reply posted for the model, reads where they go.
         if (moved := self._loop.moved_to_web(request.state)) is not None:
-            held_update |= moved
-        if held_update:
-            update[STATE_KEY] = held_update
+            update[STATE_KEY] = moved
         # The reply's report rides with the reply into the run's checkpoint.
         if (carried := self._backend.outbox.carried(request.state)) is not None:
             update[OUTBOX_KEY] = carried
@@ -732,9 +712,9 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
         self,
         request: ModelRequest,
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
-    ) -> tuple[ModelResponse, ModelSpec | None]:
+    ) -> ModelResponse:
         try:
-            response, attempted = await self._call_planned(request, handler)
+            response = await self._call_planned(request, handler)
         except GraphBubbleUp:
             # Paused before the call for an MCP server's connection the person has not
             # granted; another model would be paused alike.
@@ -744,13 +724,13 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
             raise
         if any(is_model_failure_reply(message) for message in response.result):
             self._replies.report(request, response)
-        return response, attempted
+        return response
 
     async def _call_planned(
         self,
         request: ModelRequest,
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
-    ) -> tuple[ModelResponse, ModelSpec | None]:
+    ) -> ModelResponse:
         trace = self._backend.run.trace
         own = self._own_model()
         if own is not None:
@@ -761,8 +741,7 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
                 trace.record_model(models.model.model_id)
         raw = request.state.get("open_swe_call")
         if not isinstance(raw, Mapping):
-            models = self._backend.run.catalog.models
-            return await handler(request), models.model if models is not None else None
+            return await handler(request)
         planned = ModelCall.model_validate(raw)
         model = (
             planned.vision if planned.vision is not None and _has_image(request) else planned.model
@@ -771,10 +750,8 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
             request = request.override(model=build_model(model))
             trace.record_model(model.model_id)
         fallback = planned.fallback
-        attempted = model
 
         def attempting(on_fallback: bool) -> None:
-            nonlocal attempted
             attempted = fallback if on_fallback else model
             if attempted is not None:
                 trace.record_model(attempted.model_id)
@@ -782,7 +759,7 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
         # As the in-process graph did: another provider, and this one again, before
         # failing the run. Without a fallback the call is made once, but still through
         # here, which first checks the run may call models as whoever it acts for.
-        response = await call_with_fallback(
+        return await call_with_fallback(
             request,
             partial(
                 RUN_GATEWAY.call,
@@ -793,7 +770,6 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
             None if fallback is None else lambda: build_model(fallback),
             attempting=attempting,
         )
-        return response, attempted
 
     async def _report_failure(self, exc: Exception) -> None:
         """Tell the backend why the model call failed the run, before the run fails.

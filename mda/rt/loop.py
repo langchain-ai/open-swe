@@ -67,7 +67,6 @@ from rt.backend import (
     harness_message,
     run_call,
 )
-from rt.phase_routing import PhaseRouter
 from rt.routing import Route, RouteClassifier
 from rt.tools import STATE_KEY, run_id
 
@@ -250,7 +249,6 @@ class RunLoop:
         self._backend = backend
         self._guidance = RunLocal(_RunGuidance)
         self._classifier = RouteClassifier()
-        self._phase_router = PhaseRouter()
 
     @property
     def rules(self) -> LoopRules:
@@ -324,21 +322,15 @@ class RunLoop:
                     source="task_context",
                 )
             )
-        route = await self._route(held, messages)
+        route = await self._route(held, [*visible, *added])
         if route is not None:
             self._backend.run.route = route.route
-            update.update(await self._kept(route))
+            update.update(self._kept(route))
         elif (
             self._backend.run.route is None
             and (kept := kept_route(held.get("model_route"))) is not None
         ):
             self._backend.run.route = kept
-        if (
-            self.rules.routing is not None
-            and self.rules.routing.mode == "auto"
-            and not held.get("requested_model")
-        ):
-            update["routing_cache_inflight"] = True
         current = {**held, **update}
         model = (
             None
@@ -435,7 +427,14 @@ class RunLoop:
         if route is None:
             return shadowed
         self._backend.run.route = route.route
-        return {**shadowed, **(await self._kept(route)), **(await self._selected(route))}
+        update = {**shadowed, **self._kept(route)}
+        rules = self.rules.routing
+        model_id = rules.route_model_ids.get(route.route) if rules is not None else None
+        if rules is not None and route.route != "default" and model_id:
+            update.update(
+                selected_model_id=model_id, selected_effort=rules.route_efforts.get(route.route)
+            )
+        return update
 
     async def _shadowed(
         self, messages: Sequence[BaseMessage], classifying: asyncio.Task[Route] | None
@@ -451,26 +450,12 @@ class RunLoop:
         self._backend.run.classified = classified.trace_metadata
         return {_SHADOWED: True} if classified.task_type not in (None, TaskRoute.NO_TASK) else {}
 
-    async def _kept(self, route: Route) -> dict[str, JsonValue]:
-        """The persisted routing decision and the model its replies report."""
-        update: dict[str, JsonValue] = {**route.update}
+    @staticmethod
+    def _kept(route: Route) -> dict[str, JsonValue]:
+        """The route for the thread's later runs, or else for this run alone."""
         if route.persist:
-            update["model_route"] = route.route
-        else:
-            update["model_route_attempted_for"] = run_id()
-        if route.update:
-            update.update(await self._selected(route))
-        return update
-
-    async def _selected(self, route: Route) -> dict[str, JsonValue]:
-        rules = self.rules.routing
-        update: dict[str, JsonValue] = {}
-        model_id = rules.route_model_ids.get(route.route) if rules is not None else None
-        if rules is not None and route.route != "default" and model_id:
-            update.update(
-                selected_model_id=model_id, selected_effort=rules.route_efforts.get(route.route)
-            )
-        return update
+            return {"model_route": route.route}
+        return {"model_route_attempted_for": run_id()}
 
     async def _route(
         self,
@@ -485,7 +470,6 @@ class RunLoop:
         requested = held.get("requested_model")
         stored = kept_route(held.get("model_route"))
         persist = True
-        phase_update: dict[str, JsonValue] = {}
         if isinstance(requested, str) and requested:
             route = "default"
         elif rules.mode is None:
@@ -493,16 +477,6 @@ class RunLoop:
         elif stored is not None and not (rules.mode == "auto" and stored == "default"):
             # A thread that ran before routing kept `default`; once routed, it is classified.
             route = stored
-            if (
-                rules.mode == "auto"
-                and stored in ("balanced", "performance")
-                and self._models is not None
-            ):
-                phase = await self._phase_router.consider(held, messages, self._models, stored)
-                phase_update = phase.update
-                if phase.metadata:
-                    self._backend.run.trace.update(phase.metadata)
-                route = phase.route or stored
         elif rules.mode == "fast":
             route = "fast"
         elif held.get("model_route_attempted_for") == run_id():
@@ -511,19 +485,11 @@ class RunLoop:
             classified = await (classifying or self._classifier.classify(messages))
             route, persist = classified.route, classified.persist
             self._backend.run.classified = classified.trace_metadata
-            if (
-                classified.persist
-                and (checkpoint := await PhaseRouter.checkpoint(messages)) is not None
-            ):
-                phase_update["routing_phase"] = {
-                    "checkpoint": checkpoint,
-                    "decision": "initial_route",
-                }
         if rules.mode == "auto" or requested:
             model_id = requested if requested else rules.route_model_ids.get(route)
             if isinstance(model_id, str) and model_id:
                 get_stream_writer()({"type": "model_routed", "route": route, "model_id": model_id})
-        return Route(route=route, persist=persist, update=phase_update)
+        return Route(route=route, persist=persist)
 
     def _system_prompt(self, held: Mapping[str, object]) -> tuple[str, str, str]:
         """The shared, execution and thread partitions of the cached prompt."""
