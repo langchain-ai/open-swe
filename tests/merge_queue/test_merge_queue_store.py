@@ -1759,7 +1759,9 @@ async def test_native_success_cannot_authorize_stale_or_paused_work(queue, fault
         allow_main_advance=fault in {"review", "reordered", "rewound_main", "deferred"},
     )
     assert work is not None
+    assert work.batch.id not in await queue.recovery_batches(lease)
     await queue.bind_validation_run(work.attempt.id, 42, lease)
+    assert work.batch.id in await queue.recovery_batches(lease)
     await queue.finish_native_validation(
         work,
         {

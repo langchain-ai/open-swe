@@ -25,7 +25,7 @@ from openswe.merge_queue.recovery import (
     RecoverySettings,
     RecoveryThread,
 )
-from openswe.merge_queue.store import MergeQueue
+from openswe.merge_queue.store import BatchHistory, MergeQueue
 from openswe.run_config import RunConfig
 from openswe.source_context import SlackThreadRef
 from openswe.tools.merge_queue import merge_queue_recovery_status
@@ -218,6 +218,37 @@ class TestRecoveryDelivery:
         monkeypatch.setenv("SLACK_BOT_USER_ID", "UROBIN")
         return service, state, slack
 
+    @pytest.mark.usefixtures("registry_db")
+    @pytest.mark.parametrize("minutes", [3, 15])
+    async def test_bound_retry_advances_only_a_later_automatic_timer(self, monkeypatch, minutes):
+        service, _, _ = await self.setup(monkeypatch)
+        service.queue.id, service.queue.routing_id = uuid7(), uuid7()
+        service.queue.paused = False
+        batch_id = uuid7()
+        service.queue.recovery_batches = AsyncMock(return_value=[batch_id])
+        service.queue.history = AsyncMock(
+            return_value=Mock(batch=Mock(policy={}), running_validation_id=Mock(return_value=42))
+        )
+        await service.schedule(batch_id, minutes=minutes)
+        await service.schedule(batch_id, minutes=15, investigate=True)
+        key = f"{diagnosis.JOB}:{batch_id}"
+        automatic = await diagnosis.jobs.get(key)
+        followup = await diagnosis.jobs.get(f"{key}:followup")
+        assert automatic is not None and followup is not None
+
+        before = datetime.now(UTC)
+        await service.reconcile(Mock(spec=Lease))
+        after = datetime.now(UTC)
+
+        updated = await diagnosis.jobs.get(key)
+        assert updated is not None and updated.id == automatic.id
+        if minutes == 15:
+            assert before + timedelta(minutes=5) <= updated.due_at <= after + timedelta(minutes=5)
+        else:
+            assert updated.due_at == automatic.due_at
+        kept = await diagnosis.jobs.get(f"{key}:followup")
+        assert kept is not None and kept.due_at == followup.due_at
+
     @pytest.mark.parametrize("root", [False, True])
     async def test_lost_slack_response_is_reconciled_without_another_send(self, monkeypatch, root):
         service, state, slack = await self.setup(monkeypatch)
@@ -336,6 +367,32 @@ class TestRecoveryDelivery:
         with pytest.raises(PermissionError, match="authorization changed"):
             await service.bound(read_only=read_only)
 
+    async def test_watchdog_requires_scheduled_run_for_exact_batch_and_operator(self, monkeypatch):
+        service, state, _ = await self.setup(monkeypatch)
+        service.queue.id = uuid7()
+        batch_id = uuid7()
+        history = Mock()
+        service.queue.history = AsyncMock(return_value=history)
+        service.operator = AsyncMock(return_value=Mock(id=state.settings.operator_id))
+        cfg = RunConfig(
+            thread_id=service.watchdog_thread_id(batch_id),
+            origin=RunOrigin.AUTOMATION,
+            started_by_id=f"{diagnosis.WATCHDOG}:{batch_id}",
+            user_id=str(state.settings.operator_id),
+        )
+        monkeypatch.setattr(RunConfig, "from_runtime", lambda: cfg)
+        assert await service.watchdog_history() == history
+        for changed in (
+            {"thread_id": service.watchdog_thread_id(uuid7())},
+            {"origin": RunOrigin.DASHBOARD},
+            {"user_id": str(uuid7())},
+        ):
+            monkeypatch.setattr(
+                RunConfig, "from_runtime", lambda changed=changed: cfg.model_copy(update=changed)
+            )
+            with pytest.raises(PermissionError, match="scheduled watchdog"):
+                await service.watchdog_history()
+
     @pytest.mark.parametrize(
         "caller",
         [
@@ -356,7 +413,8 @@ class TestRecoveryDelivery:
         service.config.mode, service.config.check_app_id = "native", None
         service.queue.paused, service.queue.recovery_pause_id = False, None
         deadline = datetime.now(UTC) + timedelta(minutes=10)
-        history = Mock(
+        history = BatchHistory(
+            members=[],
             batch=Mock(
                 id=uuid7(),
                 state="active",
@@ -633,6 +691,9 @@ class TestRecoveryDelivery:
             (True, False, False, "failed"),
             (True, False, False, "lost_response"),
             (False, False, False, "overlap"),
+            (False, False, False, "monitoring"),
+            (False, True, False, "monitoring"),
+            (False, False, True, "monitoring"),
         ],
     )
     async def test_followup_during_unchanged_replacement_validation(
@@ -644,11 +705,23 @@ class TestRecoveryDelivery:
         pause_id = uuid7()
         service.queue.paused = paused
         service.queue.recovery_pause_id = pause_id if paused else None
-        history = Mock(
+        history = BatchHistory(
+            members=[],
+            evidence=[],
             batch=Mock(id=uuid7(), state="active", policy={}),
             attempts=[Mock(id=uuid7(), state="failed"), Mock(id=uuid7(), state="running")],
             decisions=[Mock(id=pause_id, plan={})] if paused else [],
         )
+        monitoring = outcome == "monitoring"
+        if monitoring:
+            state = state.model_copy(update={"thread_ts": None})
+            history.evidence.append(
+                Mock(
+                    attempt_id=history.attempts[-1].id,
+                    key="validation-run",
+                    reference={"run_id": 42},
+                )
+            )
         state = state.model_copy(
             update={
                 "delivered": "previous"
@@ -681,7 +754,12 @@ class TestRecoveryDelivery:
         monkeypatch.setattr(QueueConfiguration, "load", AsyncMock(return_value=service.config))
         monkeypatch.setattr(QueueRecovery, "current", AsyncMock(return_value=service))
         monkeypatch.setattr(diagnosis, "bind_slack_thread_id", AsyncMock())
-        threads = Mock(create=AsyncMock(), get=AsyncMock(return_value=Mock()))
+        threads = Mock(
+            create=AsyncMock(return_value=Mock(metadata={"repo": {}})),
+            get=AsyncMock(return_value=Mock()),
+        )
+        dispatch = AsyncMock()
+        monkeypatch.setattr(diagnosis, "dispatch_agent_run", dispatch)
         monkeypatch.setattr(diagnosis, "THREADS", threads)
         monkeypatch.setattr(
             diagnosis,
@@ -718,13 +796,32 @@ class TestRecoveryDelivery:
             finally:
                 first.cancel()
                 await asyncio.gather(first, return_exceptions=True)
-        elif outcome == "ok":
+        elif outcome == "ok" or monitoring:
             await QueueRecovery.run(job)
         else:
             with pytest.raises(TimeoutError):
                 await QueueRecovery.run(job)
         assert not turn.held
         assert not turn.wake_claims
+        if monitoring:
+            service.post_once.assert_not_awaited()
+            diagnosis.bind_slack_thread_id.assert_not_awaited()
+            assert turn.wakes == 0
+            if paused:
+                threads.create.assert_not_awaited()
+                dispatch.assert_not_awaited()
+                coalesce.assert_not_awaited()
+                return
+            assert threads.create.call_args.kwargs["metadata"]["visibility"] == "private"
+            assert coalesce.call_args.kwargs["due_at"] - datetime.now(UTC) > timedelta(seconds=299)
+            assert dispatch.await_count == (0 if busy else 1)
+            if not busy:
+                assert dispatch.call_args.kwargs["system_billing"] is True
+            history.batch.state = "landed"
+            await QueueRecovery.run(job)
+            assert dispatch.await_count == (0 if busy else 1)
+            service.post_once.assert_not_awaited()
+            return
         assert threads.create.call_args.kwargs["metadata"]["visibility"] == "public"
         if (requested and not busy) or outcome == "overlap":
             assert turn.wakes == 1

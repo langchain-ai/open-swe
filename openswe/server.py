@@ -273,6 +273,7 @@ from openswe.tools.manage_review_repos import manage_review_repos
 from openswe.tools.manage_review_shadow import manage_review_shadow
 from openswe.tools.manage_sandbox_github_budget import manage_sandbox_github_budget
 from openswe.tools.merge_queue import (
+    merge_queue_cancel_validation,
     merge_queue_follow_up,
     merge_queue_notify,
     merge_queue_quarantine_test,
@@ -705,6 +706,7 @@ ADMIN_TOOLS = (
 
 
 MERGE_QUEUE_RECOVERY_TOOLS: Final = (
+    merge_queue_cancel_validation,
     merge_queue_recovery_status,
     merge_queue_quarantine_test,
     merge_queue_recover,
@@ -2053,8 +2055,17 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
     recovery_thread = (
         indexed_thread is not None and indexed_thread.metadata.get("merge_queue_recovery") is True
     )
+    watchdog_thread = (
+        indexed_thread is not None and indexed_thread.metadata.get("merge_queue_watchdog") is True
+    )
     withheld = [
-        *(() if recovery_thread else MERGE_QUEUE_RECOVERY_TOOLS),
+        *(
+            ()
+            if recovery_thread
+            else MERGE_QUEUE_RECOVERY_TOOLS[2:]
+            if watchdog_thread
+            else MERGE_QUEUE_RECOVERY_TOOLS
+        ),
         *(() if cfg.proactive_check_in else (record_proactive_offer,)),
         *((start_thread,) if task_coordination.is_worker else ()),
         *(

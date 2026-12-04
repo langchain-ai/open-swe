@@ -491,9 +491,11 @@ async def _thread_proxy_scope(
         )
         repositories = narrowed_repositories(repositories, reviewed_repo)
     async with aphase(thread_id, "sandbox.token_scope"):
-        repositories = narrowed_repositories(
-            repositories, await thread_token_repositories(thread_id)
-        )
+        recorded = await thread_token_repositories(thread_id)
+        if metadata.get("merge_queue_watchdog") is True:
+            permissions = READ_ONLY_REVIEW_PERMISSIONS
+            recorded = recorded or []
+        repositories = narrowed_repositories(repositories, recorded)
     return repositories, permissions
 
 

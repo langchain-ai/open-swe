@@ -466,13 +466,14 @@ async def prepare_durable_run(
     source: str,
     origin: str | None = None,
     as_sender: bool = False,
+    system_billing: bool = False,
 ) -> LangGraphRunConfig:
     """The config and metadata a durable run starts with, wherever it is created.
 
     Origin names this trigger, or the captured cause of deferred work, never the thread.
     ``origin`` overrides an execution source inherited from another turn.
     Reviews are attributed to the PR author but call models on Robin's key; other runs are
-    attributed to the config's person.
+    attributed to the config's person unless the server opts into system billing.
     A run acts as the config's person (``ACTING_USER_KEY``) only when they started it:
     ``as_sender`` for a message they
     sent from the dashboard, and a channel's own run, which MDA starts as its verified
@@ -483,7 +484,10 @@ async def prepare_durable_run(
     run_metadata = {
         key: value for key, value in (metadata or {}).items() if key not in TURN_ATTRIBUTION_FIELDS
     } | recorded.model_dump(exclude_none=True)
-    run_metadata.update(await _run_user_metadata(config, source=source))
+    if system_billing:
+        run_metadata.update({"billing_bucket": "system", MODEL_KEY_FIELD: ROBIN_MODEL_KEY})
+    else:
+        run_metadata.update(await _run_user_metadata(config, source=source))
     execution_user_id = run_metadata.get("user_id")
     if execution_user_id is not None and (as_sender or channel_of(run_metadata) is not None):
         run_metadata[ACTING_USER_KEY] = execution_user_id
@@ -510,7 +514,7 @@ async def prepare_durable_run(
     if conversation_type is not None:
         run_metadata["slack_conversation_type"] = conversation_type
     run_config = prepare_run_config(config, run_metadata, source=source, origin=origin)
-    if execution_user_id is None:
+    if execution_user_id is None and not system_billing:
         configurable = run_config["configurable"]
         if isinstance(configurable, dict):
             configurable.pop("user_id", None)
@@ -534,6 +538,7 @@ async def create_durable_run(
     source_context: SourceContext | None = None,
     origin: str | None = None,
     as_sender: bool = False,
+    system_billing: bool = False,
     run_format: RunFormat = SERVER_STREAM,
 ) -> Run:
     """Create a run with Open SWE's durable LangGraph defaults.
@@ -554,6 +559,7 @@ async def create_durable_run(
         source=source,
         origin=origin,
         as_sender=as_sender,
+        system_billing=system_billing,
     )
     recorded = RunMetadata.of_run(assistant_id, config)
     create_kwargs: dict[str, Any] = {
@@ -608,6 +614,7 @@ async def dispatch_agent_run(
     source_context: SourceContext | None = None,
     origin: str | None = None,
     as_sender: bool = False,
+    system_billing: bool = False,
     run_format: RunFormat = SERVER_STREAM,
 ) -> Run:
     """Create a durable run for ``thread_id`` using the requested multitask strategy.
@@ -647,5 +654,6 @@ async def dispatch_agent_run(
         source_context=source_context,
         origin=origin,
         as_sender=as_sender,
+        system_billing=system_billing,
         run_format=run_format,
     )

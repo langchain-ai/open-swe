@@ -1,0 +1,6 @@
+Check the running validation for merge-queue batch {{ batch_id }} using the bundled `merge-queue-recovery` skill.
+Fetch `merge_queue_recovery_status` first.
+If there is no running validation, the queue is paused, or cancellation has already been requested, stop.
+Otherwise, inspect that exact run and use `merge_queue_cancel_validation` only if the evidence warrants it.
+Do not use Slack or start normal recovery from this thread.
+The controller schedules the next check and handles terminal results separately.

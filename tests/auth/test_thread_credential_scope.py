@@ -518,6 +518,14 @@ async def test_unlinked_person_in_a_public_thread_runs_as_the_bot(
 
 
 @pytest.mark.asyncio
+async def test_private_merge_queue_watchdog_uses_bot_scope(thread_metadata):
+    thread_metadata.update(visibility="private", owner_login="alice", merge_queue_watchdog=True)
+    assert await credential_scope.private_credential_login(config(login="alice")) is None
+    with pytest.raises(PermissionError, match="cannot author pull requests"):
+        await credential_scope.RunAuth.from_config(config(login="alice")).pr_author_login()
+
+
+@pytest.mark.asyncio
 async def test_unlinked_owner_of_a_private_thread_uses_their_own_integrations(thread_metadata):
     thread_metadata.update(visibility="private", owner_login="user:user-1")
     assert await credential_scope.private_credential_login(unlinked()) == "user:user-1"

@@ -51,7 +51,8 @@ class CandidateValidation:
             if run_id is None:
                 return
             await self.queue.bind_validation_run(attempt.id, run_id, lease)
-            evidence = await self.evidence.result(request, run_id)
+            run = await self.evidence.verified_run(request, run_id)
+            evidence = await self.evidence.result(request, run)
             if evidence is None:
                 return
             if await self._invalidate_if_candidate_changed(work.batch, candidate, lease):
@@ -97,9 +98,15 @@ class ValidationEvidence:
     def __init__(self, repo: RepoClient):
         self.repo = repo
 
-    async def result(self, request: ValidationRequest, run_id: int) -> dict[str, JsonValue] | None:
+    async def verified_run(self, request: ValidationRequest, run_id: int) -> ValidationRun:
         run = await self.repo.validation_run(run_id)
         self._validate_run_identity(run, request, run_id)
+        return run
+
+    async def result(
+        self, request: ValidationRequest, run: ValidationRun
+    ) -> dict[str, JsonValue] | None:
+        run_id = run.id
         if run.status != "completed":
             return None
         if run.conclusion != "success":

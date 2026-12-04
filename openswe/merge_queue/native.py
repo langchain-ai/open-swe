@@ -202,8 +202,9 @@ class NativeQueueRuntime:
                 run_id = await evidence.find_run(work.request, work.attempt.created_at, run_id)
                 if run_id is None:
                     return
+                run = await evidence.verified_run(work.request, run_id)
                 await queue.bind_validation_run(work.attempt.id, run_id, lease)
-                result = await evidence.result(work.request, run_id)
+                result = await evidence.result(work.request, run)
                 if result is None:
                     return
             except InvalidValidation as exc:
@@ -252,6 +253,44 @@ class NativeQueueRuntime:
 
             if work.test_exception is not None:
                 await queue.record_evidence(work.attempt.id, "test-exception-published", {}, lease)
+
+    async def cancel_validation(
+        self, queue: MergeQueue, work: NativeWork, run_id: int, lease: Lease
+    ) -> None:
+        config, dispatcher = self.config, self.dispatcher
+        if config is None or dispatcher is None:
+            raise PermissionError("Queue validation gateway is unavailable")
+        async with self.open_repo(queue) as repo:
+            snapshot = await repo.native_queue(queue.target_branch)
+            if snapshot.repository_id != self.repository_id:
+                raise PermissionError("Queue repository identity changed")
+            candidate = NativeSelection.model_validate(work.batch.candidate).candidate(snapshot)
+            if candidate is None:
+                raise ValueError("Queue candidate is no longer current")
+            if (candidate.head_sha, snapshot.main_sha) != (
+                work.request.candidate_sha,
+                work.batch.base_sha,
+            ):
+                advance = await self._validation_advance_from(repo, snapshot, work.batch)
+                equivalent = await self._equivalent_candidates(repo, snapshot, work, advance)
+                if not await work.replacement(
+                    snapshot, main_advance_from=advance, equivalent_candidates=equivalent
+                ):
+                    raise ValueError("Queue candidate changed before cancellation")
+        async with queue.native_publication(lease, timeout_seconds=30):
+            if min(work.attempt.deadline, work.batch.deadline) <= datetime.now(UTC):
+                raise ValueError("Validation attempt expired before cancellation")
+            await dispatcher.report(
+                work.request,
+                work.attempt.deadline,
+                "cancel_validation",
+                run_id=run_id,
+                workflow_policy_revision=config.workflow_policy_revision
+                if config.sync_workflow_policy
+                else None,
+                workflow_digest=config.workflow_digest if config.sync_workflow_policy else None,
+                members=work.members,
+            )
 
     async def _main_advance_from(
         self, repo: RepoClient, snapshot: NativeQueueSnapshot, batch: Batch

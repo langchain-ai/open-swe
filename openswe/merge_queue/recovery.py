@@ -44,6 +44,15 @@ class RecoveryMember(BaseModel):
         )
 
 
+class ValidationCancellation(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
+
+    batch_id: UUID
+    attempt_id: UUID
+    run_id: int = Field(strict=True, gt=0)
+    reason: str = Field(min_length=1, max_length=2000)
+
+
 class RecoveryProposal(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 

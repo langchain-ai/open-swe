@@ -593,3 +593,24 @@ async def test_a_run_restricted_to_one_repository_mints_from_stored_ids(
 
     assert injected_auth(github) == ["x-access-token:repos:11,22", "x-access-token:repos:11"]
     assert listing_calls(github_requests) == 1
+
+
+@pytest.mark.parametrize("scope", [None, ["acme/api"]])
+async def test_watchdog_sandbox_only_mints_read_only_tokens_for_its_queue_repo(
+    monkeypatch: pytest.MonkeyPatch,
+    github: list[dict[str, object]],
+    scope: list[str] | None,
+) -> None:
+    monkeypatch.setattr(
+        lifecycle, "get_sandbox_metadata", AsyncMock(return_value={"merge_queue_watchdog": True})
+    )
+    monkeypatch.setattr(lifecycle, "thread_token_repositories", AsyncMock(return_value=scope))
+
+    await _connect(github)
+    app.clear_app_token_cache()
+    await _connect(github)
+
+    permissions = ",".join(
+        f"{name}=read" for name in sorted(sandbox_access.READ_ONLY_REVIEW_PERMISSIONS)
+    )
+    assert injected_auth(github) == [f"x-access-token:repos:11;{permissions}" if scope else ""] * 2

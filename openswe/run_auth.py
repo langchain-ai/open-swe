@@ -355,7 +355,10 @@ class RunAuth(BaseModel):
         """Whose personal integrations the run may use: the private thread's owner, when
         they started it; None in a public thread, which runs as Robin's bot."""
         metadata = await self.thread_scope()
-        if metadata.get("visibility", "public") == "public":
+        if (
+            metadata.get("merge_queue_watchdog") is True
+            or metadata.get("visibility", "public") == "public"
+        ):
             return None
         if not self.person.github_linked:
             if not self.owns(metadata):
@@ -379,6 +382,8 @@ class RunAuth(BaseModel):
     async def pr_author_login(self, *, for_creation: bool = False) -> str | None:
         """Resolve whose GitHub authorization may open the pull request."""
         metadata = await self.thread_scope()
+        if metadata.get("merge_queue_watchdog") is True:
+            raise PermissionError("Validation watchdogs cannot author pull requests")
         if not self.person.github_linked:
             raise PermissionError("GitHub is not linked for this thread")
         if metadata.get("visibility", "public") == "private":

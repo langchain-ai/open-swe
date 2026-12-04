@@ -97,6 +97,14 @@ class BatchHistory:
     evidence: list[Evidence]
     decisions: list[Decision]
 
+    def running_validation_id(self) -> int | None:
+        if self.batch.state == "active" and self.attempts and self.attempts[-1].state == "running":
+            for row in self.evidence:
+                if row.attempt_id == self.attempts[-1].id and row.key == "validation-run":
+                    run_id = row.reference.get("run_id")
+                    return run_id if type(run_id) is int and run_id > 0 else None
+        return None
+
 
 @dataclass(frozen=True)
 class ValidationWork:
@@ -1764,7 +1772,16 @@ class MergeQueue(Record):
                             & select(Attempt.id)
                             .where(
                                 Attempt.batch_id == Batch.id,
-                                Attempt.state.in_(("failed", "timed_out")),
+                                or_(
+                                    Attempt.state.in_(("failed", "timed_out")),
+                                    (Attempt.state == "running")
+                                    & select(Evidence.id)
+                                    .where(
+                                        Evidence.attempt_id == Attempt.id,
+                                        Evidence.key == "validation-run",
+                                    )
+                                    .exists(),
+                                ),
                             )
                             .exists()
                         ),

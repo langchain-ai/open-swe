@@ -315,12 +315,13 @@ async def test_evidence_requires_gates_and_allows_only_valid_service_jobs(
     report = {**repo.artifact_json.return_value, **request.model_dump(mode="json")}
     repo.validation_jobs = AsyncMock(return_value=tuple(jobs))
     repo.artifact_json = AsyncMock(return_value=report)
+    run = await controller.evidence.verified_run(request, 42)
     if outcome == "valid" or (services and outcome == "successful_child"):
-        assert await controller.evidence.result(request, 42) == {
+        assert await controller.evidence.result(request, run) == {
             **report,
             "artifact_id": 7,
             "job_ids": [job.id for job in jobs],
         }
     else:
         with pytest.raises(InvalidValidation):
-            await controller.evidence.result(request, 42)
+            await controller.evidence.result(request, run)
