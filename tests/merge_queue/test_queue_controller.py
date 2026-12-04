@@ -622,6 +622,49 @@ async def test_squash_proofs_are_reused_only_by_the_same_credential() -> None:
     assert seen == ["Bearer one"] * 2 + ["Bearer two"] * 2
 
 
+@pytest.mark.parametrize("warmup_fails", [False, True])
+async def test_reconcile_proves_squashes_before_claiming_the_queue(
+    monkeypatch, warmup_fails: bool
+) -> None:
+    response = squash_response((622 if warmup_fails else 621,))
+    entry = response["mergeQueue"]["entries"]["nodes"][0]
+    held = False
+    queue = Mock(spec=MergeQueue, id=uuid7(), mode="native", target_branch="main")
+
+    async def claim(*args, **kwargs):
+        nonlocal held
+        held = True
+        entry["pullRequest"]["mergeable"] = "MERGEABLE"
+        return Mock()
+
+    queue.claim.side_effect = claim
+    monkeypatch.setattr(MergeQueue, "load", AsyncMock(return_value=queue))
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/graphql":
+            data = json.loads(request.content)
+            if "mergeQueue" in data["query"]:
+                if warmup_fails and not held:
+                    return httpx2.Response(200, json={"errors": [{"message": "unavailable"}]})
+                return httpx2.Response(200, json={"data": {"repository": response}})
+            assert held is warmup_fails
+            trees = {f"t{k[1:]}": None for k in data["variables"] if k.startswith("e")}
+            return httpx2.Response(200, json={"data": {"repository": trees}})
+        assert held is warmup_fails
+        return httpx2.Response(200, json={"merge_base_commit": {"sha": "f" * 40}, "files": []})
+
+    @asynccontextmanager
+    async def open_repo(_queue: MergeQueue) -> AsyncIterator[RepoClient]:
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+            yield GitHubClient(http).repo("acme", "widgets")
+
+    runtime = NativeQueueRuntime(queue.id, 42, open_repo)
+    await runtime.reconcile(QueueJob(queue_id=queue.id, routing_id=uuid7()))
+    snapshot = queue.record_native_snapshot.await_args.args[0]
+    assert len(snapshot.candidates) == 1
+    assert snapshot.buildable[0].pull.mergeable == "MERGEABLE"
+
+
 async def test_native_merge_candidates_skip_squash_proofs() -> None:
     def respond(request: httpx2.Request) -> httpx2.Response:
         assert request.url.path == "/graphql"

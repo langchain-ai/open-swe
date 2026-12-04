@@ -56,6 +56,9 @@ class NativeQueueRuntime:
         self.queue_id, self.repository_id, self.open_repo = queue_id, repository_id, open_repo
         self.config, self.dispatcher = config, dispatcher
 
+    async def _snapshot(self, repo: RepoClient, queue: MergeQueue) -> NativeQueueSnapshot:
+        return await repo.native_queue(queue.target_branch, squash_timeout=5)
+
     async def _timeout(self, repo: RepoClient, policy: QueuePolicy | None = None) -> int:
         config = self.config
         assert config is not None and config.check_app_id is not None
@@ -231,7 +234,7 @@ class NativeQueueRuntime:
             await queue.finish_native_validation(work, result, lease, succeeded=True)
         # Saved results are final; the gateway verifies evidence before any new success write.
         assert run_id is not None
-        snapshot = await repo.native_queue(queue.target_branch)
+        snapshot = await self._snapshot(repo, queue)
         if snapshot.repository_id != self.repository_id:
             raise ValueError("Native queue repository identity changed")
         if await self._timeout(repo, policy) != timeout:
@@ -317,7 +320,9 @@ class NativeQueueRuntime:
         records a receipt, so nothing ran and the attempt should not spend the batch's budget.
         """
         try:
-            snapshot = await repo.native_queue(queue.target_branch)
+            snapshot = await self._snapshot(repo, queue)
+        except TimeoutError:
+            raise
         except Exception:
             logger.exception(
                 "Queue could not reread GitHub after a rejected dispatch",
@@ -497,7 +502,7 @@ class NativeQueueRuntime:
                     "members": references.get("native-members", {}).get("members", []),
                 }
             )
-            current = await repo.native_queue(queue.target_branch)
+            current = await self._snapshot(repo, queue)
             if (
                 snapshot.queue is None
                 or current.queue is None
@@ -564,7 +569,7 @@ class NativeQueueRuntime:
                     extra={"queue_id": str(queue.id)},
                     exc_info=True,
                 )
-            after = await repo.native_queue(queue.target_branch)
+            after = await repo.native_queue(queue.target_branch, prove_squashes=False)
             if after.repository_id != self.repository_id:
                 raise ValueError("Native queue repository identity changed")
             await queue.settle_native_deferral(
@@ -573,7 +578,7 @@ class NativeQueueRuntime:
                 lease,
                 main_advance_from=await self._main_advance_from(repo, after, history.batch),
             )
-        except LeaseLost:
+        except LeaseLost, TimeoutError:
             raise
         except Exception as exc:
             logger.exception(
@@ -590,7 +595,7 @@ class NativeQueueRuntime:
         self, queue: MergeQueue, repo: RepoClient, lease: Lease, *, attempt_id: UUID | None = None
     ) -> None:
         assert self.dispatcher is not None
-        snapshot = await repo.native_queue(queue.target_branch)
+        snapshot = await self._snapshot(repo, queue)
         if snapshot.repository_id != self.repository_id:
             raise ValueError("Native queue repository identity changed")
         history = await queue.native_validation_history(lease)
@@ -701,6 +706,24 @@ class NativeQueueRuntime:
         queue = await MergeQueue.load(payload.queue_id, payload.routing_id)
         if queue is None or queue.mode != "native":
             return
+        async with self.open_repo(queue) as repo:
+            if payload.conflict is None:
+                await self._warm_squash_proofs(repo, queue)
+            await self._reconcile(queue, repo, payload)
+
+    async def _warm_squash_proofs(self, repo: RepoClient, queue: MergeQueue) -> None:
+        """Fill the immutable proof cache before claiming the queue lease."""
+        try:
+            async with asyncio.timeout(60):
+                await repo.native_queue(queue.target_branch)
+        except Exception:
+            logger.warning(
+                "Native squash proof warm-up deferred",
+                extra={"queue_id": str(queue.id)},
+                exc_info=True,
+            )
+
+    async def _reconcile(self, queue: MergeQueue, repo: RepoClient, payload: QueueJob) -> None:
         lease = await queue.claim(uuid7(), timedelta(seconds=60), config=self.config)
         if lease is None:
             if payload.conflict is not None:
@@ -709,26 +732,33 @@ class NativeQueueRuntime:
         result: ConflictRemovalResult | None = None
         recovery = None
         try:
-            async with asyncio.timeout(45), self.open_repo(queue) as repo:
-                snapshot = await repo.native_queue(queue.target_branch)
+            async with asyncio.timeout(45):
+                current = await MergeQueue.load(queue.id, queue.bound_routing_id)
+                if current is None or current.mode != "native":
+                    return
+                queue = current
+                if self.dispatcher is not None and payload.conflict is not None:
+                    snapshot = await repo.native_queue(queue.target_branch, prove_squashes=False)
+                    if snapshot.repository_id != self.repository_id:
+                        raise ValueError("Native queue repository identity changed")
+                    request = payload.conflict.model_copy(
+                        update={
+                            "receipt_only": queue.paused
+                            or payload.conflict.expires_at <= datetime.now(UTC)
+                        }
+                    )
+                    async with (
+                        nullcontext()
+                        if request.receipt_only
+                        else queue.native_publication(lease, timeout_seconds=30)
+                    ):
+                        result = await self.dispatcher.remove_conflict(request)
+                    return
+                snapshot = await self._snapshot(repo, queue)
                 if snapshot.repository_id != self.repository_id:
                     raise ValueError("Native queue repository identity changed")
                 await queue.record_native_snapshot(snapshot, lease)
                 if self.dispatcher is not None:
-                    if payload.conflict is not None:
-                        request = payload.conflict.model_copy(
-                            update={
-                                "receipt_only": queue.paused
-                                or payload.conflict.expires_at <= datetime.now(UTC)
-                            }
-                        )
-                        async with (
-                            nullcontext()
-                            if request.receipt_only
-                            else queue.native_publication(lease, timeout_seconds=30)
-                        ):
-                            result = await self.dispatcher.remove_conflict(request)
-                        return
                     try:
                         await self._schedule_conflict(queue, snapshot, lease)
                         if not await self._recover(queue, repo, snapshot, lease):

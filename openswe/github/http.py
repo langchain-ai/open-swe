@@ -1311,7 +1311,9 @@ class RepoClient:
             raise ValueError("GitHub answered the repository without an object")
         return payload
 
-    async def native_queue(self, branch: str) -> NativeQueueSnapshot:
+    async def native_queue(
+        self, branch: str, *, squash_timeout: float | None = None, prove_squashes: bool = True
+    ) -> NativeQueueSnapshot:
         """Read a bounded, complete queue view; candidate ancestry determines membership."""
         data = await self.graphql(
             """query($owner:String!,$repo:String!,$branch:String!,$ref:String!) {
@@ -1346,7 +1348,10 @@ class RepoClient:
         snapshot = NativeQueueSnapshot.model_validate(data.get("repository"))
         if snapshot.repository.lower() != self.full_name.lower() or snapshot.branch != branch:
             raise ValueError("Native queue repository or target changed")
-        return await self._prove_squashes(snapshot)
+        if not prove_squashes:
+            return snapshot
+        async with asyncio.timeout(squash_timeout):
+            return await self._prove_squashes(snapshot)
 
     async def _prove_squashes(self, snapshot: NativeQueueSnapshot) -> NativeQueueSnapshot:
         """Check every single-parent entry's squash; unproven entries end the candidates."""
