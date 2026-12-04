@@ -2,16 +2,68 @@ import json
 from dataclasses import replace
 from typing import Any, cast
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 from fastapi import BackgroundTasks
 
+from openswe.github.pull_request_status import PullRequestClient
+from openswe.github.pull_requests import PullRequest
+from openswe.human_review import offer
 from openswe.human_review.offer import GET_REVIEWED
+from openswe.human_review.requests import HumanReviewRequest
 from openswe.slack import events as slack_events
 from openswe.slack import suggested_actions
+from openswe.slack.client import GitHubPrRef
 from openswe.slack.payloads import SlackButtonValue, SlackChannelContext, SlackInteraction
 from openswe.slack.request import SlackRequest
+from openswe.users import User
 from openswe.webhooks import common
+
+
+@pytest.mark.parametrize("poster", ["author", "other", "unlinked"])
+async def test_review_suggestion_only_for_the_linked_prs_author(
+    monkeypatch: pytest.MonkeyPatch, github_app: AsyncMock, poster: str
+) -> None:
+    author_id = uuid4()
+    monkeypatch.setattr(offer, "skip_on_preview", lambda _: False)
+    monkeypatch.setattr(
+        User,
+        "for_identity",
+        AsyncMock(
+            return_value=None
+            if poster == "unlinked"
+            else User(id=author_id if poster == "author" else uuid4())
+        ),
+    )
+    monkeypatch.setattr(User, "for_login", AsyncMock(return_value=User(id=author_id)))
+    monkeypatch.setattr(HumanReviewRequest, "active_for", AsyncMock(return_value=None))
+    monkeypatch.setattr(PullRequest, "get", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        PullRequestClient,
+        "pull",
+        AsyncMock(
+            return_value={
+                "user": {"login": "ada"},
+                "state": "open",
+                "draft": False,
+                "head": {"sha": "abc"},
+            }
+        ),
+    )
+    monkeypatch.setattr(PullRequestClient, "reviews", AsyncMock(return_value=[]))
+    send = AsyncMock()
+    monkeypatch.setattr(suggested_actions, "post_slack_ephemeral_message", send)
+    ref = GitHubPrRef("lc", "repo", 7, "https://github.com/lc/repo/pull/7")
+
+    await offer.offer_review("C1", "100.000001", "", "U1", ref)
+
+    if poster == "author":
+        send.assert_awaited_once()
+        assert send.await_args.args[:2] == ("C1", "U1")
+        assert ref.url in send.await_args.args[2]
+    else:
+        send.assert_not_awaited()
 
 
 class _Tasks:
