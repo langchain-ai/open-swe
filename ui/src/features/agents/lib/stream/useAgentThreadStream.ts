@@ -3,6 +3,7 @@ import { useChannelEffect, useStream } from "@langchain/react"
 import type { Client } from "@langchain/langgraph-sdk"
 import { useQueryClient } from "@tanstack/react-query"
 
+import { readAgentCustomEvent } from "@/features/agents/lib/agentCustomEvents"
 import { agentsApi } from "@/features/agents/lib/api"
 import { orderRunStarts } from "@/features/agents/lib/runStartOrder"
 import {
@@ -126,18 +127,10 @@ export function useAgentThreadStream(threadId: string): AgentThreadStream {
     onEvent: (event) => {
       ThreadJoin.of(threadId)?.firstEvent(event.method)
       if (event.method !== "custom" || event.params.namespace.length) return
-      const payload = event.params.data.payload
-      if (!isRecord(payload)) return
-      if (payload.type === "conversation_offloading") {
-        setIsOffloading(payload.status === "started")
-      }
-      if (payload.type === "model_routed") {
-        setRouted({
-          route: typeof payload.route === "string" ? payload.route : undefined,
-          modelId:
-            typeof payload.model_id === "string" ? payload.model_id : null,
-        })
-      }
+      const custom = readAgentCustomEvent(event.params.data.payload)
+      if (custom?.type === "conversation_offloading")
+        setIsOffloading(custom.started)
+      if (custom?.type === "model_routed") setRouted(custom.routed)
     },
     onError: () => setIsOffloading(false),
   })
@@ -179,8 +172,4 @@ export function useAgentThreadStream(threadId: string): AgentThreadStream {
     }),
     [client, connection, isOffloading, routed, runAcceptance, stream, submit]
   )
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null
 }

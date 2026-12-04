@@ -3,6 +3,7 @@ import { AIMessage, HumanMessage, ToolMessage } from "@langchain/core/messages"
 import type { BaseMessage } from "@langchain/core/messages"
 import type { ClientConfig } from "@langchain/langgraph-sdk"
 
+import { readAgentCustomEvent } from "@/features/agents/lib/agentCustomEvents"
 import { agentsLangGraphApiUrl } from "@/features/agents/lib/api"
 import { messageArrivalTimestamp } from "@/features/agents/lib/messageTimestamps"
 import {
@@ -27,6 +28,7 @@ import type {
   Turn,
   TurnStatus,
 } from "@/features/agents/lib/runtimeTranscript/useTranscript"
+import type { RoutedModel } from "@/features/agents/lib/stream/connection"
 import { streamMessagesToUi } from "@/features/agents/lib/streamMessagesToUi"
 import type { QueuedTurn } from "@/features/agents/lib/queuedMessages"
 import { DELIVERY_STATUS, type Message } from "@/features/agents/lib/types"
@@ -61,10 +63,27 @@ export function useRuntimeTranscriptSource(
   const [runs, setRuns] = useState(() => new RunTiming(threadId))
   if (runs.threadId !== threadId) setRuns(new RunTiming(threadId))
   useEffect(() => () => runs.dispose(), [runs])
+  // The agent's `custom` events aren't in `/transcript`, so a reload starts
+  // without them, as `useStream` does.
+  /** The turn that started `/offload`. Turn ids are unique, so another thread's never matches. */
+  const [offloadingTurnId, setOffloadingTurnId] = useState<string | null>(null)
+  /** Kept with its thread, so another thread's is ignored. */
+  const [routing, setRouting] = useState<{
+    threadId: string
+    routed: RoutedModel | null
+  }>({ threadId, routed: null })
   const transcript = useTranscript({
     threadId,
     clientOptions,
-    onEvent: (event) => runs.event(event),
+    onEvent: (event) => {
+      runs.event(event)
+      if (event.event !== "custom") return
+      const agentEvent = readAgentCustomEvent(event.data.data)
+      if (agentEvent?.type === "conversation_offloading")
+        setOffloadingTurnId(agentEvent.started ? event.data.turn_id : null)
+      if (agentEvent?.type === "model_routed")
+        setRouting({ threadId, routed: agentEvent.routed })
+    },
   })
   const stop = useCancelRun(threadId)
   const viewer = useSession().data ?? undefined
@@ -107,6 +126,12 @@ export function useRuntimeTranscriptSource(
     return built
   }, [threadId, turns])
   const queued = useMemo(() => toQueued(turns, viewer), [turns, viewer])
+  // A stopped run sends no end event, so the offload also ends with its turn.
+  const isOffloading = turns.some(
+    (turn) =>
+      turn.id === offloadingTurnId && turn.status === TURN_STATUS.running
+  )
+  const routed = routing.threadId === threadId ? routing.routed : null
 
   return {
     kind: "use_transcript",
@@ -118,8 +143,8 @@ export function useRuntimeTranscriptSource(
     isHydrating: transcript.status === "loading",
     hydration: hydration.promise,
     error: transcript.error,
-    isOffloading: false,
-    routed: null,
+    isOffloading,
+    routed,
     connection:
       transcript.status === "reconnecting"
         ? // The hook doesn't say when it retries, so no countdown.

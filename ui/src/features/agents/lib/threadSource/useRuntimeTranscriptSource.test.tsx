@@ -267,10 +267,15 @@ function mount() {
     github_login: "richardscarrott",
     user_id: ME,
   })
-  return renderHook(() => useRuntimeTranscriptSource(THREAD_ID), {
-    wrapper: ({ children }: { children: ReactNode }) =>
-      createElement(QueryClientProvider, { client: queryClient }, children),
-  })
+  return renderHook(
+    ({ threadId }: { threadId: string }) =>
+      useRuntimeTranscriptSource(threadId),
+    {
+      initialProps: { threadId: THREAD_ID },
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client: queryClient }, children),
+    }
+  )
 }
 
 /** A row as a reader sees it: who wrote it, and its text and tool cards in order. */
@@ -673,6 +678,91 @@ it("ends a run's span when the run ends during a reset, as the reread shows it",
   expect(
     getPerfSpans().find((span) => span.name === "agent_run")?.attributes
   ).toMatchObject({ joined: false, reason: "success", resets: 1 })
+})
+
+/** A run's turn on the stream, as `/offload` or a sent message starts one. */
+function streamedTurn(id: string, status: string) {
+  return {
+    turn: {
+      id,
+      status,
+      run_ids: [id],
+      inputs: [{ id: `${id}:input`, ...envelope(`user:${ME}`, "/offload") }],
+    },
+  }
+}
+
+it("shows /offload as offloading from its start until it says it ended", async () => {
+  const stream = transcriptStream()
+  stubRuntime(settledPage, stream)
+  const { result } = mount()
+  await waitFor(() => expect(result.current.isHydrating).toBe(false))
+  const RUN = "01a218dc-0000-7000-8000-0000000000cc"
+  const offload = (status: string) => ({
+    turn_id: RUN,
+    data: { type: "conversation_offloading", status, trigger: "manual" },
+  })
+
+  stream.send("turn", streamedTurn(RUN, "running"))
+  await waitFor(() => expect(result.current.isRunning).toBe(true))
+  expect(result.current.isOffloading).toBe(false)
+
+  stream.send("custom", offload("started"))
+  await waitFor(() => expect(result.current.isOffloading).toBe(true))
+
+  stream.send("custom", offload("completed"))
+  await waitFor(() => expect(result.current.isOffloading).toBe(false))
+  expect(result.current.isRunning).toBe(true)
+})
+
+it("stops showing an offload when its run is stopped, and doesn't bring it back on the next run", async () => {
+  const stream = transcriptStream()
+  stubRuntime(settledPage, stream)
+  const { result } = mount()
+  await waitFor(() => expect(result.current.isHydrating).toBe(false))
+  const OFFLOAD = "01a218dc-0000-7000-8000-0000000000dd"
+  const NEXT = "01a218dc-0000-7000-8000-0000000000de"
+
+  stream.send("turn", streamedTurn(OFFLOAD, "running"))
+  stream.send("custom", {
+    turn_id: OFFLOAD,
+    data: { type: "conversation_offloading", status: "started" },
+  })
+  await waitFor(() => expect(result.current.isOffloading).toBe(true))
+
+  // Stopping the run cancels the offload before it can say it ended.
+  stream.send("turn", streamedTurn(OFFLOAD, "cancelled"))
+  await waitFor(() => expect(result.current.isRunning).toBe(false))
+  expect(result.current.isOffloading).toBe(false)
+
+  stream.send("turn", streamedTurn(NEXT, "running"))
+  await waitFor(() => expect(result.current.isRunning).toBe(true))
+  expect(result.current.isOffloading).toBe(false)
+})
+
+it("names the model Auto routed to, for this thread only", async () => {
+  const stream = transcriptStream()
+  stubRuntime(settledPage, stream)
+  const { result, rerender } = mount()
+  await waitFor(() => expect(result.current.isHydrating).toBe(false))
+  expect(result.current.routed).toBeNull()
+  const RUN = "01a218dc-0000-7000-8000-0000000000ee"
+
+  stream.send("turn", streamedTurn(RUN, "running"))
+  stream.send("custom", { turn_id: RUN, data: { type: "something_else" } })
+  stream.send("custom", {
+    turn_id: RUN,
+    data: { type: "model_routed", route: "fast", model_id: "claude-haiku" },
+  })
+  await waitFor(() =>
+    expect(result.current.routed).toEqual({
+      route: "fast",
+      modelId: "claude-haiku",
+    })
+  )
+
+  rerender({ threadId: "6b0e3a54-8f1e-4c1a-9d1e-2f0c5a7b9e10" })
+  expect(result.current.routed).toBeNull()
 })
 
 it("shows an input's attachments, and keeps a queued follow-up's for the composer", async () => {
