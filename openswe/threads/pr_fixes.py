@@ -517,6 +517,7 @@ async def dispatch_pull_request_prompt(
     system: SystemIdentity,
     unlisted: bool = False,
     origin: str = "dashboard",
+    run_configurable: dict[str, str] | None = None,
 ) -> str:
     """Enqueue ``prompt`` on ``login``'s thread for a pull request, creating it if needed; its id.
 
@@ -538,7 +539,7 @@ async def dispatch_pull_request_prompt(
         await dispatch_agent_run(
             thread_id,
             prompt,
-            configurable,
+            {**configurable, **(run_configurable or {})},
             source="dashboard",
             origin=origin,
             thread_title=None,

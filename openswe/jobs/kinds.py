@@ -244,7 +244,7 @@ async def _human_review_deadline(job: Job) -> object:
     request_id, step = _text(job, "request_id"), _text(job, "step")
     if request_id is None or step is None:
         return None
-    return await run_deadline(request_id, step)
+    return await run_deadline(request_id, step, due_at=job.due_at)
 
 
 @WORKER.register(APPROVAL_EVALUATE)

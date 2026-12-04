@@ -1418,6 +1418,8 @@ async def _process_slack_mention_impl(
         "slack_search_message_ts": request.original_message_ts,
     }
 
+    if request.reviewer_pick_wake_id is not None:
+        configurable["reviewer_pick_wake_id"] = request.reviewer_pick_wake_id
     if request.option_selection and not request.web_only:
         configurable["slack_option_selection"] = True
     if authorization is not None:

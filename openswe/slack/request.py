@@ -30,6 +30,7 @@ class SlackRequest(BaseModel):
     triggering_bot_app_id: str = ""
     # Open SWE wrote the request; ``user_id`` is only who the run acts for.
     trigger_system: SystemIdentity | None = None
+    reviewer_pick_wake_id: str | None = None
     thread_id: str | None = None
     # A branch's new thread starts with what this thread holds (MDA's Slack channel
     # seeds it), so the Slack messages this thread holds stay out of the prompt.

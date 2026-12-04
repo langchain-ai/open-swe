@@ -742,11 +742,22 @@ class ReviewCard:
         request.slack_copy_ts = ""
 
     async def notify_agent(
-        self, prompt: str, *, title: str, unlisted: bool = False, origin: str | None = None
+        self,
+        prompt: str,
+        *,
+        title: str,
+        unlisted: bool = False,
+        origin: str | None = None,
+        reviewer_pick_wake_id: str | None = None,
     ) -> bool:
         """Wake the agent thread that asked for the review, or start one for whoever asked; whether it was queued."""
         request = self.request
         pr = request.pull_request
+        run_configurable = (
+            {"reviewer_pick_wake_id": reviewer_pick_wake_id}
+            if reviewer_pick_wake_id is not None
+            else {}
+        )
         if not request.thread_id:
             login = request.requester_login
             if not login:
@@ -772,10 +783,11 @@ class ReviewCard:
                 before_dispatch=record_thread,
                 system=_AGENT_WAKER,
                 unlisted=unlisted,
+                run_configurable=run_configurable,
                 origin=origin or str(request.run_config.get("origin") or "automation"),
             )
             return True
-        configurable = dict(request.run_config)
+        configurable = {**request.run_config, **run_configurable}
         configurable.update(
             {
                 "source": configurable.get("source") or "slack",

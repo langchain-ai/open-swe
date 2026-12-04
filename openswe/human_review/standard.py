@@ -17,12 +17,12 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
-from typing import Literal, Self
+from typing import Annotated, ClassVar, Literal, Self
 from uuid import UUID, uuid7
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx2
-from pydantic import BaseModel
+from pydantic import AwareDatetime, BaseModel, ValidationError
 from sqlalchemy.exc import IntegrityError
 
 from openswe.dashboard.profiles import PROFILES
@@ -674,7 +674,14 @@ async def _request_github_review(request: HumanReviewRequest, login: str) -> boo
 
 
 async def _add_reviewer(
-    request: HumanReviewRequest, reviewer: Participant, *, picked: bool, alongside: bool = False
+    request: HumanReviewRequest,
+    reviewer: Participant,
+    *,
+    picked: bool,
+    alongside: bool = False,
+    named_by_person: bool = False,
+    timing: AutoAssignTiming | None = None,
+    wake_id: str | None = None,
 ) -> HumanReviewRequest | Outcome:
     """Sign ``reviewer`` up, or record Open SWE's pick of them.
 
@@ -705,6 +712,10 @@ async def _add_reviewer(
                     assigned_by_agent=picked,
                 )
             )
+        if picked and not named_by_person and timing is None:
+            timing = AutoAssignTiming.take_pending(row, wake_id)
+    if picked and not named_by_person and timing is not None:
+        await timing.assigned()
     logger.info(
         "Added a human reviewer",
         extra={
@@ -815,7 +826,13 @@ async def _github_approvers(request: HumanReviewRequest) -> list[str]:
 
 
 async def assign(
-    request: HumanReviewRequest, github_login: str, reason: str, *, replace: bool = False
+    request: HumanReviewRequest,
+    github_login: str,
+    reason: str,
+    *,
+    replace: bool = False,
+    timing: AutoAssignTiming | None = None,
+    wake_id: str | None = None,
 ) -> RequestResult:
     """Pick ``github_login`` to review: show them on the card and DM them.
 
@@ -898,7 +915,15 @@ async def assign(
                 ),
                 claimed=True,
             )
-    added = await _add_reviewer(request, reviewer, picked=True, alongside=alongside)
+    added = await _add_reviewer(
+        request,
+        reviewer,
+        picked=True,
+        alongside=alongside,
+        named_by_person=replace,
+        timing=timing,
+        wake_id=wake_id,
+    )
     if isinstance(added, Outcome):
         return RequestResult(
             success=False, error=added.message, claimed=isinstance(added, AlreadyClaimed)
@@ -1288,11 +1313,18 @@ async def settle_repository(owner: str, repo: str) -> None:
             await SettleTarget.retry(pr.owner, pr.repo, pr.number)
 
 
+AutoAssignStatus = Literal["picked", "waiting", "woken", "failed", "disabled", "claimed"]
+
+
 @dataclass(frozen=True, slots=True)
 class AutoAssignResult:
-    status: Literal["picked", "waiting", "woken", "failed", "disabled", "claimed"]
+    status: AutoAssignStatus
     reviewer: str = ""
     at: datetime | None = None
+
+
+_AUTO_ASSIGN_RESULTS = "open_swe_reviewer_auto_assign_results"
+_AUTO_ASSIGN_LATENCY = "open_swe_reviewer_auto_assign_latency"
 
 
 @dataclass(frozen=True, slots=True)
@@ -1312,12 +1344,96 @@ class Suggestion:
     area: Area | None = None
 
 
+class AutoAssignTiming(BaseModel):
+    due_at: Annotated[datetime, AwareDatetime]
+    trigger: Literal["asked", "deadline"]
+    _pending_key: ClassVar[str] = "pending_reviewer_auto_assign"
+
+    @classmethod
+    def take_pending(cls, row: HumanReviewRequest, wake_id: str | None) -> Self | None:
+        pending = row.run_config.get(cls._pending_key)
+        if wake_id is None or not isinstance(pending, dict) or pending.get("wake_id") != wake_id:
+            return None
+        config = dict(row.run_config)
+        del config[cls._pending_key]
+        row.run_config = config
+        try:
+            return cls.model_validate(pending)
+        except ValidationError:
+            logger.warning("Invalid reviewer auto-assign timing", extra={"request_id": str(row.id)})
+            return None
+
+    async def wake_picker(
+        self,
+        request: HumanReviewRequest,
+        *,
+        trigger: PickTrigger | None,
+        suggestions: list[Suggestion],
+        origin: str | None,
+    ) -> bool:
+        wake_id = str(uuid7())
+        pending = {**self.model_dump(mode="json"), "wake_id": wake_id}
+        async with HumanReviewRequest.locked(request.id) as (_, row):
+            if row is None or row.state != "open":
+                return False
+            row.run_config = {**row.run_config, self._pending_key: pending}
+        sent = False
+        try:
+            sent = await _wake_picker(
+                request,
+                asked=self.trigger == "asked",
+                trigger=trigger,
+                suggestions=suggestions,
+                origin=origin,
+                wake_id=wake_id,
+            )
+            return sent
+        finally:
+            if not sent:
+                async with HumanReviewRequest.locked(request.id) as (_, row):
+                    if row is not None:
+                        self.take_pending(row, wake_id)
+
+    async def assigned(self) -> None:
+        seconds = (datetime.now(UTC) - self.due_at).total_seconds()
+        try:
+            from langgraph_api.metrics_otlp import (
+                METRIC_TIER_INFO,
+                def_latency,
+                get_otlp_metrics_reporter,
+            )
+
+            get_otlp_metrics_reporter().record_latency(
+                def_latency(_AUTO_ASSIGN_LATENCY, METRIC_TIER_INFO),
+                max(0.0, seconds),
+                attributes={"trigger": self.trigger},
+            )
+        except Exception:
+            logger.warning("Could not record reviewer auto-assign latency", exc_info=True)
+
+    async def count(self, status: AutoAssignStatus | Literal["no_alternative"]) -> None:
+        try:
+            from langgraph_api.metrics_otlp import (
+                METRIC_TIER_INFO,
+                def_counter,
+                get_otlp_metrics_reporter,
+            )
+
+            get_otlp_metrics_reporter().inc_counter(
+                def_counter(_AUTO_ASSIGN_RESULTS, METRIC_TIER_INFO),
+                attributes={"trigger": self.trigger, "status": status},
+            )
+        except Exception:
+            logger.warning("Could not count reviewer auto-assign result", exc_info=True)
+
+
 async def start_auto_assign(
     request: HumanReviewRequest,
     *,
     asked: bool = False,
     trigger: PickTrigger | None = None,
     origin: str | None = None,
+    due_at: datetime | None = None,
 ) -> AutoAssignResult:
     """Pick a reviewer, waking an agent when nobody qualifies.
 
@@ -1325,15 +1441,23 @@ async def start_auto_assign(
     ``trigger`` hands the pick to the agent owning the request's Slack thread,
     with Open SWE's choice as a suggestion.
     """
-    if asked:
-        async with HumanReviewRequest.locked(request.id) as (_, row):
-            if row is not None:
-                row.run_config = {**row.run_config, AUTO_ASSIGN_ASKED: True}
-    result = (
-        AutoAssignResult("disabled")
-        if not asked and skip_on_preview("start_auto_assign")
-        else await _auto_assign(request, asked=asked, trigger=trigger, origin=origin)
+    timing = AutoAssignTiming(
+        due_at=due_at or datetime.now(UTC), trigger="asked" if asked else "deadline"
     )
+    try:
+        if asked:
+            async with HumanReviewRequest.locked(request.id) as (_, row):
+                if row is not None:
+                    row.run_config = {**row.run_config, AUTO_ASSIGN_ASKED: True}
+        result = (
+            AutoAssignResult("disabled")
+            if not asked and skip_on_preview("start_auto_assign")
+            else await _auto_assign(request, trigger=trigger, origin=origin, timing=timing)
+        )
+    except Exception:
+        await timing.count("failed")
+        raise
+    await timing.count(result.status)
     await request.log_event(
         "assignment.finished",
         asked=asked,
@@ -1359,8 +1483,8 @@ async def start_auto_assign(
 async def _auto_assign(
     request: HumanReviewRequest,
     *,
-    asked: bool,
     trigger: PickTrigger | None,
+    timing: AutoAssignTiming,
     origin: str | None = None,
 ) -> AutoAssignResult:
     request = await HumanReviewRequest.get(request.id) or request
@@ -1380,13 +1504,8 @@ async def _auto_assign(
         if await _schedule(request, "unclaimed", choice.until - datetime.now(UTC)):
             return AutoAssignResult("waiting", choice.login, choice.until)
         return AutoAssignResult("failed")
-    if trigger is not None:
-        woken = await _wake_picker(
-            request, asked=asked, trigger=trigger, suggestions=[Suggestion(choice)], origin=origin
-        )
-        return AutoAssignResult("woken" if woken else "failed")
-    if isinstance(choice, Pick):
-        result = await assign(request, choice.login, choice.reason)
+    if trigger is None and isinstance(choice, Pick):
+        result = await assign(request, choice.login, choice.reason, timing=timing)
         if result.success:
             return AutoAssignResult("picked", choice.login)
         if result.claimed:
@@ -1399,7 +1518,9 @@ async def _auto_assign(
                 "error": result.error,
             },
         )
-    woken = await _wake_picker(request, asked=asked, trigger=None, suggestions=[], origin=origin)
+    woken = await timing.wake_picker(
+        request, trigger=trigger, suggestions=[Suggestion(choice)] if trigger else [], origin=origin
+    )
     return AutoAssignResult("woken" if woken else "failed")
 
 
@@ -1456,6 +1577,7 @@ async def _wake_picker(
     trigger: PickTrigger | None,
     suggestions: list[Suggestion],
     origin: str | None = None,
+    wake_id: str | None = None,
 ) -> bool:
     pr = request.pull_request
     text = prompt(
@@ -1479,6 +1601,7 @@ async def _wake_picker(
                 text,
                 workflow=WakeWorkflow.REVIEWER_PICK,
                 origin=origin or str(request.run_config.get("origin") or "automation"),
+                reviewer_pick_wake_id=wake_id,
             )
         except ThreadOwnerGone:
             # Retrying could never start it, and each retry picks a reviewer again.
@@ -1501,7 +1624,11 @@ async def _wake_picker(
         await request.log_event("assignment.wake", sent=True, asked=asked)
         return True
     sent = await ReviewCard(request).notify_agent(
-        text, title=f"Pick a reviewer for {pr.repo}#{pr.number}", unlisted=True, origin=origin
+        text,
+        title=f"Pick a reviewer for {pr.repo}#{pr.number}",
+        unlisted=True,
+        origin=origin,
+        reviewer_pick_wake_id=wake_id,
     )
     await request.log_event("assignment.wake", sent=sent, asked=asked)
     return sent
@@ -1610,7 +1737,7 @@ async def _remind_reviewer(request: HumanReviewRequest, user_id: str) -> str:
     return "reminded"
 
 
-async def expire_picks(request: HumanReviewRequest) -> str:
+async def expire_picks(request: HumanReviewRequest, *, due_at: datetime | None = None) -> str:
     """Rotate away from picks not accepted in time, when someone else could review instead.
 
     Reviewing on GitHub counts as accepting.
@@ -1618,6 +1745,7 @@ async def expire_picks(request: HumanReviewRequest) -> str:
     minutes = await _assignment_minutes(request)
     wait = timedelta(minutes=minutes) - _SCHEDULER_EARLINESS
     now = datetime.now(UTC)
+    timing = AutoAssignTiming(due_at=due_at or now, trigger="deadline")
     stale: list[HumanReviewParticipant] = []
     for pick in request.picks:
         snoozed = request.run_config.get(f"review_snoozed:{pick.user_id}")
@@ -1665,6 +1793,7 @@ async def expire_picks(request: HumanReviewRequest) -> str:
     area = await _area_left_by(request, {p.github_login.lower() for p in idle})
     choice = await choose_reviewer(request, area=area)
     if choice is None:
+        await timing.count("no_alternative")
         logger.info(
             "Nobody else can review, so an unaccepted pick stays",
             extra={"request_id": str(request.id)},
@@ -1690,14 +1819,17 @@ async def expire_picks(request: HumanReviewRequest) -> str:
     if current is None or current.state != "open":
         return "closed"
     if isinstance(choice, Wait):
-        await _schedule(current, "unclaimed", choice.until - datetime.now(UTC))
+        scheduled = await _schedule(current, "unclaimed", choice.until - datetime.now(UTC))
+        await timing.count("waiting" if scheduled else "failed")
         return "rotating"
     trigger = PickTrigger("expired", tuple(p.github_login for p in idle))
     suggestions = [Suggestion(choice, area)]
     # A deadline, not a person, wakes the picker: origin "automation", whatever its source.
-    if not await _wake_picker(
-        current, asked=False, trigger=trigger, suggestions=suggestions, origin="automation"
-    ):
+    woken = await timing.wake_picker(
+        current, trigger=trigger, suggestions=suggestions, origin="automation"
+    )
+    await timing.count("woken" if woken else "failed")
+    if not woken:
         await current.log_event("assignment.rotation_failed")
         return "rotation_failed"
     return "rotating"
@@ -1751,7 +1883,9 @@ async def _auto_assign_hold(request: HumanReviewRequest, step: str) -> str | Non
     return "not_asked"
 
 
-async def run_deadline(request_id: str, step: str) -> dict[str, str]:
+async def run_deadline(
+    request_id: str, step: str, *, due_at: datetime | None = None
+) -> dict[str, str]:
     """Scheduler entry point for the review deadlines and retried expedited card posts."""
     try:
         request = await HumanReviewRequest.get(UUID(request_id))
@@ -1813,7 +1947,7 @@ async def run_deadline(request_id: str, step: str) -> dict[str, str]:
     if step in ("unclaimed", "pick_expiry") and (hold := await _auto_assign_hold(request, step)):
         return {"status": hold}
     if step == "pick_expiry":
-        return {"status": await expire_picks(request)}
+        return {"status": await expire_picks(request, due_at=due_at)}
     if step == "unclaimed":
         if request.reviewers or request.picks:
             return {"status": "claimed"}
@@ -1836,7 +1970,7 @@ async def run_deadline(request_id: str, step: str) -> dict[str, str]:
             return {"status": "approved"}
         # A deadline, not a person, wakes the picker: origin "automation", whatever its source.
         assigned = await start_auto_assign(
-            request, trigger=PickTrigger("unclaimed"), origin="automation"
+            request, trigger=PickTrigger("unclaimed"), origin="automation", due_at=due_at
         )
         return {"status": assigned.status}
     if step == "auto_merge":

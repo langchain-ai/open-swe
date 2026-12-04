@@ -301,7 +301,9 @@ async def assign_human_reviewer(
         return _failure("Only the thread this review request woke may assign its reviewer.")
     if refusal := await _repository_refusal(pr_ref, cfg):
         return _failure(refusal)
-    result = await assign(request, login, reason, replace=named_by_person)
+    result = await assign(
+        request, login, reason, replace=named_by_person, wake_id=cfg.reviewer_pick_wake_id
+    )
     if not result.success:
         return _failure(result.error)
     return {

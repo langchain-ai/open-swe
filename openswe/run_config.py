@@ -232,6 +232,7 @@ class RunConfig(BaseModel):
     review_shadow: bool | None = None
 
     # Background jobs
+    reviewer_pick_wake_id: str | None = None
     watch_key: str | None = None
     schedule_id: str | None = None
     automation_invocation_id: str | None = None

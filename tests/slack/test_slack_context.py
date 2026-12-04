@@ -1933,6 +1933,36 @@ def test_queued_slack_edit_names_people_and_public_channels(
     assert "U777" in cast(list, captured["user_ids"])
 
 
+async def test_reviewer_picker_wake_id_reaches_the_slack_run(
+    monkeypatch: pytest.MonkeyPatch, registry_db
+) -> None:
+    from openswe.slack import thread_owner
+
+    captured: dict[str, object] = {}
+    _setup_slack_mention_fakes(monkeypatch, captured)
+    monkeypatch.setattr(
+        thread_owner, "resolve_slack_thread_id", AsyncMock(return_value="mapped-thread")
+    )
+    monkeypatch.setattr(webhook_common, "get_slack_repo_config", AsyncMock(return_value=None))
+    monkeypatch.setattr(webhook_common, "thread_exists", AsyncMock(return_value=True))
+    monkeypatch.setattr(webhook_common, "store_slack_run_mapping", AsyncMock())
+    monkeypatch.setattr(slack_webhooks, "show_slack_thinking_status", AsyncMock())
+
+    await thread_owner.wake_thread_owner(
+        "C123",
+        "1700000000.000100",
+        "U123",
+        "Pick a reviewer",
+        workflow=thread_owner.WakeWorkflow.REVIEWER_PICK,
+        reviewer_pick_wake_id="wake-1",
+    )
+
+    run = captured["run_create"]
+    assert isinstance(run, dict)
+    assert run["kwargs"]["config"]["configurable"]["reviewer_pick_wake_id"] == "wake-1"
+    assert run["kwargs"]["multitask_strategy"] == "enqueue"
+
+
 def test_process_slack_mention_runs_an_edit_when_queueing_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

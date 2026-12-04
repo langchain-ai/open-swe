@@ -177,7 +177,9 @@ async def test_internal_pr_dispatch_does_not_hide_or_reuse_user_thread(setup, mo
             "platform": "open-swe",
         },
         unlisted=True,
+        run_configurable={"reviewer_pick_wake_id": "wake-1"},
     )
+    assert queued.await_args.kwargs["config"]["configurable"]["reviewer_pick_wake_id"] == "wake-1"
     messages = queued.await_args.kwargs["input"]["messages"]
     assert Provenance.of(messages[-1]) == Provenance(
         kind="system", sender="system:human-review", surface="automation"

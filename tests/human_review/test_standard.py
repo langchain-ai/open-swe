@@ -221,7 +221,7 @@ async def test_snoozed_pick_does_not_expire_before_its_new_deadline() -> None:
 @pytest.mark.parametrize("author", ["ada", "open-swe[bot]", "langsmith-engine[bot]"])
 async def test_losing_auto_assignment_does_not_wake_another_picker(author: str) -> None:
     from openswe.human_review.picking import Pick
-    from openswe.human_review.standard import RequestResult, _auto_assign
+    from openswe.human_review.standard import RequestResult, start_auto_assign
 
     pr = PullRequest(owner="lc", repo="repo", number=7, author=author)
     request = HumanReviewRequest(pull_request_id=pr.id, head_sha="abc", kind="standard")
@@ -247,7 +247,7 @@ async def test_losing_auto_assignment_does_not_wake_another_picker(author: str) 
         ),
         patch("openswe.human_review.standard._wake_picker", AsyncMock()) as wake,
     ):
-        assert (await _auto_assign(request, asked=True, trigger=None)).status == "claimed"
+        assert (await start_auto_assign(request, asked=True)).status == "claimed"
     wake.assert_not_awaited()
 
 
@@ -596,6 +596,123 @@ async def test_unclaimed_deadline_honors_global_timeout(minutes: int, expected: 
         # The deadline, not whoever asked for the review, starts the picker's run.
         assert assign.await_args is not None
         assert assign.await_args.kwargs["origin"] == "automation"
+
+
+@pytest.mark.parametrize("trigger", ["asked", "unclaimed", "pick_expiry"])
+async def test_auto_assign_times_the_committed_pick(
+    trigger: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from langgraph_api.metrics_otlp import METRIC_TIER_INFO, def_counter, def_latency
+
+    from openswe.human_review import standard
+    from openswe.human_review.coverage import Coverage
+    from openswe.human_review.people import Participant
+    from openswe.human_review.picking import Pick
+    from openswe.jobs import queue
+    from openswe.jobs.kinds import _human_review_deadline
+    from openswe.slack.availability import ReviewerAvailability
+
+    monkeypatch.setenv("ALLOWED_GITHUB_USERS", "ada,grace,linus")
+    requester = await User.sign_in("github", "1", login="ada")
+    await requester.link("slack", "UADA")
+    reviewer = await User.sign_in("github", "2", login="grace")
+    participant = Participant(reviewer, "grace")
+    pr = await PullRequest(owner="lc", repo="repo", number=7, author="ada").save()
+    request = await HumanReviewRequest(
+        pull_request_id=pr.id,
+        requested_by_user_id=requester.id,
+        head_sha="abc",
+        kind="standard",
+        slack_channel_id="C1",
+        slack_message_ts="1.0",
+        participants=[HumanReviewParticipant(user_id=requester.id, decision="picked")]
+        if trigger == "pick_expiry"
+        else [],
+    ).save()
+    assert request.created_at is not None
+    deadline = request.created_at + timedelta(minutes=120)
+    clock = MagicMock(wraps=datetime)
+    clock.now.return_value = deadline + timedelta(seconds=30)
+
+    async def choose(*args: object, **kwargs: object) -> Pick:
+        if trigger == "asked":
+            clock.now.return_value = deadline + timedelta(seconds=80)
+        return Pick("grace", "owner")
+
+    with (
+        patch.object(standard, "datetime", clock),
+        patch("langgraph_api.metrics_otlp.get_otlp_metrics_reporter") as metrics,
+        patch.object(standard, "_assignment_minutes", AsyncMock(return_value=120)),
+        patch.object(standard, "_review_author_allowed", AsyncMock(return_value=True)),
+        patch.object(standard, "_github_approvers", AsyncMock(return_value=[])),
+        patch.object(standard, "choose_reviewer", choose),
+        patch.object(standard, "review_authors", AsyncMock(return_value=set())),
+        patch.object(standard, "_area_left_by", AsyncMock(return_value=None)),
+        patch.object(GitHubClient, "as_app", _review_github_app),
+        patch.object(PullRequestClient, "remove_requested_reviewers", AsyncMock()),
+        patch.object(ReviewCard, "refresh", AsyncMock()),
+        patch.object(standard, "wake_thread_owner", AsyncMock(return_value="picker")) as wake,
+    ):
+        reporter = metrics.return_value
+        source = "asked" if trigger == "asked" else "deadline"
+        if trigger == "asked":
+            with (
+                patch.object(Coverage, "load", AsyncMock(return_value=None)),
+                patch.object(
+                    HumanReviewRequest,
+                    "recent_channel_posters",
+                    AsyncMock(return_value={reviewer.id}),
+                ),
+                patch.object(
+                    standard.PROFILES, "allows_auto_human_review", AsyncMock(return_value=True)
+                ),
+                patch.object(
+                    ReviewerAvailability,
+                    "for_user",
+                    AsyncMock(return_value=ReviewerAvailability(None)),
+                ),
+                patch.object(standard, "resolve_writer", AsyncMock(return_value=participant)),
+                patch.object(standard, "_request_github_review", AsyncMock()),
+                patch.object(HumanReviewRequest, "permalink", AsyncMock(return_value="")),
+            ):
+                assert (await standard.start_auto_assign(request, asked=True)).status == "picked"
+        else:
+            job = await queue.schedule(
+                "human_review", {"request_id": str(request.id), "step": trigger}, due_at=deadline
+            )
+            result = await _human_review_deadline(job)
+            assert result == {"status": "woken" if trigger == "unclaimed" else "rotating"}
+            reporter.record_latency.assert_not_called()
+
+            assert wake.await_args is not None
+            wake_id = wake.await_args.kwargs["reviewer_pick_wake_id"]
+            assert wake_id
+            current = await HumanReviewRequest.get(request.id)
+            assert current is not None
+            if trigger == "unclaimed":
+                other = await User.sign_in("github", "3", login="linus")
+                added = await standard._add_reviewer(
+                    current, Participant(other, "linus"), picked=True
+                )
+                assert isinstance(added, HumanReviewRequest)
+                reporter.record_latency.assert_not_called()
+
+            clock.now.return_value = deadline + timedelta(seconds=80)
+            await standard._add_reviewer(
+                current, participant, picked=True, alongside=True, wake_id=wake_id
+            )
+            await standard._add_reviewer(
+                current, participant, picked=True, alongside=True, wake_id=wake_id
+            )
+        reporter.inc_counter.assert_called_once_with(
+            def_counter("open_swe_reviewer_auto_assign_results", METRIC_TIER_INFO),
+            attributes={"trigger": source, "status": "picked" if trigger == "asked" else "woken"},
+        )
+        reporter.record_latency.assert_called_once_with(
+            def_latency("open_swe_reviewer_auto_assign_latency", METRIC_TIER_INFO),
+            50.0 if trigger == "asked" else 80.0,
+            attributes={"trigger": source},
+        )
 
 
 def test_nothing_merges_without_an_approval() -> None:
