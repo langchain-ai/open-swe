@@ -35,7 +35,10 @@ EOF
 )"
 
 cd "$BUILD"
+# `mda dev` gives each build a loopback handoff secret, which MDA needs to record a
+# thread's sandbox binding; the generated `env` is dropped above, so set one here.
 exec env MDA_LOCAL_DEV=1 \
+  MDA_HANDOFF_SECRET="${MDA_HANDOFF_SECRET:-$(python3 -c 'import secrets; print(secrets.token_hex(32))')}" \
   FF_TRANSCRIPT_API=true \
   OPEN_SWE_BACKEND_URL="${E2E_BASE:-http://127.0.0.1:${E2E_PORT:-2024}}" \
   LANGSMITH_TRACING=false \

@@ -6,7 +6,12 @@ import {
   waitForThreadIdle,
 } from "./helpers/dashboard";
 
-type Block = { type?: string; url?: string; base64?: string };
+type Block = {
+  type?: string;
+  url?: string;
+  base64?: string;
+  deepagents_blob?: string;
+};
 
 /** Each image of the thread's state as the stream view reads it. */
 async function stateImages(page: Page, threadId: string): Promise<Block[]> {
@@ -25,9 +30,10 @@ async function stateImages(page: Page, threadId: string): Promise<Block[]> {
 }
 
 // A person's photo and a tool's screenshots: the state the stream view reads
-// links each to the copy the transcript stored rather than carrying its bytes,
-// and the page still shows every one.
-test("a thread's images reach the stream view as links and still show", async ({
+// carries none of their bytes, only the digest MDA stored each under (or, for
+// an image MDA hasn't offloaded yet, a link to the copy the transcript
+// stored), and the page still shows every one.
+test("a thread's images reach the stream view without their bytes and still show", async ({
   page,
 }) => {
   await loginAs(page, SAME_USER);
@@ -81,11 +87,14 @@ test("a thread's images reach the stream view as links and still show", async ({
     .poll(
       async () =>
         (await stateImages(page, threadId)).map((image) =>
-          image.url?.startsWith(links) && !image.base64 ? "link" : "inline",
+          !image.base64 &&
+          (image.deepagents_blob || image.url?.startsWith(links))
+            ? "stored"
+            : "inline",
         ),
       { timeout: 60_000, intervals: [1_000] },
     )
-    .toEqual(Array(6).fill("link"));
+    .toEqual(Array(6).fill("stored"));
   await waitForThreadIdle(page, threadId);
 
   await page.goto(`/agents/${threadId}`);

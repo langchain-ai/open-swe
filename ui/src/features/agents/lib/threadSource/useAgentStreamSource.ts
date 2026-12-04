@@ -97,7 +97,8 @@ export function useAgentStreamSource(threadId: string): StreamThreadSource {
     const built = streamMessagesToUi(
       stream.messages,
       stream.toolCalls,
-      (messageId, sentAt) => clock.timeOf(messageId, sentAt, live)
+      (messageId, sentAt) => clock.timeOf(messageId, sentAt, live),
+      threadId
     )
     const elapsed = perfNow() - started
     threadTranscriptBuilt(threadId, elapsed)

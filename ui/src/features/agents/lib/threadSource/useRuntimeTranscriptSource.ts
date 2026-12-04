@@ -119,13 +119,16 @@ export function useRuntimeTranscriptSource(
   useEffect(() => runs.turnsChanged(turns), [runs, turns])
   const messages = useMemo(() => {
     const started = perfNow()
-    const built = toMessages(turns)
+    const built = toMessages(turns, threadId)
     const elapsed = perfNow() - started
     threadTranscriptBuilt(threadId, elapsed)
     runTranscriptBuilt(threadId, elapsed)
     return built
   }, [threadId, turns])
-  const queued = useMemo(() => toQueued(turns, viewer), [turns, viewer])
+  const queued = useMemo(
+    () => toQueued(turns, viewer, threadId),
+    [turns, viewer, threadId]
+  )
   // A stopped run sends no end event, so the offload also ends with its turn.
   const isOffloading = turns.some(
     (turn) =>
@@ -456,7 +459,10 @@ function waitsInQueue(turn: Turn): boolean {
 }
 
 /** Every turn but those whose inputs wait in the queue. */
-function toMessages(turns: ReadonlyArray<Turn>): Array<Message> {
+function toMessages(
+  turns: ReadonlyArray<Turn>,
+  threadId: string
+): Array<Message> {
   const sent = turns.filter((turn) => !waitsInQueue(turn))
   const delivery = new Map(
     sent.flatMap((turn) => {
@@ -474,7 +480,8 @@ function toMessages(turns: ReadonlyArray<Turn>): Array<Message> {
   return streamMessagesToUi(
     sent.flatMap(turnMessages),
     [],
-    messageArrivalTimestamp
+    messageArrivalTimestamp,
+    threadId
   ).map((message) => {
     const status = delivery.get(message.id)
     return status ? { ...message, ...status } : message
@@ -491,14 +498,16 @@ function toMessages(turns: ReadonlyArray<Turn>): Array<Message> {
  */
 function toQueued(
   turns: ReadonlyArray<Turn>,
-  viewer: QueueViewer | undefined
+  viewer: QueueViewer | undefined,
+  threadId: string
 ): Array<QueuedTurn> {
   return turns.flatMap((turn): Array<QueuedTurn> => {
     if (!waitsInQueue(turn)) return []
     const message = streamMessagesToUi(
       turnMessages(turn),
       [],
-      messageArrivalTimestamp
+      messageArrivalTimestamp,
+      threadId
     ).find((row) => row.author === "user")
     if (!message) return []
     const requestedAt = messageArrivalTimestamp(turn.id)

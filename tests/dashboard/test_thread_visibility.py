@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid7
 
 import httpx
+import httpx2
 import pytest
 from fastapi import HTTPException
 from langgraph_sdk.errors import NotFoundError
@@ -15,6 +16,7 @@ from openswe.threads import (
     handlers,
     listing,
     plan_api,
+    store,
     summary,
     workflow_approval_api,
 )
@@ -561,6 +563,69 @@ async def test_continue_privately_copies_transcript_and_drops_linkage(private_th
         m["additional_kwargs"]["collaborative_origin_thread_id"] == "private-thread" for m in copied
     )
     assert copied[0]["additional_kwargs"]["x"] == 1
+
+
+async def test_continue_privately_inlines_images_mda_offloaded(
+    private_thread, registry_db, monkeypatch
+):
+    thread, client = private_thread
+    thread["metadata"]["visibility"] = "public"
+    served, gone = "c" * 64, "d" * 64
+
+    async def blob_of(_thread: object, digest: str) -> tuple[bytes, str] | None:
+        return (b"\x89PNG", "image/png") if digest == served else None
+
+    monkeypatch.setattr(handlers.THREADS, "blob_of", blob_of)
+    image = {"type": "image", "mime_type": "image/png"}
+    client.threads.get_state.return_value = {
+        "values": {
+            "messages": [
+                {
+                    "type": "tool",
+                    "content": [
+                        {**image, "deepagents_blob": served},
+                        {**image, "deepagents_blob": gone},
+                    ],
+                }
+            ]
+        }
+    }
+
+    await handlers.continue_thread_privately("private-thread", "bob")
+
+    state_call, _ = client.threads.update_state.await_args_list
+    # The continuation has no sandbox of its own holding the image, so it carries the bytes.
+    assert state_call.kwargs["values"]["messages"][0]["content"] == [
+        {**image, "base64": "iVBORw=="},
+        {**image, "deepagents_blob": gone},
+    ]
+
+
+async def test_continue_privately_stops_reading_images_once_the_sandbox_times_out(
+    private_thread, registry_db, monkeypatch
+):
+    thread, client = private_thread
+    thread["metadata"]["visibility"] = "public"
+    monkeypatch.setattr(store, "MDA_BLOB_CONNECTIONS", 1)
+    asked: list[str] = []
+
+    async def blob_of(_thread: object, digest: str) -> tuple[bytes, str] | None:
+        asked.append(digest)
+        raise httpx2.ReadTimeout("the sandbox did not answer")
+
+    monkeypatch.setattr(handlers.THREADS, "blob_of", blob_of)
+    images = [{"type": "image", "deepagents_blob": digit * 64} for digit in "abc"]
+    client.threads.get_state.return_value = {
+        "values": {"messages": [{"type": "tool", "content": images}]}
+    }
+
+    await handlers.continue_thread_privately("private-thread", "bob")
+
+    # The first read's timeout says the source sandbox isn't answering, so the copy keeps
+    # every digest without waiting out the timeout for each.
+    assert asked == ["a" * 64]
+    state_call, _ = client.threads.update_state.await_args_list
+    assert state_call.kwargs["values"]["messages"][0]["content"] == images
 
 
 async def test_continue_privately_rolls_back_when_copy_fails(private_thread):

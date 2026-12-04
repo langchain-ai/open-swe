@@ -223,7 +223,12 @@ function StreamSubagentMessages({
     return <ConversationLoading label="Loading subagent" />
   return (
     <Messages
-      messages={streamMessagesToUi(messages, toolCalls, clock.reading(running))}
+      messages={streamMessagesToUi(
+        messages,
+        toolCalls,
+        clock.reading(running),
+        view.threadId
+      )}
       {...view}
     />
   )

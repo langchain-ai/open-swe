@@ -462,6 +462,8 @@ async def continue_thread_privately(
     )
     if copied:
         try:
+            if (source := await THREADS.get(thread_id)) is not None:
+                await THREADS.inline_blobs(source, copied)
             await client.threads.update_state(new_thread_id, values={"messages": copied})
             # The copy is written as the graph's input, which leaves its first node
             # pending, and clients take a pending node for a run in flight.

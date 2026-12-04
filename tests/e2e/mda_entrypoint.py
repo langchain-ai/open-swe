@@ -8,6 +8,7 @@ no ``openswe``: the backend's hooks and tools are the E2E harness's own, reached
 over HTTP like a deployed runtime does.
 """
 
+import hashlib
 import os
 import sys
 import threading
@@ -18,23 +19,61 @@ import e2e_env  # noqa: E402, F401  - the E2E's environment, before anything rea
 import sandbox_service  # noqa: E402
 
 if not sandbox_service.REAL:
+    from managed_deepagents import _sandbox_blobs as mda_sandbox_blobs
     from managed_deepagents import _sandbox_proxy as mda_sandbox_proxy
     from managed_deepagents import runtime as mda_runtime
+    from managed_deepagents._sandbox_binding import read_bound_sandboxes, record_bound_sandbox
     from managed_deepagents.sandbox import SandboxDefinition
 
     def _stand_in_claim(
-        sandbox: SandboxDefinition, *, scope_key: str, **_kwargs: object
+        sandbox: SandboxDefinition,
+        *,
+        scope_key: str,
+        config: object = None,
+        selection: object = None,
+        **_kwargs: object,
     ) -> mda_runtime._SandboxClaim:
         # A stand-in sandbox is ready at once; its first use opens it under the same name.
+        # The thread's binding is read as MDA reads it, so the stand-in records itself there.
         name = sandbox_service.mda_sandbox_name(scope_key, sandbox.options.get("existing_sandbox"))
-        return mda_runtime._SandboxClaim(None, None, adopted=False, host_name=name)
+        thread = mda_runtime._sandbox_binding_thread(config, selection)
+        bound = read_bound_sandboxes(thread, deployed=False) if thread else None
+        binding = (thread, bound) if thread and bound is not None else None
+        return mda_runtime._SandboxClaim(None, None, adopted=False, host_name=name, binding=binding)
 
     def _stand_in_mda_sandbox(
-        sandbox: SandboxDefinition, *, scope_key: str, **_kwargs: object
+        sandbox: SandboxDefinition,
+        *,
+        scope_key: str,
+        claim: mda_runtime._SandboxClaim | None = None,
+        **kwargs: object,
     ) -> tuple[sandbox_service.StandInSandbox, str, bool]:
+        if claim is None:
+            claim = _stand_in_claim(sandbox, scope_key=scope_key, **kwargs)
         name = sandbox_service.mda_sandbox_name(scope_key, sandbox.options.get("existing_sandbox"))
+        backend = sandbox_service.open_mda_sandbox(name)
+        # Bound as MDA binds a LangSmith sandbox once it boots, so what the run writes to
+        # it (offloaded images) is found again from the thread.
+        if claim.binding is not None:
+            thread, bound = claim.binding
+            record_bound_sandbox(thread, name, backend.id, bound)
         # Not a lead's sandbox a subagent opened from the lead's binding.
-        return sandbox_service.open_mda_sandbox(name), name, False
+        return backend, name, False
+
+    def _stand_in_blobs(
+        name: str, _sandbox_id: str | None, digests: list[str], prefix: str, _definition: object
+    ) -> dict[str, bytes]:
+        # The blob route reads a thread's images from its bound sandboxes, which LangSmith
+        # would open by name; here they are stand-ins, checked the same way.
+        responses = sandbox_service.open_mda_sandbox(name).download_files(
+            [f"{prefix}/{digest}" for digest in digests]
+        )
+        return {
+            digest: response.content
+            for digest, response in zip(digests, responses, strict=True)
+            if response.content is not None
+            and hashlib.sha256(response.content).hexdigest() == digest
+        }
 
     def _no_proxy(*_args: object, **_kwargs: object) -> None:
         # LangSmith holds a sandbox's proxy config; the stand-in has none to write.
@@ -43,6 +82,7 @@ if not sandbox_service.REAL:
     mda_runtime._claim_langsmith_sandbox = _stand_in_claim
     mda_runtime._create_langsmith_sandbox = _stand_in_mda_sandbox
     mda_sandbox_proxy.patch_sandbox_proxy_config = _no_proxy
+    mda_sandbox_blobs._read_sandbox = _stand_in_blobs
 
 if not os.environ.get("E2E_REAL_LLM"):
     # From the build directory langgraph dev serves. Every model the runtime builds,

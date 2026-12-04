@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { cleanup, renderHook, waitFor } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest"
 
+import { dashboardApiUrl } from "@/lib/dashboard-fetch"
 import { DELIVERY_STATUS, type Message } from "@/features/agents/lib/types"
 import { INPUT_STATUS } from "@/features/agents/lib/runtimeTranscript/useTranscript"
 import {
@@ -181,6 +182,13 @@ const PDF = {
   base64: "JVBERi0=",
   mime_type: "application/pdf",
   filename: "spec.pdf",
+}
+/** An image whose bytes MDA moved into the thread's sandbox, as the transcript shows it. */
+const DIGEST = "a".repeat(64)
+const OFFLOADED = {
+  type: "image",
+  mime_type: "image/png",
+  extras: { deepagents_blob: DIGEST },
 }
 
 /**
@@ -768,7 +776,7 @@ it("names the model Auto routed to, for this thread only", async () => {
 it("shows an input's attachments, and keeps a queued follow-up's for the composer", async () => {
   const withImage = (input: { content: Array<object> }) => ({
     ...input,
-    content: [...input.content, PNG, PDF],
+    content: [...input.content, PNG, PDF, OFFLOADED],
   })
   // The viewer's follow-up and the running turn, without the other two.
   stubRuntime({
@@ -786,6 +794,7 @@ it("shows an input's attachments, and keeps a queued follow-up's for the compose
     parts: [
       "image",
       "image",
+      "image",
       "run sleep 20 && echo hi in your sandbox, then reply with the output",
     ],
   })
@@ -801,6 +810,12 @@ it("shows an input's attachments, and keeps a queued follow-up's for the compose
         base64: PDF.base64,
         mimeType: PDF.mime_type,
         fileName: PDF.filename,
+      },
+      {
+        kind: "image",
+        url: dashboardApiUrl(`/threads/${THREAD_ID}/blobs/${DIGEST}`),
+        credentials: "session",
+        mimeType: OFFLOADED.mime_type,
       },
     ],
   ])

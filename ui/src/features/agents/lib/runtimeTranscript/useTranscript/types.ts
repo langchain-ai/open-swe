@@ -97,6 +97,11 @@ interface DataBlockSource {
   base64?: string
   mime_type?: string
   file_id?: string
+  /**
+   * What a harness adds to the block, such as the `deepagents_blob` digest of
+   * a block whose bytes Deep Agents moved out of thread state.
+   */
+  extras?: Record<string, unknown>
 }
 
 export interface ImageBlock extends DataBlockSource {

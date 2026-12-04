@@ -2477,3 +2477,113 @@ async def test_proxy_commands_closes_the_send_trace_when_the_run_cannot_be_built
 
     # A trace left open would show the send as still running.
     assert trace.failed == ["The run could not be built (HTTPException)"]
+
+
+_BLOB_DIGEST = "a" * 64
+
+
+async def _read_thread_blob(
+    monkeypatch: pytest.MonkeyPatch,
+    mda: Callable[[httpx2.Request], httpx2.Response],
+    *,
+    runtime: Runtime = "mda",
+    reader: Principal | None = None,
+    digest: str = _BLOB_DIGEST,
+    headers: dict[str, str] | None = None,
+) -> httpx.Response:
+    """Read an offloaded image of ``owner``'s private thread through the dashboard, from a
+    faked MDA."""
+    monkeypatch.setattr(runtimes, "mda_runtime_url", lambda: "http://mda.test")
+    monkeypatch.setattr(
+        runtimes.MdaRuntime,
+        "blob_http",
+        property(
+            lambda self: httpx2.AsyncClient(
+                base_url="http://mda.test", transport=httpx2.MockTransport(mda)
+            )
+        ),
+    )
+    patch_thread_module(monkeypatch, "THREADS", thread_store.THREADS)
+    thread_id = "00000000-0000-4000-8000-0000000000b1"
+    await thread_index.create(
+        thread_id,
+        runtime=runtime,
+        metadata={"source": "dashboard", "github_login": "owner"},
+    )
+    await thread_index.update(thread_id, {"visibility": "private", "owner_login": "owner"})
+    app = FastAPI()
+    app.include_router(thread_routes.router, prefix="/dashboard/api")
+    app.dependency_overrides[require_principal] = lambda: reader or Principal.of_login("owner")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        return await client.get(
+            f"/dashboard/api/threads/{thread_id}/blobs/{digest}", headers=headers
+        )
+
+
+async def test_thread_blob_reaches_a_reader_from_mda(monkeypatch) -> None:
+    asked: list[str] = []
+
+    def mda(request: httpx2.Request) -> httpx2.Response:
+        asked.append(request.url.path)
+        return httpx2.Response(200, content=b"\x89PNG bytes", headers={"content-type": "image/png"})
+
+    response = await _read_thread_blob(monkeypatch, mda)
+
+    assert response.status_code == 200
+    assert response.content == b"\x89PNG bytes"
+    assert response.headers["content-type"] == "image/png"
+    assert response.headers["cache-control"] == "private, no-cache"
+    assert response.headers["etag"] == f'"{_BLOB_DIGEST}"'
+    assert (
+        response.headers["vary"] == "Cookie, Authorization, X-Api-Key, X-Service-Key, X-Tenant-Id"
+    )
+    assert asked == [f"/threads/00000000-0000-4000-8000-0000000000b1/blobs/{_BLOB_DIGEST}"]
+
+
+@pytest.mark.parametrize(("reader", "served"), [("owner", (304,)), ("stranger", (403, 404))])
+async def test_thread_blob_copy_is_revalidated_against_thread_access(
+    monkeypatch, reader: str, served: tuple[int, ...]
+) -> None:
+    def mda(request: httpx2.Request) -> httpx2.Response:
+        raise AssertionError(f"asked MDA for {request.url.path}")
+
+    # Whoever may still read the thread keeps the copy their browser holds; anyone else gets
+    # the refusal, not a nod to their copy.
+    response = await _read_thread_blob(
+        monkeypatch,
+        mda,
+        reader=Principal.of_login(reader),
+        headers={"If-None-Match": f'"{_BLOB_DIGEST}"'},
+    )
+
+    assert response.status_code in served
+
+
+async def test_thread_blob_is_refused_to_someone_who_cannot_read_the_thread(monkeypatch) -> None:
+    def mda(request: httpx2.Request) -> httpx2.Response:
+        raise AssertionError(f"asked MDA for {request.url.path}")
+
+    response = await _read_thread_blob(monkeypatch, mda, reader=Principal.of_login("stranger"))
+
+    assert response.status_code in (403, 404)
+
+
+@pytest.mark.parametrize(("runtime", "mda_status"), [("mda", 404), ("local", 200)])
+async def test_thread_blob_not_found(monkeypatch, runtime: Runtime, mda_status: int) -> None:
+    def mda(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(mda_status, content=b"bytes")
+
+    response = await _read_thread_blob(monkeypatch, mda, runtime=runtime)
+
+    assert response.status_code == 404
+
+
+async def test_thread_blob_reaches_mda_only_for_a_digest(monkeypatch) -> None:
+    def mda(request: httpx2.Request) -> httpx2.Response:
+        raise AssertionError(f"asked MDA for {request.url.path}")
+
+    response = await _read_thread_blob(monkeypatch, mda, digest="state%3Fselect%3Dx")
+
+    assert response.status_code == 422

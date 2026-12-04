@@ -42,6 +42,50 @@ describe("streamMessagesToUi", () => {
     ])
   })
 
+  it("shows an image or file MDA offloaded from the thread it is on", () => {
+    const digest = "a".repeat(64)
+    const document = "b".repeat(64)
+    const content = [
+      {
+        type: "image",
+        mime_type: "image/png",
+        deepagents_blob: digest,
+        file_name: "shot.png",
+      },
+      { type: "image", mime_type: "image/png", deepagents_blob: "../state" },
+      {
+        type: "file",
+        mime_type: "application/pdf",
+        deepagents_blob: document,
+        filename: "spec.pdf",
+      },
+    ]
+    const message = new HumanMessage({ id: "person-message", content })
+
+    expect(
+      streamMessagesToUi([message], [], undefined, "t 1")[0]?.chunks
+    ).toEqual([
+      {
+        kind: "image",
+        url: dashboardApiUrl(`/threads/t%201/blobs/${digest}`),
+        credentials: "session",
+        mimeType: "image/png",
+        fileName: "shot.png",
+      },
+      {
+        kind: "image",
+        url: dashboardApiUrl(`/threads/t%201/blobs/${document}`),
+        credentials: "session",
+        mimeType: "application/pdf",
+        fileName: "spec.pdf",
+      },
+    ])
+    // Without the thread, there is nowhere to load it from.
+    expect(
+      streamMessagesToUi([message]).flatMap(({ chunks }) => chunks)
+    ).toEqual([])
+  })
+
   it("shows Gemini's thoughts, which keep their raw thinking blocks", () => {
     const messages = streamMessagesToUi([
       new AIMessage({

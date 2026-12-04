@@ -10,9 +10,10 @@ reaches MDA through MDA's trusted-backend ingress.
 """
 
 import asyncio
+import base64
 import json
 import logging
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, MutableMapping, Sequence
 from contextlib import nullcontext
 from typing import Final, NamedTuple
 
@@ -33,13 +34,22 @@ from openswe.tasks.store import sidebar_memberships
 from openswe.threads import index
 from openswe.threads.attachments import InlineImage, ThreadAttachments
 from openswe.threads.index import IndexedThread, ThreadStatus
-from openswe.threads.runtimes import RUNTIMES, ChannelThreadError, ChannelWrite, now_ms
+from openswe.threads.runtimes import (
+    MDA_BLOB_CONNECTIONS,
+    RUNTIMES,
+    ChannelThreadError,
+    ChannelWrite,
+    now_ms,
+)
 from openswe.threads.start_request import RunRefused, StartRequest
 from openswe.utils.startup_trace import apm_span
 from openswe.utils.thread_pr_state import agent_thread_pr_state_lock
 from openswe.utils.timing import phase
 
 logger = logging.getLogger(__name__)
+
+BLOB_REF_KEY: Final = "deepagents_blob"
+"""Where an image block MDA moved out of thread state keeps its digest."""
 
 _object = TypeAdapter(dict[str, JsonValue])
 # Commands that add to a thread rather than read or stop it.
@@ -400,6 +410,66 @@ class ThreadStore:
                 stored.link(InlineImage.all_in(messages))
                 stored.show_files(messages)
         return state
+
+    async def blob_of(self, thread: IndexedThread, digest: str) -> tuple[bytes, str] | None:
+        """An image MDA offloaded from the thread's state, which names it by ``digest``, with
+        its type; ``None`` when there is none. Only MDA threads offload images."""
+        if thread.runtime != "mda":
+            return None
+        return await RUNTIMES.mda.blob(thread.thread_id, digest)
+
+    async def inline_blobs(
+        self, thread: IndexedThread, messages: Sequence[MutableMapping[str, object]]
+    ) -> None:
+        """Put the bytes of each image MDA offloaded back into ``messages``, which come from
+        ``thread``'s state, so a copy of them on another thread doesn't need ``thread``'s
+        sandbox. An image MDA can't serve keeps its digest.
+
+        The digests are read concurrently, as many at once as the blob pool has connections.
+        Once a read times out the sandbox isn't answering, so reads not yet started are skipped
+        rather than each waiting out the timeout."""
+        offloaded: list[tuple[list[object], int, dict[str, object], str]] = []
+        for message in messages:
+            content = message.get("content")
+            if not isinstance(content, list):
+                continue
+            blocks: list[object] = content
+            for position, block in enumerate(blocks):
+                if isinstance(block, dict) and isinstance(digest := block.get(BLOB_REF_KEY), str):
+                    offloaded.append((blocks, position, block, digest))
+        digests = list(dict.fromkeys(digest for *_, digest in offloaded))
+        slots = asyncio.Semaphore(MDA_BLOB_CONNECTIONS)
+        unanswered = asyncio.Event()
+
+        async def read(digest: str) -> tuple[bytes, str] | None:
+            async with slots:
+                return (
+                    None
+                    if unanswered.is_set()
+                    else await self._blob_to_copy(thread, digest, unanswered)
+                )
+
+        blobs = dict(zip(digests, await asyncio.gather(*map(read, digests)), strict=True))
+        for blocks, position, block, digest in offloaded:
+            if (blob := blobs[digest]) is None:
+                continue
+            inlined = {key: value for key, value in block.items() if key != BLOB_REF_KEY}
+            blocks[position] = {**inlined, "base64": base64.b64encode(blob[0]).decode("ascii")}
+
+    async def _blob_to_copy(
+        self, thread: IndexedThread, digest: str, unanswered: asyncio.Event
+    ) -> tuple[bytes, str] | None:
+        try:
+            return await self.blob_of(thread, digest)
+        except Exception as exc:  # noqa: BLE001 -- the copy keeps the digest for the image it lacks
+            if isinstance(exc, httpx2.TimeoutException):
+                unanswered.set()
+            logger.warning(
+                "Could not read an offloaded image to copy",
+                extra={"thread_id": thread.thread_id, "digest": digest},
+                exc_info=True,
+            )
+            return None
 
     async def with_current_run(self, thread: IndexedThread) -> IndexedThread:
         """The thread with its latest run's status as its runtime has it, when the index's is stale.

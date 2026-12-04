@@ -13,6 +13,7 @@ and stops runs there through MDA's trusted-backend ingress, naming that conversa
 
 import asyncio
 import logging
+import re
 import time
 from collections import OrderedDict
 from collections.abc import Mapping
@@ -114,6 +115,10 @@ _INFO_RESPONSE_HEADERS: Final = ("content-type", "cache-control")
 # stay open as long as someone watches a thread.
 _MDA_CONNECTIONS: Final = 100
 _MDA_STREAM_CONNECTIONS: Final = 1000
+MDA_BLOB_CONNECTIONS: Final = 20
+_MDA_BLOB_READ_SECONDS: Final = 60.0
+"""Long enough for MDA to start the thread's stopped sandbox to read an image from it."""
+_BLOB_DIGEST: Final = re.compile(r"[0-9a-f]{64}")
 
 _object = TypeAdapter(dict[str, JsonValue])
 
@@ -339,7 +344,12 @@ class MdaRuntime:
             return response.status_code, response.content, headers
 
     def _client(
-        self, extra: Mapping[str, str], *, pool: str, max_connections: int = _MDA_CONNECTIONS
+        self,
+        extra: Mapping[str, str],
+        *,
+        pool: str,
+        max_connections: int = _MDA_CONNECTIONS,
+        read_timeout: float | None = None,
     ) -> httpx2.AsyncClient:
         headers = dict(extra)
         if api_key := mda_runtime_api_key():
@@ -359,7 +369,7 @@ class MdaRuntime:
         return httpx2.AsyncClient(
             base_url=self.url,
             headers=headers,
-            timeout=httpx2.Timeout(30.0, read=None),
+            timeout=httpx2.Timeout(30.0, read=read_timeout),
             transport=pooled_transport(
                 f"mda-{pool}",
                 limits=httpx2.Limits(
@@ -387,6 +397,20 @@ class MdaRuntime:
         """
         return self._client(
             MDA_STUDIO_READ_HEADERS, pool="stream", max_connections=_MDA_STREAM_CONNECTIONS
+        )
+
+    @property
+    def blob_http(self) -> httpx2.AsyncClient:
+        """For the images MDA offloaded from threads, which can wait on a stopped sandbox.
+
+        Their own pool, with a read timeout, so a page of images from idle threads never
+        holds up thread and state reads.
+        """
+        return self._client(
+            MDA_STUDIO_READ_HEADERS,
+            pool="blob",
+            max_connections=MDA_BLOB_CONNECTIONS,
+            read_timeout=_MDA_BLOB_READ_SECONDS,
         )
 
     def sdk(self) -> LangGraphClient:
@@ -938,6 +962,18 @@ class _MdaThreads(_SdkThreads):
         response.raise_for_status()
         return _object.validate_python(response.json())
 
+    async def blob(self, thread_id: str, digest: str) -> tuple[bytes, str] | None:
+        """An image MDA offloaded from the thread's state, with its type; ``None`` when MDA
+        has no such blob. The thread's messages name it by ``deepagents_blob``."""
+        if not _BLOB_DIGEST.fullmatch(digest):
+            return None
+        async with self.runtime.blob_http as client:
+            response = await client.get(f"/threads/{thread_id}/blobs/{digest}")
+        if response.status_code == httpx2.codes.NOT_FOUND:
+            return None
+        response.raise_for_status()
+        return response.content, response.headers.get("content-type", "application/octet-stream")
+
     async def indexed(self, thread_id: str) -> IndexedThread | None:
         async with self.runtime.read_http as client:
             response = await client.post(
@@ -1030,7 +1066,7 @@ class Runtimes:
         return self._mda
 
     @property
-    def mda(self) -> _SdkThreads:
+    def mda(self) -> _MdaThreads:
         return _MdaThreads(self.mda_runtime)
 
     def runs_on(self, runtime: Runtime) -> _SdkThreads:
