@@ -292,22 +292,30 @@ export function useReviewPageTools(pr: PullRequestRef) {
           description:
             "unified shows one column; split shows the base and the change side by side.",
         },
+        hide_whitespace: {
+          type: "boolean",
+          description:
+            "Whether whitespace-only changes are shown as unchanged lines.",
+        },
         file_list: {
           type: "boolean",
           description: "Whether the file navigator is open.",
         },
       },
     } as const,
-    execute: ({ order, diff_style, file_list }) => {
+    execute: ({ order, diff_style, hide_whitespace, file_list }) => {
       const state = useReviewPage.getState()
       if (order) state.setOrder(order)
       if (diff_style) state.setDiffStyle(diff_style)
+      if (hide_whitespace !== undefined)
+        state.setHideWhitespace(hide_whitespace)
       if (file_list !== undefined && file_list !== state.isNavigatorOpen())
         state.setNavigatorOpen(file_list)
       const now = useReviewPage.getState()
       return {
         order: now.order,
         diff_style: now.diffStyle,
+        hide_whitespace: now.hideWhitespace,
         file_list: now.isNavigatorOpen(),
       }
     },

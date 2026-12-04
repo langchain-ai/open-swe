@@ -59,6 +59,7 @@ export type PageEvent = "showFindings" | "showOpenConversations"
 interface Preferences {
   order: DiffOrder
   diffStyle: DiffStyle
+  hideWhitespace: boolean
 }
 
 /** What the viewer marked on one head of the pull request; a push starts it over. */
@@ -153,6 +154,7 @@ interface ReviewPageActions {
   setReviewOpen: (open: boolean) => void
   setOrder: (order: DiffOrder) => void
   setDiffStyle: (style: DiffStyle) => void
+  setHideWhitespace: (hide: boolean) => void
   /** What the scroll position shows: the entry under the top edge, and whether the end is in view. */
   setActive: (entry: DiffEntry | null, atEnd: boolean) => void
   setWalkthroughToolbar: (step: StepGroup | null) => void
@@ -213,6 +215,7 @@ interface ReviewPageActions {
 
 const ORDER_KEY = "open-swe.review.view"
 const DIFF_STYLE_KEY = "open-swe.review.diffStyle"
+const HIDE_WHITESPACE_KEY = "open-swe.review.hideWhitespace"
 
 function viewedKey(pr: PullRequestRef, headSha: string | null): string {
   return `open-swe.review.viewed.${pr.owner}/${pr.repo}/${pr.number}.${headSha ?? ""}`
@@ -293,6 +296,7 @@ function storedPreferences(): Preferences {
     // A walkthrough, when one exists, is the default reading order.
     order: readPreference(ORDER_KEY) === "files" ? "files" : "guide",
     diffStyle: readPreference(DIFF_STYLE_KEY) === "split" ? "split" : "unified",
+    hideWhitespace: readPreference(HIDE_WHITESPACE_KEY) === "true",
   }
 }
 
@@ -414,6 +418,7 @@ export const useReviewPage = create<ReviewPageState & ReviewPageActions>()((
   return {
     order: "files",
     diffStyle: "unified",
+    hideWhitespace: false,
     railOpen: true,
     narrowRailOpen: false,
     navigatorOpen: true,
@@ -473,6 +478,10 @@ export const useReviewPage = create<ReviewPageState & ReviewPageActions>()((
     setDiffStyle: (diffStyle) => {
       writePreference(DIFF_STYLE_KEY, diffStyle)
       set({ diffStyle })
+    },
+    setHideWhitespace: (hideWhitespace) => {
+      writePreference(HIDE_WHITESPACE_KEY, String(hideWhitespace))
+      set({ hideWhitespace })
     },
     setActive: (entry, atEnd) => {
       const { activeEntry, visitedSteps } = get()

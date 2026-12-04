@@ -233,6 +233,18 @@ describe("the page's lifetimes", () => {
     expect(page().threadsOpen.size).toBe(0)
   })
 
+  it("keeps the whitespace preference across PRs and restores it from storage", () => {
+    page().setHideWhitespace(true)
+    page().open({ ...pr, number: 8 }, null)
+    expect(page().hideWhitespace).toBe(true)
+    useReviewPage.setState({ hideWhitespace: false })
+    page().open(pr, split.headSha)
+    expect(page().hideWhitespace).toBe(true)
+    page().setHideWhitespace(false)
+    page().open({ ...pr, number: 8 }, null)
+    expect(page().hideWhitespace).toBe(false)
+  })
+
   it("x folds the file being read and leaves it folded", () => {
     page().setActive(first, false)
 

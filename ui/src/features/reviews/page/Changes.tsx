@@ -64,6 +64,7 @@ import {
   stepItemId,
   WalkthroughEnd,
 } from "./StepSection"
+import { diffWhitespace } from "./diffWhitespace"
 import { FindBar } from "./FindBar"
 import { FIND_HIGHLIGHT_CSS, useFindHighlights } from "./findHighlights"
 import { useDiffKeys } from "./useDiffKeys"
@@ -125,7 +126,7 @@ function useCodeViewItems(
           annotations,
           collapsed,
           version: hashText(
-            `${notesSignature(annotations)}|${collapsed}|${entry.file.headSha}|${entry.file.patch?.length ?? 0}|${hunks}`
+            `${notesSignature(annotations)}|${collapsed}|${entry.file.headSha}|${entry.file.patch?.length ?? 0}|${entry.fileDiff.cacheKey}|${hunks}`
           ),
         }
         return opens ? [stepItem(opens), item] : [item]
@@ -144,6 +145,7 @@ export const Changes = memo(function Changes({ pr }: { pr: PullRequestRef }) {
   const drafts = useChatDrafts()
   const order = useReviewPage((state) => state.order)
   const diffStyle = useReviewPage((state) => state.diffStyle)
+  const hideWhitespace = useReviewPage((state) => state.hideWhitespace)
   const viewed = useReviewPage((state) => state.viewed)
   const flipped = useReviewPage((state) => state.collapsed)
   const composer = useReviewPage((state) => state.composer)
@@ -177,10 +179,17 @@ export const Changes = memo(function Changes({ pr }: { pr: PullRequestRef }) {
   const markers = useFileMarkers(pr)
 
   const walkthrough = detail?.walkthrough ?? null
-  const allEntries = useMemo(
-    () => (diff.data ? buildEntries(diff.data.files, walkthrough, order) : []),
-    [diff.data, walkthrough, order]
-  )
+  const allEntries = useMemo(() => {
+    const built = diff.data
+      ? buildEntries(diff.data.files, walkthrough, order)
+      : []
+    return hideWhitespace
+      ? built.map((entry) => ({
+          ...entry,
+          fileDiff: diffWhitespace.hide(entry.fileDiff),
+        }))
+      : built
+  }, [diff.data, walkthrough, order, hideWhitespace])
   const entries = useMemo(
     () => filterEntries(allEntries, fileFilter),
     [allEntries, fileFilter]

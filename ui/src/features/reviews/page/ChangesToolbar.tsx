@@ -8,6 +8,7 @@ import { GroupedTabs } from "@langchain/macaw-components/GroupedTabs"
 import { IconButton } from "@langchain/macaw-components/IconButton"
 import { ColumnsIcon } from "@phosphor-icons/react/dist/ssr/Columns"
 import { RowsIcon } from "@phosphor-icons/react/dist/ssr/Rows"
+import { TextAaIcon } from "@phosphor-icons/react/dist/ssr/TextAa"
 import { useQuery } from "@tanstack/react-query"
 import type { Ref } from "react"
 
@@ -35,6 +36,8 @@ export function ChangesToolbar({
   const diff = useQuery(reviewQueries.diff(pr))
   const diffStyle = useReviewPage((state) => state.diffStyle)
   const setDiffStyle = useReviewPage((state) => state.setDiffStyle)
+  const hideWhitespace = useReviewPage((state) => state.hideWhitespace)
+  const setHideWhitespace = useReviewPage((state) => state.setHideWhitespace)
   const viewed = useReviewPage((state) => state.viewed)
   const jumpToUnviewed = useReviewPage((state) => state.jumpToUnviewed)
   const walkthrough = useReviewPage((state) =>
@@ -153,6 +156,16 @@ export function ChangesToolbar({
                   "aria-label": "Split",
                 },
               ]}
+            />
+            <IconButton
+              icon={TextAaIcon}
+              label="Hide whitespace changes"
+              size="xs"
+              color="secondary"
+              variant="plain"
+              aria-pressed={hideWhitespace}
+              onClick={() => setHideWhitespace(!hideWhitespace)}
+              className={cn(hideWhitespace && "bg-selected text-primary")}
             />
             <DiffWrapToggle />
             {walkthrough && <MarkStepRead group={walkthrough} />}
