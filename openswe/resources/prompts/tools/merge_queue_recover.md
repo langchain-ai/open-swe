@@ -17,7 +17,8 @@ The legacy tests field accepts the affected tests, jobs, or steps.
 Include the acceptance rationale in reason, observed evidence, a suggested_fix or investigation next step, and responsible_login when attribution is supported.
 The gateway trusts your diagnosis; wait for merge_queue_notify to confirm publication before announcing acceptance.
 The original workflow stays red; the exception permits normal landing of this candidate, or of its replacement after a compatible advance of main with the same PRs and heads.
-For a confirmed pre-existing flake, follow the bundled skill's Homebase quarantine procedure before proposing a retry that relies on quarantine; quarantine and retry are not required before an exception.
+Quarantine high-confidence pre-existing flakes promptly under the bundled skill's Homebase procedure, without waiting for reproduction on main.
+Do not delay an exception to gather more quarantine evidence or to retry.
 With exceptions disabled, validation must pass; defer proven faulty batch PRs or report deterministic pre-existing defects for correction.
 If the controller rejects the action, report the concrete blocker; do not bypass its authority, identity, budget, deadline, or operator-pause guards.
 No action force-merges or extends deadlines.

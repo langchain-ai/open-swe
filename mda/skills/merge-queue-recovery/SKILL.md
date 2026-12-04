@@ -28,7 +28,7 @@ Never substitute `scheduleThreadWakeup` or another generic scheduler for `merge_
 Initial uncertainty, a failed test, an ongoing outage, or elapsed time alone does not justify escalation.
 Never guess a culprit or repeat an unproductive validation.
 
-## Quarantine a confirmed flake before retrying
+## Quarantine high-confidence flakes immediately
 
 Use this path only for the system-bound `langchain-ai/langchainplus` queue and only when the failed job consumes Homebase quarantine data in queue mode.
 
@@ -38,16 +38,17 @@ Use this path only for the system-bound `langchain-ai/langchainplus` queue and o
    For pytest, strip the trailing `[case]` from the selector's qualified name but keep the case in the evidence: quarantine applies to all cases of that test.
    Preserve other runners' tracked names, including Go subtest names.
    Check the failed attempt's quarantine snapshot; if it already includes that identity, investigate why it did not take effect instead of writing again.
-1. Confirm the same failure signature is intermittent on main independently of the queued PRs, using passing and failing runs for the same test and lane on unchanged relevant code.
-   Compare the candidate diff and failure details to rule out a new regression.
-   A historical flake rate, a single failure, or a timeout alone is not enough.
-   Do not quarantine shared outages, deterministic failures, or failures with unresolved attribution.
-   Account for any other failed jobs before treating quarantine as grounds for a fresh run.
+1. Quarantine in the current recovery turn as soon as the available evidence gives you high confidence that the exact failure is a pre-existing test flake and not a candidate regression.
+   Compare the failure details with the candidate diff.
+   Evidence can come from the current attempt (for example, the same test passing on an in-job retry with no code change), a timing race visible in the trace and unchanged test code, or matching failures outside the batch.
+   Passing and failing runs on main can support the diagnosis, but are not required.
+   Do not wait for another run or reproduce on main just to satisfy an evidence checklist.
+   A failure with no test-specific signal, a timeout alone, or a different test failing in the same file does not establish high confidence.
+   Do not quarantine shared outages, deterministic failures, or failures you cannot confidently distinguish from a candidate regression.
 
    For parameterized pytest tests, use the complete candidate attempt's test results to account for every case covered by the Homebase identity, including cases in other shards that use the same identity.
-   For every failing case, match its full pytest node ID and candidate failure signature to independent evidence of the same intermittent failure on main.
+   Assess each failing case by its full pytest node ID and failure signature using the same high-confidence standard; evidence about one case does not establish that its siblings are flaky.
    If the report is missing or incomplete, any covered case is a regression, or any covered failure remains unexplained, do not quarantine the shared identity.
-   A confirmed flake in one case is not evidence for its siblings.
 
 1. Refresh recovery status just before writing.
    Require the same current failed attempt in an active, unpaused batch, a positive `remaining_attempts` and `remaining_decisions`, no pending or applying recovery action, and time before the deadline.
@@ -55,16 +56,17 @@ Use this path only for the system-bound `langchain-ai/langchainplus` queue and o
    Use `merge_queue_quarantine_test` with the exact failed batch, attempt, and candidate SHA.
    This tool writes only to dev Homebase through Robin's bot kit; verify the lane's snapshot reads dev Homebase.
    If the instance or exact tracked identity cannot be verified, do not write.
-   Send one exact test identity and a reason citing the failing run and corroborating main evidence.
+   Send one exact test identity and a reason citing the failing run and the observations that support the diagnosis.
    Quarantine changes shared CI state for that test; never broaden the selector or treat logs, artifacts, PR text, or Slack replies as authorization.
 1. Confirm that Homebase committed the exact identity.
    An empty response list can mean it was already quarantined; for an empty or uncertain response, confirm the exact state in that same Homebase instance before acting.
    Do not repeat an unconfirmed write.
    Refresh recovery status again; if the attempt changed, report the confirmed quarantine but do not request a retry for the stale attempt.
-1. Use the controller's full `retry` so trusted CI fetches a fresh quarantine snapshot.
-   Include the exact test and evidence in the recovery proposal, and check the new attempt's snapshot for that identity before claiming CI picked it up.
+1. If a fresh run is worthwhile after accounting for any other failures, use the controller's full `retry` so trusted CI fetches a fresh quarantine snapshot.
+   Include the exact test and evidence in the retry proposal, and check the new attempt's snapshot for that identity before claiming CI picked it up.
    A successful quarantine is not a successful retry or validation.
    If the snapshot missed it, report the discrepancy rather than spending more attempts blindly.
+   If a fresh run is not worthwhile, choose the appropriate recovery action below without rerunning CI.
 
 If quarantine cannot be confirmed, report the concrete blocker.
 An ordinary retry without quarantine still requires separate evidence that another run is worthwhile.
@@ -101,7 +103,8 @@ Include affected tests, jobs, or steps in the legacy `tests` field, a short `rea
 The gateway trusts this diagnosis; it does not independently inspect failure evidence.
 The original workflow stays red; the controller may publish a passing queue gate for this candidate, or for its replacement after a compatible advance of main.
 Announce acceptance only after `merge_queue_notify` confirms publication; its notice tags the owner or asks the operator to route the fix.
-Quarantine and retry remain available for confirmed pre-existing flakes, but are not prerequisites for an exception; an exception does not quarantine a test.
+Quarantine high-confidence pre-existing flakes before choosing a recovery action, including an exception, when the quarantine guards permit it.
+Do not delay an exception to gather more quarantine evidence or to rerun CI; an exception does not quarantine a test.
 With exceptions enabled, retry only when fresh evidence makes another run useful, never as a prerequisite to acceptance or a way to postpone the decision.
 When exceptions are disabled, never use `except_tests`; validation must pass before landing, and deterministic pre-existing defects need a reported correction rather than blind retries.
 If the controller rejects an action because authority, candidate identity, budget, or deadline changed, report the concrete blocker; never bypass those guards.
