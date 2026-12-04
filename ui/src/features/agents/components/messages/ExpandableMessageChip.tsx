@@ -31,7 +31,7 @@ export function ExpandableMessageChip({
   return (
     <div>
       <div
-        className="flex max-w-full items-center gap-space-1"
+        className="group/row flex max-w-full items-center gap-space-1"
         data-message-id={open ? undefined : messageIds?.[0]}
         data-message-ids={messageIds ? JSON.stringify(messageIds) : undefined}
       >
