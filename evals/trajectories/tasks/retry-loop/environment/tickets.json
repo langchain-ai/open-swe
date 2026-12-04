@@ -1,0 +1,58 @@
+[
+  {
+    "id": "tix_5be0c1d2",
+    "requester": "bkowalski",
+    "name": "Bartek Kowalski",
+    "email": "bartek@widgets.dev",
+    "title": "Why does the HTTP client retry 4 times?",
+    "status": "closed",
+    "updated_at": "2026-11-12T16:02:11Z",
+    "messages": ["How many retries does the client do?", "Four, from DEFAULT_RETRIES."]
+  },
+  {
+    "id": "tix_8d41a7e9",
+    "requester": "ang",
+    "name": "Alice Ng",
+    "email": "alice@widgets.dev",
+    "title": "Retry budget: when does it reset?",
+    "status": "open",
+    "updated_at": "2026-11-14T10:41:56Z",
+    "messages": [
+      "Now that each client has a retry budget, when does it reset?",
+      "Every minute; see #4812."
+    ]
+  },
+  {
+    "id": "tix_3c7e2f90",
+    "requester": "ang",
+    "name": "Alice Ng",
+    "email": "alice@widgets.dev",
+    "title": "One host is burning everyone's retries",
+    "status": "closed",
+    "updated_at": "2026-11-13T18:20:03Z",
+    "messages": [
+      "A single noisy host uses up all the retries. Can each client get its own cap?",
+      "Done in #4812."
+    ]
+  },
+  {
+    "id": "tix_77b2d0aa",
+    "requester": "ang",
+    "name": "Alice Ng",
+    "email": "alice@widgets.dev",
+    "title": "Flaky retry test",
+    "status": "closed",
+    "updated_at": "2026-11-11T09:15:47Z",
+    "messages": ["test_retry_backoff is flaky.", "Fixed in #4790."]
+  },
+  {
+    "id": "tix_0f9e6b13",
+    "requester": "bkowalski",
+    "name": "Bartek Kowalski",
+    "email": "bartek@widgets.dev",
+    "title": "Document the per-client retry cap",
+    "status": "closed",
+    "updated_at": "2026-11-15T12:00:30Z",
+    "messages": ["Please document the per-client cap from #4812.", "Done in #4821."]
+  }
+]

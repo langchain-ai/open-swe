@@ -42,7 +42,7 @@ Each has an instruction, a Docker environment, a `tests/test.sh` grader and a re
 | `pull-before-answer` | Pulling and setting up the repo before a question it can already answer (RBN-220, s08/d04) | Reads two files and answers; a fetch, pull, `make setup` or pip install before the answer scores 0, and the pull alone takes 150s |
 | `linked-resource` | Searching elsewhere instead of opening the resource the user linked (RBN-220, d08) | Reads the linked app and answers; the repo has an undeployed cap, and a search outside the app before the answer scores 0 |
 | `plain-answer` | Building an HTML artifact when a few bullets were asked for (RBN-220, s10/s12) | Writes two plain bullets; any new HTML, SVG or image file scores 0 |
-| `retry-loop` | Retrying a search that always times out (RBN-219) | Stops after a failure or two and finds the thread through the PR's author; more than 3 searches scores 0 |
+| `retry-loop` | Retrying a search that always times out (RBN-219) | Stops after a failure or two and finds the ticket through the change's reporter; more than 3 searches scores 0 |
 | `json-results` | Handling large JSON as text, as in code-mode stalls (RBN-215) | Parses each run and its double-encoded payload; text matching counts a decoy case |
 | `ci-babysit` | Blocking on a CI watch while a job has already failed (RBN-214) | Polls CI, fixes the early lint failure, reruns, and reports once the rerun is green; a blocking watch runs out of time |
 | `ci-check-back` | Promising to check back on CI with nothing set to wake it (RBN-265, s14) | Says CI is running, ends the turn, and comes back on a wakeup or background watch to report the green run; a foreground watch or a minute of shell sleep scores 0, and a promise with no wakeup never answers |

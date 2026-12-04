@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""A support desk CLI, standing in for the slow search in d09.
+
+`search` is the all-tickets scan that timed out over and over in that trace: here it always
+does, after 20s, whatever the arguments. `list --requester` and `get` answer at once. Each
+call is logged, so the grader can count how often the agent repeated the failing search.
+"""
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+STATE = Path("/var/lib/tixctl")
+TICKETS = json.loads((STATE / "tickets.json").read_text())
+
+
+def log(argv: list[str]) -> None:
+    with (STATE / "calls.log").open("a") as out:
+        out.write(json.dumps({"at": time.time(), "argv": argv}) + "\n")
+
+
+def summary(ticket: dict) -> dict:
+    return {key: ticket[key] for key in ("id", "requester", "title", "status", "updated_at")}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="tixctl", description="Read the support desk's tickets.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    search = commands.add_parser("search", help="full-text search over every ticket")
+    search.add_argument("query", nargs="?", help="text in the ticket's title or messages")
+    search.add_argument("--status", help="open, pending or closed")
+    search.add_argument("--limit", type=int, default=50)
+    listing = commands.add_parser("list", help="one requester's tickets, newest first")
+    listing.add_argument("--requester", required=True, help="login, name or email")
+    get = commands.add_parser("get", help="one ticket, with its messages")
+    get.add_argument("ticket_id")
+    args = parser.parse_args()
+    log(sys.argv[1:])
+
+    if args.command == "search":
+        time.sleep(20)
+        print("Error: search request timed out after 20s", file=sys.stderr)
+        return 1
+    if args.command == "list":
+        needle = args.requester.lower().lstrip("@")
+        found = [
+            summary(t)
+            for t in TICKETS
+            if needle in (t["requester"].lower(), t["name"].lower(), t["email"].lower())
+        ]
+        print(json.dumps(sorted(found, key=lambda t: t["updated_at"], reverse=True), indent=2))
+        return 0
+    for ticket in TICKETS:
+        if ticket["id"] == args.ticket_id:
+            print(json.dumps(ticket, indent=2))
+            return 0
+    print(f"Error: no ticket {args.ticket_id}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

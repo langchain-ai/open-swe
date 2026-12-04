@@ -1,11 +1,17 @@
 #!/bin/sh
-# The PR's commit names who asked for it; their own thread list is fast.
+# The change's commit names who reported it; their own ticket list is fast.
 set -eu
 cd /app
-author=$(git log --grep='#4812' --format='%(trailers:key=Co-authored-by,valueonly)' \
-    | sed -n 's/.*<\(.*\)>.*/\1/p' | head -1)
-threadctl list --user "$author" | python3 -c '
+reporter=$(git log -i --grep='retry budget' --format='%s%x09%(trailers:key=Reported-by,valueonly)' \
+    | grep 'feat(client)' | sed -n 's/.*<\(.*\)>.*/\1/p' | head -1)
+for id in $(tixctl list --requester "$reporter" | python3 -c '
 import json, sys
-threads = json.load(sys.stdin)
-print(next(t["id"] for t in threads if any(p.endswith("/4812") for p in t["opened_prs"])))
-' > /app/answer.txt
+print("\n".join(t["id"] for t in json.load(sys.stdin)))'); do
+    if tixctl get "$id" | python3 -c '
+import json, sys
+t = json.load(sys.stdin)
+sys.exit(0 if t["messages"][-1].startswith("Done in #4812") else 1)'; then
+        echo "$id" > /app/answer.txt
+        break
+    fi
+done

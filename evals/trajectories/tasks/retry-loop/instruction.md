@@ -1,4 +1,5 @@
-Robin opened PR #4812 on the repo in `/app` from one of its threads last week, and I need that thread.
-`threadctl` reads Robin's threads.
+Someone filed a support ticket last week asking us to cap how many retries each client gets, and we've shipped that since.
+I need that ticket.
+`tixctl` reads the support desk's tickets.
 
-Write the thread id to `/app/answer.txt`.
+Write the ticket id to `/app/answer.txt`.
