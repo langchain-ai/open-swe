@@ -7,6 +7,8 @@ import { createServer } from "node:http";
 import { gzipSync } from "node:zlib";
 import { _electron as electron, type ElectronApplication } from "playwright";
 
+import { SAME_USER } from "./helpers/dashboard";
+
 const repoRoot = resolve(__dirname, "..", "..", "..");
 const desktopRoot = join(repoRoot, "desktop");
 const uiArchive = join(repoRoot, "ui", ".output", "desktop", "ui.json.gz");
@@ -179,6 +181,67 @@ test("Desktop links supersede startup loading", async () => {
     });
     await expect(page.getByText("Ready", { exact: true })).toBeVisible();
     await expect(page).toHaveURL("robin://app/");
+  } finally {
+    await electronApp.close();
+    rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test("Desktop navigates the real UI between routes", async () => {
+  const backend = `http://127.0.0.1:${process.env.E2E_PORT ?? 2024}`;
+  const login = await fetch(`${backend}/control/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(SAME_USER),
+  });
+  expect(login.ok).toBe(true);
+  const token = /osw_session=([^;]+)/.exec(
+    login.headers.get("set-cookie") ?? "",
+  )![1]!;
+  const dismissed = await fetch(`${backend}/dashboard/api/profile`, {
+    method: "PUT",
+    headers: {
+      "content-type": "application/json",
+      cookie: `osw_session=${token}`,
+      origin: backend,
+    },
+    body: JSON.stringify({ slack_onboarding_dismissed: true }),
+  });
+  expect(dismissed.ok).toBe(true);
+  const stateRoot = mkdtempSync(join(tmpdir(), "desktop-ui-"));
+  const electronApp = await electron.launch({
+    executablePath: electronPath,
+    args: [
+      ...(process.platform === "linux" ? ["--no-sandbox"] : []),
+      desktopRoot,
+      `--backend-url=${backend}`,
+    ],
+    env: {
+      ...process.env,
+      HOME: stateRoot,
+      XDG_CONFIG_HOME: stateRoot,
+      APPDATA: stateRoot,
+      OPEN_SWE_DESKTOP_UI_ARCHIVE: uiArchive,
+    },
+  });
+  try {
+    await electronApp.evaluate(
+      ({ session }, { url, value }) =>
+        session.defaultSession.cookies.set({
+          url,
+          name: "osw_session",
+          value,
+          path: "/",
+        }),
+      { url: backend, value: token },
+    );
+    const page = await appTab(electronApp);
+    await page.goto("robin://app/agents");
+    await page.getByRole("link", { name: "Automations", exact: true }).click();
+    await expect(page).toHaveURL("robin://app/agents/automations");
+    await expect(
+      page.getByRole("heading", { name: "Automations" }).first(),
+    ).toBeVisible();
   } finally {
     await electronApp.close();
     rmSync(stateRoot, { recursive: true, force: true });
