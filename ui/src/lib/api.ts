@@ -1349,6 +1349,7 @@ export interface PullRequestPreview {
   author_avatar_url: string | null
   state: string
   draft: boolean
+  in_merge_queue?: boolean | null
   head_ref: string
   base_ref: string
   commits: number

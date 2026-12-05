@@ -714,6 +714,19 @@ async def test_review_indicators_require_repo_access_before_reading(monkeypatch)
     lookup.assert_awaited_once_with([("acme", "allowed", 1)])
 
 
+@pytest.mark.parametrize(
+    ("queue_fields", "expected"),
+    [({"isInMergeQueue": True}, True), ({"isInMergeQueue": False}, False), ({}, None)],
+)
+async def test_thread_health_keeps_unavailable_queue_membership_unknown(
+    monkeypatch, queue_fields, expected
+):
+    serve_status(monkeypatch, status_answer(**queue_fields), rest_runs=[])
+    health = await _client(1).thread_status()
+    assert health["statusAvailable"] is True
+    assert health["inMergeQueue"] is expected
+
+
 async def test_unreadable_review_threads_leave_only_the_unresolved_count_unknown(monkeypatch):
     serve_status(
         monkeypatch,

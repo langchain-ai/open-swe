@@ -568,6 +568,7 @@ def _unavailable_pull_request(record: object) -> dict[str, Any]:
         "statusAvailable": False,
         "state": None,
         "isDraft": None,
+        "inMergeQueue": None,
         "mergeConflictState": None,
         "checksAvailable": False,
         "failingChecks": [],
@@ -1828,11 +1829,13 @@ class PullRequestClient:
             await known.remember(read.head_sha)
         state = read.state
         draft = read.pull.get("isDraft")
+        queued = read.pull.get("isInMergeQueue") if read.readable("isInMergeQueue") else None
         result.update(
             {
                 "statusAvailable": state is not None and isinstance(draft, bool),
                 "state": state,
                 "isDraft": draft if isinstance(draft, bool) else None,
+                "inMergeQueue": queued if isinstance(queued, bool) else None,
                 "mergeConflictState": Mergeability.of(read.pull).conflict_state,
             }
         )

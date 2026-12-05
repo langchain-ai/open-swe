@@ -26,7 +26,7 @@ from starlette.types import Receive, Scope, Send
 
 from openswe.github.app import get_github_app_installation_token
 from openswe.github.checks import APPROVAL_CHECK_RUN_NAME
-from openswe.github.http import GitHubClient, RepoClient, or_none
+from openswe.github.http import GitHubClient, RepoClient, or_none, read_result
 from openswe.github.metering import MeteredTransport
 from openswe.github.pull_request_diff import (
     fetch_file_versions,
@@ -847,6 +847,7 @@ class PullRequestPreview(BaseModel):
     author_avatar_url: str | None
     state: str
     draft: bool
+    in_merge_queue: bool | None = None
     head_ref: str
     base_ref: str
     commits: int
@@ -944,8 +945,11 @@ async def get_pull_request_preview(pull_request: PullRequestClient) -> PullReque
     repository = pull_request.repo
     owner, repo, pr_number = repository.owner, repository.name, pull_request.number
     with MeteredTransport.attributed():
-        pull_payload, raw_files, threads = await asyncio.gather(
-            pull_request.pull(), pull_request.files(), pull_request.unresolved_threads()
+        pull_payload, raw_files, threads, queue = await asyncio.gather(
+            pull_request.pull(),
+            pull_request.files(),
+            pull_request.unresolved_threads(),
+            read_result(pull_request.in_merge_queue()),
         )
     pull = _GithubPreviewPull.model_validate(pull_payload)
     files = [
@@ -983,6 +987,7 @@ async def get_pull_request_preview(pull_request: PullRequestClient) -> PullReque
         author_avatar_url=pull.user.avatar_url if pull.user else None,
         state="merged" if pull.merged else pull.state,
         draft=pull.draft,
+        in_merge_queue=queue.value,
         head_ref=pull.head.ref if pull.head else "",
         base_ref=pull.base.ref if pull.base else "",
         commits=pull.commits,

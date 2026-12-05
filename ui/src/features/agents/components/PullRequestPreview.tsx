@@ -285,6 +285,7 @@ function PullRequestPreviewContent({
       pullRequest={pullRequest}
       health={health}
       healthUnavailable={healthUnavailable}
+      inMergeQueue={mention.pullRequest ? undefined : data?.in_merge_queue}
       showHealth={showHealth}
     />
   ) : (

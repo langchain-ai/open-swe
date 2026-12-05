@@ -548,6 +548,7 @@ export interface AgentPullRequestHealth {
   statusAvailable: boolean
   state: "open" | "merged" | "closed" | null
   isDraft: boolean | null
+  inMergeQueue?: boolean | null
   mergeConflictState: "mergeable" | "conflicting" | "unknown" | null
   checksAvailable: boolean
   failingChecks: Array<{

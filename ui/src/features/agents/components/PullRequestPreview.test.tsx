@@ -29,12 +29,37 @@ afterEach(() => {
 })
 
 it.each([
-  { withProvider: false, state: "open", draft: false, expectedState: "open" },
-  { withProvider: true, state: "closed", draft: true, expectedState: "closed" },
-  { withProvider: false, state: "open", draft: true, expectedState: "draft" },
+  {
+    withProvider: false,
+    state: "open",
+    draft: false,
+    queued: null,
+    expectedState: "open",
+  },
+  {
+    withProvider: true,
+    state: "open",
+    draft: false,
+    queued: true,
+    expectedState: "Queued",
+  },
+  {
+    withProvider: true,
+    state: "closed",
+    draft: true,
+    queued: true,
+    expectedState: "closed",
+  },
+  {
+    withProvider: false,
+    state: "open",
+    draft: true,
+    queued: true,
+    expectedState: "draft",
+  },
 ])(
-  "loads metadata-only previews: $state, draft=$draft, provider=$withProvider",
-  async ({ withProvider, state, draft, expectedState }) => {
+  "loads metadata-only previews: $state, draft=$draft, queued=$queued",
+  async ({ withProvider, state, draft, queued, expectedState }) => {
     const preview = vi.spyOn(api, "getPullRequestPreview").mockResolvedValue({
       title: "Linked pull request",
       body: "",
@@ -42,6 +67,7 @@ it.each([
       author_avatar_url: null,
       state,
       draft,
+      in_merge_queue: queued,
       head_ref: "feature",
       base_ref: "main",
       commits: 1,
@@ -86,7 +112,14 @@ it.each([
     await waitFor(() =>
       expect(screen.getByText("Linked pull request")).toBeTruthy()
     )
-    expect(screen.getByText(expectedState)).toBeTruthy()
+    const badge = screen.getByText(expectedState)
+    const shouldShowQueue = expectedState === "Queued"
+    expect(screen.queryAllByText("Queued")).toHaveLength(
+      shouldShowQueue ? 1 : 0
+    )
+    expect(
+      badge.querySelectorAll('svg[aria-hidden="true"][width="16"][height="16"]')
+    ).toHaveLength(shouldShowQueue ? 1 : 0)
     expect(screen.getByText("feature")).toBeTruthy()
     expect(screen.queryByText("Loading PR health…")).toBeNull()
     expect(screen.queryByText(/GitHub health.*unavailable/)).toBeNull()

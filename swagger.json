@@ -6388,6 +6388,17 @@
             "title": "Human Input",
             "type": "string"
           },
+          "in_merge_queue": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "In Merge Queue"
+          },
           "state": {
             "title": "State",
             "type": "string"

@@ -183,6 +183,7 @@ async def test_get_statuses_normalizes_live_state_and_paginates_review_threads(
             "statusAvailable": True,
             "state": "merged",
             "isDraft": False,
+            "inMergeQueue": None,
             "mergeConflictState": "conflicting",
             "checksAvailable": True,
             "failingChecks": [
