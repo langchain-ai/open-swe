@@ -85,7 +85,7 @@ _SQUASH_MERGED_PATHS = 50
 _SQUASH_BLOB_BYTES = 5 * 1024 * 1024
 _REGULAR_FILE_MODES = frozenset({0o100644, 0o100755})
 _SQUASH_PROOFS_KEPT = 1024
-_squash_proofs: dict[tuple[str, str, str, str, str], bool] = {}
+_squash_proofs: dict[tuple[str, str, str, str, str, str | None], bool] = {}
 
 
 class _HistoryUser(BaseModel):
@@ -1330,7 +1330,7 @@ class RepoClient:
                       headCommit { oid parents(first:2) { totalCount nodes { oid } } }
                       pullRequest {
                         mergeable
-                        number headRefOid state reviewDecision isDraft baseRefName
+                        number headRefOid headRefName state reviewDecision isDraft baseRefName baseRefOid
                         stack { baseRefName }
                         reviewThreads(first:20) {
                           nodes { isResolved }
@@ -1357,29 +1357,42 @@ class RepoClient:
         """Check every single-parent entry's squash; unproven entries end the candidates."""
         if snapshot.queue is None:
             return snapshot
-        squashes = [
-            entry
-            for entry in snapshot.buildable
-            if entry.head_sha is not None and entry.parent_count == 1 and len(entry.parents) == 1
-        ]
+        prior_heads: set[tuple[str, str]] = set()
+        squashes: list[tuple[NativeEntry, str | None]] = []
+        for entry in snapshot.buildable:
+            pull = entry.pull
+            if entry.head_sha is None:
+                continue
+            if entry.parent_count == 1 and len(entry.parents) == 1:
+                base = None
+                if pull.stack_base == snapshot.branch and pull.branch != snapshot.branch:
+                    base = pull.base_ref_sha
+                    if base is None or (pull.branch, base) not in prior_heads:
+                        continue
+                squashes.append((entry, base))
+            if pull.head_branch and (pull.repository or "").lower() == snapshot.repository.lower():
+                prior_heads.add((pull.head_branch, pull.head_sha))
         if not squashes:
             return snapshot
         semaphore = asyncio.Semaphore(_PAGE_CONCURRENCY)
 
-        async def prove(entry: NativeEntry) -> bool | None:
+        async def prove(entry: NativeEntry, base: str | None) -> bool | None:
             assert entry.head_sha is not None
             async with semaphore:
                 try:
                     return await self.squash_includes(
-                        entry.head_sha, entry.parents[0]["oid"], entry.pull.head_sha
+                        entry.head_sha,
+                        entry.parents[0]["oid"],
+                        entry.pull.head_sha,
+                        stack_base=base,
                     )
                 except Exception:
                     # Unknown is unproven for this snapshot only; the next one asks again.
                     logger.warning("Squash proof for %s failed", entry.head_sha, exc_info=True)
                     return None
 
-        results = await asyncio.gather(*(prove(entry) for entry in squashes))
-        proven = {entry.id: result for entry, result in zip(squashes, results, strict=True)}
+        results = await asyncio.gather(*(prove(entry, base) for entry, base in squashes))
+        proven = {entry.id: result for (entry, _), result in zip(squashes, results, strict=True)}
         entries = snapshot.queue.entries
         nodes = tuple(
             entry.model_copy(
@@ -1398,10 +1411,14 @@ class RepoClient:
             }
         )
 
-    async def squash_includes(self, commit: str, parent: str, head: str) -> bool | None:
+    async def squash_includes(
+        self, commit: str, parent: str, head: str, *, stack_base: str | None = None
+    ) -> bool | None:
         """Whether ``commit`` is exactly the merge of ``head`` into ``parent``, by content.
 
-        Walks the trees of ``commit``, ``parent``, ``head`` and their merge base together.
+        For stacks, use the newer of the stack parent and the ordinary merge base when
+        they are on the same ancestry path; divergent bases leave the squash unproven.
+        Walks the trees of ``commit``, ``parent``, ``head`` and the base together.
         Where only one side changed an entry, ``commit`` must hold that side's entry; where
         both changed a regular file, Git's clean three-way merge of it. Anything else, such
         as a conflict or both sides changing a submodule, mode or file type, answers False.
@@ -1415,10 +1432,17 @@ class RepoClient:
             commit,
             parent,
             head,
+            stack_base,
         )
         if (cached := _squash_proofs.get(key)) is not None:
             return cached
         base = await self.merge_base(parent, head)
+        if stack_base is not None and base != stack_base:
+            shared = await self.merge_base(base, stack_base)
+            if shared != stack_base:
+                if shared != base or await self.merge_base(stack_base, head) != stack_base:
+                    return None
+                base = stack_base
         try:
             proven = await self._merged_tree(base, parent, commit, head)
         except MergeFileError:

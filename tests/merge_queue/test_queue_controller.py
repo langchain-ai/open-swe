@@ -507,6 +507,62 @@ def tree_repo(trees: dict[str, dict[str, dict[str, tuple[str, int]]]]) -> httpx2
     return httpx2.MockTransport(respond)
 
 
+@pytest.mark.parametrize(
+    "fault", [None, "stale_candidate", "outdated_base", "missing_parent", "shared_main"]
+)
+async def test_native_stacked_squash_uses_the_queued_parent_pr_head(fault: str | None) -> None:
+    response = squash_response((101, 102))
+    parent, child = response["mergeQueue"]["entries"]["nodes"]
+    parent_head = parent["pullRequest"]["headRefOid"]
+    child_head = child["pullRequest"]["headRefOid"]
+    parent_squash = parent["headCommit"]["oid"]
+    child_squash = child["headCommit"]["oid"]
+    parent["pullRequest"]["headRefName"] = "parent"
+    child["pullRequest"].update(
+        baseRefName="parent",
+        baseRefOid=parent_head if fault != "missing_parent" else "e" * 40,
+        stack={"baseRefName": "main"},
+    )
+    main = "a" * 40
+    trees = {
+        revision: {"": {"renamed.py": (blob, 0o100644)} if blob else {}}
+        for revision, blob in {
+            main: None,
+            "b" * 40: None,
+            parent_head: "parent",
+            parent_squash: "parent",
+            child_head: "child",
+            child_squash: "parent" if fault == "stale_candidate" else "child",
+        }.items()
+    }
+    if fault == "shared_main":
+        for revision in (main, parent_squash):
+            trees[revision][""]["settings.py"] = ("main-added", 0o100644)
+        for revision in (child_head, child_squash):
+            trees[revision][""]["settings.py"] = ("child-edited", 0o100644)
+    tree = tree_repo(trees)
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/graphql" and "mergeQueue" in json.loads(request.content)["query"]:
+            return httpx2.Response(200, json={"data": {"repository": response}})
+        if request.url.path.endswith(f"{parent_squash}...{child_head}") and fault == "shared_main":
+            return httpx2.Response(200, json={"merge_base_commit": {"sha": main}})
+        if request.url.path.endswith(f"{parent_head}...{child_head}"):
+            base = "b" * 40 if fault == "outdated_base" else parent_head
+            return httpx2.Response(200, json={"merge_base_commit": {"sha": base}})
+        return tree.handler(request)
+
+    async with httpx2.AsyncClient(
+        transport=httpx2.MockTransport(respond), headers={"Authorization": f"Bearer {fault}"}
+    ) as http:
+        snapshot = await GitHubClient(http).repo("acme", "widgets").native_queue("main")
+
+    assert list(snapshot.candidates) == (
+        [parent_squash] if fault else [parent_squash, child_squash]
+    )
+    assert snapshot.buildable[1].squash_disproven is (fault == "stale_candidate")
+
+
 @pytest.mark.parametrize("fault", [None, "lost_main", "stale_head", "deep"])
 async def test_squash_proofs_walk_the_whole_tree(
     fault: str | None, monkeypatch: pytest.MonkeyPatch

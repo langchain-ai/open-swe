@@ -1707,14 +1707,12 @@ async def test_native_batches_skip_only_entries_github_leaves_out_of_candidates(
         snapshot, 600, lease, policy=policy, trust="trusted-policy", allow_main_advance=True
     )
 
-    if state != "UNMERGEABLE":
-        assert work is None
-        return
+    expected = (1, 3, 4) if state == "UNMERGEABLE" else (1,)
     assert work is not None and work.dispatch
-    assert work.request.candidate_sha == list(native_snapshot((1, 3, 4)).candidates)[-1]
-    assert [member.number for member in work.members] == [1, 3, 4]
+    assert work.request.candidate_sha == list(native_snapshot(expected).candidates)[-1]
+    assert tuple(member.number for member in work.members) == expected
     assert work.batch.candidate is not None
-    assert [entry["pull"]["number"] for entry in work.batch.candidate["entries"]] == [1, 3, 4]
+    assert tuple(entry["pull"]["number"] for entry in work.batch.candidate["entries"]) == expected
 
 
 async def test_superseded_check_is_cancelled_while_entries_wait_past_the_build_window(queue):
@@ -4130,29 +4128,38 @@ async def test_conflict_job_retries_contention_and_respects_pause(queue, state):
     assert gateway.remove_conflict.call_args.args[0].receipt_only
 
 
-@pytest.mark.parametrize("squash", [True, False])
-async def test_native_squash_validation_signs_members_without_main_advance(queue, squash):
+@pytest.mark.parametrize("kind", ["merge", "squash", "unproven_tail"])
+async def test_native_squash_validation_signs_members_without_main_advance(queue, kind):
     from tests.merge_queue.test_queue_controller import squash_response
 
     policy, lease, _ = await enable_native_validation(queue)
-    if squash:
-        data = NativeQueueSnapshot.model_validate(squash_response((1, 2))).model_dump()
-        for node in data["queue"]["entries"]["nodes"]:
-            node.update(squash_proven=True, enqueued_at=datetime.now(UTC) - timedelta(seconds=90))
-        snapshot = NativeQueueSnapshot.model_validate(data)
-    else:
+    if kind == "merge":
         snapshot = native_snapshot((1, 2))
+    else:
+        data = NativeQueueSnapshot.model_validate(squash_response((1, 2))).model_dump()
+        for i, node in enumerate(data["queue"]["entries"]["nodes"]):
+            node.update(
+                squash_proven=i == 0 or kind == "squash",
+                enqueued_at=datetime.now(UTC) - timedelta(seconds=90),
+            )
+        snapshot = NativeQueueSnapshot.model_validate(data)
 
     work = await queue.prepare_native_validation(
         snapshot, 600, lease, policy=policy, trust="trusted-policy"
     )
 
     assert work is not None and work.dispatch
-    assert [member.number for member in work.members] == ([1, 2] if squash else [])
+    assert [member.number for member in work.members] == {
+        "merge": [],
+        "squash": [1, 2],
+        "unproven_tail": [1],
+    }[kind]
+    if kind == "unproven_tail":
+        assert work.request.candidate_sha == snapshot.buildable[0].head_sha
     async with postgres.session() as session:
         saved = await session.scalar(
             select(Evidence).where(
                 Evidence.attempt_id == work.attempt.id, Evidence.key == "native-members"
             )
         )
-    assert (saved is not None) == squash
+    assert (saved is not None) == (kind != "merge")

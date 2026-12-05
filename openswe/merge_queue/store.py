@@ -642,18 +642,20 @@ class MergeQueue(Record):
             else:
                 if queue.paused or snapshot.queue is None:
                     return None
-                entries = snapshot.buildable
-                if not entries:
+                limit = min(policy.max_batch_size, len(snapshot.candidates))
+                selected: list[NativeEntry] = []
+                for entry in snapshot.buildable[:limit]:
+                    if entry.pull.draft or entry.pull.review_decision != "APPROVED":
+                        break
+                    selected.append(entry)
+                if not selected:
                     return None
-                selected = entries[: policy.max_batch_size]
                 oldest = min(entry.enqueued_at for entry in selected)
                 if len(selected) < policy.max_batch_size and now < oldest + timedelta(
                     seconds=policy.collection_seconds
                 ):
                     return None
-                selection = NativeSelection(entries=selected)
-                if selection.candidate(snapshot) is None:
-                    return None
+                selection = NativeSelection(entries=tuple(selected))
                 created = await self._native_batch(
                     session,
                     queue.id,

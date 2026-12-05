@@ -143,6 +143,8 @@ class NativePull(Snapshot):
     branch: str = Field(validation_alias="baseRefName")
     repository: str | None = Field(validation_alias=AliasPath("headRepository", "nameWithOwner"))
     stack_base: str | None = Field(default=None, validation_alias=AliasPath("stack", "baseRefName"))
+    head_branch: str | None = Field(default=None, validation_alias="headRefName")
+    base_ref_sha: GitSHA | None = Field(default=None, validation_alias="baseRefOid")
 
     @property
     def target_branch(self) -> str:
