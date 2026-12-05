@@ -25,7 +25,7 @@ When a validation run fails, investigate (below), then take the first row that m
 
 A passing workflow needs nothing; the batch merges on its own.
 
-`retry` reruns only the failed suite in the same GitHub run when the candidate, base and members are unchanged and every failed job belongs to one rerun-eligible suite with smoke passing.
+`retry` reruns only the failed suite in the same GitHub run when the members are unchanged, the candidate and base are unchanged or followed a compatible advance of main (same PRs and heads, unchanged validation sources), and every failed job belongs to one rerun-eligible suite with smoke passing.
 Otherwise, or if the gateway refuses the rerun, the controller starts a new run within the attempt budget and original deadline.
 Each attempt gets at most one rerun.
 A dequeue always needs a new run, because a rerun would test the old merge commit.

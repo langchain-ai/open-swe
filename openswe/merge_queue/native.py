@@ -203,6 +203,7 @@ class NativeQueueRuntime:
                     workflow_policy_revision=revision,
                     workflow_digest=workflow_digest,
                     members=work.members,
+                    acceptance=work.acceptance,
                 )
             return
         await self._reconcile_checks(queue, repo, lease, attempt_id=work.attempt.id)

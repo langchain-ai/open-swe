@@ -185,6 +185,7 @@ class NativeWork:
     dispatch_deferred: bool = False
     test_exception: str | None = None
     rerun: bool = False
+    acceptance: CandidateAcceptance | None = None
 
     @property
     def run_attempt(self) -> int:
@@ -225,15 +226,31 @@ class NativeWork:
         if type(superseded) is not int:
             raise ValueError("Invalid workflow policy attempt boundary")
         if (
+            self.attempt.number <= superseded
+            or self.dispatch_deferred
+            or self.attempt.state not in {"running", "succeeded", "failed"}
+        ):
+            return None
+        return await self.advanced_candidate(
+            snapshot,
+            main_advance_from=main_advance_from,
+            equivalent_candidates=equivalent_candidates,
+        )
+
+    async def advanced_candidate(
+        self,
+        snapshot: NativeQueueSnapshot,
+        *,
+        main_advance_from: str | None,
+        equivalent_candidates: tuple[str, str] | None = None,
+    ) -> CandidateAcceptance | None:
+        """The candidate GitHub rebuilt from these members after a compatible advance of main."""
+        if (
             self.batch.state != "active"
             or self.batch.policy.get("allow_main_advance") is not True
             or main_advance_from != self.batch.base_sha
             or self.request.workflow_sha != self.batch.base_sha
             or self.request.workflow_sha == snapshot.main_sha
-            or self.attempt.number <= superseded
-            or self.dispatch_deferred
-            or self.rerun
-            or self.attempt.state not in {"running", "succeeded", "failed"}
             or not self.members
         ):
             return None
@@ -772,7 +789,14 @@ class MergeQueue(Record):
                 return replace(work, dispatch=deferred)
             if attempts and attempts[-1].number == superseded:
                 rerun = await self._rerun_failed_suite(
-                    session, batch, attempts[-1], snapshot, candidate, members, now
+                    session,
+                    batch,
+                    attempts[-1],
+                    snapshot,
+                    candidate,
+                    members,
+                    now,
+                    main_advance_from=main_advance_from,
                 )
                 if rerun is not None:
                     return rerun
@@ -825,8 +849,14 @@ class MergeQueue(Record):
         candidate: NativeCandidate,
         members: tuple[RecoveryMember, ...],
         now: datetime,
+        *,
+        main_advance_from: str | None,
     ) -> NativeWork | None:
-        """Reopen an approved failure of the unchanged candidate to rerun its suite in place."""
+        """Reopen an approved failure to rerun its suite in place.
+
+        The rerun tests the same candidate, so it applies only while that candidate is current
+        or GitHub rebuilt it from the same members after a compatible advance of main.
+        """
         if attempt.state != "failed" or attempt.deadline <= now:
             return None
         references = {
@@ -841,21 +871,39 @@ class MergeQueue(Record):
             or "retry-approved" not in references
             or references.get("validation-result", {}).get("rerunnable") is not True
             or work.run_id is None
-            or work.request.candidate_sha != candidate.head_sha
-            or work.request.workflow_sha != snapshot.main_sha
             or work.members != members
         ):
             return None
+        acceptance = None
+        if (work.request.candidate_sha, work.request.workflow_sha) != (
+            candidate.head_sha,
+            snapshot.main_sha,
+        ):
+            acceptance = await work.advanced_candidate(
+                snapshot, main_advance_from=main_advance_from
+            )
+            if acceptance is None:
+                return None
+        recovering = ["check-recovering"]
+        if acceptance is not None:
+            recovering.append(f"check-recovering:{acceptance.candidate_sha}")
         await session.execute(
             delete(Evidence).where(
                 Evidence.attempt_id == attempt.id,
-                Evidence.key.in_(("validation-result", "check-recovering")),
+                Evidence.key.in_(("validation-result", *recovering)),
             )
         )
+        if acceptance is not None:
+            await self._save_evidence(
+                session,
+                attempt,
+                f"check-in_progress:{acceptance.candidate_sha}",
+                acceptance.model_dump(mode="json"),
+            )
         await self._save_evidence(session, attempt, "suite-rerun", references["validation-result"])
         attempt.state, attempt.finished_at = "running", None
         batch.policy = {**batch.policy, "superseded_attempts": attempt.number - 1}
-        return replace(work, dispatch=True, rerun=True)
+        return replace(work, dispatch=True, rerun=True, acceptance=acceptance)
 
     async def abandon_rerun(self, work: NativeWork, lease: Lease) -> None:
         """Fall back to a fresh attempt when the gateway refuses to rerun the suite."""
@@ -2174,20 +2222,6 @@ class MergeQueue(Record):
                 ):
                     raise ValueError(
                         "Workflow exceptions require enabled policy and a failed attempt"
-                    )
-                candidate = NativeSelection.model_validate(batch.candidate).candidate(snapshot)
-                if (
-                    candidate is None
-                    or candidate.head_sha != proposal.candidate_sha
-                    or snapshot.main_sha != batch.base_sha
-                ) and await session.scalar(
-                    select(Evidence.id).where(
-                        Evidence.attempt_id == attempt.id, Evidence.key == "suite-rerun"
-                    )
-                ):
-                    raise ValueError(
-                        "A rerun's workflow exception requires its unchanged candidate; "
-                        "the controller validates the new candidate"
                     )
                 run = await session.scalar(
                     select(Evidence).where(

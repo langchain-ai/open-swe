@@ -2954,19 +2954,6 @@ class TestNativeRecovery:
             await queue.decide_native_recovery(
                 proposal, "recovery-thread", snapshot, lease, trust="trusted-policy"
             )
-        if rerun:
-            with pytest.raises(ValueError, match="unchanged candidate"):
-                await queue.decide_native_recovery(
-                    proposal,
-                    "recovery-thread",
-                    snapshot,
-                    lease,
-                    trust="trusted-policy",
-                    allow_test_exceptions=True,
-                )
-            history = await queue.history(work.batch.id)
-            assert not history.decisions and history.attempts[-1].state == "failed"
-            return
         saved = await queue.decide_native_recovery(
             proposal,
             "recovery-thread",
@@ -2979,7 +2966,7 @@ class TestNativeRecovery:
         assert restarted is not None
         work = (await restarted.native_validation_history(lease))[0]
         assert work.run_id == 42 and work.attempt.state == "succeeded"
-        assert work.test_exception is not None
+        assert work.rerun == rerun and work.test_exception is not None
         assert proposal.reason in work.test_exception
         history = await restarted.history(work.batch.id)
         assert next(e.reference for e in history.evidence if e.key == "validation-result") == {
@@ -3082,6 +3069,59 @@ class TestNativeRecovery:
             await restarted.decide_native_recovery(
                 proposal, "other-thread", snapshot, lease, trust="trusted-policy"
             )
+
+    async def test_retry_reruns_the_failed_suite_after_a_compatible_main_advance(self, queue):
+        policy, lease, _, tested, work, proposal = await self.failed(
+            queue, allow_main_advance=True, rerunnable=True
+        )
+        snapshot = native_snapshot((1, 2, 3, 4, 5, 6), main="d" * 40)
+
+        async def prepare() -> NativeWork | None:
+            return await queue.prepare_native_validation(
+                snapshot,
+                600,
+                lease,
+                policy=policy,
+                trust="trusted-policy",
+                allow_main_advance=True,
+                recovery_enabled=True,
+                main_advance_from=tested.main_sha,
+            )
+
+        assert await prepare() is None
+        await queue.decide_native_recovery(
+            proposal, "recovery-thread", snapshot, lease, trust="trusted-policy"
+        )
+        rerun = await prepare()
+        candidate = NativeSelection.model_validate(work.batch.candidate).candidate(snapshot)
+        assert candidate is not None and candidate.head_sha != work.request.candidate_sha
+        assert rerun is not None and rerun.dispatch and rerun.rerun
+        assert rerun.attempt.id == work.attempt.id and rerun.request == work.request
+        assert rerun.acceptance == CandidateAcceptance(
+            base_sha=snapshot.main_sha, candidate_sha=candidate.head_sha
+        )
+        resumed = await prepare()
+        assert resumed is not None and resumed.rerun and not resumed.dispatch
+        await queue.finish_native_validation(
+            resumed,
+            {
+                **work.request.model_dump(mode="json"),
+                "run_id": 42,
+                "run_attempt": 2,
+                "tested_sha": work.request.candidate_sha,
+            },
+            lease,
+            succeeded=True,
+        )
+        passed = (await queue.native_validation_history(lease))[0]
+        assert await queue.authorize_native_result(
+            passed, snapshot, lease, main_advance_from=tested.main_sha
+        )
+        history = await queue.history(work.batch.id)
+        assert len(history.attempts) == 1 and history.attempts[0].state == "succeeded"
+        assert next(
+            e.reference for e in history.evidence if e.key.startswith("gate-acceptance:")
+        ) == {"base_sha": snapshot.main_sha, "candidate_sha": candidate.head_sha}
 
     @pytest.mark.parametrize(
         "outcome", ["passed", "refused", "failed_again", "greenlit", "quarantine"]
