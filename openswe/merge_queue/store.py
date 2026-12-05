@@ -138,6 +138,14 @@ class NativeSelection(BaseModel):
                 return candidate
         return None
 
+    def settled(self, snapshot: NativeQueueSnapshot) -> bool:
+        """Whether GitHub built every entry this selection's candidate could occupy.
+
+        GitHub builds only the first `max_entries_to_build` entries, so a longer queue always
+        has unbuilt entries behind the window; those cannot hold this selection's candidate.
+        """
+        return len(snapshot.candidates) >= min(len(snapshot.buildable), len(self.entries))
+
     def split(self, snapshot: NativeQueueSnapshot) -> Self | None:
         """Select the front half of the surviving entries, which GitHub has already built."""
         if snapshot.queue is None:
@@ -651,7 +659,7 @@ class MergeQueue(Record):
                 if (
                     allow_main_advance
                     and snapshot.queue is not None
-                    and len(snapshot.candidates) == len(snapshot.buildable)
+                    and selection.settled(snapshot)
                 ):
                     await self._invalidate(session, batch, now, None)
                 return None
@@ -1052,7 +1060,11 @@ class MergeQueue(Record):
                 if (
                     not current
                     and snapshot.queue
-                    and len(snapshot.candidates) != len(snapshot.buildable)
+                    and not (
+                        NativeSelection.model_validate(batch.candidate).settled(snapshot)
+                        if batch.candidate is not None
+                        else len(snapshot.candidates) == len(snapshot.buildable)
+                    )
                     and not (expired and current_shas.intersection(targets))
                 ):
                     continue

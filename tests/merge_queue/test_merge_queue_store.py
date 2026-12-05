@@ -1717,6 +1717,28 @@ async def test_native_batches_skip_only_entries_github_leaves_out_of_candidates(
     assert [entry["pull"]["number"] for entry in work.batch.candidate["entries"]] == [1, 3, 4]
 
 
+async def test_superseded_check_is_cancelled_while_entries_wait_past_the_build_window(queue):
+    policy, lease, _ = await enable_native_validation(queue)
+    work = await queue.prepare_native_validation(
+        native_snapshot((1, 2, 3, 4, 5, 6)), 600, lease, policy=policy, trust="trusted-policy"
+    )
+    assert work is not None and work.dispatch
+    data = native_snapshot((1, 3, 4, 5, 6)).model_dump()
+    for node in data["queue"]["entries"]["nodes"]:
+        if node["position"] > 3:
+            node.update(state="QUEUED", base_sha=None, head_sha=None, parents=(), parent_count=0)
+    snapshot = NativeQueueSnapshot.model_validate(data)
+    assert len(snapshot.candidates) == 3 < len(snapshot.buildable)
+    replacement = await queue.prepare_native_validation(
+        snapshot, 600, lease, policy=policy, trust="trusted-policy"
+    )
+    assert replacement is not None and replacement.attempt.id != work.attempt.id
+
+    async with queue.native_check_update(snapshot, lease) as cleanup:
+        assert cleanup is not None and cleanup.state == "cancelled"
+        assert cleanup.envelope.contract == work.request
+
+
 async def test_native_batch_whose_entries_all_become_unmergeable_is_dropped(queue):
     policy, lease, _ = await enable_native_validation(queue, cap=1)
     work = await queue.prepare_native_validation(

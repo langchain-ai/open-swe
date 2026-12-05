@@ -449,11 +449,7 @@ class NativeQueueRuntime:
                             for member in await selection.members(snapshot)
                         ]
                     )
-                    or (
-                        not built
-                        and snapshot.queue is not None
-                        and len(snapshot.candidates) == len(snapshot.buildable)
-                    )
+                    or (not built and snapshot.queue is not None and selection.settled(snapshot))
                     or await self._validation_advance_from(repo, snapshot, history.batch) is None
                 ):
                     await queue.settle_native_deferral(decision, snapshot, lease, supersede=True)
