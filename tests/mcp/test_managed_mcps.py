@@ -445,10 +445,11 @@ async def stored_catalog(person):
 
 
 async def test_a_run_reads_its_owners_kit_tools_from_their_own_cached_listing(monkeypatch, lmt):
-    """A run's start never waits on LangSmith listing the owner's kit: a cached list, up to a
-    day old, comes back at once and is listed again in the background; with none cached
-    the run starts without the kit's tools as soon as the listing goes out. Each person's
-    list is their own, holds no credential, and Robin lists it again after a change."""
+    """A cached list of the owner's kit, up to a day old, comes back at once and is listed
+    again in the background; with none cached, or one past its max age, the run waits for
+    the listing, and starts without the kit only if the listing outlasts that wait. Each
+    person's list is their own, holds no credential, and Robin lists it again after a
+    change."""
     from langgraph_api import cache
 
     tokens = {"alice": "alice-langsmith-token", "carol": "carol-langsmith-token"}
@@ -482,28 +483,20 @@ async def test_a_run_reads_its_owners_kit_tools_from_their_own_cached_listing(mo
         await asyncio.gather(*runtime._DEFERRED_LISTINGS)
         await asyncio.gather(*(state.task for state in cache._SWR_STATES.values() if state.task))
 
-    # Nothing cached: the run starts without the kit's tools, its prompt says they are still
-    # loading, and the listing finishes.
-    started = await asyncio.wait_for(runtime.load_mcp_tools(alice.source()), 0.5)
-    assert list(started) == []
-    assert started.loading == [managed.KIT_CONNECTION]
-    assert "Do not tell them to connect or enable it" in started.catalog_note
-    assert listings == ["alice-langsmith-token"]
-    # An automation waits out a listing that a chat would not: its own (carol), and one it
-    # joins that an earlier run started (alice), past the second a cache read gets.
-    monkeypatch.setattr(runtime, "_CATALOG_GRACE", runtime.LISTING_GRACE)
-    automations = [
-        asyncio.ensure_future(
-            runtime.load_mcp_tools(person.source(), listing_grace=runtime.UNATTENDED_LISTING_GRACE)
-        )
-        for person in (alice, carol)
+    # Nothing cached: each run waits for its owner's listing, and a second run of alice's
+    # joins the listing the first started rather than listing her kit again.
+    runs = [
+        asyncio.ensure_future(runtime.load_mcp_tools(person.source()))
+        for person in (alice, alice, carol)
     ]
-    await asyncio.sleep(runtime.LISTING_GRACE * 3)
+    await asyncio.sleep(0.1)
+    assert not any(run.done() for run in runs)
     gate.set()
-    joined, own = await asyncio.gather(*automations)
+    first, joined, own = await asyncio.gather(*runs)
+    assert [tool.name for tool in first] == [tool.name for tool in joined]
     assert [tool.name for tool in joined] == ["mcp_lmt_linear_list_issues"]
     assert [tool.name for tool in own] == ["mcp_lmt_notion_search"]
-    assert joined.loading == own.loading == []
+    assert first.loading == joined.loading == own.loading == []
     await settled()
 
     # Cached: no listing at all. Carol listed her own kit, as herself, and never sees alice's.
@@ -531,11 +524,35 @@ async def test_a_run_reads_its_owners_kit_tools_from_their_own_cached_listing(mo
     await settled()
     assert await names(alice) == ["mcp_lmt_linear_create_issue", "mcp_lmt_linear_list_issues"]
 
+    # Past its max age (a thread idle for days): the run waits for the listing rather than
+    # starting without the kit.
+    kits["alice-langsmith-token"].remove("linear_create_issue")
+    gate.clear()
+    monkeypatch.setattr(cache, "_now_ms", lambda: now() + 3 * 24 * 60 * 60 * 1000)
+    expired = asyncio.ensure_future(runtime.load_mcp_tools(alice.source()))
+    await asyncio.sleep(0.1)
+    assert not expired.done()
+    gate.set()
+    assert [tool.name for tool in await expired] == ["mcp_lmt_linear_list_issues"]
+    await settled()
+
+    # A listing that outlasts the wait finishes for the next run, and the prompt says the
+    # kit's tools are still loading.
+    gate.clear()
+    monkeypatch.setattr(runtime, "_LISTING_WAIT", 0.05)
+    monkeypatch.setattr(cache, "_now_ms", lambda: now() + 6 * 24 * 60 * 60 * 1000)
+    started = await asyncio.wait_for(runtime.load_mcp_tools(alice.source()), 1)
+    assert list(started) == []
+    assert started.loading == [managed.KIT_CONNECTION]
+    assert "Do not tell them to connect or enable it" in started.catalog_note
+    gate.set()
+    await settled()
+
     # A change Robin makes (connect, disconnect, add, remove) lists the kit again at once.
     monkeypatch.setattr(cache, "_now_ms", now)
-    kits["alice-langsmith-token"].remove("linear_create_issue")
+    kits["alice-langsmith-token"].append("linear_create_issue")
     await alice.refresh()
-    assert await names(alice) == ["mcp_lmt_linear_list_issues"]
+    assert await names(alice) == ["mcp_lmt_linear_create_issue", "mcp_lmt_linear_list_issues"]
     assert await names(carol) == ["mcp_lmt_notion_search"]
     await settled()
 

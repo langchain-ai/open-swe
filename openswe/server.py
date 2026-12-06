@@ -93,12 +93,7 @@ from openswe.input_messages import (
 )
 from openswe.mcp import load_mcp_tools
 from openswe.mcp.managed import BotTools, PersonalTools, managed_tools_configured
-from openswe.mcp.runtime import (
-    LISTING_GRACE,
-    UNATTENDED_LISTING_GRACE,
-    MCPTools,
-    catalog_note,
-)
+from openswe.mcp.runtime import MCPTools, catalog_note
 from openswe.middleware import (
     BasePrepareRunMiddleware,
     DynamicToolMiddleware,
@@ -904,32 +899,28 @@ async def integration_tools(
     if loaded is not None and loaded[0] > time.monotonic():
         tools = MCPTools(loaded[1].values())
     else:
-        tools = await _run_mcp_tools(cfg.thread_id or "", login, unattended=cfg.unattended)
+        tools = await _run_mcp_tools(cfg.thread_id or "", login)
         _keep_integrations(login, {tool.name: tool for tool in tools})
     return {tool.name: tool for tool in await BotTools.for_run(tools, cfg)}
 
 
-async def _mcp_tools_for(credential_login: str | None, *, unattended: bool = False) -> MCPTools:
-    """The owner's LMT kit in a private thread, or Robin's bot kit otherwise. An
-    ``unattended`` run waits longer for a listing nothing has cached."""
-    grace = UNATTENDED_LISTING_GRACE if unattended else LISTING_GRACE
+async def _mcp_tools_for(credential_login: str | None) -> MCPTools:
+    """The owner's LMT kit in a private thread, or Robin's bot kit otherwise."""
     if not credential_login:
-        return await load_mcp_tools(BotTools().source(), listing_grace=grace)
+        return await load_mcp_tools(BotTools().source())
     personal = PersonalTools(credential_login)
     tools, connectable = await asyncio.gather(
-        load_mcp_tools(personal.source(), listing_grace=grace),
+        load_mcp_tools(personal.source()),
         personal.connectable(),
     )
     tools.connectable = connectable
     return tools
 
 
-async def _run_mcp_tools(
-    thread_id: str, credential_login: str | None, *, unattended: bool = False
-) -> MCPTools:
+async def _run_mcp_tools(thread_id: str, credential_login: str | None) -> MCPTools:
     """The MCP tools the run may use."""
     async with aphase(thread_id, "factory.mcp_tools"):
-        return await _mcp_tools_for(credential_login, unattended=unattended)
+        return await _mcp_tools_for(credential_login)
 
 
 # The sandbox's file and shell tools, which code mode offers directly as well.
@@ -1048,11 +1039,9 @@ async def _thread_settings(thread_id: str) -> tuple[ThreadSettings, bool]:
     return normalize_thread_settings(await load_thread_settings(client, thread_id))
 
 
-async def _scoped_mcp_tools(
-    thread_id: str, scope: Awaitable[tuple[str | None, bool]], *, unattended: bool
-) -> MCPTools:
+async def _scoped_mcp_tools(thread_id: str, scope: Awaitable[tuple[str | None, bool]]) -> MCPTools:
     login, known = await scope
-    return await _run_mcp_tools(thread_id, login, unattended=unattended) if known else MCPTools()
+    return await _run_mcp_tools(thread_id, login) if known else MCPTools()
 
 
 async def _cached_profile(profile_login: str | None):
@@ -1746,9 +1735,7 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
     )
     # MCP loading needs only who the run acts for, and it is the slowest lookup here, so
     # it overlaps every lookup below.
-    mcp_tools_task = asyncio.ensure_future(
-        _scoped_mcp_tools(thread_id, credential_scope, unattended=cfg.unattended)
-    )
+    mcp_tools_task = asyncio.ensure_future(_scoped_mcp_tools(thread_id, credential_scope))
     (
         profile_login,
         (credential_login, _),

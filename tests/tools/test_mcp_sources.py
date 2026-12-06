@@ -174,7 +174,7 @@ async def test_failed_lookup_blocks_loaded_tool_without_falling_back(remote, cap
 
 async def test_a_slow_listing_never_holds_up_a_run(remote, monkeypatch):
     """A run starts at once on a cached listing, even a stale one being listed again, and
-    waits only briefly when nothing is cached (a kit LangSmith builds per caller is slow)."""
+    with nothing cached waits no longer than ``_LISTING_WAIT`` for the listing."""
     import asyncio
     import uuid
     from datetime import timedelta
@@ -192,13 +192,13 @@ async def test_a_slow_listing_never_holds_up_a_run(remote, monkeypatch):
                 await asyncio.sleep(0.01)
 
     monkeypatch.setattr(runtime, "_discover_tools", discover)
-    monkeypatch.setattr(runtime, "_CATALOG_GRACE", 0.05)
+    monkeypatch.setattr(runtime, "_LISTING_WAIT", 0.05)
     kit = source(
         ("managed_tools", str(uuid.uuid4())),
         {"lmt": record("lmt", allowed_tools=["search", "delete"])},
     )
 
-    # Nothing cached: the run starts without the connection's tools.
+    # Nothing cached, and the listing outlasts the wait: the run starts without its tools.
     assert len(await runtime.load_mcp_tools(kit)) == 0
     gate.set()
     await eventually(1)

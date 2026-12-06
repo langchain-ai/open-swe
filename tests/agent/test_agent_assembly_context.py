@@ -67,7 +67,7 @@ async def test_public_agent_excludes_personal_skills_and_tools(saved_thread_scop
             "read_user_settings",
         }
     )
-    mcps.assert_awaited_once_with(None, unattended=False)
+    mcps.assert_awaited_once_with(None)
 
 
 async def test_runtime_resolves_personal_authority_from_the_run_token(
