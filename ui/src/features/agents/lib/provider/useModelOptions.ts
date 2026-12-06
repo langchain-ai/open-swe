@@ -89,11 +89,12 @@ export function formatEffort(effort: string): string {
 }
 
 const ROUTE_LABELS = new Map([
-  ["fast", "Auto Fast"],
-  ["balanced", "Auto Balanced"],
-  ["performance", "Auto Performance"],
+  ["fast", "Fast"],
+  ["balanced", "Balanced"],
+  ["performance", "Performance"],
 ])
 
-export function formatAutoModelSelection(route: string | undefined): string {
-  return (route && ROUTE_LABELS.get(route)) || "Auto"
+/** The tier name of the route the Auto router picked, when it is a known tier. */
+export function formatRoute(route: string | undefined): string | null {
+  return (route && ROUTE_LABELS.get(route)) || null
 }

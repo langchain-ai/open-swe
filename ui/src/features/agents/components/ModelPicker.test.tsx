@@ -1,6 +1,13 @@
 /** @vitest-environment jsdom */
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { TooltipProvider } from "@langchain/macaw-components/Tooltip"
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { ModelPicker } from "./ModelPicker"
@@ -46,12 +53,14 @@ function renderPicker(
 ) {
   const onSelectionChange = vi.fn()
   render(
-    <ModelPicker
-      models={MODELS}
-      selection={{ modelId: "openai:gpt-6.1-sol", effort: "high" }}
-      onSelectionChange={onSelectionChange}
-      {...props}
-    />
+    <TooltipProvider>
+      <ModelPicker
+        models={MODELS}
+        selection={{ modelId: "openai:gpt-6.1-sol", effort: "high" }}
+        onSelectionChange={onSelectionChange}
+        {...props}
+      />
+    </TooltipProvider>
   )
   const trigger = screen.getByRole("combobox", { name: /^Model$/ })
   return { onSelectionChange, trigger }
@@ -71,23 +80,37 @@ describe("ModelPicker", () => {
     })
   })
 
-  it("shows the routing tier and leaves reasoning to Auto", async () => {
+  it("shows the routed tier beside Auto and leaves reasoning to Auto", async () => {
     const { trigger } = renderPicker({
       selection: null,
-      routed: { route: "fast" },
+      routed: { route: "balanced", modelId: "openai:gpt-6.1-sol" },
     })
-    expect(trigger.textContent).toContain("Auto Fast")
+    expect(trigger.textContent).toBe("Auto")
     expect(
       screen.queryByRole("combobox", { name: "Reasoning effort" })
     ).toBeNull()
 
     fireEvent.click(trigger)
     expect(
-      (await screen.findByRole("option", { name: "Auto Fast" })).textContent
-    ).toBe("Auto Fast")
+      (await screen.findByRole("option", { name: "Auto" })).textContent
+    ).toBe("Auto")
     expect(
       screen.getByRole("option", { name: "GPT-6.1 Sol" }).textContent
     ).toBe("GPT-6.1 Sol")
+    fireEvent.keyDown(screen.getByPlaceholderText("Search models…"), {
+      key: "Escape",
+    })
+
+    const tier = screen.getByText("Balanced")
+    fireEvent.pointerDown(tier, { pointerType: "touch" })
+    fireEvent.pointerUp(tier, { pointerType: "touch" })
+    fireEvent.click(tier)
+    const details = await screen.findByRole("dialog", {
+      name: "Auto model details",
+    })
+    expect(
+      within(details).getByText("Auto picked Balanced: GPT-6.1 Sol")
+    ).toBeTruthy()
   })
 
   it("clears the explicit selection when choosing Auto", async () => {

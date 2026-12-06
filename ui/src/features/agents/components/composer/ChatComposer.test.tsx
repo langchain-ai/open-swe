@@ -250,6 +250,30 @@ describe("ChatComposer file drops", () => {
 })
 
 describe("ChatComposer model selection", () => {
+  it("shows Auto model details without enabling a read-only composer", () => {
+    const model = {
+      id: "openai:gpt-6.1-sol",
+      label: "GPT-6.1 Sol",
+      efforts: ["high"],
+      default_effort: "high",
+      supports_images: true,
+    }
+    renderComposer(false, {
+      disabled: true,
+      modelSelectionEnabled: true,
+      models: [model],
+      routed: { route: "balanced", modelId: model.id },
+    })
+
+    expect(screen.getByText("Auto picked Balanced: GPT-6.1 Sol")).toBeTruthy()
+    expect(
+      screen.getByRole("combobox", { name: "Model" }).matches(":disabled")
+    ).toBe(true)
+    expect(
+      screen.getByRole("button", { name: "Send message" }).matches(":disabled")
+    ).toBe(true)
+  })
+
   it("hides the picker and model command when selection is disabled", async () => {
     Object.defineProperty(Range.prototype, "getBoundingClientRect", {
       configurable: true,
