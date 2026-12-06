@@ -90,6 +90,22 @@ function MessageImageContent({
   const { src, failed } = useImageSource(chunk)
   const [expanded, setExpanded] = useState(false)
   const label = chunk.fileName || "image"
+  const download = async () => {
+    if (!src) return
+    let href = src
+    if (!/^(blob|data):/.test(src)) {
+      const response = await fetch(src).catch(() => null)
+      if (!response?.ok) return void window.open(src, "_blank", "noopener")
+      href = URL.createObjectURL(await response.blob())
+      window.setTimeout(() => URL.revokeObjectURL(href), 60_000)
+    }
+    const anchor = document.createElement("a")
+    anchor.href = href
+    anchor.download =
+      chunk.fileName ||
+      `image.${chunk.mimeType?.split("/")[1]?.split("+")[0] ?? "png"}`
+    anchor.click()
+  }
 
   if (failed || !src)
     return (
@@ -127,6 +143,7 @@ function MessageImageContent({
         src={src}
         altText={label}
         title={label}
+        onDownload={() => void download()}
       />
     </>
   )
