@@ -43,7 +43,7 @@ from openswe.users.models import User
 
 logger = logging.getLogger(__name__)
 
-Provider = Literal["github", "slack"]
+Provider = Literal["github", "slack", "langsmith"]
 
 RESULT_PARAM: Final = "robin_connect"
 

@@ -10,10 +10,11 @@ from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import TYPE_CHECKING
 from urllib.parse import urlencode, urlparse
+from uuid import UUID
 
 import httpx2
 from fastapi import HTTPException
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, JsonValue, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openswe.config import ENV
@@ -62,6 +63,10 @@ class LangSmithAccount(BaseModel):
     email: str = ""
     name: str = ""
     picture: str = ""
+
+    def handoff_claims(self) -> dict[str, JsonValue]:
+        """What a renewal flow keeps: only whose grant was renewed; the tokens are stored."""
+        return {"langsmith_subject": self.sub}
 
     def require_allowed_org(self, org_id: str) -> None:
         if not org_id or self.ls_org_id != org_id:
@@ -239,22 +244,26 @@ class LangSmithLogin:
         *,
         redirect_uri: str,
         redirect_to: str,
-        nonce: str,
+        nonce: str | None,
         handoff_challenge: str | None,
         handoff_port: int | None,
         connect_slack: bool = False,
+        connect_challenge: str | None = None,
+        linking_user_id: str | None = None,
     ) -> str:
         endpoints = await self.metadata()
         verifier = secrets.token_urlsafe(32)
         state = issue_state(
             redirect_to=redirect_to,
-            nonce_hash=hash_state_nonce(nonce),
+            nonce_hash=hash_state_nonce(nonce) if nonce is not None else None,
             handoff_challenge=handoff_challenge,
             handoff_port=handoff_port,
             provider="langsmith",
             encrypted_code_verifier=encrypt_token(verifier),
             redirect_uri=redirect_uri,
             connect_slack=connect_slack,
+            connect_challenge=connect_challenge,
+            linking_user_id=linking_user_id,
         )
         params = {
             "response_type": "code",
@@ -329,6 +338,50 @@ class LangSmithLogin:
             str(tokens["access_token"]), userinfo_endpoint=endpoints["userinfo_endpoint"]
         )
         return account, tokens, endpoints["token_endpoint"], requested_at
+
+    async def keep(
+        self,
+        user: User,
+        account: LangSmithAccount,
+        tokens: dict[str, object],
+        token_endpoint: str,
+        requested_at: datetime,
+    ) -> None:
+        """Store the grant a sign-in returned as ``user``'s, and retire their lost-login warning."""
+        from openswe.notifications.service import AppNotification
+
+        key = f"user:{user.id}"
+        async with refresh_guard("langsmith_login", key):
+            await self.save(
+                key,
+                tokens,
+                token_endpoint,
+                email=account.email or None,
+                requested_at=requested_at,
+            )
+            try:
+                await AppNotification.resolve(user.id, key_prefix="langsmith-login-lost:")
+            except Exception:
+                logger.warning(
+                    "Could not retire a recovered login warning",
+                    extra={"robin_user_id": str(user.id)},
+                    exc_info=True,
+                )
+
+    async def renew(
+        self, user_id: UUID | None, state: Mapping[str, object], code: str
+    ) -> LangSmithAccount:
+        """Finish a sign-in someone started to renew their own grant; refuse another account's."""
+        from openswe.users import User
+
+        account, tokens, token_endpoint, requested_at = await self.complete(state, code)
+        user = await User.for_identity("langsmith", account.sub)
+        if user is None or user.id != user_id:
+            raise HTTPException(
+                403, "Sign in to LangSmith with the account you use Robin with, then try again"
+            )
+        await self.keep(user, account, tokens, token_endpoint, requested_at)
+        return account
 
     @staticmethod
     def tokens(data: object) -> dict[str, object]:

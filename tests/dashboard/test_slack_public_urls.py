@@ -9,7 +9,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from openswe.dashboard import auth_routes, routes
+from openswe.dashboard import langsmith_login, routes
 from openswe.dashboard.langsmith_login import LangSmithAccount, LangSmithLogin
 from openswe.dashboard.oauth import COOKIE_NAME, decode_state, issue_session
 from openswe.slack import connect, oauth
@@ -155,7 +155,7 @@ def test_slack_callback_links_the_slack_identity_to_the_session_user(
         ),
     )
     monkeypatch.setattr(LangSmithLogin, "save", AsyncMock())
-    monkeypatch.setattr(auth_routes, "refresh_guard", lambda *_args: nullcontext())
+    monkeypatch.setattr(langsmith_login, "refresh_guard", lambda *_args: nullcontext())
     monkeypatch.setattr(User, "sign_in", AsyncMock(return_value=user))
     app = FastAPI()
     app.include_router(routes.router)

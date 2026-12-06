@@ -13251,6 +13251,92 @@
         ]
       }
     },
+    "/dashboard/api/langsmith/connect": {
+      "post": {
+        "description": "Renew the LangSmith grant from Robin mounted in LangSmith, which holds no Robin cookie.",
+        "operationId": "langsmith_connect_start_dashboard_api_langsmith_connect_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmbeddedConnectStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmbeddedConnectLaunch"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Langsmith Connect Start",
+        "tags": [
+          "dashboard",
+          "auth"
+        ]
+      }
+    },
+    "/dashboard/api/langsmith/connect/redeem": {
+      "post": {
+        "description": "Confirm a renewal flow the requester started; the callback already stored their grant.",
+        "operationId": "langsmith_connect_redeem_dashboard_api_langsmith_connect_redeem_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmbeddedConnectRedeem"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmbeddedConnectResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Langsmith Connect Redeem",
+        "tags": [
+          "dashboard",
+          "auth"
+        ]
+      }
+    },
     "/dashboard/api/managed-tools/bot": {
       "get": {
         "description": "What the bot kit offers runs outside private threads; credentials are managed in\nLangSmith, so this only reports them.",

@@ -5,6 +5,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
+from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
@@ -61,13 +62,11 @@ from openswe.dashboard.oauth import (
     set_state_cookie,
     valid_handoff_challenge,
 )
-from openswe.dashboard.oauth_refresh import refresh_guard
 from openswe.dashboard.principal import DashboardPrincipal
 from openswe.dashboard.profiles import (
     upsert_access_token,
 )
 from openswe.dashboard.user_preferences import get_user_preferences
-from openswe.notifications.service import AppNotification
 from openswe.slack.oauth import slack_base_url, slack_oauth_configured
 from openswe.slack.recovery import SlackRecovery
 from openswe.users import User
@@ -456,13 +455,44 @@ async def auth_langsmith_login(
     return response
 
 
+@router.post("/langsmith/connect")
+async def langsmith_connect_start(
+    body: EmbeddedConnectStart,
+    claims: EmbeddedRequesterDep,
+) -> EmbeddedConnectLaunch:
+    """Renew the LangSmith grant from Robin mounted in LangSmith, which holds no Robin cookie."""
+    if not langsmith_oauth_configured():
+        raise HTTPException(503, "LangSmith login is not configured")
+    if body.slack_recovery is not None:
+        raise HTTPException(400, "Slack recovery continues by connecting GitHub")
+    flow = await EmbeddedConnect.begin("langsmith", body, claims.user)
+    url = await LangSmithLogin().start(
+        redirect_uri=PublicOrigin.dashboard_api_base_url() + LANGSMITH_LOGIN_CALLBACK_PATH,
+        redirect_to=flow.return_url,
+        nonce=None,
+        handoff_challenge=None,
+        handoff_port=None,
+        connect_challenge=flow.challenge,
+        linking_user_id=flow.user_id,
+    )
+    return EmbeddedConnectLaunch(url=url)
+
+
+@router.post("/langsmith/connect/redeem")
+async def langsmith_connect_redeem(
+    body: EmbeddedConnectRedeem,
+    claims: EmbeddedRequesterDep,
+) -> EmbeddedConnectResult:
+    """Confirm a renewal flow the requester started; the callback already stored their grant."""
+    EmbeddedConnect.redeem("langsmith", body, claims.user)
+    return EmbeddedConnectResult(connected=True)
+
+
 @router.get("/langsmith/callback")
 async def auth_langsmith_callback(
     request: Request, state: str, code: str | None = None
 ) -> Response:
     """Finish LangSmith sign-in on the callback the LangSmith OAuth client registers."""
-    if not code:
-        raise HTTPException(400, "LangSmith sign-in was cancelled — please retry")
     payload = decode_state(state)
     if payload.get("provider") != "langsmith":
         raise HTTPException(400, "oauth provider mismatch")
@@ -471,6 +501,16 @@ async def auth_langsmith_callback(
         != PublicOrigin.dashboard_api_base_url() + LANGSMITH_LOGIN_CALLBACK_PATH
     ):
         raise HTTPException(400, "LangSmith sign-in used another callback — please retry")
+    login = LangSmithLogin()
+    flow = EmbeddedConnect.resuming(payload, "langsmith")
+    if flow is not None:
+        # The flow names whose grant this renews; no Robin session is issued.
+        return RedirectResponse(
+            flow.finish({"failure": "LangSmith sign-in was cancelled — please retry"})
+            if not code
+            else await flow.settle(login.renew(UUID(flow.user_id), payload, code)),
+            status_code=302,
+        )
     handoff = desktop_handoff_from_state(payload)
     nonce_hash = payload.get("nonce_hash")
     cookie_nonce = request.cookies.get(STATE_COOKIE_NAME)
@@ -480,7 +520,8 @@ async def auth_langsmith_callback(
         or not hmac.compare_digest(hash_state_nonce(cookie_nonce), nonce_hash)
     ):
         raise HTTPException(400, "oauth state mismatch — please retry login")
-    login = LangSmithLogin()
+    if not code:
+        raise HTTPException(400, "LangSmith sign-in was cancelled — please retry")
     account, tokens, token_endpoint, requested_at = await login.complete(payload, code)
     user = await User.sign_in(
         "langsmith",
@@ -490,23 +531,7 @@ async def auth_langsmith_callback(
         avatar_url=account.picture,
         authorization=account,
     )
-    key = f"user:{user.id}"
-    async with refresh_guard("langsmith_login", key):
-        await login.save(
-            key,
-            tokens,
-            token_endpoint,
-            email=account.email or None,
-            requested_at=requested_at,
-        )
-        try:
-            await AppNotification.resolve(user.id, key_prefix="langsmith-login-lost:")
-        except Exception:
-            logger.warning(
-                "Could not retire a recovered login warning",
-                extra={"robin_user_id": str(user.id)},
-                exc_info=True,
-            )
+    await login.keep(user, account, tokens, token_endpoint, requested_at)
     if handoff is None:
         session_jwt = issue_session(
             login=user.session_login,

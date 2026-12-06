@@ -5,16 +5,23 @@ Robin cookie in the browser that finishes consent, decides whose account is link
 only the page that started it, as the same LangSmith person, can redeem the result.
 """
 
+from collections.abc import Mapping
+from datetime import UTC, datetime
 from urllib.parse import parse_qs, urlparse
+from uuid import UUID
 
 import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
 from starlette.requests import Request
 
-from openswe.dashboard import routes
+from openswe.dashboard import auth_routes, routes
 from openswe.dashboard.authentication import DashboardAuthentication
-from openswe.dashboard.langsmith_login import LANGSMITH_ORG_DISCOVERY, LangSmithAccount
+from openswe.dashboard.langsmith_login import (
+    LANGSMITH_ORG_DISCOVERY,
+    LangSmithAccount,
+    LangSmithLogin,
+)
 from openswe.dashboard.oauth import COOKIE_NAME, issue_session, pkce_s256_challenge
 from openswe.dashboard.principal import AuthorizedClaims
 from openswe.slack import connect
@@ -184,3 +191,50 @@ async def test_cancelled_consent_tells_the_page_why(people: dict[str, User]) -> 
     )
     assert redeemed.status_code == 400
     assert redeemed.json()["detail"] == "Slack sign-in was cancelled — please retry"
+
+
+async def test_langsmith_renewal_keeps_only_the_starters_own_grant(
+    people: dict[str, User], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(auth_routes, "langsmith_oauth_configured", lambda: True)
+    signed_in_as: list[str] = []
+    kept: list[UUID] = []
+
+    async def metadata(self: LangSmithLogin) -> dict[str, str]:
+        return {"authorization_endpoint": "https://langsmith.example/authorize"}
+
+    async def complete(
+        self: LangSmithLogin, state: Mapping[str, object], code: str
+    ) -> tuple[LangSmithAccount, dict[str, object], str, datetime]:
+        account = LangSmithAccount(sub=signed_in_as[-1], ls_org_id="org-1")
+        return account, {"access_token": "t"}, "https://langsmith.example/token", datetime.now(UTC)
+
+    async def keep(self: LangSmithLogin, user: User, *_: object) -> None:
+        kept.append(user.id)
+
+    monkeypatch.setattr(LangSmithLogin, "metadata", metadata)
+    monkeypatch.setattr(LangSmithLogin, "complete", complete)
+    monkeypatch.setattr(LangSmithLogin, "keep", keep)
+
+    for account, outcome in (("ls-bob", 400), ("ls-alice", 200)):
+        signed_in_as.append(account)
+        started = await _client().post(
+            "/dashboard/api/langsmith/connect",
+            json={"return_to": _RETURN, "challenge": _CHALLENGE},
+            headers=_as("alice"),
+        )
+        state = parse_qs(urlparse(started.json()["url"]).query)["state"][0]
+        callback = await _client().get(
+            "/dashboard/api/langsmith/callback",
+            params={"code": "c", "state": state},
+            follow_redirects=False,
+        )
+        assert COOKIE_NAME not in callback.cookies, "renewal issues no Robin session"
+        result = parse_qs(urlparse(callback.headers["location"]).fragment)["robin_connect"][0]
+        redeemed = await _client().post(
+            "/dashboard/api/langsmith/connect/redeem",
+            json={"code": result, "verifier": _VERIFIER},
+            headers=_as("alice"),
+        )
+        assert redeemed.status_code == outcome
+    assert kept == [people["alice"].id]
