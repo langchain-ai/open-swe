@@ -2608,6 +2608,106 @@
         "title": "DocumentWrite",
         "type": "object"
       },
+      "EmbeddedConnectLaunch": {
+        "description": "The provider's consent page, which the page navigates to.",
+        "properties": {
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "title": "EmbeddedConnectLaunch",
+        "type": "object"
+      },
+      "EmbeddedConnectRedeem": {
+        "description": "The result code the flow returned with, and the verifier whose challenge started it.",
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "verifier": {
+            "title": "Verifier",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "verifier"
+        ],
+        "title": "EmbeddedConnectRedeem",
+        "type": "object"
+      },
+      "EmbeddedConnectResult": {
+        "description": "Whether the account is linked; otherwise the Slack recovery to offer, and why.",
+        "properties": {
+          "connected": {
+            "title": "Connected",
+            "type": "boolean"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "slack_recovery": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slack Recovery"
+          }
+        },
+        "required": [
+          "connected"
+        ],
+        "title": "EmbeddedConnectResult",
+        "type": "object"
+      },
+      "EmbeddedConnectStart": {
+        "description": "Start a connect flow that returns to ``return_to``, a page of the mounted Robin.\n\n``challenge`` is the PKCE S256 challenge of the verifier the page keeps to redeem the\nresult: ``BASE64URL(SHA256(verifier))``, unpadded.",
+        "properties": {
+          "challenge": {
+            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "title": "Challenge",
+            "type": "string"
+          },
+          "return_to": {
+            "title": "Return To",
+            "type": "string"
+          },
+          "slack_recovery": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slack Recovery"
+          }
+        },
+        "required": [
+          "return_to",
+          "challenge"
+        ],
+        "title": "EmbeddedConnectStart",
+        "type": "object"
+      },
       "EnabledReviewRepoUpdate": {
         "properties": {
           "enabled": {
@@ -12794,6 +12894,92 @@
         "tags": [
           "dashboard",
           "review"
+        ]
+      }
+    },
+    "/dashboard/api/github/connect": {
+      "post": {
+        "description": "Start linking GitHub from Robin mounted in LangSmith, which holds no Robin cookie.",
+        "operationId": "github_connect_start_dashboard_api_github_connect_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmbeddedConnectStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmbeddedConnectLaunch"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Github Connect Start",
+        "tags": [
+          "dashboard",
+          "auth"
+        ]
+      }
+    },
+    "/dashboard/api/github/connect/redeem": {
+      "post": {
+        "description": "Link the GitHub account a finished connect flow proved to the person who started it.",
+        "operationId": "github_connect_redeem_dashboard_api_github_connect_redeem_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmbeddedConnectRedeem"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmbeddedConnectResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Github Connect Redeem",
+        "tags": [
+          "dashboard",
+          "auth"
         ]
       }
     },
@@ -23885,20 +24071,27 @@
         "parameters": [
           {
             "in": "query",
-            "name": "code",
-            "required": true,
-            "schema": {
-              "title": "Code",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
             "name": "state",
             "required": true,
             "schema": {
               "title": "State",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Code"
             }
           }
         ],
@@ -24020,6 +24213,94 @@
         "summary": "Api Concierge",
         "tags": [
           "dashboard",
+          "slack"
+        ]
+      }
+    },
+    "/dashboard/api/slack/connect": {
+      "post": {
+        "description": "Start linking Slack from Robin mounted in LangSmith, which holds no Robin cookie.",
+        "operationId": "slack_connect_start_dashboard_api_slack_connect_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmbeddedConnectStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmbeddedConnectLaunch"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Slack Connect Start",
+        "tags": [
+          "dashboard",
+          "slack",
+          "slack"
+        ]
+      }
+    },
+    "/dashboard/api/slack/connect/redeem": {
+      "post": {
+        "description": "Link the Slack identity a finished connect flow proved to the person who started it.",
+        "operationId": "slack_connect_redeem_dashboard_api_slack_connect_redeem_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmbeddedConnectRedeem"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmbeddedConnectResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Slack Connect Redeem",
+        "tags": [
+          "dashboard",
+          "slack",
           "slack"
         ]
       }

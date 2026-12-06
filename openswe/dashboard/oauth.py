@@ -325,7 +325,7 @@ def hash_state_nonce(nonce: str) -> str:
 def issue_state(
     *,
     redirect_to: str,
-    nonce_hash: str,
+    nonce_hash: str | None,
     handoff_challenge: str | None = None,
     handoff_port: int | None = None,
     provider: Literal["github", "langsmith"] = "github",
@@ -334,10 +334,10 @@ def issue_state(
     connect_slack: bool = False,
     linking_user_id: str | None = None,
     slack_recovery: str | None = None,
+    connect_challenge: str | None = None,
 ) -> str:
     now = int(time.time())
     payload: dict[str, Any] = {
-        "nonce_hash": nonce_hash,
         "redirect_to": redirect_to,
         "iat": now,
         "exp": now + STATE_TTL_SECONDS,
@@ -354,6 +354,10 @@ def issue_state(
         payload["linking_user_id"] = linking_user_id
     if slack_recovery is not None:
         payload["slack_recovery"] = slack_recovery
+    if nonce_hash is not None:
+        payload["nonce_hash"] = nonce_hash
+    if connect_challenge is not None:
+        payload["connect_challenge"] = connect_challenge
     if handoff_challenge and handoff_port:
         payload["handoff_challenge"] = handoff_challenge
         payload["handoff_port"] = handoff_port
@@ -376,7 +380,7 @@ def decode_state(state: str) -> dict[str, Any]:
         raise HTTPException(400, f"invalid state: {e}") from e
 
 
-_S256_CHALLENGE = re.compile(r"[A-Za-z0-9_-]{43}")
+S256_CHALLENGE = re.compile(r"[A-Za-z0-9_-]{43}")
 
 
 def pkce_s256_challenge(verifier: str) -> str:
@@ -388,7 +392,7 @@ def valid_handoff_challenge(value: str | None) -> str | None:
     """Return the desktop app's PKCE S256 challenge, or ``None`` when absent."""
     if not value:
         return None
-    if not _S256_CHALLENGE.fullmatch(value):
+    if not S256_CHALLENGE.fullmatch(value):
         raise HTTPException(400, "invalid desktop handoff challenge")
     return value
 
@@ -484,21 +488,34 @@ def redeem_desktop_handoff(*, code: str, verifier: str) -> str:
     )
 
 
-def issue_connect_handoff(*, provider: str, challenge: str, claims: dict[str, Any]) -> str:
-    """Mint the code the browser hands back after a desktop connect flow."""
-    return _mint_handoff(challenge=challenge, claims={**claims, "provider": provider})
+# Who redeems a connect code: Robin mounted in LangSmith, which links it to the person who
+# started the flow, or the desktop app, which links it to the session it holds.
+ConnectPurpose = Literal["langsmith", "desktop"]
 
 
-def redeem_connect_handoff(*, provider: str, code: str, verifier: str) -> dict[str, Any]:
-    """Return a connect code's claims, pinned to the provider that minted them.
+def issue_connect_handoff(
+    *, provider: str, purpose: ConnectPurpose, challenge: str, claims: dict[str, Any]
+) -> str:
+    """Mint the code the browser hands back after a connect flow."""
+    return _mint_handoff(
+        challenge=challenge, claims={**claims, "provider": provider, "purpose": purpose}
+    )
 
-    Without the pin, a code from one connect flow could be redeemed by another
-    provider's endpoint.
+
+def redeem_connect_handoff(
+    *, provider: str, purpose: ConnectPurpose, code: str, verifier: str
+) -> dict[str, Any]:
+    """Return a connect code's claims, pinned to the provider and flow that minted them.
+
+    Without the pins, a code from one connect flow could be redeemed by another
+    provider's endpoint, or by a flow that links it to someone else.
     """
     payload = _decode_handoff(code=code, verifier=verifier)
     code_provider = payload.get("provider")
     if not isinstance(code_provider, str) or not hmac.compare_digest(code_provider, provider):
         raise HTTPException(400, "handoff provider mismatch")
+    if payload.get("purpose") != purpose:
+        raise HTTPException(400, "handoff purpose mismatch")
     return payload
 
 

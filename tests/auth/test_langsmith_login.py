@@ -731,6 +731,7 @@ async def test_login_without_desktop_proof_and_cross_purpose_codes_are_rejected(
     assert callback.status_code == 400
     code = oauth.issue_connect_handoff(
         provider="langsmith",
+        purpose="desktop",
         challenge=oauth.pkce_s256_challenge("verifier"),
         claims={"sub": "user:123", "user_id": "123"},
     )

@@ -8,12 +8,14 @@ user can only ever link their own Slack identity (no self-asserted spoofing).
 """
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode
 
 import httpx2
 from fastapi import HTTPException
+from pydantic import JsonValue
 
 from openswe.config import ENV
 from openswe.utils.dashboard_links import PublicOrigin
@@ -52,6 +54,20 @@ class SlackIdentity:
     email: str | None
     email_verified: bool
     name: str | None
+
+    def handoff_claims(self) -> dict[str, JsonValue]:
+        """What a connect flow keeps of this identity until the person who started it redeems it."""
+        return {"slack_user_id": self.user_id, "email": self.email, "team_id": self.team_id}
+
+    @staticmethod
+    def linked(claims: Mapping[str, object]) -> tuple[str, str, str]:
+        """The Slack user, verified email and team kept in ``claims``."""
+        slack_user_id = claims.get("slack_user_id")
+        email = claims.get("email")
+        team_id = claims.get("team_id")
+        if not isinstance(slack_user_id, str) or not isinstance(email, str):
+            raise HTTPException(400, "malformed handoff code")
+        return slack_user_id, email, team_id if isinstance(team_id, str) else ""
 
 
 def build_authorize_url(*, redirect_uri: str, state: str) -> str:

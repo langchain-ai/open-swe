@@ -4,11 +4,13 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Self
+from urllib.parse import urlencode
 
 from fastapi import HTTPException
-from pydantic import ValidationError
+from pydantic import JsonValue, ValidationError
 
 from openswe.dashboard.oauth import (
+    GITHUB_CALLBACK_PATH,
     GithubUser,
     enforce_github_login_gate,
     exchange_code,
@@ -20,6 +22,7 @@ from openswe.dashboard.profiles import upsert_access_token_from_github_response
 from openswe.encryption import decrypt_token, encrypt_token
 from openswe.slack.recovery import SlackRecovery
 from openswe.users import AccountConflict, User
+from openswe.utils.dashboard_links import PublicOrigin
 
 
 @dataclass(frozen=True)
@@ -29,6 +32,18 @@ class GitHubLink:
     account: GithubUser
     email: str
     tokens: Mapping[str, object]
+
+    @staticmethod
+    def consent_url(authorize_url: str, client_id: str, state: str) -> str:
+        """GitHub's consent page, returning ``state`` to this deployment's callback."""
+        query = urlencode(
+            {
+                "client_id": client_id,
+                "redirect_uri": f"{PublicOrigin.dashboard_api_base_url()}{GITHUB_CALLBACK_PATH}",
+                "state": state,
+            }
+        )
+        return f"{authorize_url}?{query}"
 
     @classmethod
     async def from_code(cls, code: str) -> Self:
@@ -42,7 +57,7 @@ class GitHubLink:
         await enforce_github_login_gate(account.login)
         return cls(account, email or "", tokens)
 
-    def handoff_claims(self) -> dict[str, object]:
+    def handoff_claims(self) -> dict[str, JsonValue]:
         """Claims for a desktop handoff code, whose URL a browser records: tokens stay encrypted."""
         return {
             "github": self.account.model_dump(),

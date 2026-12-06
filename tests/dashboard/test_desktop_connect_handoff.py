@@ -21,7 +21,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from openswe.dashboard import routes
-from openswe.dashboard.oauth import COOKIE_NAME, issue_session
+from openswe.dashboard.oauth import COOKIE_NAME, issue_connect_handoff, issue_session
 from openswe.slack import connect
 from openswe.slack.oauth import SlackIdentity
 from openswe.slack.recovery import SlackRecovery
@@ -130,6 +130,22 @@ def test_desktop_slack_connect_links_under_the_session_the_app_holds(
         )
         assert wrong_provider.status_code == 400
 
+        # The same proof minted for Robin mounted in LangSmith links to whoever started
+        # that flow, so the app's session must not take it.
+        page_code = issue_connect_handoff(
+            provider="slack",
+            purpose="langsmith",
+            challenge=_CHALLENGE,
+            claims=jwt.decode(handoff, "test-secret", algorithms=["HS256"]),
+        )
+        wrong_purpose = client.post(
+            "/dashboard/api/slack/desktop/exchange",
+            json={"code": page_code, "verifier": _VERIFIER},
+            headers=_APP_ORIGIN,
+        )
+        assert wrong_purpose.status_code == 400
+        assert links == []
+
         exchange = client.post(
             "/dashboard/api/slack/desktop/exchange",
             json={"code": handoff, "verifier": _VERIFIER},
@@ -155,6 +171,7 @@ def test_desktop_slack_connect_links_under_the_session_the_app_holds(
         "email",
         "team_id",
         "provider",
+        "purpose",
         "challenge",
         "iat",
         "exp",

@@ -8,6 +8,14 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse, Response
 
 from openswe.dashboard.deps import SESSION_DEP
+from openswe.dashboard.embedded_connect import (
+    EmbeddedConnect,
+    EmbeddedConnectLaunch,
+    EmbeddedConnectRedeem,
+    EmbeddedConnectResult,
+    EmbeddedConnectStart,
+    EmbeddedRequesterDep,
+)
 from openswe.dashboard.oauth import (
     STATE_TTL_SECONDS,
     DesktopConnectExchange,
@@ -95,35 +103,81 @@ async def slack_login(
     return response
 
 
+@router.post("/slack/connect")
+async def slack_connect_start(
+    body: EmbeddedConnectStart,
+    claims: EmbeddedRequesterDep,
+) -> EmbeddedConnectLaunch:
+    """Start linking Slack from Robin mounted in LangSmith, which holds no Robin cookie."""
+    if not slack_oauth_configured():
+        raise HTTPException(500, "Slack OAuth is not configured")
+    if body.slack_recovery is not None:
+        raise HTTPException(400, "Slack recovery continues by connecting GitHub")
+    flow = await EmbeddedConnect.begin("slack", body, claims.user)
+    return EmbeddedConnectLaunch(
+        url=build_authorize_url(
+            redirect_uri=f"{slack_base_url()}/dashboard/api/slack/callback", state=flow.state()
+        )
+    )
+
+
+@router.post("/slack/connect/redeem")
+async def slack_connect_redeem(
+    body: EmbeddedConnectRedeem,
+    claims: EmbeddedRequesterDep,
+) -> EmbeddedConnectResult:
+    """Link the Slack identity a finished connect flow proved to the person who started it."""
+    slack_user_id, email, team_id = SlackIdentity.linked(
+        EmbeddedConnect.redeem("slack", body, claims.user)
+    )
+    try:
+        await _link_slack_identity(
+            claims, slack_user_id=slack_user_id, email=email, team_id=team_id
+        )
+    except HTTPException as exc:
+        if exc.status_code != 409 or not isinstance(exc.detail, dict):
+            raise
+        return EmbeddedConnectResult(connected=False, slack_recovery=exc.detail["recovery_token"])
+    return EmbeddedConnectResult(connected=True)
+
+
 @router.get("/slack/callback")
 async def slack_callback(
     request: Request,
-    code: str,
     state: str,
+    code: str | None = None,
 ) -> RedirectResponse:
     """Link the verified Slack identity to the signed-in Robin person."""
     state_payload = decode_state(state)
     handoff = desktop_handoff_from_state(state_payload)
 
     if handoff is not None:
+        if code is None:
+            raise HTTPException(400, "Slack sign-in was cancelled — please retry")
         # Hand the verified identity back over the loopback port, for the app
         # to redeem under the session it holds.
         challenge, port = handoff
         identity = await _verified_slack_identity(code)
         handoff_code = issue_connect_handoff(
             provider="slack",
+            purpose="desktop",
             challenge=challenge,
-            claims={
-                "slack_user_id": identity.user_id,
-                "email": identity.email,
-                "team_id": identity.team_id,
-            },
+            claims=identity.handoff_claims(),
         )
         response = RedirectResponse(desktop_callback_url(port, handoff_code), status_code=302)
         _clear_slack_state_cookie(response)
         return response
 
-    session = await require_session(request)
+    flow = EmbeddedConnect.resuming(state_payload, "slack")
+    if flow is not None:
+        # The flow, not a Robin cookie this browser may hold, names who started it.
+        return RedirectResponse(
+            flow.finish({"failure": "Slack sign-in was cancelled — please retry"})
+            if code is None
+            else await flow.settle(_verified_slack_identity(code)),
+            status_code=302,
+        )
+
     nonce_hash = state_payload.get("nonce_hash")
     cookie_nonce = request.cookies.get(SLACK_STATE_COOKIE_NAME)
     if (
@@ -133,6 +187,9 @@ async def slack_callback(
     ):
         raise HTTPException(400, "oauth state mismatch — please retry")
 
+    session = await require_session(request)
+    if code is None:
+        raise HTTPException(400, "Slack sign-in was cancelled — please retry")
     user = await DashboardPrincipal.from_session(session).user()
     if user is None or state_payload.get("linking_user_id") != str(user.id):
         raise HTTPException(400, "Robin account changed — please restart Slack sign-in")
@@ -196,17 +253,9 @@ async def slack_desktop_exchange(
     session: dict[str, Any] = SESSION_DEP,
 ) -> dict[str, Any]:
     """Finish a desktop Slack link with the app's own session."""
-    claims = redeem_connect_handoff(provider="slack", code=body.code, verifier=body.verifier)
-    slack_user_id = claims.get("slack_user_id")
-    email = claims.get("email")
-    team_id = claims.get("team_id")
-    if not isinstance(slack_user_id, str) or not isinstance(email, str):
-        raise HTTPException(400, "malformed handoff code")
-
-    await _link_slack_identity(
-        session,
-        slack_user_id=slack_user_id,
-        email=email,
-        team_id=team_id if isinstance(team_id, str) else "",
+    claims = redeem_connect_handoff(
+        provider="slack", purpose="desktop", code=body.code, verifier=body.verifier
     )
+    slack_user_id, email, team_id = SlackIdentity.linked(claims)
+    await _link_slack_identity(session, slack_user_id=slack_user_id, email=email, team_id=team_id)
     return {"connected": True}

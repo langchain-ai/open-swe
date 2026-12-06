@@ -13,6 +13,14 @@ from pydantic import BaseModel
 from openswe.config import ENV
 from openswe.dashboard.deps import SESSION_DEP, DashboardReadDep, session_is_admin
 from openswe.dashboard.dev_login import GhUnavailable, dev_login_enabled, gh_credentials
+from openswe.dashboard.embedded_connect import (
+    EmbeddedConnect,
+    EmbeddedConnectLaunch,
+    EmbeddedConnectRedeem,
+    EmbeddedConnectResult,
+    EmbeddedConnectStart,
+    EmbeddedRequesterDep,
+)
 from openswe.dashboard.github_link import GitHubLink
 from openswe.dashboard.langsmith_login import (
     LANGSMITH_LOGIN_CALLBACK_PATH,
@@ -23,7 +31,6 @@ from openswe.dashboard.langsmith_oauth import langsmith_oauth_configured
 from openswe.dashboard.oauth import (
     COOKIE_NAME,
     DESKTOP_APP_ORIGINS,
-    GITHUB_CALLBACK_PATH,
     MCP_SIGN_IN_CALLBACK_PATH,
     SESSION_TTL_SECONDS,
     STATE_COOKIE_NAME,
@@ -126,16 +133,52 @@ async def github_link_login(
         handoff_port=desktop_port,
         slack_recovery=slack_recovery,
     )
-    query = urlencode(
-        {
-            "client_id": client_id,
-            "redirect_uri": f"{PublicOrigin.dashboard_api_base_url()}{GITHUB_CALLBACK_PATH}",
-            "state": state,
-        }
+    response = RedirectResponse(
+        GitHubLink.consent_url(GITHUB_AUTHORIZE_URL, client_id, state), status_code=302
     )
-    response = RedirectResponse(f"{GITHUB_AUTHORIZE_URL}?{query}", status_code=302)
     set_state_cookie(response, nonce)
     return response
+
+
+@router.post("/github/connect")
+async def github_connect_start(
+    body: EmbeddedConnectStart,
+    claims: EmbeddedRequesterDep,
+) -> EmbeddedConnectLaunch:
+    """Start linking GitHub from Robin mounted in LangSmith, which holds no Robin cookie."""
+    client_id = ENV.GITHUB_APP_CLIENT_ID.get()
+    if not client_id:
+        raise HTTPException(500, "GITHUB_APP_CLIENT_ID not configured")
+    if body.slack_recovery:
+        await SlackRecovery.read(body.slack_recovery, claims.user.id)
+    flow = await EmbeddedConnect.begin("github", body, claims.user)
+    return EmbeddedConnectLaunch(
+        url=GitHubLink.consent_url(GITHUB_AUTHORIZE_URL, client_id, flow.state())
+    )
+
+
+@router.post("/github/connect/redeem")
+async def github_connect_redeem(
+    body: EmbeddedConnectRedeem,
+    claims: EmbeddedRequesterDep,
+) -> EmbeddedConnectResult:
+    """Link the GitHub account a finished connect flow proved to the person who started it."""
+    result = EmbeddedConnect.redeem("github", body, claims.user)
+    recovery = result.get("slack_recovery")
+    slack_recovery = recovery if isinstance(recovery, str) else None
+    try:
+        await GitHubLink.from_handoff(result).join(
+            DashboardPrincipal.from_session(claims), slack_recovery=slack_recovery
+        )
+    except HTTPException as exc:
+        if not slack_recovery or exc.status_code not in {400, 409}:
+            raise
+        return EmbeddedConnectResult(
+            connected=False,
+            slack_recovery=slack_recovery,
+            error=EmbeddedConnect.failure_message(exc),
+        )
+    return EmbeddedConnectResult(connected=True)
 
 
 @router.post("/github/desktop/exchange")
@@ -143,7 +186,9 @@ async def github_link_desktop_exchange(
     body: DesktopConnectExchange, response: Response, session: dict[str, Any] = SESSION_DEP
 ) -> dict[str, Any]:
     """Finish a desktop GitHub link with the app's own session."""
-    claims = redeem_connect_handoff(provider="github", code=body.code, verifier=body.verifier)
+    claims = redeem_connect_handoff(
+        provider="github", purpose="desktop", code=body.code, verifier=body.verifier
+    )
     principal = DashboardPrincipal.from_session(session)
     recovery = claims.get("slack_recovery")
     user = await GitHubLink.from_handoff(claims).join(
@@ -196,11 +241,20 @@ async def auth_callback(request: Request, state: str, code: str | None = None) -
     if not is_dashboard_state(state):
         # The GitHub App has this one callback, so MCP sign-ins return here too.
         return RedirectResponse(f"{MCP_SIGN_IN_CALLBACK_PATH}?{request.url.query}", 302)
-    if code is None:
-        raise HTTPException(400, "GitHub linking was cancelled — please retry")
     state_payload = decode_state(state)
     if state_payload.get("provider", "github") != "github":
         raise HTTPException(400, "oauth provider mismatch")
+    flow = EmbeddedConnect.resuming(state_payload, "github")
+    if flow is not None:
+        # The flow, not a Robin cookie this browser may hold, names who started it.
+        return RedirectResponse(
+            flow.finish({"failure": "GitHub linking was cancelled — please retry"})
+            if code is None
+            else await flow.settle(GitHubLink.from_code(code)),
+            status_code=302,
+        )
+    if code is None:
+        raise HTTPException(400, "GitHub linking was cancelled — please retry")
     state_nonce_hash = state_payload.get("nonce_hash")
     cookie_nonce = request.cookies.get(STATE_COOKIE_NAME)
     handoff = desktop_handoff_from_state(state_payload)
@@ -221,6 +275,7 @@ async def auth_callback(request: Request, state: str, code: str | None = None) -
         challenge, port = handoff
         handoff_code = issue_connect_handoff(
             provider="github",
+            purpose="desktop",
             challenge=challenge,
             claims={**link.handoff_claims(), "slack_recovery": slack_recovery},
         )
