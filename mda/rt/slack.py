@@ -64,6 +64,8 @@ from rt.slack_choices import SlackChoiceMessage
 from rt.slack_message import Breakout, ParsedSlackMessage, SlackAction
 
 EXTERNAL_CHANNEL: Final = "Robin does not operate in channels with external participants."
+# Nothing redelivers a message whose turn failed to start, so the person hears it.
+TURN_FAILED: Final = "Something went wrong before I could start on this. Mention me to retry."
 #: The message subtypes this channel starts runs for, as Trigger Server forwards them.
 _STARTED_SUBTYPES: Final = frozenset({"", "file_share"})
 #: The subtypes an untagged message in a listening channel or a solo thread counts with.
@@ -325,6 +327,18 @@ async def start_turn(
                 send,
                 early,
             )
+        except Exception as exc:
+            send.no_run("failed", error=f"{type(exc).__name__}: {exc}")
+            logger.exception(
+                "Slack turn failed to start",
+                extra={
+                    "slack_delivery_id": event.delivery_id,
+                    "slack_channel_id": message.channel_id,
+                    "slack_message_ts": message.message_ts,
+                },
+            )
+            # A person can retry; a bot's post can't, and the note would be noise under it.
+            return None if message.bot_id or not message.user_id else reply(TURN_FAILED)
         except BaseException as exc:
             send.no_run("failed", error=f"{type(exc).__name__}: {exc}")
             raise
@@ -495,11 +509,12 @@ async def _start_turn(
     with send.step("read_slack_thread"):
         # What the conversation's thread holds. A concierge DM's runs go on another thread,
         # whose state the handler can't read.
+        state_read = True
         if facts.concierge:
             history, state = await early.history(message.channel_id, context_ts), None
         else:
-            history, state = await asyncio.gather(
-                early.history(message.channel_id, context_ts), thread.get_state()
+            history, (state, state_read) = await asyncio.gather(
+                early.history(message.channel_id, context_ts), _conversation_state(thread)
             )
         current = next(
             (item for item in history if str(item.get("ts")) == message.message_ts), None
@@ -535,7 +550,7 @@ async def _start_turn(
             bot_user_id,
             bot_username,
             treat_all_messages_as_mentions=turn.treat_all_messages_as_mentions,
-            held_timestamps=None if facts.concierge else _held_timestamps(state),
+            held_timestamps=None if facts.concierge or not state_read else _held_timestamps(state),
         )
         context_user_ids = [user for item in context if (user := _text(item.get("user")))]
         texts = [
@@ -613,7 +628,7 @@ async def _start_turn(
         if start.thread_id not in {None, thread.id}:
             state = None
         elif facts.concierge:
-            state = await thread.get_state()
+            state, _ = await _conversation_state(thread)
         visible, dispatched = slack_prompt.dispatched_context(state)
         described = {message.user_id} if prompt.first_turn else set(prompt.person_ids)
         run_input = slack_prompt.build_input(
@@ -714,6 +729,23 @@ async def start_edit(
     if start.declined is not None:
         return reply(decline_text(start.declined))
     return run_result(start)
+
+
+async def _conversation_state(thread: SlackChannelThread) -> tuple[Any, bool]:
+    """The conversation thread's state, and whether it could be read.
+
+    One that can't be read doesn't hold the turn back: its context is chosen as for a
+    thread that records no Slack timestamps, and the prompt may repeat what earlier runs
+    saw.
+    """
+    try:
+        return await thread.get_state(), True
+    except Exception as error:  # noqa: BLE001 - the message is still answered
+        logger.warning(
+            "Could not read the conversation a Slack turn continues (%s)",
+            type(error).__name__,
+        )
+        return None, False
 
 
 def _held_timestamps(state: Any) -> set[str] | None:

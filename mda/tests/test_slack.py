@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any, Literal, cast
 
+import httpx
 import pytest
 import rt.slack as slack
 import rt.slack_choices as choices
@@ -806,6 +807,75 @@ def test_a_branch_whose_conversation_cant_be_read_is_still_answered(
 
     assert run["input"] == built.input
     assert "Could not read the conversation a Slack branch starts with" in caplog.text
+
+
+@pytest.mark.usefixtures("slack_reads")
+def test_a_turn_whose_conversation_cant_be_read_still_starts(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    backend = _backend(monkeypatch, SlackTurnStarted(run=_RUN, prompt=_PROMPT))
+
+    async def unreadable() -> ThreadState | None:
+        raise httpx.ConnectError("All connection attempts failed")
+
+    thread = _thread()
+    object.__setattr__(thread, "_get_state", unreadable)
+
+    with caplog.at_level("WARNING"):
+        [run] = cast(list[ChannelRun], asyncio.run(slack.start_turn(_event(), thread)))
+
+    assert len(backend.turns) == 1
+    assert "@openswe and the tests too" in _texts(cast(Mapping[str, Any], run["input"]))
+    assert "Could not read the conversation a Slack turn continues" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("event", "facts", "told"),
+    [
+        (_event(), SlackMessageFacts(conversation="mda"), True),
+        # Untagged, in a listening channel whose judge said Robin answers it.
+        (
+            _event("the build is red, why?", key="message"),
+            SlackMessageFacts(conversation="new", listening_channel=True),
+            True,
+        ),
+        (
+            _bot_event("", {"title": "CPU is high", "text": "<@UBOT> investigate this alert"}),
+            SlackMessageFacts(allowed_bot=True, bot_name="Datadog", conversation="mda"),
+            False,
+        ),
+    ],
+    ids=["mention", "listening-channel", "bot"],
+)
+@pytest.mark.usefixtures("slack_reads")
+def test_a_turn_that_fails_to_start_tells_the_person(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    event: SlackMessageEvent,
+    facts: SlackMessageFacts,
+    told: bool,
+) -> None:
+    backend = _backend(monkeypatch, SlackTurnStarted(run=_RUN, prompt=_PROMPT), facts)
+
+    async def failing(
+        endpoint: Endpoint[BaseModel, BaseModel], request: BaseModel, *, msg_id: str
+    ) -> BaseModel:
+        if endpoint is START_SLACK_TURN:
+            raise RuntimeError("backend is down")
+        return await backend(endpoint, request, msg_id=msg_id)
+
+    monkeypatch.setattr(slack, "ask_backend", failing)
+
+    with caplog.at_level("ERROR"):
+        result = asyncio.run(slack.start_turn(event, _thread()))
+
+    assert len(backend.turns) == 0
+    if told:
+        assert isinstance(result, ChannelReplyResult)
+        assert result.message == {"type": "content", "content": slack.TURN_FAILED}
+    else:
+        assert result is None
+    assert "Slack turn failed to start" in caplog.text
 
 
 @pytest.mark.parametrize(
