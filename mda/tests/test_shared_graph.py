@@ -2115,6 +2115,7 @@ async def test_only_app_requested_reviews_receive_browser_tools_and_instructions
     """Only app-requested reviews get browser tools and instructions."""
     offered: dict[str, set[str]] = {}
     instructed: dict[str, bool] = {}
+    refused: set[str] = set()
 
     def bind(
         model: GenericFakeChatModel, tools: list[BaseTool], **kwargs: object
@@ -2128,7 +2129,10 @@ async def test_only_app_requested_reviews_receive_browser_tools_and_instructions
         bearer = current_run().bearer or ""
         system = "\n".join(m.text for m in messages if isinstance(m, SystemMessage))
         instructed[bearer] = "browser_snapshot" in system
-        browsed = any(isinstance(message, ToolMessage) for message in messages)
+        results = [message for message in messages if isinstance(message, ToolMessage)]
+        browsed = bool(results)
+        if any(result.status == "error" for result in results):
+            refused.add(bearer)
         if "browser_snapshot" in offered[bearer] and not browsed:
             reply = AIMessage(
                 content="", tool_calls=[ToolCall(name="browser_snapshot", args={}, id="look")]
@@ -2152,14 +2156,20 @@ async def test_only_app_requested_reviews_receive_browser_tools_and_instructions
     review_browser = BrowserSpec(session_domains=["review.example.com"])
     capturing = _catalog("lookup", "grant").model_copy(update={"browser": review_browser})
     await _run(store, "captured", _context("reviewer", "capturing", capturing))
+    # A run of a thread whose apps browse is offered the browser, so its prompt matches the
+    # runs that browse, but may not use it.
+    idle = _catalog("lookup", "grant").model_copy(update={"browser_offered": True})
+    await _run(store, "offered", _context("reviewer", "offering", idle))
     await _run(store, "browsed", _context("agent", "agent", _catalog("lookup", "grant")))
     await asyncio.sleep(0)
 
     tools = {"browser_run", "browser_snapshot", "browser_screenshot"}
     assert tools <= offered["capturing"] and "browser_handoff" not in offered["capturing"]
+    assert offered["offering"] == offered["capturing"]
     for run in ("agent", "reviewer"):
         assert not {name for name in offered[run] if name.startswith("browser_")}
-    assert instructed == {"agent": False, "capturing": True, "reviewer": False}
+    assert instructed == {"agent": False, "capturing": True, "offering": True, "reviewer": False}
+    assert refused == {"offering"}
     captured = mda_browser._browser_name("thread:captured")
     assert sorted(browsers) == sorted([(captured, False), (captured, True)])
 

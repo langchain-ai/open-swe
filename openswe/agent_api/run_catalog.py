@@ -311,6 +311,7 @@ class RunCatalog:
                 checks=list(surface.file_checks),
             ),
             browser=surface.browser,
+            browser_offered=surface.browser_offered,
             worker_webhook=COMPLETION_WEBHOOK_URL if surface.delegates else None,
             skill_sources=list(surface.skill_sources),
             inbox=surface.inbox,

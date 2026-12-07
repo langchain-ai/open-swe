@@ -1015,7 +1015,7 @@ async def prepare_reviewer_run(
         scoped_agents_md=scoped_agents_md,
         api_standards_skill=api_standards_skill,
         skills_prompt=checkout.skills_prompt,
-        review_apps=await ReviewApps.of(cfg),
+        review_apps=(configured_apps := await ReviewApps.configured(cfg)),
         concise_findings=bool(repo_owner and repo_name)
         and await PullRequest.concise_for_repo(repo_owner, repo_name),
     )
@@ -1028,6 +1028,12 @@ async def prepare_reviewer_run(
             ),
             thread=system_prompt.thread,
         )
+    # Which configured apps this run works for: the system prompt names them all, so it
+    # stays the same from run to run.
+    run_apps_note = ""
+    if configured_apps is not None:
+        run_apps = await ReviewApps.of(cfg)
+        run_apps_note = prompt("reviewer/run-apps", apps=run_apps.apps if run_apps else [])
     run_context = prompt(
         "reviewer/run-context",
         blocks=[
@@ -1042,6 +1048,7 @@ async def prepare_reviewer_run(
                     head_sha=head_sha,
                 ),
                 review_context,
+                run_apps_note,
             )
             if block
         ],
@@ -1176,6 +1183,8 @@ async def reviewer_catalog(config: RunnableConfig, surface: ToolSurface) -> None
     models = await resolve_reviewer_models(cfg)
 
     surface.base_tools = reviewer_tools()
+    if (offered := await ReviewAppTools.of_thread(cfg)) is not None:
+        await offered.offer_always(surface)
     if (app_tools := await ReviewAppTools.of_run(cfg)) is not None:
         await app_tools.offer(surface)
     surface.inbox = InboxSpec(surface=WEB_REPLY_SURFACE, model_id=cfg.agent_model_id)

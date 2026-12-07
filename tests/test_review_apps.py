@@ -1750,6 +1750,42 @@ async def test_only_a_review_that_works_for_apps_gets_their_tools_and_browser(
 
 
 @pytest.mark.usefixtures("registry_db", "saved_thread_scope")
+async def test_every_run_of_a_review_thread_offers_its_apps_tools_and_browser(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run whose apps do no work offers the same tools, disabled, so the prompt cache holds."""
+    _instance_settings(monkeypatch, review_browser_session_tool="hub_mint_session")
+    configured = _apps()
+    monkeypatch.setattr(ReviewApps, "configured", AsyncMock(return_value=configured))
+    monkeypatch.setattr(reviewer, "cached_settings", AsyncMock(return_value=Settings({})))
+    loaded = MCPTools([_mcp_tool("mcp_lmt_hub_mint_session", "hub_mint_session")])
+    monkeypatch.setattr(review_browser_module, "load_mcp_tools", AsyncMock(return_value=loaded))
+    config = _base_config()
+    config["configurable"].update(
+        {"repo": {"owner": "acme", "name": "widgets"}, "pr_number": 7, "head_sha": "b" * 40}
+    )
+    app_tools = {"record_app_review_outcome", "save_app_document", "mcp_lmt_hub_mint_session"}
+    surfaces: dict[bool, ToolSurface] = {}
+    for works in (True, False):
+        monkeypatch.setattr(ReviewApps, "of", AsyncMock(return_value=configured if works else None))
+        surface = surfaces[works] = ToolSurface()
+        await reviewer.reviewer_catalog(config, surface)
+        await surface.prepare()
+
+    offered = {
+        works: [tool.name for tool in surface.catalog()] for works, surface in surfaces.items()
+    }
+    assert offered[True] == offered[False]
+    assert app_tools <= set(offered[True])
+    assert surfaces[True].disabled() == frozenset()
+    assert surfaces[False].disabled() == app_tools
+    # The browser is offered to both, but only the run whose apps browse may use it.
+    assert surfaces[True].browser_offered and surfaces[False].browser_offered
+    assert surfaces[True].browser is not None
+    assert surfaces[False].browser is None
+
+
+@pytest.mark.usefixtures("registry_db", "saved_thread_scope")
 @pytest.mark.parametrize("event", [None, "preview_ready"])
 async def test_a_run_for_a_deployed_preview_cannot_change_the_reviews_findings(
     monkeypatch: pytest.MonkeyPatch, event: str | None

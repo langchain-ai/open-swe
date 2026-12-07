@@ -262,14 +262,14 @@ class ReviewApps:
         return found if found is not None and found.apps else None
 
     @classmethod
-    async def triaged(cls, cfg: RunConfig) -> Self | None:
-        """The global review apps split by changed paths and each app's triage; None when
-        none are configured. A push's re-review leaves apps that browse to the run for the
-        commit's deployed preview when one will start."""
-        if cfg.is_eval or cfg.repo is None or cfg.pr_number is None or not cfg.head_sha:
+    async def configured(cls, cfg: RunConfig) -> Self | None:
+        """Every app a review of this pull request may work for, before its paths, triage or
+        preview leave any out; None when none are configured. Each run of a review thread
+        offers all their tools and instructions, so its prompt stays the same from run to
+        run and keeps the provider's cache, and works only for those ``of`` gives."""
+        if cfg.is_eval or cfg.repo is None or cfg.pr_number is None:
             return None
-        settings = await cached_settings()
-        pinned = settings.review_app_releases
+        pinned = (await cached_settings()).review_app_releases
         if not pinned:
             return None
         name = f"{cfg.repo.owner}/{cfg.repo.name}"
@@ -281,6 +281,24 @@ class ReviewApps:
             for release in await PluginApps.releases(pinned)
             if (app := ReviewApp.of(release)) is not None
         )
+        if not apps:
+            return None
+        return cls(apps, normalize_repo_full_name(name).lower(), cfg.pr_number)
+
+    @classmethod
+    async def triaged(cls, cfg: RunConfig) -> Self | None:
+        """The global review apps split by changed paths and each app's triage; None when
+        none are configured. A push's re-review leaves apps that browse to the run for the
+        commit's deployed preview when one will start."""
+        if (
+            cfg.repo is None
+            or cfg.pr_number is None
+            or not cfg.head_sha
+            or (configured := await cls.configured(cfg)) is None
+        ):
+            return None
+        settings = await cached_settings()
+        apps = configured.apps
         if (
             cfg.source == "github_push"
             and cfg.re_review
@@ -291,7 +309,7 @@ class ReviewApps:
             apps = tuple(app for app in apps if not app.step.browser)
         if not apps:
             return None
-        repository_name = normalize_repo_full_name(name).lower()
+        repository_name = configured.repository
         files = (
             await cls.listed_files(cfg.repo.owner, cfg.repo.name, cfg.pr_number)
             if any(app.step.paths or app.step.triage for app in apps)

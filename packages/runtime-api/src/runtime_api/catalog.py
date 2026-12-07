@@ -428,6 +428,10 @@ class Catalog(BaseModel):
     files: FilesSpec = FilesSpec()
     # A review's browser; None gives a review none. The coding agent always has its own.
     browser: BrowserSpec | None = None
+    # Whether a review offers the browser's tools and instructions without ``browser``, so
+    # every run of a thread whose apps browse offers the same; only a run with ``browser``
+    # may use them.
+    browser_offered: bool = False
     # Where the Agent Server reports a launched worker's run ending; None launches none.
     worker_webhook: str | None = None
     # The most model calls one run of the graph makes; None leaves it to the runtime.

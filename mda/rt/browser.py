@@ -6,7 +6,10 @@ can open the browser from the thread's Browser panel before the agent has, and
 again once the agent first browses, so the panel opens on its own.
 
 A review has a browser only when its catalog asks for it (``Catalog.browser``),
-for an app it works for. The pages it opens
+for an app it works for. A thread whose apps browse offers the browser's tools and
+instructions on every run (``Catalog.browser_offered``), so its prompt stays the same
+from run to run and keeps the provider's cache; a run without ``Catalog.browser``
+refuses them. The pages it opens
 run code the pull request's author wrote, so a review's browser never reaches the
 review's sandbox, and takes sign-in sessions only for the domains its catalog names.
 """
@@ -145,6 +148,16 @@ class ReportedBrowserMiddleware(BrowserMiddleware):
         """Whether the run in progress browses."""
         return self._always or self._review_browser() is not None
 
+    def _offered(self) -> bool:
+        """Whether the run in progress offers the browser, used or not."""
+        if self._active():
+            return True
+        if not self._enabled:
+            return False
+        with contextlib.suppress(BackendCallError):  # outside an Open SWE run
+            return self._backend.run.catalog.browser_offered
+        return False
+
     def _may_sign_in(self, host: str) -> bool:
         """Whether the run may install a session for ``host``: a review only on its domains."""
         if self._always:
@@ -173,8 +186,10 @@ class ReportedBrowserMiddleware(BrowserMiddleware):
         request: ModelRequest[None],
         handler: Callable[[ModelRequest[None]], Awaitable[ModelResponse[object]]],
     ) -> ModelResponse[object]:
-        # The browser's tools and instructions only in a run that browses.
-        if not self._active():
+        # The browser's tools and instructions only in a run that offers it; a review
+        # thread whose apps browse offers it on every run, and refuses its calls in a run
+        # that doesn't browse (``awrap_tool_call``).
+        if not self._offered():
             offered = [
                 tool for tool in request.tools if getattr(tool, "name", None) not in self._names
             ]

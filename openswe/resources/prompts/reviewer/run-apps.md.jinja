@@ -1,0 +1,12 @@
+## Apps this run works for
+
+{% if apps %}
+{% for app in apps %}
+- {{ app.name | tojson }} (`app: "{{ app.id }}"`)
+{% endfor %}
+
+Do only these apps' work in this run, and record an outcome for each.
+{% else %}
+None.
+Do no app's work in this run: call no app tool and don't use the browser.
+{% endif %}

@@ -35,6 +35,24 @@ class ReviewAppTools:
         apps = await ReviewApps.of(cfg)
         return None if apps is None else ReviewAppTools(apps)
 
+    @staticmethod
+    async def of_thread(cfg: RunConfig) -> ReviewAppTools | None:
+        """The tools of every app the review's thread may work for; None when none may."""
+        apps = await ReviewApps.configured(cfg)
+        return None if apps is None else ReviewAppTools(apps)
+
+    async def offer_always(self, surface: ToolSurface) -> None:
+        """Offers these tools, and the browser when an app browses, to every run of the
+        thread, so its tools and prompt stay the same from run to run and keep the provider's
+        cache. A run whose own apps don't use one has it disabled: ``offer`` gives a run
+        only its own, and the browser works only in a run with ``surface.browser``."""
+        session_tools = await ReviewBrowser.sign_in() if self.apps.browses else []
+        surface.always_offered = {
+            **surface.always_offered,
+            **{tool.name: tool for tool in (*self.tools, *session_tools)},
+        }
+        surface.browser_offered = self.apps.browses
+
     async def offer(self, surface: ToolSurface) -> None:
         """Adds these tools to ``surface``, with the browser and its sign-in when an app
         browses."""

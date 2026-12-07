@@ -112,6 +112,9 @@ class ToolSurface:
     mcp_servers: Sequence[McpServerSpec] = ()
     # A review's browser; None gives a review none. The coding agent always has its own.
     browser: BrowserSpec | None = None
+    # Whether a review offers the browser's tools and instructions even in a run without
+    # ``browser``, which refuses them, so its prompt stays the same from run to run.
+    browser_offered: bool = False
     models: SurfaceModels | None = None
     subagents: Sequence[SurfaceSubagent] = ()
     # Where the run's skills are in the thread's files, a later source's skill taking the
