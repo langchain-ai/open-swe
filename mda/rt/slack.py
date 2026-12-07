@@ -410,8 +410,8 @@ def _decide(
     listening_channel = facts.listening_channel and not dm
     listening = listening_channel and is_message and not explicit
     leading = _LEADING_MENTION.match(message.text)
-    if not dm and not bot and leading and leading[1] != bot_user_id:
-        # Addressed to another person.
+    if not dm and not bot and not explicit and leading and leading[1] != bot_user_id:
+        # Addressed to another person; tagging the agent anywhere still asks it.
         return unaddressed
     direct_message = dm and bool(message.user_id)
     if not (

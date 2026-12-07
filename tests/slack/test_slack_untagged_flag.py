@@ -270,16 +270,16 @@ async def test_other_robins_breakout_does_not_take_untagged_listening_replies(
 
 @pytest.mark.parametrize("listening", [False, True])
 @pytest.mark.parametrize(
-    "text",
+    ("text", "expected_status"),
     [
-        "<@OTHER> shots fired",
-        "  <@OTHER> shots fired",
-        "<@OTHER> ask <@BOT> later",
-        "<@OTHER> /model:perf do it",
+        ("<@OTHER> shots fired", "ignored"),
+        ("  <@OTHER> shots fired", "ignored"),
+        ("<@OTHER> ask <@BOT> later", "accepted"),
+        ("<@OTHER> /model:perf do it", "ignored"),
     ],
 )
-async def test_leading_other_user_mention_does_not_trigger(
-    monkeypatch: pytest.MonkeyPatch, listening: bool, text: str
+async def test_leading_other_user_mention_requires_explicit_bot_mention(
+    monkeypatch: pytest.MonkeyPatch, listening: bool, text: str, expected_status: str
 ) -> None:
     monkeypatch.setattr(slack_routes, "is_listening_channel", AsyncMock(return_value=listening))
     monkeypatch.setattr(slack_routes, "allow_solo_thread_followup", AsyncMock(return_value=True))
@@ -290,8 +290,8 @@ async def test_leading_other_user_mention_does_not_trigger(
         cast(BackgroundTasks, background_tasks),
     )
 
-    assert response["status"] == "ignored"
-    assert background_tasks.tasks == []
+    assert response["status"] == expected_status
+    assert bool(background_tasks.tasks) == (expected_status == "accepted")
 
 
 async def test_channel_name_without_opt_in_does_not_trigger(

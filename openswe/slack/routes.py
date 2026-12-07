@@ -609,6 +609,7 @@ class SlackEventsDelivery:
         if (
             not in_dm_channel
             and allowed_bot is None
+            and not explicit_mention
             and leading_mention
             and leading_mention.group(1) != bot_user_id
         ):

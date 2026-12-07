@@ -985,8 +985,9 @@ def test_other_pull_request_links_stay_unwatched(
         _event("and the tests", key="message"),
         _event("<@UBOT> and the tests", key="message"),
         _event(payload={"type": "app_mention", "text": "<@UBOT> and the tests"}),
+        _event("<@U9> <@U8> no prompt surfaced. <@UBOT> triage"),
     ],
-    ids=["untagged", "mentioned-message", "app-mention"],
+    ids=["untagged", "mentioned-message", "app-mention", "tagged-after-other-people"],
 )
 @pytest.mark.parametrize("app_id", ["", "A9"])
 @pytest.mark.usefixtures("slack_reads")
