@@ -108,7 +108,7 @@ class RunGateway:
         *,
         run: Run,
     ) -> ModelResponse:
-        """Attribute the call to Auto when Auto or Auto Fast chose its model.
+        """Attribute the call to Auto when Auto chose its model.
 
         Every model a routed run calls is Robin's choice, tier fallbacks and retries on
         another provider included, unless the person asked for one by name.

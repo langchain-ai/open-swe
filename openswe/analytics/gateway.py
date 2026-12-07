@@ -141,8 +141,8 @@ class SpendPolicy(BaseModel):
 
 
 # ``personal``: the person's own caps, which count everything but Robin's Auto calls.
-# ``robin``: Robin's budget for them, which counts the calls Auto or Auto Fast chose a
-# model for once the gateway bills Robin's agent on their behalf.
+# ``robin``: Robin's budget for them, which counts the calls Auto chose a model for
+# once the gateway bills Robin's agent on their behalf.
 type Budget = Literal["personal", "robin"]
 
 

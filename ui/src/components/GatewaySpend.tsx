@@ -101,7 +101,7 @@ function BudgetGroups({ limits }: { limits: Array<GatewaySpendLimit> }) {
         <div>
           <Text variant="h4">Robin</Text>
           <Text variant="sm" color="secondary">
-            Robin threads on Auto or Auto Fast.
+            Robin threads on Auto.
           </Text>
         </div>
         <LimitGrid limits={robin} />
