@@ -857,6 +857,10 @@ class QueueRecovery:
                 arguments["test_identity_ids"] = [str(request.test_identity_id)]
             elif request.test is not None:
                 arguments["tests"] = [request.test.model_dump(mode="json", exclude_none=True)]
+            if request.failed_run is not None:
+                arguments["failed_run"] = request.failed_run.model_dump(
+                    mode="json", exclude_none=True
+                )
             tool = matches[0]
             response = await tool.ainvoke(
                 {

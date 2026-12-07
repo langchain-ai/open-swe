@@ -101,6 +101,21 @@ class QuarantineTestIdentity(BaseModel):
     env_label: str | None = Field(default=None, min_length=1, max_length=200)
 
 
+class QuarantineFailedRun(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
+
+    ci_run_id: str = Field(
+        pattern=r"^[0-9]+(?:-[a-zA-Z0-9_.-]+)?$",
+        max_length=200,
+        description="GitHub run ID with the exact CI report suffix for shard or isolated jobs, if applicable",
+    )
+    ci_run_attempt: int = Field(ge=1, le=2**31 - 1)
+    ci_job_id: int | None = Field(default=None, ge=1, le=2**63 - 1)
+    commit_sha: SHA
+    env_label: str | None = Field(default=None, min_length=1, max_length=200)
+    failure_message: str | None = Field(default=None, min_length=1, max_length=4000)
+
+
 class RecoveryQuarantine(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
 
@@ -110,6 +125,7 @@ class RecoveryQuarantine(BaseModel):
     reason: str = Field(min_length=1, max_length=2000)
     test_identity_id: UUID | None = None
     test: QuarantineTestIdentity | None = None
+    failed_run: QuarantineFailedRun | None = None
 
     @model_validator(mode="after")
     def single_identity(self) -> Self:

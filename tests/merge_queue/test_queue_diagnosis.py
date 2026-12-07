@@ -125,12 +125,21 @@ class RecoveryTurn:
 class TestRecoveryQuarantine:
     @pytest.mark.parametrize("outcome", ["confirmed", "already", "wrong-id", "no-dev", "no-budget"])
     async def test_only_bound_retry_uses_dev_homebase(self, monkeypatch, outcome):
-        request = RecoveryQuarantine(
-            batch_id=uuid7(),
-            attempt_id=uuid7(),
-            candidate_sha="a" * 40,
-            reason="Same intermittent failure on main",
-            test_identity_id=uuid7(),
+        failed_run = {
+            "ci_run_id": "47243956758-1",
+            "ci_run_attempt": 2,
+            "commit_sha": "a" * 40,
+            "failure_message": "Expected OK",
+        }
+        request = RecoveryQuarantine.model_validate(
+            {
+                "batch_id": uuid7(),
+                "attempt_id": uuid7(),
+                "candidate_sha": "a" * 40,
+                "reason": "Same intermittent failure on main",
+                "test_identity_id": uuid7(),
+                "failed_run": failed_run,
+            }
         )
         config = QueueConfiguration(
             routing_id=uuid7(),
@@ -190,6 +199,7 @@ class TestRecoveryQuarantine:
             assert dev.ainvoke.call_args.args[0]["args"] == {
                 "test_identity_ids": [str(request.test_identity_id)],
                 "reason": request.reason,
+                "failed_run": failed_run,
             }
         else:
             error = {
