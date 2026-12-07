@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { execFileSync } from "node:child_process"
 import { mkdtemp, readFile, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -13,6 +14,24 @@ import {
 
 async function workspace(): Promise<string> {
   return await mkdtemp(join(tmpdir(), "open-swe-bridge-"))
+}
+
+/** Whether a process runs; a killed orphan stays a zombie until init reaps it. */
+function running(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+  } catch {
+    return false
+  }
+  let stat: string
+  try {
+    stat = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], {
+      encoding: "utf8",
+    })
+  } catch {
+    return false
+  }
+  return !stat.trim().startsWith("Z")
 }
 
 describe("commandEnvironment", () => {
@@ -159,7 +178,7 @@ describe("execute", () => {
     const child = Number(
       (await readFile(join(root, "child.pid"), "utf8")).trim()
     )
-    expect(() => process.kill(child, 0)).toThrow()
+    expect(running(child)).toBe(false)
   })
 
   test("stops a running command on request", async () => {
