@@ -19,7 +19,7 @@ from openswe.github.pull_request_status import PullRequestClient
 from openswe.github.pull_requests import PullRequest, ThreadLink
 from openswe.github.repo_files import RepoSettings
 from openswe.human_review.lifecycle import ReviewCard, ReviewPicks
-from openswe.human_review.requests import HumanReviewParticipant, HumanReviewRequest
+from openswe.human_review.requests import HumanReviewParticipant, HumanReviewRequest, RequestKind
 from openswe.human_review.standard import (
     SUMMARY_MAX_CHARS,
     merge_wait,
@@ -1175,7 +1175,6 @@ async def test_assignment_inbox_is_personal_and_hides_completed_or_inaccessible_
     from openswe.human_review.requests import (
         HumanReviewParticipant,
         HumanReviewRequest,
-        RequestKind,
         RequestState,
     )
     from openswe.human_review.routes import api_review_assignments
@@ -1752,3 +1751,60 @@ async def test_unreadable_settle_is_retried_with_backoff(
         queue.assert_awaited_once_with(
             "lc", "repo", 7, after=timedelta(minutes=delay), retries=retries + 1
         )
+
+
+@pytest.mark.parametrize(
+    ("kind", "visibility", "expected_field"),
+    [
+        ("standard", "public", "slack_card"),
+        ("posted", "public", "slack_post"),
+        ("standard", "private", ""),
+        ("posted", "private", ""),
+        ("posted", "unknown", ""),
+        ("standard", "unposted", ""),
+    ],
+)
+async def test_review_status_only_shares_public_slack_links(
+    kind: RequestKind,
+    visibility: str,
+    expected_field: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openswe.human_review import standard
+    from openswe.human_review.coverage import Coverage
+    from openswe.slack import client
+    from openswe.slack.channels import SlackChannel
+
+    pr = PullRequest(owner="lc", repo="repo", number=7, author="ada")
+    request = HumanReviewRequest(
+        pull_request_id=pr.id,
+        head_sha="abc",
+        kind=kind,
+        slack_channel_id="C_MDA" if visibility != "unposted" else "",
+        slack_message_ts="1796623576.1" if visibility != "unposted" else "",
+    )
+    request.pull_request = pr
+    channel = (
+        SlackChannel.from_payload(
+            {
+                "id": "C_MDA",
+                "is_channel": True,
+                "is_private": visibility == "private",
+                "is_ext_shared": False,
+                "is_pending_ext_shared": False,
+            }
+        )
+        if visibility in {"public", "private"}
+        else None
+    )
+    monkeypatch.setattr(SlackChannel, "load", AsyncMock(return_value=channel))
+    monkeypatch.setattr(standard, "_github_approvers", AsyncMock(return_value=[]))
+    monkeypatch.setattr(standard, "_assignment_minutes", AsyncMock(return_value=120))
+    monkeypatch.setattr(Coverage, "load", AsyncMock(return_value=None))
+    permalink = "https://langchain.slack.com/archives/C_MDA/p17966235761"
+    monkeypatch.setattr(client, "get_slack_permalink", AsyncMock(return_value=permalink))
+
+    status = await standard.ReviewStatus.of(request)
+
+    assert status.slack_card == (permalink if expected_field == "slack_card" else "")
+    assert status.slack_post == (permalink if expected_field == "slack_post" else "")

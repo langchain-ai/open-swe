@@ -998,11 +998,24 @@ class ReviewStatus(BaseModel):
 
     requested_by: str
     auto_merge: bool
+    # Link to the review card in Slack. The channel depends on the code changed, so it is
+    # not always the team's usual review channel. Empty when no card was posted.
+    slack_card: str
+    slack_post: str
     reviewers: list[str]
     pending_picks: list[PendingPick]
     released: list[str]
     approved_by: list[str]
     code_owner_areas: list[AreaStatus]
+
+    @staticmethod
+    async def _slack_url(request: HumanReviewRequest) -> str:
+        if not request.slack_channel_id or not request.slack_message_ts:
+            return ""
+        channel = await SlackChannel.load(request.slack_channel_id, use_cache=False)
+        if channel is None or not channel.public:
+            return ""
+        return await (request.card_url() if request.has_card else request.permalink())
 
     @classmethod
     async def of(cls, request: HumanReviewRequest) -> Self:
@@ -1020,13 +1033,18 @@ class ReviewStatus(BaseModel):
                 )
             )
         requester = request.requested_by
-        approvers, coverage = await asyncio.gather(
-            _github_approvers(request), Coverage.load(request)
+        watched_post = request.kind == "posted"
+        approvers, coverage, slack_url = await asyncio.gather(
+            _github_approvers(request),
+            Coverage.load(request),
+            cls._slack_url(request),
         )
         assigned = [p.github_login for p in request.reviewers + request.picks]
         return cls(
             requested_by=requester.login_for("github") if requester else "",
-            auto_merge=request.kind != "posted" and request.auto_merge,
+            auto_merge=not watched_post and request.auto_merge,
+            slack_card="" if watched_post else slack_url,
+            slack_post=slack_url if watched_post else "",
             reviewers=[p.github_login for p in request.reviewers],
             pending_picks=picks,
             released=[p.github_login for p in request.participants if p.decision == "expired"],

@@ -351,7 +351,10 @@ class HumanReviewRequest(Base):
         return owner == thread_id
 
     async def card_url(self) -> str:
-        """Link to the card even when Slack's permalink lookup is unavailable."""
+        """Link to Robin's review card, if posted."""
+        return await self._slack_message_url() if self.has_card else ""
+
+    async def _slack_message_url(self) -> str:
         from openswe.slack.client import get_slack_permalink
         from openswe.slack.links import SlackLink
 
@@ -364,11 +367,11 @@ class HumanReviewRequest(Base):
         return SlackLink(channel, timestamp, self.slack_thread_ts).url
 
     async def permalink(self, viewer: User | None = None) -> str:
-        """Where ``viewer`` can open the request in Slack: its card, else the author's own confirmation DM."""
+        """Link to the card, watched post, or the author's own confirmation DM."""
         from openswe.slack.links import SlackLink
 
         if self.slack_channel_id and self.slack_message_ts:
-            return await self.card_url()
+            return await self._slack_message_url()
         channel, timestamp = self.slack_dm_channel_id, self.slack_dm_message_ts
         if (
             viewer is None
