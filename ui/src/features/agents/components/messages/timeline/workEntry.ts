@@ -324,25 +324,6 @@ export class LiveActivity {
         entry.preview ? `${verb} · ${entry.preview}` : `${verb}…`
       )
     }
-
-    for (let index = chunks.length - 1; index >= 0; index -= 1) {
-      const chunk = chunks[index]
-      if (!chunk) continue
-      if (chunk.kind === "text") {
-        if (chunk.text.trim())
-          return LiveActivity.status("Writing response…", true)
-        continue
-      }
-      if (
-        chunk.kind === "code" ||
-        chunk.kind === "list" ||
-        chunk.kind === "image"
-      ) {
-        return LiveActivity.status("Preparing response…", true)
-      }
-      return LiveActivity.status("Thinking…")
-    }
-
     return LiveActivity.status("Thinking…")
   }
 }

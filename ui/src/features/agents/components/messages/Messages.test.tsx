@@ -1668,6 +1668,33 @@ describe("Messages", () => {
     })
   })
 
+  it("shows the activity row under a streaming reply only once it pauses", () => {
+    vi.useFakeTimers()
+    const reply = (text: string): Message => ({
+      id: "agent-turn",
+      author: "agent",
+      timestamp: "2026-09-03T10:30:00.000Z",
+      chunks: [{ kind: "text", text }],
+    })
+    const view = render(
+      <Messages isStreaming messages={[reply("The tests")]} />,
+      { wrapper }
+    )
+    act(() => vi.advanceTimersByTime(500))
+    view.rerender(<Messages isStreaming messages={[reply("The tests pass")]} />)
+    act(() => vi.advanceTimersByTime(500))
+    expect(screen.queryByRole("button", { name: "Thinking…" })).toBeNull()
+
+    act(() => vi.advanceTimersByTime(300))
+    expect(screen.getByRole("button", { name: "Thinking…" })).toBeTruthy()
+
+    view.rerender(
+      <Messages isStreaming messages={[reply("The tests pass, and")]} />
+    )
+    expect(screen.queryByRole("button", { name: "Thinking…" })).toBeNull()
+    vi.useRealTimers()
+  })
+
   it("keeps the agent's commentary between folds and copies only its answer", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, "clipboard", {

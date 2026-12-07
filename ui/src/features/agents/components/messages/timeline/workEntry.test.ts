@@ -225,13 +225,13 @@ describe("liveActivityLabel", () => {
     ).toBe("Thinking…")
   })
 
-  it("switches to response status when final text starts streaming", () => {
+  it("reads as thinking once reply text follows the last tool", () => {
     expect(
       liveActivityLabel([
         chunk({ toolKind: "execute", input: { command: "pnpm test" } }),
         { kind: "text", text: "The tests pass." },
       ])
-    ).toBe("Writing response…")
+    ).toBe("Thinking…")
   })
 
   it("surfaces approval without claiming an error is being recovered", () => {

@@ -54,24 +54,32 @@ import { useOptions } from "@/lib/profile"
 import { formatElapsed } from "@/lib/utils"
 
 /**
- * How long a reply sits at the end of a live turn before an activity row joins
- * it. A run usually ends right after its answer lands; showing the row at once
+ * How long a reply at the end of a live turn has to stop growing before an
+ * activity row joins it. Text still arriving already shows the run is working,
+ * and a run usually ends right after its answer lands; showing the row at once
  * flashed it under the answer and dropped everything below when it went.
  */
 const TRAILING_ACTIVITY_DELAY_MS = 800
 
-/** True once `condition` has held for `delayMs`; false as soon as it stops. */
-function useHeld(condition: boolean, delayMs: number): boolean {
-  const [held, setHeld] = useState(false)
+/**
+ * True once `condition` has held for `delayMs` with `progress` unchanged; false
+ * as soon as either changes.
+ */
+function useHeld(
+  condition: boolean,
+  delayMs: number,
+  progress: string
+): boolean {
+  const [heldAt, setHeldAt] = useState<string | null>(null)
   useEffect(() => {
     if (!condition) return
-    const timer = setTimeout(() => setHeld(true), delayMs)
+    const timer = setTimeout(() => setHeldAt(progress), delayMs)
     return () => {
       clearTimeout(timer)
-      setHeld(false)
+      setHeldAt(null)
     }
-  }, [condition, delayMs])
-  return condition && held
+  }, [condition, delayMs, progress])
+  return condition && heldAt === progress
 }
 
 /**
@@ -237,9 +245,18 @@ export function AgentTurn({
 
   const settledSegments = useMemo(() => segmentTurn(renderItems), [renderItems])
   const endsInReply = settledSegments.at(-1)?.type === "reply"
+  const lastChunk = message.chunks.at(-1)
+  const replyProgress = `${message.chunks.length}:${
+    lastChunk && "text" in lastChunk
+      ? lastChunk.text.length
+      : lastChunk?.kind === "list"
+        ? lastChunk.lines.join("\n").length
+        : 0
+  }`
   const replyHeld = useHeld(
     !!isStreaming && endsInReply,
-    TRAILING_ACTIVITY_DELAY_MS
+    TRAILING_ACTIVITY_DELAY_MS,
+    replyProgress
   )
   const segments = useMemo(
     () =>
