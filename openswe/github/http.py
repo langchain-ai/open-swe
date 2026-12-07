@@ -1391,7 +1391,8 @@ class RepoClient:
                     logger.warning("Squash proof for %s failed", entry.head_sha, exc_info=True)
                     return None
 
-        results = await asyncio.gather(*(prove(entry, base) for entry, base in squashes))
+        with MeteredTransport.attributed():
+            results = await asyncio.gather(*(prove(entry, base) for entry, base in squashes))
         proven = {entry.id: result for (entry, _), result in zip(squashes, results, strict=True)}
         entries = snapshot.queue.entries
         nodes = tuple(
@@ -1505,9 +1506,10 @@ class RepoClient:
                 return False
             directories = deeper
         for base_entry, parent_entry, head_entry, commit_entry in merges:
-            base_blob, parent_blob, head_blob = await asyncio.gather(
-                *(self._blob(entry[0]) for entry in (base_entry, parent_entry, head_entry))
-            )
+            with MeteredTransport.attributed():
+                base_blob, parent_blob, head_blob = await asyncio.gather(
+                    *(self._blob(entry[0]) for entry in (base_entry, parent_entry, head_entry))
+                )
             if base_blob is None or parent_blob is None or head_blob is None:
                 return False
             merged = await merge_file(base_blob, parent_blob, head_blob)

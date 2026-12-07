@@ -2,10 +2,10 @@
 
 import hashlib
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Literal, cast
 from unittest.mock import AsyncMock, MagicMock, Mock
 from uuid import uuid7
 
@@ -14,6 +14,7 @@ import pytest
 
 from openswe.github.http import GitHubClient, RepoClient
 from openswe.github.merge_file import blob_oid, merge_file
+from openswe.github.metering import MeteredTransport
 from openswe.github.queue import NativeQueueSnapshot
 from openswe.github.repositories import Repository
 from openswe.merge_queue.admission import CheckSource, QueuePolicy
@@ -447,7 +448,10 @@ async def test_native_squash_candidates_need_a_content_proof(fault: str | None) 
             listed.append({"name": "pr9.py", "oid": "extra", "mode": 33188})
         return {"__typename": "Tree", "entries": listed}
 
+    callers: set[str] = set()
+
     def respond(request: httpx2.Request) -> httpx2.Response:
+        callers.add(MeteredTransport.caller())
         if "/git/blobs/" in request.url.path:
             return httpx2.Response(200, content=blobs[request.url.path.rsplit("/", 1)[1]])
         if request.url.path == "/graphql":
@@ -469,10 +473,14 @@ async def test_native_squash_candidates_need_a_content_proof(fault: str | None) 
         assert "/compare/" in request.url.path
         return httpx2.Response(200, json={"merge_base_commit": {"sha": "b" * 40}, "files": []})
 
+    # The proofs fan out into tasks; their GitHub calls still name the code that read the queue.
+    reader: dict[str, object] = {"__name__": "openswe.fake.queue"}
+    exec("async def read(repo):\n    return await repo.native_queue('main')", reader)
+    read = cast(Callable[[RepoClient], Awaitable[NativeQueueSnapshot]], reader["read"])
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
-        repo = GitHubClient(http).repo("acme", "widgets")
-        snapshot = await repo.native_queue("main")
+        snapshot = await read(GitHubClient(http).repo("acme", "widgets"))
 
+    assert callers == {"openswe.fake.queue.read"}
     members = [[p.number for p in c.members] for c in snapshot.candidates.values()]
     expected = {None: [[1], [1, 2]], "merged": [[1], [1, 2]], "second": [[1]]}.get(fault, [])
     assert members == expected
