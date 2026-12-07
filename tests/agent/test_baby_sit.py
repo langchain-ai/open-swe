@@ -1,5 +1,5 @@
 import asyncio
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import uuid7
@@ -9,7 +9,7 @@ import pytest
 
 from openswe import baby_sit
 from openswe.github import app as github_app
-from openswe.github.ci import CheckFailure, RequiredCheck
+from openswe.github.ci import CheckFailure, CommitChecks, RequiredCheck
 from openswe.github.http import CommitCI, GitHubError, GraphQLError, RepoClient
 from openswe.github.pull_request_status import PullRequestCI, PullRequestClient
 from openswe.human_review.requests import HumanReviewRequest
@@ -18,6 +18,12 @@ from openswe.source_context import SourceContext
 from openswe.tasks.store import Task
 from openswe.utils.time import now_iso
 from tests.support.github_sdk import mock_github_sdk
+
+
+@pytest.fixture(autouse=True)
+def _every_poll_reads_github(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests poll back to back as if half an hour passed between polls; resting tests opt out."""
+    monkeypatch.setattr(baby_sit, "PENDING_RECHECK", timedelta(0))
 
 
 async def _start_watch() -> baby_sit.BabySitWatch:
@@ -78,6 +84,8 @@ _A_RERUN = _failure("a", 4)
 _B_RUN = _failure("b", 2)
 _C_RUN = _failure("c", 3)
 _DEPLOY_STATUS = _failure("deploy")
+_DEPLOY_POSTED = CheckFailure("deploy", "failure", "", None, posted_at="2026-12-07T10:00:00Z")
+_DEPLOY_REPOSTED = CheckFailure("deploy", "failure", "", None, posted_at="2026-12-07T10:20:00Z")
 
 _Step = tuple[str, list[CheckFailure], bool, list[str]]
 
@@ -378,14 +386,16 @@ async def test_green_webhook_keeps_watching_without_waking_for_draft_card(
     notify.assert_not_awaited()
     assert len(await baby_sit.WATCHES.list_active()) == 1
     dispatch.reset_mock()
-    assert await baby_sit.evaluate_watch("acme/repo#7") == (
-        "watching" if card_state == "draft" else "resting"
-    )
+    assert await baby_sit.evaluate_watch("acme/repo#7") == "resting"
     dispatch.assert_not_awaited()
 
     if card_state == "draft":
+        # A green draft rests until its author marks it ready, which wakes the watch.
         assert approval is not None
         approval.awaiting_ready = False
+        assert await baby_sit.evaluate_watch("acme/repo#7") == "resting"
+        ready = {"action": "ready_for_review", **payload, "pull_request": {"number": 7}}
+        assert await baby_sit.handle_pull_request_webhook(ready) == "watching"
         assert await baby_sit.evaluate_watch("acme/repo#7") == "watching"
         dispatch.assert_awaited_once()
         dispatch.reset_mock()
@@ -572,7 +582,7 @@ async def test_new_head_resets_retry_budget(
     assert watch.retry_count == 0
 
 
-@pytest.mark.parametrize("action", ["synchronize", "closed"])
+@pytest.mark.parametrize("action", ["synchronize", "closed", "ready_for_review"])
 async def test_pull_request_webhooks_make_a_resting_watch_read_github(
     registry_db: None, monkeypatch: pytest.MonkeyPatch, action: str
 ) -> None:
@@ -733,6 +743,13 @@ async def test_a_failing_watch_lock_claim_is_raised_not_waited_out(
             id="status recovers and fails again",
         ),
         pytest.param(
+            [
+                ("h1", [_DEPLOY_POSTED], False, ["deploy"]),
+                ("h1", [_DEPLOY_REPOSTED], False, ["deploy"]),
+            ],
+            id="status fails again with no poll seeing it pending",
+        ),
+        pytest.param(
             [("h1", [_A_RUN], False, ["a"]), ("h1", [_A_RERUN], False, ["a"])],
             id="still red check rerun",
         ),
@@ -769,3 +786,115 @@ def test_failures_to_send(steps: list[_Step]) -> None:
             watch.record_sent(to_send)
 
         assert [failure.name for failure in to_send] == expected
+
+
+def test_a_status_sent_before_post_times_were_kept_is_not_sent_again() -> None:
+    watch = baby_sit.BabySitWatch(
+        key="acme/repo#7", head_sha="h1", sent_head_sha="h1", sent_failures={"status:deploy"}
+    )
+
+    watch.forget_recovered([_DEPLOY_POSTED])
+
+    assert watch.failures_to_send([_DEPLOY_POSTED], has_pending=False) == []
+
+
+def test_a_status_read_over_rest_after_graphql_is_the_same_failure() -> None:
+    # GraphQL reads hand over ``+00:00`` times and REST keeps GitHub's ``Z``; a watch
+    # whose PR outgrows the GraphQL page switches between them on the same failure.
+    status = {"context": "deploy", "state": "failure", "target_url": ""}
+    graphql = CommitChecks(
+        runs=[], statuses=[{**status, "created_at": "2026-12-07T10:00:00+00:00"}]
+    )
+    rest = CommitChecks(runs=[], statuses=[{**status, "created_at": "2026-12-07T10:00:00Z"}])
+    watch = baby_sit.BabySitWatch(key="acme/repo#7", head_sha="h1")
+
+    watch.record_sent(watch.failures_to_send(graphql.failures, has_pending=False))
+    watch.forget_recovered(rest.failures)
+
+    assert watch.failures_to_send(rest.failures, has_pending=False) == []
+
+
+async def test_the_cron_rechecks_a_pending_watch_only_every_half_hour(
+    registry_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(baby_sit, "PENDING_RECHECK", timedelta(minutes=30))
+    await _start_watch()
+    monkeypatch.setattr(
+        github_app, "get_github_app_installation_token", AsyncMock(return_value="t")
+    )
+    ci = _ci([_check_run(1, "tests", None)])
+    monkeypatch.setattr(PullRequestClient, "ci", ci)
+
+    assert await baby_sit.evaluate_watch("acme/repo#7") == "pending"
+    assert await baby_sit.evaluate_watch("acme/repo#7") == "resting"
+    assert ci.await_count == 1
+
+    watch = await baby_sit.WATCHES.get("acme/repo#7")
+    assert watch is not None
+    watch.checked_at = (datetime.now(UTC) - timedelta(minutes=31)).isoformat()
+    await baby_sit.WATCHES.save(watch)
+    assert await baby_sit.evaluate_watch("acme/repo#7") == "pending"
+    assert ci.await_count == 2
+
+
+@pytest.mark.parametrize("since", ["start", "before_upgrade"])
+async def test_a_watch_nobody_pushed_to_for_days_stops_and_says_so(
+    registry_db: None, monkeypatch: pytest.MonkeyPatch, since: str
+) -> None:
+    watch = await _start_watch()
+    assert watch.head_moved_at
+    monkeypatch.setattr(
+        github_app, "get_github_app_installation_token", AsyncMock(return_value="t")
+    )
+    monkeypatch.setattr(PullRequestClient, "ci", _ci([_check_run(1, "tests", None)]))
+    dispatch = AsyncMock(return_value={"run_id": "run-1"})
+    monkeypatch.setattr(baby_sit, "dispatch_agent_run", dispatch)
+
+    if since == "before_upgrade":
+        # Watches from before heads were timed get the full limit from their next poll.
+        watch.head_moved_at = ""
+        await baby_sit.WATCHES.save(watch)
+        assert await baby_sit.evaluate_watch(watch.key) == "pending"
+        stored = await baby_sit.WATCHES.get(watch.key)
+        assert stored is not None and stored.head_moved_at
+        dispatch.assert_not_awaited()
+        watch = stored
+
+    watch.head_moved_at = (datetime.now(UTC) - baby_sit.IDLE_LIMIT).isoformat()
+    await baby_sit.WATCHES.save(watch)
+    assert await baby_sit.evaluate_watch(watch.key) == "stopped"
+    assert await baby_sit.WATCHES.get(watch.key) is None
+    dispatch.assert_awaited_once()
+    assert dispatch.await_args is not None
+    assert "nobody has pushed" in dispatch.await_args.args[1]
+
+
+@pytest.mark.parametrize("restarted", [False, True])
+async def test_a_rerun_the_watch_started_keeps_it_going_past_the_idle_limit(
+    registry_db: None, monkeypatch: pytest.MonkeyPatch, restarted: bool
+) -> None:
+    watch = await _start_watch()
+    monkeypatch.setattr(
+        github_app, "get_github_app_installation_token", AsyncMock(return_value="t")
+    )
+    runs = [_check_run(1, "tests", "failure")]
+    monkeypatch.setattr(PullRequestClient, "ci", _ci(runs))
+    dispatch = AsyncMock(return_value={"run_id": "run-1"})
+    monkeypatch.setattr(baby_sit, "dispatch_agent_run", dispatch)
+
+    # Nobody pushed for almost the limit, then the watch started a rerun of the failure.
+    watch.head_moved_at = (datetime.now(UTC) - baby_sit.IDLE_LIMIT + timedelta(hours=1)).isoformat()
+    await baby_sit.WATCHES.save(watch)
+    assert await baby_sit.evaluate_watch(watch.key) == "dispatched"
+
+    # The rerun fails again after the push's limit has passed: the watch reports it.
+    stored = await baby_sit.WATCHES.get(watch.key)
+    assert stored is not None
+    stored.head_moved_at = (datetime.now(UTC) - baby_sit.IDLE_LIMIT).isoformat()
+    await baby_sit.WATCHES.save(stored)
+    if restarted:
+        # Running `/baby-sit` again on the same head keeps the rerun it started.
+        await _start_watch()
+    runs[:] = [_check_run(2, "tests", "failure")]
+    assert await baby_sit.evaluate_watch(watch.key) == "dispatched"
+    assert dispatch.await_count == 2

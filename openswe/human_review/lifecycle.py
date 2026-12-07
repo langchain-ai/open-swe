@@ -13,6 +13,7 @@ from uuid import UUID
 
 import httpx2
 
+from openswe import baby_sit
 from openswe.dashboard.profiles import PROFILES
 from openswe.dispatch import dispatch_agent_run
 from openswe.expedited_review import card as expedited_card
@@ -273,7 +274,24 @@ class ReviewCard:
         if undrafted and (current := await HumanReviewRequest.get(self.request.id)) is not None:
             self.request = current
             await self.refresh()
+        if undrafted:
+            await self._wake_baby_sit()
         return True
+
+    async def _wake_baby_sit(self) -> None:
+        """A green draft's watch rests until it's ready; tell it the card no longer waits.
+
+        Confirming in Slack after undrafting on GitHub sends no ``ready_for_review`` webhook.
+        """
+        pr = self.request.pull_request
+        try:
+            await baby_sit.wake_watch(pr.owner, pr.repo, pr.number)
+        except Exception:
+            logger.warning(
+                "Could not wake the baby-sit watch for a ready card",
+                extra={"request_id": str(self.request.id)},
+                exc_info=True,
+            )
 
     async def publish_when_ready(self) -> bool:
         """Recover an authorized post without treating GitHub readiness as permission to send."""

@@ -263,9 +263,11 @@ async def test_the_author_cannot_approve_their_own_pull_request(
 
 
 async def test_a_draft_waits_for_its_author_to_mark_it_ready(
-    harness: _Harness, open_approval: OpenApproval
+    harness: _Harness, open_approval: OpenApproval, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     approval = await open_approval(awaiting_ready=True)
+    wake = AsyncMock(return_value="watching")
+    monkeypatch.setattr(lifecycle.baby_sit, "wake_watch", wake)
 
     early = await _click(approval, "U_GRACE")
     stranger = await _click(approval, "U_GRACE", decision="ready")
@@ -279,6 +281,8 @@ async def test_a_draft_waits_for_its_author_to_mark_it_ready(
     assert harness.marked_ready == ["token-ada"]
     assert not stored.awaiting_ready
     assert stored.approvers == ["grace"]
+    # A green draft's baby-sit watch rests until the card stops waiting.
+    wake.assert_awaited_once()
 
 
 @pytest.mark.parametrize("app_available", [True, False])

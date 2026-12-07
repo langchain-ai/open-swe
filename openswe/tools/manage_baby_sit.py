@@ -159,6 +159,7 @@ async def manage_baby_sit(
         "watch_key": watch.key,
         "pr_url": watch.pr_url,
         "head_sha": watch.head_sha,
-        "poll_schedule": "every 10 minutes",
+        "poll_schedule": "every 30 minutes while CI is pending or failing, hourly once green",
+        "stops_after": "3 days without a push",
         "webhook_first": True,
     }

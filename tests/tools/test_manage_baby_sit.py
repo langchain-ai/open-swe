@@ -71,7 +71,10 @@ async def test_manage_baby_sit_starts_cross_repo_watch_from_github_issue(
     result = await manage_tool.manage_baby_sit("https://github.com/acme/repo/pull/7")
 
     assert result["success"] is True
-    assert result["poll_schedule"] == "every 10 minutes"
+    assert result["poll_schedule"] == (
+        "every 30 minutes while CI is pending or failing, hourly once green"
+    )
+    assert result["stops_after"] == "3 days without a push"
     assert start.await_args is not None
     assert start.await_args.kwargs["thread_id"] == "thread-1"
     assert start.await_args.kwargs["installation_id"] == 42

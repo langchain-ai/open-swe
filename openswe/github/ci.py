@@ -11,6 +11,7 @@ webhook handling.
 
 import logging
 from dataclasses import dataclass
+from datetime import UTC
 from typing import Any, Literal, Self
 
 import httpx2
@@ -18,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from openswe.github.checks import APPROVAL_CHECK_RUN_NAME, REVIEW_CHECK_RUN_NAME
 from openswe.github.http import CommitCI, ReadResult, RepoClient, read_result
+from openswe.utils.time import parse_iso
 
 logger = logging.getLogger(__name__)
 
@@ -48,10 +50,27 @@ class CheckFailure:
     conclusion: str
     url: str
     run_id: int | None
+    # When a commit status was posted. A provider rerunning one posts again under the same
+    # context, so a repeat failure is a new occurrence even if no poll saw it pending.
+    posted_at: str = ""
 
     @property
     def occurrence(self) -> str:
-        return f"run:{self.run_id}" if self.run_id is not None else f"status:{self.name}"
+        if self.run_id is not None:
+            return f"run:{self.run_id}"
+        return f"status:{self.name}:{self.posted_at}" if self.posted_at else self.status_context
+
+    @property
+    def status_context(self) -> str:
+        """The key a commit status had before its post time was part of it."""
+        return f"status:{self.name}"
+
+
+def _posted_at(status: dict[str, Any]) -> str:
+    """When ``status`` was posted, in one form whether GraphQL (``+00:00``) or REST (``Z``) read it."""
+    raw = status.get("updated_at") or status.get("created_at") or ""
+    posted = parse_iso(raw)
+    return posted.astimezone(UTC).isoformat() if posted else raw
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +122,7 @@ class CommitChecks:
                 conclusion=status.get("state") or "failure",
                 url=status.get("target_url") or "",
                 run_id=None,
+                posted_at=_posted_at(status),
             )
             for status in self.statuses
             if status.get("state") in {"failure", "error"}

@@ -110,6 +110,7 @@ def _review(action: str = "submitted", body: str = "") -> dict:
                 "track_pull_request_usage",
                 "evaluate_approval_policy",
                 "settle_human_reviews",
+                "update_baby_sit_watch",
             ),
             id="pr-ready-without-review",
         ),
