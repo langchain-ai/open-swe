@@ -27,6 +27,8 @@ from openswe.github.comments import derive_pr_state
 from openswe.github.http import GitHubClient
 from openswe.github.pull_requests import AGENT_OPENED_LINK_SOURCE, PullRequest, ThreadLink
 from openswe.github.token import GitHubUserAuthRequired
+from openswe.prompts import prompt
+from openswe.run_auth import PRRequesterRequired
 from openswe.run_config import RunConfig
 from openswe.slack.client import (
     get_active_slack_thread,
@@ -34,6 +36,7 @@ from openswe.slack.client import (
     parse_github_pr_url,
 )
 from openswe.slack.dm import is_concierge_thread
+from openswe.slack.pr_handoff import PrHandoff
 from openswe.threads.plan_store import get_plan_content
 from openswe.threads.store import THREADS
 from openswe.threads.summary import upsert_pull_request_record
@@ -261,6 +264,8 @@ def _failure_payload(
     )
     return {
         "success": False,
+        "code": code,
+        "http_status": http_status,
         "error": (
             "Failed to open an attributed PR with open_pull_request. "
             f"Reason: {reason}. Likely cause: {likely_cause}. "
@@ -1055,8 +1060,48 @@ async def _open_pull_request(
     retitle_thread: bool = True,
     state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    handoff = RunConfig.from_runtime().slack_pr_handoff
+    if handoff is not None and not handoff.allows(owner=owner, repo=repo, head=head, base=base):
+        return _failure_payload(
+            code="pr_handoff_target_mismatch",
+            owner=owner,
+            repo=repo,
+            head=head,
+            base=base,
+            token_kind="none",
+            http_status=None,
+            reason=(
+                "This run may only open the PR the Open draft PR click approved: "
+                f"{handoff.owner}/{handoff.repo}:{handoff.head} into {handoff.base}"
+            ),
+            likely_cause="the requested repository or branches differ from the approved ones",
+            branch_pushed=None,
+            failed_step="pr_handoff_target",
+        )
     ask_channel = await GitHubCredentialScope.is_public_listening_channel()
-    token, kind = await _resolve_pr_author_token()
+    try:
+        token, kind = await _resolve_pr_author_token()
+    except PRRequesterRequired:
+        if not await PrHandoff.offer(owner=owner, repo=repo, head=head, base=base):
+            raise
+        _record_open_pr_failure_telemetry(
+            code="pr_requester_handoff",
+            owner=owner,
+            repo=repo,
+            head=head,
+            base=base,
+            token_kind="none",
+            http_status=None,
+            branch_pushed=None,
+            failed_step="resolve_pr_author_token",
+        )
+        return {
+            "success": False,
+            "handoff_offered": True,
+            "error": prompt(
+                "tools/open-pull-request-handoff", owner=owner, repo=repo, head=head
+            ).strip(),
+        }
     if ask_channel and kind != "user":
         raise GitHubUserAuthRequired(RunConfig.from_runtime().source or "slack", None)
     if not token:
@@ -1117,7 +1162,7 @@ async def _open_pull_request(
             await _maybe_append_references(client, token, owner, repo, body),
             state,
         )
-        draft = True if ask_channel else preference.value
+        draft = True if ask_channel or handoff is not None else preference.value
         payload = {
             "title": title,
             "head": head,
@@ -1288,7 +1333,7 @@ async def open_pull_request(
     state: Annotated[dict[str, Any] | None, InjectedState] = None,
 ) -> dict[str, Any]:
     """Implement the `open_pull_request` tool."""
-    return await _open_pull_request(
+    result = await _open_pull_request(
         owner=owner,
         repo=repo,
         head=head,
@@ -1299,6 +1344,24 @@ async def open_pull_request(
         retitle_thread=retitle_thread,
         state=state,
     )
+    handoff = RunConfig.from_runtime().slack_pr_handoff
+    if (
+        handoff is not None
+        and handoff.allows(owner=owner, repo=repo, head=head, base=base)
+        and result.get("http_status") in (401, 403, 404)
+        and result.get("code")
+        in (
+            _ACCESS_FAILURE_CODE,
+            _BRANCH_FAILURE_CODE,
+            "github_user_auth_revoked",
+            "github_pr_create_failed",
+        )
+        and (head_branch := _head_branch_for_repo(owner, head)) is not None
+        and await PrHandoff.branches_exist(owner=owner, repo=repo, head=head_branch, base=base)
+        and await PrHandoff.offer(owner=owner, repo=repo, head=head, base=base)
+    ):
+        result["handoff_offered"] = True
+    return result
 
 
 def _ref_name(pr: dict[str, Any], side: str) -> str:

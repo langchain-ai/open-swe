@@ -7,6 +7,8 @@ In a shared Slack thread, an option click opens a PR as the authenticated clicke
 Public listening-channel PRs likewise use the authenticated requester.
 A Slack background completion may finish an existing explicit PR request as the recorded requester who started the work.
 Missing authorization fails without falling back to another person or the bot.
+When a Slack thread has no signed-in requester, such as work an allowed bot started, this posts an **Open draft PR** button in the thread instead and returns `handoff_offered: true`.
+A teammate with a linked GitHub account clicks it to open the draft as themselves; don't retry or open the PR another way.
 
 Push your branch with `git push origin <branch>` BEFORE calling this.
 The `Made by [Robin]` footer is appended to the body here, naming the thread and the model that opened the PR; do not write one yourself.

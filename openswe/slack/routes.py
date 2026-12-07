@@ -13,7 +13,14 @@ from openswe.human_review import offer as review_offer
 from openswe.human_review import slack as human_review
 from openswe.human_review.posted import watch_post
 from openswe.routing.store import is_listening_channel
-from openswe.slack import app_modals, mda_forwarding, retry, suggested_actions, workflow_approval
+from openswe.slack import (
+    app_modals,
+    mda_forwarding,
+    pr_handoff,
+    retry,
+    suggested_actions,
+    workflow_approval,
+)
 from openswe.slack import webhook as service
 from openswe.slack.allowed_bots import resolve_allowed_slack_bot
 from openswe.slack.ask import (
@@ -1078,6 +1085,17 @@ async def act_on_interaction(
                 )
                 return ignored("Invalid retry button")
             return await request_retry.queue(interaction, channel_context, background_tasks)
+        if button.type == pr_handoff.BUTTON_TYPE:
+            handoff = pr_handoff.PrHandoff.from_value(button_value or {})
+            if handoff is None:
+                await common.post_slack_ephemeral_message(
+                    channel_id,
+                    user_id,
+                    "This Open draft PR button has expired. Ask Robin in this thread to open it.",
+                    thread_ts=reply_ts or None,
+                )
+                return ignored("Invalid PR handoff button")
+            return await handoff.queue(interaction, channel_context, background_tasks)
         if button.type == expedited_review.BUTTON_TYPE:
             return await expedited_review.handle_button(interaction, button, background_tasks)
         if button.type in {human_review.BUTTON_TYPE, human_review.readiness.BUTTON_TYPE}:

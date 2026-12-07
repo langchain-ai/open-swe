@@ -54,6 +54,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+class PRRequesterRequired(RuntimeError):
+    """A Slack run's pull request needs a signed-in person to ask for it."""
+
+
 class RunPerson(BaseModel):
     """The person a run acts for, under every name the run carries for them."""
 
@@ -393,13 +397,15 @@ class RunAuth(BaseModel):
         if (request == "option" and not self.person.user_id) or (
             request == "unattributed_background" and slack is not None
         ):
-            raise RuntimeError(
+            raise PRRequesterRequired(
                 "PR creation requires an authenticated requester for this Slack work"
             )
         if request in ("option", "background") or await self.is_public_listening_channel(metadata):
             login = (self.person.github_login or "").strip()
             if not login or slack is None or not slack.channel_id:
-                raise RuntimeError("PR creation requires an authenticated requester in Slack")
+                raise PRRequesterRequired(
+                    "PR creation requires an authenticated requester in Slack"
+                )
             return login
         owner = metadata.get("owner_login")
         if (

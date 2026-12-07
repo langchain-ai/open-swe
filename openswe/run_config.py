@@ -114,6 +114,24 @@ class PluginChatConfig(BaseModel):
 type ReviewDestination = Literal["github", "eval", "shadow"]
 
 
+class PrHandoffTarget(BaseModel):
+    """The pushed branch a teammate's **Open draft PR** click approved opening."""
+
+    owner: str
+    repo: str
+    head: str
+    base: str
+
+    def allows(self, *, owner: str, repo: str, head: str, base: str) -> bool:
+        """Whether a PR from ``head`` into ``base`` on ``owner/repo`` is the approved one."""
+        return (self.owner.lower(), self.repo.lower(), self.head, self.base) == (
+            owner.lower(),
+            repo.lower(),
+            head,
+            base,
+        )
+
+
 class AutomationSlackReply(BaseModel):
     """The immutable reply destination of a verified Slack automation event."""
 
@@ -211,6 +229,8 @@ class RunConfig(BaseModel):
     slack_ask: bool | None = None
     slack_kickoff_eligible: bool | None = None
     slack_option_selection: StrictBool = False
+    # Set by an Open draft PR click: the only PR this run may open, always as a draft.
+    slack_pr_handoff: PrHandoffTarget | None = None
     # First run of a thread broken out from another Slack thread.
     slack_breakout: bool | None = None
     # Slash command callback the `/oswe` acknowledgement is replaced through.

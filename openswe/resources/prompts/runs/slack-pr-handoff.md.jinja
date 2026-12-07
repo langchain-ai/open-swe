@@ -1,0 +1,11 @@
+<@{{ slack_user_id }}> clicked **Open draft PR** on the button Robin posted when it couldn't open this thread's pull request.
+The branch `{{ owner }}/{{ repo }}:{{ head }}` is already pushed.
+
+- Open it now with `open_pull_request`: `owner` `{{ owner }}`, `repo` `{{ repo }}`, `head` `{{ head }}`, `base` `{{ base }}`.
+  This run can open only that PR, and always as a draft.
+  Reuse the title and body you prepared earlier in this thread.
+  Don't change, rebase or push the branch first.
+- The PR opens as <@{{ slack_user_id }}>.
+  If it fails, send one `final` `slack_reply` that tags them, says what blocked it, and stop.
+  When the result says `handoff_offered`, a new button is already posted for another teammate; say so without repeating its text.
+  Don't fall back to another way of opening the PR.

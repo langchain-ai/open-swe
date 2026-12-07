@@ -1422,6 +1422,8 @@ async def _process_slack_mention_impl(
         configurable["reviewer_pick_wake_id"] = request.reviewer_pick_wake_id
     if request.option_selection and not request.web_only:
         configurable["slack_option_selection"] = True
+        if request.pr_handoff is not None:
+            configurable["slack_pr_handoff"] = request.pr_handoff.model_dump()
     if authorization is not None:
         authorization.configure(configurable)
     if mapped_login:

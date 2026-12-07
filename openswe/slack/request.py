@@ -3,6 +3,7 @@
 from pydantic import BaseModel, Field
 
 from openswe.input_messages import SystemIdentity
+from openswe.run_config import PrHandoffTarget
 from openswe.slack.failures import SlackRequestTarget
 from openswe.slack.payloads import SlackChannelContext
 from openswe.trace_metadata import RunOrigin
@@ -58,6 +59,7 @@ class SlackRequest(BaseModel):
     web_only: bool = False
     explicit_request: bool = False
     option_selection: bool = False
+    pr_handoff: PrHandoffTarget | None = None
     explicit_mention: bool = False
 
     @property
