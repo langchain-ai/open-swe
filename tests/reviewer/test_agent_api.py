@@ -327,9 +327,9 @@ async def test_a_run_still_opening_its_sandbox_prepares_without_it_and_binds_it_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A run that reports its sandbox behind its preparation is prepared with the thread bound
-    to none and no sandbox reached, files a Slack message brought left for its next turn;
-    reporting the sandbox binds the thread. A thread left with no sandbox is answered why, and
-    the person told only once a call needs it."""
+    to none and no sandbox reached; reporting the sandbox binds the thread and writes the files
+    a Slack message brought there. A thread left with no sandbox is answered why, and the
+    person told only once a call needs it."""
     from unittest.mock import AsyncMock, MagicMock
 
     from langchain_core.messages import messages_to_dict
@@ -347,8 +347,15 @@ async def test_a_run_still_opening_its_sandbox_prepares_without_it_and_binds_it_
     stale = MagicMock(report=AsyncMock())
     told = AsyncMock()
     pending = {"slack_files_pending": [{"url": "https://files.invalid/a", "path": "/tmp/a"}]}
+    sandbox = MagicMock(ready=AsyncMock(return_value="sandbox-backend"))
+    written = AsyncMock()
     monkeypatch.setattr(run_sandbox, "bind_mda_sandbox", bound)
     monkeypatch.setattr(run_sandbox, "post_sandbox_unreachable_notification", told)
+    monkeypatch.setattr(run_sandbox, "get_sandbox_metadata", AsyncMock(return_value=pending))
+    monkeypatch.setattr(
+        run_sandbox, "get_or_create_sandbox_backend_proxy", lambda thread_id: sandbox
+    )
+    monkeypatch.setattr(run_sandbox, "upload_files", written)
     monkeypatch.setattr(run_calls, "StaleExecutionReporter", stale)
     monkeypatch.setattr(agent, "load_thread_settings", AsyncMock(return_value={}))
     monkeypatch.setattr(server, "get_or_create_sandbox_backend_proxy", never_reached)
@@ -404,7 +411,22 @@ async def test_a_run_still_opening_its_sandbox_prepares_without_it_and_binds_it_
 
     assert answered == {"unreachable": None}
     bound.assert_awaited_once_with("thread-1", "sandbox-1", open_error=None)
+    written.assert_awaited_once()
+    assert written.await_args.args == ("thread-1", pending, "sandbox-backend")
+    assert 0 < written.await_args.kwargs["timeout"] <= run_sandbox._SLACK_FILES_SECONDS
     stale.report.assert_awaited_once()
+
+    # Files that can't be written leave the thread bound all the same.
+    written.side_effect = RuntimeError("Slack is down")
+    answered = await TokenRun.answer(
+        parts,
+        run,
+        "bind_sandbox",
+        {"run_id": "run-1", "sandbox_id": "sandbox-1"},
+    )
+    assert answered == {"unreachable": None}
+    written.side_effect = None
+    written.reset_mock()
 
     # MDA could not open a sandbox for a thread bound to none.
     bound.side_effect = SandboxUnreachableError(
@@ -419,6 +441,7 @@ async def test_a_run_still_opening_its_sandbox_prepares_without_it_and_binds_it_
 
     assert answered == {"unreachable": "SandboxClientError: HTTP 503"}
     told.assert_not_awaited()
+    written.assert_not_awaited()
 
 
 async def test_a_runs_task_context_is_worked_out_as_it_starts_and_a_cancelled_worker_refused(

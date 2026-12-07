@@ -236,7 +236,8 @@ async def test_breakout_queues_source_thread_files_best_effort(
                 staged_files.PENDING_SLACK_FILES_KEY: [
                     {"url": "https://files.slack.com/recording.mov", "path": sandbox_path},
                     {"url": "https://files.slack.com/logo.svg", "path": image_path},
-                ]
+                ],
+                staged_files.STAGED_SLACK_FILE_PATHS_KEY: [sandbox_path, image_path],
             }
         }
     else:

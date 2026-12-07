@@ -469,7 +469,8 @@ class TokenRun:
         return prepared.model_copy(update={"inbox": await self.inbox(request.inbox)})
 
     async def bind_sandbox(self, request: BindSandbox) -> SandboxBound:
-        """Bind the thread to the sandbox the run opened behind its preparation.
+        """Bind the thread to the sandbox the run opened behind its preparation, and write the
+        files Slack messages queued for it there.
 
         A thread left with no sandbox to work in is answered, not told: the run goes on
         without one, and tells the person through ``sandbox_unreachable`` once a call needs it.
@@ -483,6 +484,7 @@ class TokenRun:
                 exc_info=True,
             )
             return SandboxBound(unreachable=exc.reason or str(exc))
+        await self._sandbox.write_slack_files()
         await self._report_stale_execution()
         return SandboxBound()
 

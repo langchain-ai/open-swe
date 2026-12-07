@@ -222,16 +222,20 @@ async def test_slack_files_wait_for_the_runs_sandbox_and_land_there_once(
 
     assert [*first, *later] == [
         staged_files.StagedSlackFile("bundle.zip", "/workspace/.open-swe/slack-files/bundle.zip"),
-        staged_files.StagedSlackFile("bundle-1", "/workspace/.open-swe/slack-files/bundle-1"),
-        staged_files.StagedSlackFile("bundle-2", "/workspace/.open-swe/slack-files/bundle-2"),
+        staged_files.StagedSlackFile(
+            "bundle-1.zip", "/workspace/.open-swe/slack-files/bundle-1.zip"
+        ),
+        staged_files.StagedSlackFile(
+            "bundle-2.zip", "/workspace/.open-swe/slack-files/bundle-2.zip"
+        ),
     ]
     assert sorted(path.name for path in tmp_path.iterdir()) == [
-        "bundle-1",
-        "bundle-2",
+        "bundle-1.zip",
+        "bundle-2.zip",
         "bundle.zip",
         "late.csv",
     ]
-    assert (tmp_path / "bundle-2").read_bytes() == b"zip"
+    assert (tmp_path / "bundle-2.zip").read_bytes() == b"zip"
     assert metadata[staged_files.PENDING_SLACK_FILES_KEY] is None
 
 
@@ -262,15 +266,16 @@ async def test_delivery_skips_only_the_files_that_fail_and_bounds_files_in_fligh
             for name in names
         ]
     }
-    updates: list[dict[str, object]] = []
+    stored: dict[str, object] = dict(metadata)
 
     async def write_metadata(*, thread_id: str, metadata: dict[str, object]) -> None:
-        assert not written, "the pending key is cleared before any upload"
-        updates.append(metadata)
+        stored.update(metadata)
 
     client = MagicMock()
     client.threads.update = write_metadata
-    monkeypatch.setattr(state, "get_sandbox_metadata", AsyncMock(return_value=dict(metadata)))
+    monkeypatch.setattr(
+        state, "get_sandbox_metadata", AsyncMock(side_effect=lambda _: dict(stored))
+    )
     monkeypatch.setattr(staged_files, "get_client", lambda: client)
 
     async def download(url: str) -> bytes:
@@ -311,7 +316,7 @@ async def test_delivery_skips_only_the_files_that_fail_and_bounds_files_in_fligh
     with caplog.at_level("INFO", logger=staged_files.logger.name):
         await staged_files.upload_files("thread-1", metadata, backend)
 
-    assert updates == [{staged_files.PENDING_SLACK_FILES_KEY: None}]
+    assert stored[staged_files.PENDING_SLACK_FILES_KEY] is None
     assert written == {
         f"{directory}/ok-{index}.png": f"ok-{index}.png".encode() for index in range(1, 6)
     }
@@ -337,3 +342,147 @@ async def test_download_slack_file_requires_a_bot_token(monkeypatch: pytest.Monk
 
     with pytest.raises(SlackConfigurationError, match="SLACK_BOT_TOKEN is required"):
         await slack_client.download_slack_file("https://files.slack.com/a/x.zip")
+
+
+@pytest.mark.asyncio
+async def test_a_delivery_cut_off_partway_leaves_the_files_queued_for_the_next_attempt(
+    monkeypatch,
+) -> None:
+    """A binding retried after the backend died mid-delivery still finds the files to write."""
+    from deepagents.backends.protocol import FileUploadResponse
+
+    from openswe.sandboxes import state
+
+    path = f"{staged_files.SLACK_FILE_DIR}/results.csv"
+    metadata: dict[str, object] = {
+        staged_files.PENDING_SLACK_FILES_KEY: [
+            {"url": "https://files.slack.com/results.csv", "path": path}
+        ]
+    }
+
+    async def write_metadata(*, thread_id: str, metadata: dict[str, object]) -> None:
+        stored.update(metadata)
+
+    stored = metadata
+    client = MagicMock()
+    client.threads.update = write_metadata
+    monkeypatch.setattr(
+        state, "get_sandbox_metadata", AsyncMock(side_effect=lambda _: dict(stored))
+    )
+    monkeypatch.setattr(staged_files, "get_client", lambda: client)
+    monkeypatch.setattr(slack_client, "download_slack_file", AsyncMock(return_value=b"a,b"))
+
+    written: dict[str, bytes] = {}
+
+    async def upload(files: list[tuple[str, bytes]]) -> list[FileUploadResponse]:
+        written.update(files)
+        return [FileUploadResponse(path=name) for name, _ in files]
+
+    backend = MagicMock()
+    backend.aupload_files = AsyncMock(side_effect=asyncio.CancelledError)
+    with pytest.raises(asyncio.CancelledError):
+        await staged_files.upload_files("thread-1", dict(metadata), backend)
+    assert staged_files.slack_files_pending(metadata)
+
+    backend.aupload_files = AsyncMock(side_effect=upload)
+    await staged_files.upload_files("thread-1", dict(metadata), backend)
+
+    assert written == {path: b"a,b"}
+    assert metadata[staged_files.PENDING_SLACK_FILES_KEY] is None
+
+
+@pytest.mark.asyncio
+async def test_a_file_still_going_at_the_deadline_is_skipped_and_written_ones_are_not_redone(
+    monkeypatch,
+) -> None:
+    """A slow file costs one delivery, and a retry never writes a finished file over edits."""
+    from deepagents.backends.protocol import FileUploadResponse
+
+    from openswe.sandboxes import state
+
+    directory = staged_files.SLACK_FILE_DIR
+    stored: dict[str, object] = {
+        staged_files.PENDING_SLACK_FILES_KEY: [
+            {"url": "https://files.slack.com/results.csv", "path": f"{directory}/results.csv"},
+            {"url": "https://files.slack.com/archive.zip", "path": f"{directory}/archive.zip"},
+        ]
+    }
+
+    async def write_metadata(*, thread_id: str, metadata: dict[str, object]) -> None:
+        stored.update(metadata)
+
+    client = MagicMock()
+    client.threads.update = write_metadata
+    monkeypatch.setattr(
+        state, "get_sandbox_metadata", AsyncMock(side_effect=lambda _: dict(stored))
+    )
+    monkeypatch.setattr(staged_files, "get_client", lambda: client)
+    monkeypatch.setattr(slack_client, "download_slack_file", AsyncMock(return_value=b"bytes"))
+
+    written: dict[str, bytes] = {}
+
+    async def upload(files: list[tuple[str, bytes]]) -> list[FileUploadResponse]:
+        for path, content in files:
+            if path.endswith("archive.zip"):
+                await asyncio.sleep(10)
+            written[path] = content
+        return [FileUploadResponse(path=path) for path, _ in files]
+
+    backend = MagicMock()
+    backend.aupload_files = AsyncMock(side_effect=upload)
+    await staged_files.upload_files("thread-1", dict(stored), backend, timeout=0.05)
+
+    assert written == {f"{directory}/results.csv": b"bytes"}
+    assert stored[staged_files.PENDING_SLACK_FILES_KEY] is None
+    # The run edits the file it got; the next delivery has nothing to put back over it.
+    written[f"{directory}/results.csv"] = b"edited"
+    backend.aupload_files.reset_mock()
+    await staged_files.upload_files("thread-1", dict(stored), backend)
+    backend.aupload_files.assert_not_awaited()
+    assert written[f"{directory}/results.csv"] == b"edited"
+
+
+@pytest.mark.asyncio
+async def test_a_same_name_file_queued_after_one_was_written_gets_its_own_path(
+    monkeypatch,
+) -> None:
+    """A path stays taken once given, so a later `report.csv` never lands on an earlier one."""
+    from deepagents.backends.protocol import FileUploadResponse
+
+    from openswe.sandboxes import state
+
+    stored: dict[str, object] = {}
+
+    async def write_metadata(*, thread_id: str, metadata: dict[str, object]) -> None:
+        stored.update(metadata)
+
+    client = MagicMock()
+    client.threads.update = write_metadata
+    monkeypatch.setattr(
+        state, "get_sandbox_metadata", AsyncMock(side_effect=lambda _: dict(stored))
+    )
+    monkeypatch.setattr(staged_files, "get_client", lambda: client)
+    monkeypatch.setattr(slack_client, "download_slack_file", AsyncMock(return_value=b"bytes"))
+    backend = MagicMock()
+    backend.aupload_files = AsyncMock(
+        side_effect=lambda files: [FileUploadResponse(path=path) for path, _ in files]
+    )
+
+    [first] = await staged_files.queue_slack_files(
+        "thread-1", [_entry("report.csv", "https://files.slack.com/first.csv")]
+    )
+    await staged_files.upload_files("thread-1", dict(stored), backend)
+    assert not staged_files.slack_files_pending(stored)
+    [second] = await staged_files.queue_slack_files(
+        "thread-1", [_entry("report.csv", "https://files.slack.com/second.csv")]
+    )
+
+    assert first.sandbox_path == f"{staged_files.SLACK_FILE_DIR}/report.csv"
+    assert second.sandbox_path == f"{staged_files.SLACK_FILE_DIR}/report-1.csv"
+    # A dashboard upload goes to its own directory, so the Slack names don't rename it.
+    [dashboard] = await staged_files.queue_slack_files(
+        "thread-1",
+        [_entry("report.csv", "https://files.slack.com/third.csv")],
+        directory=staged_files.DASHBOARD_FILE_DIR,
+    )
+    assert dashboard.sandbox_path == f"{staged_files.DASHBOARD_FILE_DIR}/report.csv"

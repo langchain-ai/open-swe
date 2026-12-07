@@ -2,8 +2,8 @@
 
 A message can bring files before the thread has a sandbox: Managed Deep Agents
 creates the sandbox only when the thread's run starts. The webhook records where each
-file goes and where Slack serves it; the run's first connection to its sandbox, before
-the model runs, downloads the files and writes them there.
+file goes and where Slack serves it; once the thread is bound to the run's sandbox, the
+backend downloads the files and writes them there, before any tool call reaches it.
 """
 
 import asyncio
@@ -27,6 +27,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 PENDING_SLACK_FILES_KEY = "slack_files_pending"
+STAGED_SLACK_FILE_PATHS_KEY = "slack_file_paths"
+"""Every sandbox path a thread's files were given, so a later file never takes one."""
 SLACK_FILE_DIR = "/workspace/.open-swe/slack-files"
 DASHBOARD_FILE_DIR = "/workspace/.open-swe/attachments"
 _MAX_SLACK_FILE_ATTACHMENTS = 10
@@ -147,6 +149,12 @@ def _pending(metadata: Mapping[str, object]) -> list[_PendingFile]:
         return []
 
 
+def _given_paths(metadata: Mapping[str, object]) -> list[str]:
+    """The sandbox paths the thread's files were given, written or still queued."""
+    paths = metadata.get(STAGED_SLACK_FILE_PATHS_KEY)
+    return [path for path in paths if isinstance(path, str)] if isinstance(paths, list) else []
+
+
 def slack_files_pending(metadata: Mapping[str, object]) -> bool:
     """Whether files a Slack message brought wait for the thread's sandbox."""
     return bool(_pending(metadata))
@@ -170,8 +178,14 @@ async def queue_slack_files(
     # deferred: the sandbox registry pulls in deepagents, which the webapp never loads
     from openswe.sandboxes.state import get_sandbox_metadata
 
-    pending = _pending(await get_sandbox_metadata(thread_id))
-    used_names = {posixpath.basename(file.path) for file in pending}
+    metadata = await get_sandbox_metadata(thread_id)
+    pending = _pending(metadata)
+    given = _given_paths(metadata)
+    used_names = {
+        posixpath.basename(path)
+        for path in [*given, *(file.path for file in pending)]
+        if posixpath.dirname(path) == directory
+    }
     staged: list[StagedSlackFile] = []
     queued = {file.attachment_id: file.path for file in pending if file.attachment_id}
     for entry in entries:
@@ -179,46 +193,36 @@ async def queue_slack_files(
             staged.append(StagedSlackFile(posixpath.basename(path), path))
             continue
         filename = _sanitize_slack_filename(entry.name, entry.url)
-        base = filename
+        stem, extension = posixpath.splitext(filename)
         suffix = 1
         while filename in used_names:
-            filename = f"{base.rsplit('.', 1)[0] if '.' in base else base}-{suffix}"
+            filename = f"{stem}-{suffix}{extension}"
             suffix += 1
         used_names.add(filename)
         sandbox_path = posixpath.join(directory, filename)
         pending.append(
             _PendingFile(url=entry.url, attachment_id=entry.attachment_id, path=sandbox_path)
         )
+        given.append(sandbox_path)
         staged.append(StagedSlackFile(filename, sandbox_path))
     await get_client().threads.update(
         thread_id=thread_id,
         metadata={
             PENDING_SLACK_FILES_KEY: _pending_files.dump_python(
                 pending, mode="json", exclude_none=True
-            )
+            ),
+            STAGED_SLACK_FILE_PATHS_KEY: given,
         },
     )
     return staged
 
 
-async def upload_files(
-    thread_id: str, metadata: Mapping[str, object], backend: SandboxBackendProtocol
-) -> None:
-    """Download the files waiting for the thread's sandbox and write them there, once.
-
-    Best-effort, as staging always was: a failed download or write only skips that file.
-    Files a message queued after ``metadata`` was read stay queued for the next run.
-    """
-    pending = _pending(metadata)
-    if not pending:
-        return
+async def _dequeue(thread_id: str, paths: set[str]) -> None:
+    """Take ``paths`` off the thread's queue, keeping files queued since it was read."""
     from openswe.sandboxes.state import get_sandbox_metadata
 
-    delivered = {file.path for file in pending}
     left = [
-        file
-        for file in _pending(await get_sandbox_metadata(thread_id))
-        if file.path not in delivered
+        file for file in _pending(await get_sandbox_metadata(thread_id)) if file.path not in paths
     ]
     await get_client().threads.update(
         thread_id=thread_id,
@@ -230,8 +234,51 @@ async def upload_files(
             else None
         },
     )
-    # Each file is read and written on its own, a few at a time: the run's first model call
-    # waits on this, and the cap bounds how many files' bytes are held at once. The LangSmith
+
+
+async def upload_files(
+    thread_id: str,
+    metadata: Mapping[str, object],
+    backend: SandboxBackendProtocol,
+    *,
+    timeout: float | None = None,
+) -> None:
+    """Download the files waiting for the thread's sandbox and write them there, once each.
+
+    Best-effort, as staging always was: a failed download or write only skips that file, and
+    so does one still going after ``timeout``. Each file leaves the queue as soon as its own
+    write ends, so a retry never writes it again over edits a run made; a delivery cut off
+    without finishing (the backend dying) leaves only the files it hadn't finished for the
+    next attempt. Files a message queued after ``metadata`` was read stay queued for the next run.
+    """
+    pending = _pending(metadata)
+    if not pending:
+        return
+    # Each file is read and written on its own, a few at a time: the run waits on this
+    # before its first tool call, and the cap bounds how many files' bytes are held at once. The LangSmith
     # backend writes a batch one request after another, so concurrent calls are what overlap.
     limit = asyncio.Semaphore(_DELIVERY_CONCURRENCY)
-    await asyncio.gather(*(file.upload(thread_id, backend, limit) for file in pending))
+    queue = asyncio.Lock()
+
+    async def deliver(file: _PendingFile) -> None:
+        await file.upload(thread_id, backend, limit)
+        async with queue:
+            await _dequeue(thread_id, {file.path})
+
+    tasks = {asyncio.create_task(deliver(file)): file for file in pending}
+    try:
+        done, late = await asyncio.wait(tasks, timeout=timeout)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        raise
+    if late:
+        for task in late:
+            task.cancel()
+        await asyncio.gather(*late, return_exceptions=True)
+        skipped = {tasks[task].path for task in late}
+        logger.info("Slack file staging timed out", extra={"files": sorted(skipped)})
+        async with queue:
+            await _dequeue(thread_id, skipped)
+    for task in done:
+        task.result()

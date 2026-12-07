@@ -119,7 +119,8 @@ async def test_slack_followup_uses_the_threads_model_for_image_capability(
         queued.assert_awaited_once_with(
             thread_id="mapped-thread",
             metadata={
-                staged_files.PENDING_SLACK_FILES_KEY: [{"url": image_url, "path": sandbox_path}]
+                staged_files.PENDING_SLACK_FILES_KEY: [{"url": image_url, "path": sandbox_path}],
+                staged_files.STAGED_SLACK_FILE_PATHS_KEY: [sandbox_path],
             },
         )
     else:

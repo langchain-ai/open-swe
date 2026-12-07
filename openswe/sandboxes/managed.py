@@ -38,7 +38,6 @@ from openswe.sandboxes.proxy_callback import SandboxProxyCallback
 from openswe.sandboxes.state import get_sandbox_metadata
 from openswe.sandboxes.thread_sandbox import SANDBOX_REPLACED_KEY, ThreadSandbox
 from openswe.sandboxes.tool_access import SANDBOX_FEDERATED_RULES_KEY
-from openswe.slack.staged_files import slack_files_pending
 from openswe.tasks.schemas import ThreadMetadata
 from openswe.threads.store import THREADS
 
@@ -134,9 +133,7 @@ class ManagedSandbox(BaseModel):
         one MDA opens for the coordinator's run. ``github_repositories`` narrows the run's
         GitHub token beyond its thread's own scope, as a review's does, which a worker's
         coordinator must reach. ``prepare_reaches_sandbox`` says preparing a turn of the run's kind
-        works in the sandbox, as a review's does; the thread says so too where files a Slack
-        message brought wait to be written there, and a task worker's attaches to its
-        coordinator's.
+        works in the sandbox, as a review's does; a task worker's attaches to its coordinator's.
         """
         raw = await get_sandbox_metadata(thread_id)
         metadata = ThreadMetadata.model_validate(raw)
@@ -149,7 +146,7 @@ class ManagedSandbox(BaseModel):
         sandbox_thread = owner or thread_id
         host_metadata = raw if owner is None else await get_sandbox_metadata(owner)
         bind_after_prepare = not (
-            prepare_reaches_sandbox or owner is not None or slack_files_pending(raw)
+            prepare_reaches_sandbox or owner is not None
         ) and ENV.MDA_BIND_SANDBOX_AFTER_PREPARE.get_bool(default=True)
         if host_metadata.get("sandbox_owner") == "external":
             # A sandbox an eval harness attached: adopted as it is, never set up, written

@@ -98,14 +98,6 @@ _UNBOUND = {"sandbox_id": None, "sandbox_base_proxy_config": None}
     [
         ({}, {}, "own", None, []),
         ({"sandbox_id": "mda-sandbox", "sandbox_owner": "mda"}, {}, "own", "mda-sandbox", []),
-        # Files a Slack message brought wait for preparing to write them in the sandbox.
-        (
-            {"slack_files_pending": [{"url": "https://files.invalid/a", "path": "/tmp/a"}]},
-            {},
-            "own",
-            None,
-            [],
-        ),
         # The sandbox the backend made becomes MDA's under its own name.
         (
             {"sandbox_id": "backend-sandbox"},
@@ -193,7 +185,7 @@ async def test_every_run_gets_an_mda_sandbox(
     assert sandbox.thread_id == (None if owner == "own" else owner)
     assert sandbox.sandbox_id == sandbox_id
     assert sandbox.recreate_if_missing is (SANDBOX_REPLACED_KEY in metadata)
-    assert sandbox.bind_after_prepare is (owner == "own" and "slack_files_pending" not in metadata)
+    assert sandbox.bind_after_prepare is (owner == "own")
     # A review prepares in its sandbox, and the deployment can turn the late report off.
     review = await ManagedSandbox.for_thread("thread-1")
     monkeypatch.setenv("MDA_BIND_SANDBOX_AFTER_PREPARE", "false")

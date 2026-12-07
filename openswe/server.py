@@ -1451,7 +1451,8 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
         raw_work_dir = sandbox_meta.get("sandbox_work_dir")
         external_work_dir = raw_work_dir if isinstance(raw_work_dir, str) else ""
         # Files a Slack message brought are written once the sandbox is bound: by this turn's
-        # preparation, or by the next one's where MDA is still opening the sandbox.
+        # preparation where MDA opened the sandbox first, or by ``bind_sandbox`` where MDA
+        # opens it behind preparation.
         if external_sandbox and not slack_files_pending(bound):
             triggering_user_identity = await triggering_user_identity_task
             work_dir = external_work_dir

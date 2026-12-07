@@ -14,10 +14,21 @@ from openswe.sandboxes.errors import SandboxDeletedError, SandboxUnreachableErro
 from openswe.sandboxes.lifecycle import bind_mda_sandbox
 from openswe.sandboxes.managed import ManagedSandbox
 from openswe.sandboxes.providers.langsmith import TimeoutLangSmithSandbox
-from openswe.sandboxes.state import SANDBOX_BACKENDS
+from openswe.sandboxes.retry import retry_transient_sandbox_errors
+from openswe.sandboxes.state import (
+    SANDBOX_BACKENDS,
+    get_or_create_sandbox_backend_proxy,
+    get_sandbox_metadata,
+)
+from openswe.slack.staged_files import slack_files_pending, upload_files
 from openswe.tasks.schemas import ThreadMetadata
+from openswe.utils.startup_trace import aphase
 
 logger = logging.getLogger(__name__)
+
+_SLACK_FILES_SECONDS = 180.0
+"""How long binding waits to write a Slack message's files: well inside the 300s MDA gives
+``bind_sandbox``, which would otherwise leave the run with no sandbox to work in."""
 
 
 class RunSandbox:
@@ -124,6 +135,43 @@ class RunSandbox:
                 deleted=isinstance(exc, SandboxDeletedError),
             )
             raise
+
+    async def write_slack_files(self) -> None:
+        """Write the files Slack messages queued for the thread into the sandbox it is bound to.
+
+        A run that binds its sandbox behind its preparation writes them here, so its first model
+        call never waits on them; its first tool call waits for the binding, and so for them.
+        Best-effort, as staging is: a sandbox that can't be reached leaves the files queued for
+        the next run, and a file that can't be written, or isn't by ``_SLACK_FILES_SECONDS``,
+        is skipped.
+        """
+        thread_id = self._cfg.thread_id
+        if thread_id is None:
+            return
+        try:
+            bound = await get_sandbox_metadata(thread_id)
+            if not slack_files_pending(bound):
+                return
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + _SLACK_FILES_SECONDS
+            async with aphase(thread_id, "bind.slack_files"):
+                sandbox = get_or_create_sandbox_backend_proxy(thread_id)
+                sandbox.follow(bound.get("sandbox_id"))
+                async with asyncio.timeout_at(deadline):
+                    backend = await retry_transient_sandbox_errors(
+                        sandbox.ready, description="Sandbox attach"
+                    )
+                # Files still going at the deadline are skipped, not left queued: a later run
+                # would only hit the same limit again.
+                await upload_files(
+                    thread_id, bound, backend, timeout=max(deadline - loop.time(), 0.0)
+                )
+        except Exception:
+            logger.warning(
+                "Could not write a Slack message's files into the run's sandbox",
+                extra={"agent_thread_id": thread_id},
+                exc_info=True,
+            )
 
     async def finish_git_identity(self) -> None:
         """Write the bot's git identity a sandbox preparation connected to still has pending."""
