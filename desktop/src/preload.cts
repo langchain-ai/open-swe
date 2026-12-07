@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webFrame } = require("electron");
 const desktopCommandIds = new Set([
   "new-thread",
   "show-command-palette",
@@ -120,8 +120,22 @@ ipcRenderer.on("desktop:fullscreen-change", (_event, fullscreen) => {
   document.documentElement.classList.toggle("desktop-fullscreen", fullscreen);
 });
 
-ipcRenderer.on("desktop:tabbed", (_event, tabbed) => {
+let sidebarStripHeight = 0;
+function reserveSidebarStrip() {
+  document.documentElement.style.setProperty(
+    "--desktop-tab-strip-height",
+    `${sidebarStripHeight / webFrame.getZoomFactor()}px`,
+  );
+}
+
+ipcRenderer.on("desktop:tabbed", (_event, tabbed, stripHeight = 0) => {
   document.documentElement.classList.toggle("desktop-tabbed", tabbed === true);
+  document.documentElement.classList.toggle(
+    "desktop-beside-sidebar",
+    !tabbed && stripHeight > 0,
+  );
+  sidebarStripHeight = stripHeight;
+  reserveSidebarStrip();
 });
 
 ipcRenderer.on("desktop:tab-deactivated", () => {
@@ -187,6 +201,54 @@ window.addEventListener("DOMContentLoaded", () => {
     reportTheme,
   );
   window.addEventListener("load", reportTheme);
+
+  let sidebar: Element | null = null;
+  let reportedInset: number | undefined;
+  const reportInset = () => {
+    const right = sidebar?.getBoundingClientRect().right ?? 0;
+    const inset = Math.max(0, Math.ceil(right * webFrame.getZoomFactor()));
+    if (inset === reportedInset) return;
+    reportedInset = inset;
+    ipcRenderer.send("desktop:sidebar-inset", inset);
+  };
+  const sidebarSize = new ResizeObserver(reportInset);
+  const observeSidebar = () => {
+    const next = document.querySelector(
+      "[data-sidebar-frame]:has(~ [data-desktop-tab-content])",
+    );
+    if (sidebar === next) return;
+    sidebarSize.disconnect();
+    sidebar = next;
+    if (sidebar) sidebarSize.observe(sidebar);
+    reportInset();
+  };
+  observeSidebar();
+  reportInset();
+  new MutationObserver(observeSidebar).observe(document.body, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["data-sidebar-frame"],
+  });
+  window.addEventListener("resize", () => {
+    reserveSidebarStrip();
+    reportInset();
+  });
+
+  const stripStyle = document.createElement("style");
+  stripStyle.textContent = `
+    :root.desktop-beside-sidebar {
+      --desktop-sidebar-strip-height: var(--desktop-tab-strip-height, 0px);
+    }
+    .desktop-beside-sidebar [data-sidebar-frame] ~ [data-desktop-tab-content] {
+      margin-block-start: var(--desktop-sidebar-strip-height, 0px);
+    }
+    :root:not(.desktop-tabbed):has([data-desktop-header-controls]) [data-desktop-tab-content] {
+      margin-block-start: 40px;
+    }
+  `;
+  document.head.append(stripStyle);
+
   if (process.platform !== "darwin") return;
 
   const style = document.createElement("style");
@@ -206,9 +268,19 @@ window.addEventListener("DOMContentLoaded", () => {
       left: 0;
     }
 
+    .desktop-beside-sidebar [data-desktop-drag-strip] {
+      display: none;
+    }
+
     [data-sidebar-frame] > div:first-child,
     [data-desktop-drag-region] {
       -webkit-app-region: drag;
+    }
+
+    @media (width < 48rem) {
+      [data-sidebar-frame] ~ [data-desktop-tab-content] [data-desktop-drag-region] {
+        -webkit-app-region: no-drag;
+      }
     }
 
     a, button, input, textarea, select, summary, [contenteditable="true"],
@@ -230,7 +302,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
     /* The window buttons sit in the tab strip, so the page's title-bar
        controls take their place at the left edge. */
-    .desktop-tabbed [data-desktop-window-controls] > * {
+    .desktop-tabbed [data-desktop-window-controls] > :not([data-desktop-header-controls]) {
       left: 12px !important;
     }
   `;

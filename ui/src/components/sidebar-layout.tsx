@@ -355,6 +355,7 @@ interface SidebarFrameProps {
   className?: string
   historyControls?: boolean
   hidden?: boolean
+  renderHeader?: (controls: React.ReactNode) => React.ReactNode
   children: React.ReactNode
 }
 
@@ -368,6 +369,7 @@ export function SidebarFrame({
   className,
   historyControls = true,
   hidden = false,
+  renderHeader,
   children,
 }: SidebarFrameProps) {
   const isDesktop =
@@ -392,17 +394,19 @@ export function SidebarFrame({
     // oxlint-disable-next-line react/set-state-in-effect
     setControlsHost(document.querySelector("[data-desktop-window-controls]"))
   }, [isDesktop])
+  const inlineControls = Boolean(renderHeader && !hidden && !collapsed)
+  const controls = isDesktop && (
+    <WindowControls
+      collapsed={collapsed}
+      toggle={hidden ? undefined : toggle}
+      historyControls={historyControls}
+      raised={overlaid}
+      inline={inlineControls}
+      alignWithHeader={Boolean(renderHeader && !hidden)}
+    />
+  )
   const windowControls =
-    controlsHost &&
-    createPortal(
-      <WindowControls
-        collapsed={collapsed}
-        toggle={hidden ? undefined : toggle}
-        historyControls={historyControls}
-        raised={overlaid}
-      />,
-      controlsHost
-    )
+    !inlineControls && controlsHost && createPortal(controls, controlsHost)
 
   if (hidden) return windowControls
 
@@ -476,6 +480,7 @@ export function SidebarFrame({
         className
       )}
     >
+      {renderHeader?.(inlineControls ? controls : null)}
       {children}
       {!overlaid && (
         <div className="max-md:hidden">
@@ -497,10 +502,14 @@ function WindowControls({
   toggle,
   historyControls,
   raised = false,
+  inline,
+  alignWithHeader,
 }: {
   collapsed: boolean
   toggle?: () => void
   historyControls: boolean
+  inline: boolean
+  alignWithHeader: boolean
   /** Above a peek; an open sidebar over a narrow window raises them too. */
   raised?: boolean
 }) {
@@ -579,9 +588,19 @@ function WindowControls({
   return (
     <div
       data-no-drag=""
+      data-desktop-header-controls={!inline && alignWithHeader ? "" : undefined}
       className={cn(
-        "fixed top-2 left-[90px] flex items-center gap-0.5 [.desktop-fullscreen_&]:left-[12px]",
-        raised ? "z-pane" : collapsed ? "z-sidebar" : "z-sidebar max-md:z-pane"
+        "flex shrink-0 items-center gap-0.5",
+        !inline &&
+          (alignWithHeader
+            ? "fixed top-10 left-17 [.desktop-tabbed_&]:top-[max(0px,2.5rem-var(--desktop-tab-strip-height,40px))]"
+            : "fixed top-2 left-[90px] [.desktop-fullscreen_&]:left-[12px]"),
+        !inline &&
+          (raised
+            ? "z-pane"
+            : collapsed
+              ? "z-sidebar"
+              : "z-sidebar max-md:z-pane")
       )}
     >
       {toggle && (

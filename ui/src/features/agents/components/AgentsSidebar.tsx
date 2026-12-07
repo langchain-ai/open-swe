@@ -792,38 +792,46 @@ export function AgentsSidebar({
       historyControls={historyControls}
       hidden={sidebarHidden}
       className="border-r border-muted bg-surface-level-2"
+      renderHeader={(controls) => (
+        <div
+          className={cn(
+            "flex items-center",
+            isDesktop
+              ? "px-space-3 pt-[max(2.5rem,var(--desktop-tab-strip-height,0px))] pb-space-2"
+              : "justify-between px-space-4 py-space-4"
+          )}
+        >
+          <Link
+            to="/agents"
+            onClick={layout.closeOnMobile}
+            className={cn(
+              "min-w-0 truncate font-heading text-lg font-semibold tracking-tight text-primary",
+              isDesktop && "w-14 shrink-0"
+            )}
+          >
+            Robin
+          </Link>
+          {controls}
+          <div className="ml-auto flex shrink-0 items-center gap-space-1">
+            <IconButton
+              icon={MagnifyingGlassRegularIcon}
+              label="Search"
+              size="sm"
+              color="secondary"
+              variant="plain"
+              onClick={() => {
+                layout.closeOnMobile()
+                openPalette()
+              }}
+            />
+            <SidebarCollapseButton onToggle={layout.toggle} />
+          </div>
+        </div>
+      )}
     >
       {creatingProject && (
         <CreateProjectDialog open onOpenChange={setCreatingProject} />
       )}
-      <div
-        className={cn(
-          "flex items-center justify-between px-space-4 pb-space-4",
-          isDesktop ? "pt-13" : "pt-space-4"
-        )}
-      >
-        <Link
-          to="/agents"
-          onClick={layout.closeOnMobile}
-          className="min-w-0 truncate font-heading text-lg font-semibold tracking-tight text-primary"
-        >
-          Robin
-        </Link>
-        <div className="flex shrink-0 items-center gap-space-1">
-          <IconButton
-            icon={MagnifyingGlassRegularIcon}
-            label="Search"
-            size="sm"
-            color="secondary"
-            variant="plain"
-            onClick={() => {
-              layout.closeOnMobile()
-              openPalette()
-            }}
-          />
-          <SidebarCollapseButton onToggle={layout.toggle} />
-        </div>
-      </div>
 
       <SidebarThreadSelection
         newThreadControl={
@@ -1514,7 +1522,10 @@ export function AgentsShell({
               layout={layout}
               sidebarHidden={hideThreadSidebar}
             />
-            <main className="relative flex min-w-0 flex-1 overflow-hidden bg-surface-level-1 pb-safe">
+            <main
+              data-desktop-tab-content=""
+              className="relative flex min-w-0 flex-1 overflow-hidden bg-surface-level-1 pb-safe"
+            >
               {children}
             </main>
           </div>

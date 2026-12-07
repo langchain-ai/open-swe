@@ -38,14 +38,22 @@ export function AppShell({
     return (
       <div className="flex h-app overflow-hidden bg-surface-level-1 text-primary">
         <AppSidebar user={user} />
-        <main className="relative flex min-w-0 flex-1">{children}</main>
+        <main
+          data-desktop-tab-content=""
+          className="relative flex min-w-0 flex-1"
+        >
+          {children}
+        </main>
       </div>
     )
   }
   return (
     <div className="flex h-app overflow-hidden bg-surface-level-1 text-primary">
       <AppSidebar user={user} />
-      <main className="relative flex-1 overflow-y-auto">
+      <main
+        data-desktop-tab-content=""
+        className="relative flex-1 overflow-y-auto"
+      >
         <div
           className={cn(
             "mx-auto max-w-3xl px-space-4 pt-space-8 pb-space-9 sm:px-space-6 sm:py-space-8",

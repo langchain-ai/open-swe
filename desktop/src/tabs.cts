@@ -34,8 +34,8 @@ interface Options {
 
 /**
  * A view that comes into sight before it has drawn shows white for a frame or
- * two. So the strip is drawn beneath the pages and uncovered by moving them
- * down, and a tab is drawn beneath the front one before it is raised.
+ * two. The full-width strip draws beneath the pages before they move down,
+ * and a tab draws beneath the front one before it is raised.
  */
 class AppTabs {
   readonly tabs: Tab[] = [];
@@ -49,7 +49,11 @@ class AppTabs {
   private readonly themes = new WeakMap<Tab, Record<string, string>>();
   private readonly painted = new WeakSet<Tab>();
   private readonly onPainted = new WeakMap<Tab, () => void>();
-  private readonly tabbed = new WeakMap<Tab, boolean>();
+  private readonly tabbed = new WeakMap<
+    Tab,
+    "hidden" | "stacked" | "beside-sidebar"
+  >();
+  private readonly sidebarInsets = new WeakMap<Tab, number>();
 
   constructor(
     readonly window: BaseWindow,
@@ -79,7 +83,7 @@ class AppTabs {
     const background = this.color("--page-background");
     if (background) tab.setBackgroundColor(background);
     // Beneath every other tab, so it loads and draws out of sight.
-    this.window.contentView.addChildView(tab, this.strip ? 1 : 0);
+    this.window.contentView.addChildView(tab, 0);
     if (this.options.createStrip) {
       if (!this.strip) this.createStrip(this.options.createStrip());
       this.watchCommandKey(tab);
@@ -149,6 +153,8 @@ class AppTabs {
     await AppTabs.drawn(tab);
     if (this.active !== tab || this.window.isDestroyed()) return;
     this.window.contentView.addChildView(tab);
+    if (this.top && this.sidebarInset && this.strip)
+      this.window.contentView.addChildView(this.strip);
     this.options.onLaidOut();
     // Hidden pages stop drawing; the one still loading keeps going.
     for (const other of this.tabs)
@@ -280,6 +286,21 @@ class AppTabs {
     return this.tabs.length > 1 ? STRIP_HEIGHT : 0;
   }
 
+  private get sidebarInset(): number {
+    if (!this.active) return 0;
+    const { width } = this.window.getContentBounds();
+    const inset = this.sidebarInsets.get(this.active) ?? 0;
+    return inset < width ? inset : 0;
+  }
+
+  setSidebarInset(tab: Tab, inset: unknown): void {
+    if (typeof inset !== "number" || !Number.isSafeInteger(inset) || inset < 0)
+      return;
+    if ((this.sidebarInsets.get(tab) ?? 0) === inset) return;
+    this.sidebarInsets.set(tab, inset);
+    if (tab === this.active) this.layout();
+  }
+
   setTheme(tab: Tab, tokens: unknown): void {
     if (!tokens || typeof tokens !== "object") return;
     const theme: Record<string, string> = {};
@@ -314,10 +335,11 @@ class AppTabs {
     const { width } = this.window.getContentBounds();
     // Shown before it draws: a hidden page does not run animation frames.
     if (this.top > 0) this.strip?.setVisible(true);
-    this.strip?.setBounds({ x: 0, y: 0, width, height: STRIP_HEIGHT });
+    const x = this.top ? this.sidebarInset : 0;
+    this.strip?.setBounds({ x, y: 0, width: width - x, height: STRIP_HEIGHT });
     const drawn = this.render();
     // Uncover the strip only after it has drawn the new tab.
-    if (this.top > this.placedTop && drawn)
+    if (!x && this.top > this.placedTop && drawn)
       void drawn.then(() => this.placeTabs());
     else this.placeTabs();
   }
@@ -325,24 +347,37 @@ class AppTabs {
   private placeTabs(): void {
     if (this.window.isDestroyed()) return;
     const { width, height } = this.window.getContentBounds();
-    const top = this.top;
+    const besideSidebar = this.top > 0 && this.sidebarInset > 0;
+    const top = besideSidebar ? 0 : this.top;
     this.placedTop = top;
+    if (this.strip) {
+      if (besideSidebar) this.window.contentView.addChildView(this.strip);
+      else this.window.contentView.addChildView(this.strip, 0);
+    }
     for (const tab of this.tabs) {
       tab.setBounds({ x: 0, y: top, width, height: Math.max(0, height - top) });
       this.sendTabbed(tab);
     }
     // macOS takes a visible view's drag region even under the page, so the
     // covered strip would catch clicks on the page's title-bar buttons.
-    if (top === 0) this.strip?.setVisible(false);
+    if (this.top === 0) this.strip?.setVisible(false);
     this.options.onLaidOut();
   }
 
   private sendTabbed(tab: Tab, force = false): void {
-    const tabbed = this.placedTop > 0;
-    if (!force && this.tabbed.get(tab) === tabbed) return;
-    this.tabbed.set(tab, tabbed);
-    if (!tab.webContents.isDestroyed())
-      tab.webContents.send("desktop:tabbed", tabbed);
+    const state = this.placedTop
+      ? "stacked"
+      : this.top
+        ? "beside-sidebar"
+        : "hidden";
+    if (!force && this.tabbed.get(tab) === state) return;
+    this.tabbed.set(tab, state);
+    if (tab.webContents.isDestroyed()) return;
+    if (state === "beside-sidebar")
+      tab.webContents.send("desktop:tabbed", false, STRIP_HEIGHT);
+    else if (state === "stacked")
+      tab.webContents.send("desktop:tabbed", true, STRIP_HEIGHT);
+    else tab.webContents.send("desktop:tabbed", false);
   }
 
   private createStrip(strip: Tab): void {
@@ -419,7 +454,12 @@ class AppTabs {
     if (!strip || !this.stripReady || strip.webContents.isDestroyed())
       return null;
     const state = {
-      inset: this.platform === "darwin" && !this.window.isFullScreen() ? 92 : 8,
+      inset:
+        !this.sidebarInset &&
+        this.platform === "darwin" &&
+        !this.window.isFullScreen()
+          ? 92
+          : 8,
       theme: (this.active && this.themes.get(this.active)) ?? {},
       tabs: this.tabs.map((tab) => ({
         id: tab.webContents.id,

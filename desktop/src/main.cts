@@ -679,6 +679,11 @@ function configureDesktopIpc() {
     const tab = appTabs?.tabFor(event.sender);
     if (tab && isAppUrl(event.sender.getURL())) appTabs?.contentPainted(tab);
   });
+  ipcMain.on("desktop:sidebar-inset", (event, inset) => {
+    const tab = appTabs?.tabFor(event.sender);
+    if (tab && isAppUrl(event.sender.getURL()))
+      appTabs?.setSidebarInset(tab, inset);
+  });
   ipcMain.on("desktop:tab-theme", (event, tokens) => {
     const tab = appTabs?.tabFor(event.sender);
     if (tab && isAppUrl(event.sender.getURL())) appTabs?.setTheme(tab, tokens);

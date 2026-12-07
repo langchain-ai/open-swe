@@ -273,7 +273,7 @@ export function AgentRightPanel(props: AgentRightPanelProps) {
 
   const showPanel = (
     <IconButton
-      className="fixed top-2 right-2 z-sidebar size-7"
+      className="fixed top-2 right-2 z-sidebar mt-[var(--desktop-sidebar-strip-height,0px)] size-7"
       color="secondary"
       icon={SidebarSimpleIcon}
       label="Show panel"

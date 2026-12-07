@@ -98,13 +98,15 @@ describe("desktop title-bar controls", () => {
   // Electron applies app regions in DOM order; anywhere but the root layout's
   // last-child host, a draggable header can follow and swallow their clicks.
   it.each([
-    [false, true],
-    [true, true],
-    [false, false],
-    [true, false],
+    [false, true, false],
+    [true, true, false],
+    [false, false, false],
+    [true, false, false],
+    [false, true, true],
+    [true, true, true],
   ])(
-    "render in the controls host (collapsed: %s, history: %s)",
-    async (collapsed, historyControls) => {
+    "render in the right place (collapsed: %s, history: %s, custom header: %s)",
+    async (collapsed, historyControls, customHeader) => {
       Object.defineProperty(window, "openSweDesktop", {
         configurable: true,
         value: {},
@@ -116,6 +118,13 @@ describe("desktop title-bar controls", () => {
             setWidth={() => {}}
             collapsed={collapsed}
             historyControls={historyControls}
+            renderHeader={
+              customHeader
+                ? (controls) => (
+                    <div data-sidebar-test-header="">{controls}</div>
+                  )
+                : undefined
+            }
             toggle={() => {}}
             peeking={false}
             setPeeking={() => {}}
@@ -130,7 +139,11 @@ describe("desktop title-bar controls", () => {
         name: collapsed ? "Expand sidebar" : "Collapse sidebar",
       })
       expect(
-        toggle.closest("[data-desktop-window-controls] > [data-no-drag]")
+        toggle.closest(
+          customHeader && !collapsed
+            ? "[data-sidebar-test-header] > [data-no-drag]"
+            : "[data-desktop-window-controls] > [data-no-drag]"
+        )
       ).not.toBeNull()
       for (const name of ["Back", "Forward"]) {
         const button = screen.queryByRole("button", { name })

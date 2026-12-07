@@ -60,6 +60,9 @@
         gap: 4px;
         min-width: 0;
         flex: 1 1 auto;
+        position: relative;
+        overflow-x: auto;
+        scrollbar-width: none;
       }
       .tab,
       .new {
@@ -202,6 +205,11 @@
         event.preventDefault();
         send("menu", event.target.closest(".tab")?.dataset.id);
       });
+      list.addEventListener("wheel", (event) => {
+        if (event.deltaX || !event.deltaY || list.scrollWidth <= list.clientWidth) return;
+        list.scrollLeft += event.deltaY * (event.deltaMode === 1 ? 16 : 1);
+        event.preventDefault();
+      }, { passive: false });
       list.addEventListener("pointermove", moveDrag);
       list.addEventListener("pointerup", endDrag);
       list.addEventListener("pointercancel", endDrag);
@@ -234,12 +242,20 @@
         }
       }
 
+      const stripX = (event) =>
+        event.clientX - list.getBoundingClientRect().left + list.scrollLeft;
+
+      function revealActiveTab() {
+        if (!drag) list.querySelector('.tab[aria-selected="true"]')?.scrollIntoView({ inline: "nearest", block: "nearest" });
+      }
+      new ResizeObserver(revealActiveTab).observe(list);
+
       function startDrag(event, item, id) {
         drag = {
           item,
           id,
           pointer: event.pointerId,
-          grab: event.clientX - item.offsetLeft,
+          grab: stripX(event) - item.offsetLeft,
           startX: event.clientX,
           moved: false,
         };
@@ -257,7 +273,7 @@
         const tabs = [...list.children];
         const first = tabs[0];
         const last = tabs.at(-1);
-        const wanted = event.clientX - drag.grab;
+        const wanted = stripX(event) - drag.grab;
         const left = Math.min(
           Math.max(wanted, first.offsetLeft),
           last.offsetLeft + last.offsetWidth - item.offsetWidth,
@@ -324,6 +340,9 @@
         root.setProperty("--inset", state.inset + "px");
         for (const [name, value] of Object.entries(state.theme))
           root.setProperty(name, value);
+        const active = state.tabs.find((tab) => tab.active)?.id;
+        const previous = list.querySelector('.tab[aria-selected="true"]')?.dataset.id;
+        const scrollLeft = list.scrollLeft;
         list.replaceChildren(
           ...state.tabs.map((tab) => {
             const item = document.createElement("div");
@@ -358,6 +377,8 @@
             return item;
           }),
         );
+        list.scrollLeft = scrollLeft;
+        if (active !== previous) revealActiveTab();
         return painted();
       }
     </script>
