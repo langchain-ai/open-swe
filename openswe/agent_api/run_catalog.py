@@ -9,7 +9,7 @@ the context names only: every tool is kept by digest (``run_tool_sets``), which
 
 import asyncio
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Final
@@ -45,6 +45,7 @@ from openswe.dispatch import COMPLETION_WEBHOOK_URL
 from openswe.execution import ExecutionProfile
 from openswe.prompts import common_prompt, prompt
 from openswe.run_config import RunConfig
+from openswe.sandboxes.tool_models import ToolDescription
 from openswe.sandboxes.tool_runtime import ModelChoice, ToolSurface
 from openswe.server import (
     DEEP_AGENT_TOOL_NAMES,
@@ -215,6 +216,23 @@ class RunCatalog:
         }
         # A client's own tool of the same name is the client's to run.
         clients = {spec.name for spec in RunConfig.from_config(self.config).client_tools}
+        return self.specs_for(
+            tools,
+            surface.catalog(),
+            self.config,
+            from_code=surface.tool_mode != "traditional",
+            clients=clients,
+        )
+
+    @staticmethod
+    def specs_for(
+        tools: Mapping[str, BaseTool],
+        descriptions: Sequence[ToolDescription],
+        config: RunnableConfig,
+        *,
+        from_code: bool,
+        clients: set[str] | None = None,
+    ) -> list[ToolSpec]:
         return [
             ToolSpec(
                 name=described.name,
@@ -222,13 +240,13 @@ class RunCatalog:
                 parameters=described.parameters,
                 reads=(injections := Injections.of(tools[described.name])).reads,
                 reads_all=injections.reads_all,
-                code_name=None if surface.tool_mode == "traditional" else code_name(described.name),
+                code_name=code_name(described.name) if from_code else None,
                 seconds=call_seconds(described.name),
-                connections=operation_connections(described.name, self.config),
-                runtime_runs=described.name not in clients and runtime_runs(described.name),
+                connections=operation_connections(described.name, config),
+                runtime_runs=described.name not in (clients or ()) and runtime_runs(described.name),
                 runs_last=runs_last(described.name),
             )
-            for described in self.surface.catalog()
+            for described in descriptions
             if described.name in tools
         ]
 
@@ -277,7 +295,9 @@ class RunCatalog:
             for name in tools.keys() - excluded
             if name in surface.integration_names and not direct_and_from_code(name)
         }
-        searches = surface.code_mode or bool(withheld)
+        turn = self.agent_turn
+        pending = turn is not None and turn.mcp_pending
+        searches = surface.code_mode or surface.mcp_search or bool(withheld)
         offered = tools.keys() | _FILE_TOOLS | ({SEARCH_TOOLS} if searches else set())
         # Code mode calls tools past the model's list, so what the run excludes stays out.
         from_code = offered - excluded if surface.code_mode else frozenset()
@@ -328,6 +348,7 @@ class RunCatalog:
                 }
             ),
             search_tools=searches,
+            mcp_pending=pending,
             search_tools_description=prompt(
                 "tools/search_tools_traditional"
                 if surface.tool_mode == "traditional"
@@ -443,11 +464,16 @@ class RunCatalog:
             }
         )
 
+    @cached_property
+    def agent_turn(self) -> AgentTurnSettings | None:
+        configurable = self.config.get("configurable") or {}
+        turn = configurable.get(AGENT_TURN_KEY)
+        return None if turn is None else AgentTurnSettings.model_validate(turn)
+
     def settings(self) -> RunSettings:
         """What starting the run decided, which its later calls read from its token."""
         cfg = RunConfig.from_config(self.config)
         configurable = self.config.get("configurable") or {}
-        turn = configurable.get(AGENT_TURN_KEY)
         slack_thread = configurable.get("slack_thread")
         return RunSettings(
             source=cfg.source,
@@ -455,7 +481,7 @@ class RunCatalog:
             draft_prs=cfg.draft_prs,
             model_id=cfg.resolved_agent_model_id,
             effort=cfg.resolved_agent_effort,
-            agent=None if turn is None else AgentTurnSettings.model_validate(turn),
+            agent=self.agent_turn,
             slack_thread=_json_object.validate_python(slack_thread)
             if cfg.source == "incidents_agent" and isinstance(slack_thread, Mapping)
             else None,

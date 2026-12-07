@@ -904,23 +904,75 @@ async def integration_tools(
     return {tool.name: tool for tool in await BotTools.for_run(tools, cfg)}
 
 
-async def _mcp_tools_for(credential_login: str | None) -> MCPTools:
+async def _mcp_tools_for(
+    credential_login: str | None, *, listing_wait: float | None = None, connectable: bool = True
+) -> MCPTools:
     """The owner's LMT kit in a private thread, or Robin's bot kit otherwise."""
     if not credential_login:
-        return await load_mcp_tools(BotTools().source())
+        return await load_mcp_tools(BotTools().source(), listing_wait=listing_wait)
     personal = PersonalTools(credential_login)
-    tools, connectable = await asyncio.gather(
-        load_mcp_tools(personal.source()),
-        personal.connectable(),
-    )
-    tools.connectable = connectable
-    return tools
+    tools = load_mcp_tools(personal.source(), listing_wait=listing_wait)
+    if not connectable:
+        return await tools
+    result, result_connectable = await asyncio.gather(tools, personal.connectable())
+    result.connectable = result_connectable
+    return result
 
 
-async def _run_mcp_tools(thread_id: str, credential_login: str | None) -> MCPTools:
+async def _run_mcp_tools(
+    thread_id: str,
+    credential_login: str | None,
+    *,
+    listing_wait: float | None = None,
+    connectable: bool = True,
+) -> MCPTools:
     """The MCP tools the run may use."""
     async with aphase(thread_id, "factory.mcp_tools"):
-        return await _mcp_tools_for(credential_login)
+        return await _mcp_tools_for(
+            credential_login, listing_wait=listing_wait, connectable=connectable
+        )
+
+
+class AgentMcpCatalog:
+    """Discovery in progress for an agent run, with the run's tool filters."""
+
+    @staticmethod
+    async def discover(
+        thread_id: str,
+        cfg: RunConfig,
+        scope: Awaitable[tuple[str | None, bool]],
+        *,
+        listing_wait: float,
+        connectable: bool,
+        turn: AgentTurnSettings | None = None,
+    ) -> MCPTools:
+        login, known = await scope
+        if not known or (turn is not None and login != turn.credential_login):
+            return MCPTools()
+        tools = await _run_mcp_tools(
+            thread_id, login, listing_wait=listing_wait, connectable=connectable
+        )
+        tools = await BotTools.for_run(tools, cfg)
+        return tools.without("status_page_update") if cfg.source == "incidents_agent" else tools
+
+    @classmethod
+    async def late(
+        cls, config: RunnableConfig, turn: AgentTurnSettings, *, wait: float
+    ) -> MCPTools:
+        if not turn.mcp_pending:
+            return MCPTools()
+        cfg = RunConfig.from_config(config)
+        discovery = asyncio.create_task(
+            cls.discover(
+                cfg.thread_id or "",
+                cfg,
+                _credential_scope(config),
+                listing_wait=wait,
+                connectable=False,
+                turn=turn,
+            )
+        )
+        return await MCPTools.within(discovery, wait + 1)
 
 
 # The sandbox's file and shell tools, which code mode offers directly as well.
@@ -1039,11 +1091,6 @@ async def _thread_settings(thread_id: str) -> tuple[ThreadSettings, bool]:
     return normalize_thread_settings(await load_thread_settings(client, thread_id))
 
 
-async def _scoped_mcp_tools(thread_id: str, scope: Awaitable[tuple[str | None, bool]]) -> MCPTools:
-    login, known = await scope
-    return await _run_mcp_tools(thread_id, login) if known else MCPTools()
-
-
 async def _cached_profile(profile_login: str | None):
     if not profile_login:
         return None
@@ -1129,6 +1176,7 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
             turn.tool_discovery_failures,
             turn.connectable_managed_services,
             turn.loading_mcp_connections,
+            pending=turn.mcp_pending,
         )
 
     @cached_property
@@ -1743,7 +1791,11 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
     )
     # MCP loading needs only who the run acts for, and it is the slowest lookup here, so
     # it overlaps every lookup below.
-    mcp_tools_task = asyncio.ensure_future(_scoped_mcp_tools(thread_id, credential_scope))
+    mcp_catalog = asyncio.create_task(
+        AgentMcpCatalog.discover(
+            thread_id, cfg, credential_scope, listing_wait=0.25, connectable=True
+        )
+    )
     (
         profile_login,
         (credential_login, _),
@@ -2042,13 +2094,10 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
     configurable["resolved_agent_model_id"] = model_id
     configurable["resolved_agent_effort"] = profile_effort
 
-    # Its own span (``factory.mcp_tools``) starts once the credential scope is known.
-    mcp_tools = await BotTools.for_run(
-        await _timed(thread_id, "factory.mcp_wait", mcp_tools_task), cfg
-    )
-    if cfg.source == "incidents_agent":
-        # Status-page updates publish to customers; a kickoff run only researches.
-        mcp_tools = mcp_tools.without("status_page_update")
+    mcp_tools = await _timed(thread_id, "factory.mcp_wait", MCPTools.within(mcp_catalog, 1))
+    # Offered whether or not discovery finished or found a connection, so the run's tool
+    # list, the head of the prompt cache, stays the same from one run to the next.
+    surface.mcp_search = True
 
     slack_tools = [
         slack_add_reaction,
@@ -2223,13 +2272,11 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
             )
         ),
         coordinator_thread_id=task_coordination.coordinator_thread_id,
-        tool_discovery_failures=list(mcp_tools.failures) if isinstance(mcp_tools, MCPTools) else [],
-        connectable_managed_services=(
-            list(mcp_tools.connectable) if isinstance(mcp_tools, MCPTools) else []
-        ),
-        loading_mcp_connections=(
-            list(mcp_tools.loading) if isinstance(mcp_tools, MCPTools) else []
-        ),
+        tool_discovery_failures=mcp_tools.failures,
+        connectable_managed_services=mcp_tools.connectable,
+        loading_mcp_connections=mcp_tools.loading,
+        mcp_pending=mcp_tools.pending,
+        mcp_from_code=tool_mode != "traditional",
     )
     configurable[AGENT_TURN_KEY] = turn.model_dump(mode="json")
     subagent_tools = [

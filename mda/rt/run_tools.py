@@ -44,7 +44,7 @@ from rt.gateway import RUN_GATEWAY, model_requested
 from rt.loop import latest_with_id, visible_messages
 from rt.mcp import McpTools
 from rt.models import build_model
-from rt.search_tools import resolve_tool, run_tool_index, search_tools_tool
+from rt.search_tools import McpToolsPendingError, resolve_tool, run_tool_index, search_tools_tool
 from rt.slack_move import MOVE_TOOL, SlackMoveMiddleware
 from rt.tools import backend_tool, operation_tool, run_id
 from rt.tracing import MIDDLEWARE_TRACE_POLICY
@@ -240,13 +240,14 @@ class BackendTools:
         return self._tools[name]
 
     async def resolve(self, name: str) -> ToolSpec | None:
-        """The tool the calling run calls as ``name``, resolved once per run."""
+        """The tool the calling run calls as ``name``, caching only successful resolutions."""
         run = current_run()
         if not run.catalog.search_tools:
             return None
-        if name not in run.backend_tools:
-            run.backend_tools[name] = await resolve_tool(self._backend, name)
-        return run.backend_tools[name]
+        spec = run.backend_tools.get(name)
+        if spec is None and (spec := await resolve_tool(self._backend, name)) is not None:
+            run.backend_tools[name] = spec
+        return spec
 
     async def close_code_names(self, name: str) -> list[str]:
         """The code names nearest ``name``, which resolves to no tool, that the calling run
@@ -368,20 +369,25 @@ class RunToolsMiddleware(AgentMiddleware):
                 tool = (await self._toolsets.load(request.state)).by_name.get(name)
             # Only a name the backend knows: any other gets the tool node's own answer
             # for a tool that is not there, which the run recovers from.
-            if (
-                tool is None
-                and self._backend_tools is not None
-                and tools.catalog.search_tools
-                and (spec := await self._backend_tools.resolve(name)) is not None
-            ):
-                if code_arm and spec.code_name is not None:
+            if tool is None and self._backend_tools is not None and tools.catalog.search_tools:
+                try:
+                    spec = await self._backend_tools.resolve(name)
+                except McpToolsPendingError as exc:
                     return ToolMessage(
-                        content=f"Error: call `{name}` from `eval` in this run.",
+                        content=str(exc),
                         tool_call_id=request.tool_call["id"],
                         name=name,
                         status="error",
                     )
-                tool = self._backend_tools.tool(name)
+                if spec is not None:
+                    if code_arm and spec.code_name is not None:
+                        return ToolMessage(
+                            content=f"Error: call `{name}` from `eval` in this run.",
+                            tool_call_id=request.tool_call["id"],
+                            name=name,
+                            status="error",
+                        )
+                    tool = self._backend_tools.tool(name)
             if tool is not None:
                 request = request.override(tool=tool)
         return await handler(request)

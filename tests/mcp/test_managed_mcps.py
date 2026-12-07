@@ -536,15 +536,14 @@ async def test_a_run_reads_its_owners_kit_tools_from_their_own_cached_listing(mo
     assert [tool.name for tool in await expired] == ["mcp_lmt_linear_list_issues"]
     await settled()
 
-    # A listing that outlasts the wait finishes for the next run, and the prompt says the
-    # kit's tools are still loading.
+    # A listing that outlasts the wait stays in flight to be picked up by tool search.
     gate.clear()
     monkeypatch.setattr(runtime, "_LISTING_WAIT", 0.05)
     monkeypatch.setattr(cache, "_now_ms", lambda: now() + 6 * 24 * 60 * 60 * 1000)
     started = await asyncio.wait_for(runtime.load_mcp_tools(alice.source()), 1)
     assert list(started) == []
     assert started.loading == [managed.KIT_CONNECTION]
-    assert "Do not tell them to connect or enable it" in started.catalog_note
+    assert started.pending
     gate.set()
     await settled()
 
@@ -911,7 +910,6 @@ async def test_private_threads_load_the_kit_as_the_owner_and_others_as_the_bot(
     # While the kit loads, the services not yet connected keep their connect instruction.
     loading = runtime.catalog_note(tools.failures, tools.connectable, ["lmt"])
     assert ("connect_managed_tools" in loading) is private
-    assert ("not one listed above as not connected yet" in loading) is private
 
 
 def test_a_connect_challenge_survives_the_client_wrapping_it():

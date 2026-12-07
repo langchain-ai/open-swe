@@ -22,6 +22,7 @@ from runtime_api.catalog import SEARCH_TOOLS, ToolSpec
 
 from rt.backend import current_run
 from rt.run_tools import BackendTools, RunToolsets
+from rt.search_tools import McpToolsPendingError
 from rt.tracing import MIDDLEWARE_TRACE_POLICY
 
 CALL_TOOL: Final = "call_tool"
@@ -95,7 +96,10 @@ class CallToolMiddleware(AgentMiddleware):
             return f"`{name}` is in your tool list: call it directly."
         if not isinstance(arguments, dict):
             return "`arguments` must be an object of the tool's arguments."
-        spec = await self._backend_tools.resolve(name)
+        try:
+            spec = await self._backend_tools.resolve(name)
+        except McpToolsPendingError as exc:
+            return str(exc)
         if spec is None:
             return f"no tool named `{name}` in this run. Use `{SEARCH_TOOLS}` to find one."
         if missing := self._missing(spec, arguments):

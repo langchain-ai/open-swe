@@ -110,10 +110,12 @@ from runtime_api.slack import (
     SlackMoveResult,
 )
 from runtime_api.tool_search import (
+    LATE_TOOLS,
     RESOLVE,
     TOOL_SET,
     TOOL_SPECS,
     KeptTools,
+    LateTools,
     ResolvedTool,
     ToolLookup,
     ToolNames,
@@ -129,6 +131,7 @@ from openswe.agent_api.report_receipts import (
     Recording,
     ReportReceipts,
 )
+from openswe.agent_api.run_catalog import RunCatalog
 from openswe.agent_api.run_kinds import RunKind
 from openswe.agent_api.run_sandbox import RunSandbox
 from openswe.agent_api.run_state import (
@@ -149,6 +152,7 @@ from openswe.analytics.segment_activity import SegmentActivity
 from openswe.dashboard.langsmith_oauth import LangSmithModelAccess
 from openswe.dashboard.ttft import DashboardRunTimeline
 from openswe.execution import ExecutionProfile
+from openswe.mcp.runtime import MCPTools
 from openswe.middleware.notify_step_limit import notify_step_limit
 from openswe.middleware.plugin_chat import PluginChatTools
 from openswe.middleware.record_run_usage import RecordRunUsageMiddleware
@@ -161,7 +165,9 @@ from openswe.run_config import RunConfig
 from openswe.sandboxes.browsers import ThreadBrowser
 from openswe.sandboxes.errors import SandboxUnreachableError
 from openswe.sandboxes.lifecycle import take_stale_boot
+from openswe.sandboxes.tool_runtime import ToolSurface
 from openswe.schedules.delivery_outcomes import AutomationRunDelivery
+from openswe.server import AgentMcpCatalog, code_name
 from openswe.slack.channel_moves import prepare_channel_move, record_channel_move
 from openswe.slack.run_timing import REPLY_TOOL, SlackRunTimeline
 from openswe.slack.tools.reply import send_slack_reply
@@ -595,6 +601,19 @@ class TokenRun:
         offered = (
             next((t for t in client.tools if t.name == request.name), None) if client else None
         )
+        turn = self.run.settings.agent
+        if offered is None and turn and turn.mcp_pending and request.name.startswith("mcp_"):
+            kept = await self._tool_set()
+            if kept.resolve(request.name) is None:
+                tools = await self._late_mcp(kept)
+                offered = next((tool for tool in tools if tool.name == request.name), None)
+                if offered is None:
+                    return OperationResult(
+                        content=f"{request.name} did not run: integration tools are still loading. Retry shortly."
+                        if tools.pending
+                        else f"{request.name} is no longer available in this run",
+                        status="error",
+                    )
         result = await Operation(
             offered or await self.kind.tool(self.config, request.name), request
         ).run(
@@ -667,9 +686,63 @@ class TokenRun:
         digest = cast(str, self.run.settings.tools)
         return KeptTools(digest=digest, tools=kept.tools, excluded=kept.excluded)
 
+    async def _late_mcp(self, kept: ToolSet) -> MCPTools:
+        turn = self.run.settings.agent
+        if turn is None or not turn.mcp_pending:
+            return MCPTools()
+        tools = await AgentMcpCatalog.late(self.config, turn, wait=8)
+        reserved = {tool.name for tool in kept.tools} | set(kept.excluded)
+        reserved.update(tool.code_name for tool in kept.tools if tool.code_name is not None)
+        allowed = set()
+        for tool in sorted(tools, key=lambda tool: tool.name):
+            names = {tool.name}
+            if turn.mcp_from_code and (alias := code_name(tool.name)) is not None:
+                names.add(alias)
+            if reserved.isdisjoint(names):
+                allowed.add(tool.name)
+                reserved.update(names)
+        return tools.where(lambda tool: tool.name in allowed)
+
+    def _late_set(self, tools: MCPTools) -> ToolSet:
+        turn = self.run.settings.agent
+        by_name = {tool.name: tool for tool in tools}
+        return ToolSet(
+            RunCatalog.specs_for(
+                by_name,
+                ToolSurface.describe(by_name),
+                self.config,
+                from_code=bool(turn and turn.mcp_from_code),
+            )
+        )
+
+    async def late_tools(self, _request: RunRequest) -> LateTools:
+        """Supplement the immutable catalog if MCP discovery outlasted startup."""
+        turn = self.run.settings.agent
+        if turn is None or not turn.mcp_pending:
+            return LateTools()
+        tools = await self._late_mcp(await self._tool_set())
+        logger.info(
+            "Read deferred MCP catalog",
+            extra={
+                "run_id": self.run_id,
+                "mcp_catalog_late_tools": len(tools),
+                "mcp_catalog_pending": tools.pending,
+            },
+        )
+        return LateTools(tools=self._late_set(tools).tools, pending=tools.pending)
+
     async def resolve_tool(self, request: ToolLookup) -> ResolvedTool:
         """The tool the run calls as ``request.name``, with the run's grant of it."""
-        tool = (await self._tool_set()).resolve(request.name)
+        kept = await self._tool_set()
+        tool = kept.resolve(request.name)
+        turn = self.run.settings.agent
+        name = request.name
+        mcp_name = name.startswith("mcp_") or (name.startswith("mcp") and name[3:4].isupper())
+        if tool is None and turn and turn.mcp_pending and mcp_name:
+            tools = await self._late_mcp(kept)
+            tool = self._late_set(tools).resolve(name)
+            if tool is None:
+                return ResolvedTool(pending=tools.pending)
         if tool is None:
             return ResolvedTool()
         return ResolvedTool(tool=tool.model_copy(update={"grant": self.run.grant(tool.name)}))
@@ -858,6 +931,7 @@ CALLS.serve(SKILLS, TokenRun.skills)
 CALLS.serve(TOOL_SPECS, TokenRun.tool_specs)
 CALLS.serve(RESOLVE, TokenRun.resolve_tool)
 CALLS.serve(TOOL_SET, TokenRun.tool_set)
+CALLS.serve(LATE_TOOLS, TokenRun.late_tools)
 CALLS.serve(INBOX, TokenRun.inbox)
 CALLS.serve(INBOX_RECEIVED, TokenRun.inbox_received)
 CALLS.serve(MODEL_RESULT, TokenRun.model_result)

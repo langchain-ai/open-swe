@@ -111,6 +111,8 @@ class ToolSurface:
     excluded: frozenset[str] = frozenset()
     tools: dict[str, BaseTool] = field(default_factory=dict)
     integration_names: list[str] = field(default_factory=list)
+    # Whether the run discovers MCP tools, which it finds with ``search_tools``.
+    mcp_search: bool = False
     # MCP servers whose credential is an MDA connection, which the MDA run connects to itself.
     mcp_servers: Sequence[McpServerSpec] = ()
     # A review's browser; None gives a review none. The coding agent always has its own.
@@ -146,7 +148,12 @@ class ToolSurface:
 
     def catalog(self) -> list[ToolDescription]:
         """Every tool the run offers, the disabled ones too, by name."""
-        offered = {**{name: self.always_offered[name] for name in self.disabled()}, **self.tools}
+        return self.describe(
+            {**{name: self.always_offered[name] for name in self.disabled()}, **self.tools}
+        )
+
+    @staticmethod
+    def describe(offered: Mapping[str, BaseTool]) -> list[ToolDescription]:
         notes: dict[str, str] = {}
         catalog: list[ToolDescription] = []
         for name, tool in sorted(offered.items()):

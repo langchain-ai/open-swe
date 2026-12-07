@@ -36,6 +36,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables.config import var_child_runnable_config
 from langchain_core.tools import BaseTool, InjectedToolCallId, tool
 from langchain_core.tracers.langchain import LangChainTracer
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from langchain_quickjs._repl import _Slot, _SlotConfig
 from langchain_quickjs.middleware import REPLState
 from langgraph.config import get_config
@@ -94,7 +95,7 @@ from runtime_api.endpoint import Endpoint
 from runtime_api.loop import SANDBOX_UNREACHABLE
 from runtime_api.operations import RunRequest
 from runtime_api.reports import Reports
-from runtime_api.tool_search import KeptTools, ResolvedTool, ToolIndex, ToolSpecs
+from runtime_api.tool_search import KeptTools, LateTools, ResolvedTool, ToolSpecs
 
 _WORKERS = {"general-purpose": "open-swe--general-purpose"}
 # The proxy config the backend works out for a sandbox, which MDA writes there.
@@ -236,6 +237,11 @@ def kept_tools() -> KeptTools:
 
 
 @pytest.fixture
+def late_tool_pages() -> list[LateTools | int]:
+    return []
+
+
+@pytest.fixture
 def backend_calls(
     monkeypatch: pytest.MonkeyPatch,
     prepared: Prepared,
@@ -243,6 +249,7 @@ def backend_calls(
     browsers: Browsers,
     operation_contents: dict[str, str],
     kept_tools: KeptTools,
+    late_tool_pages: list[LateTools | int],
 ) -> BackendCalls:
     """Every call the runs make on the backend: its endpoint, its bearer and, for an
     operation, the name and grant it was called with."""
@@ -252,6 +259,7 @@ def backend_calls(
     monkeypatch.setattr(GenericFakeChatModel, "bind_tools", lambda self, *args, **kwargs: self)
     request = httpx2.Request("POST", "https://backend.invalid")
     calls: BackendCalls = []
+    discovered: dict[str, ToolSpec] = {}
 
     async def post(
         url: str, *, headers: dict[str, str], json: dict[str, JsonValue], **kwargs: object
@@ -283,6 +291,17 @@ def backend_calls(
             assert isinstance(names, list)
             listed = ToolSpecs(tools=[tool for tool in catalog.operations if tool.name in names])
             return httpx2.Response(200, request=request, json=listed.model_dump(mode="json"))
+        if hook == "late_tools":
+            page = late_tool_pages.pop(0)
+            if isinstance(page, int):
+                return httpx2.Response(page, request=request)
+            if not page.pending:
+                discovered.clear()
+            for spec in page.tools:
+                discovered[spec.name] = spec
+                if spec.code_name is not None:
+                    discovered[spec.code_name] = spec
+            return httpx2.Response(200, request=request, json=page.model_dump(mode="json"))
         if hook == "resolve_tool":
             calls[-1] = (hook, headers["Authorization"], str(json["name"]))
             resolved = ResolvedTool(
@@ -301,7 +320,9 @@ def backend_calls(
                     name="lookup", description="An operation.", parameters={}, grant="grant"
                 )
                 if json["name"] == "lookup"
-                else None
+                else discovered.get(str(json["name"])),
+                pending=json["name"] in {"mcp_records_fetch", "mcpRecordsFetch"}
+                and json["name"] not in discovered,
             )
             return httpx2.Response(200, request=request, json=resolved.model_dump(mode="json"))
         if hook == "tool_set":
@@ -1866,6 +1887,127 @@ async def test_traditional_call_tool_runs_a_found_tool_and_explains_a_bad_call(
     assert set(answered_as.values()) == {"call_tool"}
 
 
+@pytest.mark.parametrize("mode", ["code", "traditional"])
+async def test_late_integration_tools_become_callable_without_rebinding_the_model(
+    monkeypatch: pytest.MonkeyPatch,
+    backend_calls: BackendCalls,
+    late_tool_pages: list[LateTools | int],
+    mode: Literal["code", "traditional"],
+) -> None:
+    late = ToolSpec(
+        name="mcp_records_fetch",
+        code_name="mcpRecordsFetch",
+        description="Fetch a record from the integration.",
+        parameters={"type": "object", "properties": {"record": {"type": "string"}}},
+        grant="late-grant",
+    )
+    shadow = ToolSpec(
+        name="withheld_lookup",
+        description="This late tool must not shadow the startup tool.",
+        parameters={},
+    )
+    late_tool_pages.extend(
+        [
+            500,
+            LateTools(tools=[late, shadow], pending=True),
+            LateTools(pending=True),
+            LateTools(tools=[late]),
+        ]
+    )
+    outputs: dict[str, str] = {}
+    schemas: list[str] = []
+    systems: set[str] = set()
+
+    def bind(
+        model: GenericFakeChatModel, tools: list[BaseTool], **kwargs: object
+    ) -> GenericFakeChatModel:
+        schemas.append(json.dumps([convert_to_openai_tool(tool) for tool in tools]))
+        return model
+
+    original = GenericFakeChatModel._agenerate
+
+    async def generate(
+        model: GenericFakeChatModel, messages: list[BaseMessage], **kwargs: object
+    ) -> ChatResult:
+        outputs.update(
+            {str(m.tool_call_id): m.text for m in messages if isinstance(m, ToolMessage)}
+        )
+        systems.add("\n".join(m.text for m in messages if isinstance(m, SystemMessage)))
+        return await original(model, messages)
+
+    def action(call_id: str, name: str, arguments: dict[str, JsonValue]) -> AIMessage:
+        if mode == "code":
+            js_name = "searchTools" if name == "search_tools" else late.code_name
+            call = ToolCall(
+                name="eval",
+                args={"code": f"await tools.{js_name}({json.dumps(arguments)})"},
+                id=call_id,
+            )
+        elif name != "search_tools":
+            call = ToolCall(
+                name="call_tool", args={"name": name, "arguments": arguments}, id=call_id
+            )
+        else:
+            call = ToolCall(name=name, args=arguments, id=call_id)
+        return AIMessage(content="", tool_calls=[call])
+
+    monkeypatch.setattr(GenericFakeChatModel, "bind_tools", bind)
+    monkeypatch.setattr(GenericFakeChatModel, "_agenerate", generate)
+    monkeypatch.setattr(
+        agent,
+        "_DEFAULT_MODEL",
+        GenericFakeChatModel(
+            messages=iter(
+                [
+                    action("too-early", late.name, {"record": "one"}),
+                    action("offline", "search_tools", {"query": "withheld_lookup"}),
+                    action("found", "search_tools", {"query": "lookup records fetch"}),
+                    action("partial", "search_tools", {"query": late.name}),
+                    action("settled", "search_tools", {"query": late.name}),
+                    action("called", late.name, {"record": "one"}),
+                    action("after", "search_tools", {"query": late.name}),
+                    AIMessage(content="done"),
+                ]
+            )
+        ),
+    )
+    catalog = _catalog("lookup", "grant").model_copy(
+        update={
+            "tool_mode": mode,
+            "tool_set": f"late-integration-{mode}",
+            "code_only": ["search_tools"] if mode == "code" else [],
+            "search_tools": True,
+            "mcp_pending": True,
+        }
+    )
+    await _run(InMemoryStore(), "late", _context("agent", "late", catalog))
+
+    assert "still loading" in outputs["too-early"]
+    if mode == "traditional":
+        assert outputs["too-early"] == (
+            f"Error: {late.name} did not run: integration tools are still loading. Retry shortly."
+        )
+    assert "withheld_lookup" in outputs["offline"] and "still loading" in outputs["offline"]
+    assert late.name in outputs["found"] and "record" in outputs["found"]
+    assert shadow.description not in outputs["found"]
+    assert "late-grant" not in outputs["found"]
+    assert late.name in outputs["partial"] and "still loading" in outputs["partial"]
+    assert late.name in outputs["settled"] and "still loading" not in outputs["settled"]
+    assert "found" in outputs["called"]
+    assert late.name in outputs["after"] and "still loading" not in outputs["after"]
+    assert [(hook, value) for hook, _, value in backend_calls if hook == "operation"] == [
+        ("operation", f"{late.name}:late-grant")
+    ]
+    exact_name = late.code_name if mode == "code" else late.name
+    assert [value for hook, _, value in backend_calls if hook == "resolve_tool"] == [
+        exact_name,
+        exact_name,
+    ]
+    assert not late_tool_pages
+    assert len(schemas) >= 2 and len(set(schemas)) == 1 and late.name not in schemas[0]
+    assert len(systems) == 1
+
+
 async def test_sync_subagent_uses_its_runs_prompt_model_and_tools(
     monkeypatch: pytest.MonkeyPatch, backend_calls: BackendCalls
 ) -> None:
@@ -2493,13 +2635,18 @@ async def test_search_tools_says_when_nothing_matches_and_lists_the_rest_briefly
             parameters={"type": "object", "properties": {"query": {"type": "string"}}},
         )
 
-    index = ToolIndex([spec(f"datadog_search_{n}") for n in range(5)])
+    index = search_tools._StartupToolIndex(
+        KeptTools(digest="brief-results", tools=[spec(f"datadog_search_{n}") for n in range(5)])
+    )
 
-    async def read(_: object) -> ToolIndex:
+    async def read(_: object) -> search_tools._StartupToolIndex:
         return index
 
-    monkeypatch.setattr(search_tools, "run_tool_index", read)
-    tool = search_tools.search_tools_tool(cast(OpenSweBackend, None))
+    monkeypatch.setattr(search_tools, "_startup_tool_index", read)
+    backend = MagicMock(spec=OpenSweBackend)
+    backend.run.awaiting_adoption = False
+    backend.run.catalog = Catalog()
+    tool = search_tools.search_tools_tool(backend)
     missing = await tool.ainvoke({"query": "+linear search issues"})
     assert isinstance(missing, str) and "+linear search issues" in missing
     found = await tool.ainvoke({"query": "+datadog search"})

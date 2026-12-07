@@ -1312,6 +1312,25 @@ async def test_an_integration_code_cannot_call_is_still_left_to_search() -> None
     assert catalog.search_tools
 
 
+async def test_mcp_runs_offer_search_without_any_integration_listed() -> None:
+    """Whether discovery finished or found nothing, the tool list keeps its search."""
+    from openswe.agent_api.run_catalog import RunCatalog
+    from openswe.sandboxes.tool_runtime import ModelChoice, SurfaceModels
+
+    model = ModelChoice("openai:gpt-6.1-sol", {})
+    surface = ToolSurface(
+        models=SurfaceModels(main=model, subagent=model),
+        tool_mode="traditional",
+        mcp_search=True,
+    )
+    await surface.prepare()
+
+    catalog = RunCatalog(RunKind(), RUN, surface, {}).build()
+
+    assert catalog.search_tools
+    assert not catalog.mcp_pending
+
+
 @pytest.mark.parametrize("tool_mode", [None, "code", "traditional"])
 async def test_mda_catalog_leaves_integrations_and_code_mode_to_mda(
     monkeypatch: pytest.MonkeyPatch,

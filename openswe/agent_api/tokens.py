@@ -85,6 +85,8 @@ class AgentTurnSettings(BaseModel):
     connectable_managed_services: list[str] = []
     # MCP connections whose tools were still loading when the run started.
     loading_mcp_connections: list[str] = []
+    mcp_pending: bool = False
+    mcp_from_code: bool = False
     # A task worker's coordinator, whose sandbox the worker may use only once the backend has
     # checked it may, and whose GitHub token its runs keep fresh.
     coordinator_thread_id: str | None = None

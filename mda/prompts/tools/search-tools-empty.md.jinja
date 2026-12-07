@@ -1,3 +1,4 @@
-No tool in this run matches `{{ query }}`.
-This does not establish whether an integration is connected.
+No tool{% if pending %} currently available{% else %} in this run{% endif %} matches `{{ query }}`.
+{% if pending %}{% include 'tools/search-tools-loading.md.jinja' +%}
+{% endif %}This does not establish whether an integration is connected.
 Refine the query or search each service separately, such as `+linear issue`, before reporting what is not available.

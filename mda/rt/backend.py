@@ -286,8 +286,8 @@ class Run:
         # The worker's own catalog, once it adopted a run token.
         self.adopted: Catalog | None = None
         # Tools its catalog leaves out that it called, as the backend resolved each with
-        # the run's grant, by the name it called it by; None for no such tool.
-        self.backend_tools: dict[str, ToolSpec | None] = {}
+        # the run's grant, by the name it called it by.
+        self.backend_tools: dict[str, ToolSpec] = {}
         self.backend = OpenSweBackend(self)
         # What the run tells the backend happened, until the backend takes it.
         self.outbox = Outbox(self.backend)
@@ -440,9 +440,13 @@ class Run:
 
     def grant(self, name: str) -> str | None:
         """The grant to call operation ``name`` with: an adopted worker's own, not its coordinator's."""
-        resolved = (tool for tool in self.backend_tools.values() if tool is not None)
         own = next(
-            (tool for tool in (*self.catalog.operations, *resolved) if tool.name == name), None
+            (
+                tool
+                for tool in (*self.catalog.operations, *self.backend_tools.values())
+                if tool.name == name
+            ),
+            None,
         )
         return None if own is None else own.grant
 

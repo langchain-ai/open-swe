@@ -1,7 +1,21 @@
+import asyncio
+from datetime import timedelta
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
 import pytest
 from mcp.types import CallToolResult, TextContent, Tool
+from runtime_api.catalog import ToolSpec
+from runtime_api.operations import RunOperation, RunRequest
+from runtime_api.tool_search import ToolLookup
 
+from openswe import server
+from openswe.agent_api.agent import AgentKind
+from openswe.agent_api.run_calls import TokenRun
+from openswe.agent_api.tokens import AgentTurnSettings, RemoteRun, RunSettings
+from openswe.agent_api.tool_sets import ToolSet
 from openswe.mcp import MCPConnection, runtime
+from openswe.run_config import RunConfig
 from openswe.sandboxes.tool_runtime import ToolSurface
 from tests.mcp_helpers import fake_mcp_server
 
@@ -175,10 +189,6 @@ async def test_failed_lookup_blocks_loaded_tool_without_falling_back(remote, cap
 async def test_a_slow_listing_never_holds_up_a_run(remote, monkeypatch):
     """A run starts at once on a cached listing, even a stale one being listed again, and
     with nothing cached waits no longer than ``_LISTING_WAIT`` for the listing."""
-    import asyncio
-    import uuid
-    from datetime import timedelta
-
     gate = asyncio.Event()
     allowed = ["search"]
 
@@ -194,7 +204,7 @@ async def test_a_slow_listing_never_holds_up_a_run(remote, monkeypatch):
     monkeypatch.setattr(runtime, "_discover_tools", discover)
     monkeypatch.setattr(runtime, "_LISTING_WAIT", 0.05)
     kit = source(
-        ("managed_tools", str(uuid.uuid4())),
+        ("managed_tools", str(uuid4())),
         {"lmt": record("lmt", allowed_tools=["search", "delete"])},
     )
 
@@ -210,3 +220,86 @@ async def test_a_slow_listing_never_holds_up_a_run(remote, monkeypatch):
     assert len(await runtime.load_mcp_tools(kit)) == 1
     gate.set()
     await eventually(2)
+
+
+async def test_deferred_discovery_is_resolved_and_called_under_the_same_run_grant(
+    remote, monkeypatch
+):
+    owner = AsyncMock(return_value="alice")
+    monkeypatch.setattr(server, "private_credential_login", owner)
+    monkeypatch.setattr(AgentKind, "credentials", AsyncMock())
+    monkeypatch.setenv("REMOTE_RUNTIME_TOKEN_SECRET", "test-signing-secret")
+    startup_tool = ToolSpec(
+        name="startup", description="Startup tool", parameters={}, code_name="mcpLmtFetch"
+    )
+    kept = ToolSet([startup_tool])
+    monkeypatch.setattr(ToolSet, "kept", AsyncMock(return_value=kept))
+
+    gate = asyncio.Event()
+    connection = record("lmt", allowed_tools=["search", "fetch"])
+    original = source(("managed_tools", str(uuid4())), {"lmt": connection})
+
+    async def list_connections():
+        await gate.wait()
+        return [connection]
+
+    kit = runtime.MCPSource(
+        original.namespace, list_connections, original.get_connection, scope="managed"
+    )
+    monkeypatch.setattr(server.PersonalTools, "source", lambda self: kit)
+    discovery = asyncio.create_task(
+        server.AgentMcpCatalog.discover(
+            "thread",
+            RunConfig.parse({}),
+            server._credential_scope({}),
+            listing_wait=1,
+            connectable=False,
+        )
+    )
+    started = await runtime.MCPTools.within(discovery, 0)
+    assert started.pending and not started
+    run = RemoteRun(
+        thread_id="thread",
+        assistant_id="agent",
+        configurable={},
+        settings=RunSettings(
+            tools=kept.digest,
+            agent=AgentTurnSettings(
+                credential_login="alice",
+                title_model_id="openai:gpt-5.6-sol",
+                mcp_pending=started.pending,
+                mcp_from_code=True,
+            ),
+        ),
+    )
+    call = TokenRun(AgentKind(), run, "run")
+    gate.set()
+    late = await call.late_tools(RunRequest())
+    assert not late.pending
+    assert [spec.name for spec in late.tools] == ["mcp_lmt_search"]
+    assert (await call.tool_set(RunRequest())).tools == [startup_tool]
+    assert (await call.resolve_tool(ToolLookup(name="mcp_lmt_fetch"))).tool is None
+    spec = (await call.resolve_tool(ToolLookup(name="mcpLmtSearch"))).tool
+    assert spec is not None and spec.name == "mcp_lmt_search" and spec.grant is not None
+    operation = RunOperation(name=spec.name, grant=spec.grant, request_id="tool-call")
+    pending = runtime.MCPTools()
+    pending.discovery_pending = True
+    with monkeypatch.context() as scoped:
+        scoped.setattr(server.AgentMcpCatalog, "late", AsyncMock(return_value=pending))
+        unresolved = await call.resolve_tool(ToolLookup(name=spec.name))
+        assert unresolved.pending and unresolved.tool is None
+        deferred = await call.operation(operation)
+        assert deferred.status == "error" and "still loading" in deferred.content
+
+    result = await call.operation(operation)
+    assert result.status == "success"
+    assert isinstance(result.content, list) and len(result.content) == 1
+    assert isinstance(block := result.content[0], dict)
+    assert block["text"] == "https://lmt.example/mcp"
+
+    owner.return_value = "bob"
+    assert (await call.late_tools(RunRequest())).tools == []
+    assert (await call.resolve_tool(ToolLookup(name=spec.name))).tool is None
+    denied = await call.operation(operation)
+    assert denied.status == "error" and "no longer available" in denied.content
+    await discovery

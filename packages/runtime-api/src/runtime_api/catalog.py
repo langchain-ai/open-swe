@@ -453,6 +453,7 @@ class Catalog(BaseModel):
     # catalog leaves out from code, and how the model reads the search.
     search_tools: bool = False
     search_tools_description: str | None = None
+    mcp_pending: bool = False
     # Where the run was asked from, for its memory; None uses no memory.
     memory: MemoryScope | None = None
     # The digest the backend keeps every tool the run may call by, which the run reads

@@ -316,6 +316,7 @@ class ToolSpecs(BaseModel):
 class ResolvedTool(BaseModel):
     # With the run's grant of it; None when the run has no tool by that name.
     tool: ToolSpec | None = None
+    pending: bool = False
 
 
 class KeptTools(BaseModel):
@@ -325,6 +326,13 @@ class KeptTools(BaseModel):
     digest: str
     tools: list[ToolSpec] = []
     excluded: list[str] = []
+
+
+class LateTools(BaseModel):
+    """MCP tools not in the immutable startup catalog."""
+
+    tools: list[ToolSpec] = []
+    pending: bool = False
 
 
 # Each only reads, so it is safe to send again.
@@ -338,3 +346,4 @@ RESOLVE = Endpoint(
 TOOL_SET = Endpoint(
     "tool_set", RunRequest, KeptTools, seconds=QUICK_CALL_SECONDS, delivery="idempotent"
 )
+LATE_TOOLS = Endpoint("late_tools", RunRequest, LateTools, seconds=20, delivery="idempotent")
