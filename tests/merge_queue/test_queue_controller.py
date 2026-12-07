@@ -380,9 +380,7 @@ def squash_response(numbers: tuple[int, ...] = (1, 2), main: str = "a" * 40) -> 
     ],
 )
 async def test_native_squash_candidates_need_a_content_proof(fault: str | None) -> None:
-    from openswe.github import http as github_http
 
-    github_http._squash_proofs.clear()
     response = squash_response()
     entries = response["mergeQueue"]["entries"]["nodes"]
     squashes = [entry["headCommit"]["oid"] for entry in entries]
@@ -577,7 +575,6 @@ async def test_squash_proofs_walk_the_whole_tree(
 ) -> None:
     from openswe.github import http as github_http
 
-    github_http._squash_proofs.clear()
     file, folder = 0o100644, 0o040000
     if fault == "deep":
         monkeypatch.setattr(github_http, "_SQUASH_DIRECTORIES", 2)
@@ -605,9 +602,7 @@ async def test_squash_proofs_walk_the_whole_tree(
 @pytest.mark.parametrize("change", ["added", "emptied"])
 @pytest.mark.parametrize("correct", [True, False])
 async def test_squash_proofs_merge_directories_one_side_lacks(change: str, correct: bool) -> None:
-    from openswe.github import http as github_http
 
-    github_http._squash_proofs.clear()
     file, folder = 0o100644, 0o040000
 
     def revision(*files: str) -> dict[str, dict[str, tuple[str, int]]]:
@@ -636,9 +631,7 @@ async def test_squash_proofs_merge_directories_one_side_lacks(change: str, corre
 
 
 async def test_an_unanswerable_squash_proof_holds_only_its_own_entry() -> None:
-    from openswe.github import http as github_http
 
-    github_http._squash_proofs.clear()
     response = squash_response()
     squashes = [entry["headCommit"]["oid"] for entry in response["mergeQueue"]["entries"]["nodes"]]
 
@@ -663,9 +656,6 @@ async def test_an_unanswerable_squash_proof_holds_only_its_own_entry() -> None:
 
 
 async def test_squash_proofs_are_reused_only_by_the_same_credential() -> None:
-    from openswe.github import http as github_http
-
-    github_http._squash_proofs.clear()
     seen: list[str] = []
 
     def respond(request: httpx2.Request) -> httpx2.Response:
@@ -676,14 +666,27 @@ async def test_squash_proofs_are_reused_only_by_the_same_credential() -> None:
             return httpx2.Response(200, json={"data": {"repository": trees}})
         return httpx2.Response(200, json={"merge_base_commit": {"sha": "f" * 40}, "files": []})
 
-    for token in ("one", "one", "two"):
+    # An installation's rotated token reuses its proofs; another installation or token doesn't.
+    credentials = [
+        ("one", None),
+        ("one", None),
+        ("two", None),
+        ("ghs_first", 7),
+        ("ghs_rotated", 7),
+        ("ghs_other", 8),
+        ("ghu_person", 7),
+    ]
+    for token, installation in credentials:
         async with httpx2.AsyncClient(
             transport=httpx2.MockTransport(respond), headers={"Authorization": f"Bearer {token}"}
         ) as http:
-            repo = GitHubClient(http).repo("acme", "widgets")
+            repo = GitHubClient(http, installation_id=installation).repo("acme", "widgets")
             assert await repo.squash_includes("c" * 40, "a" * 40, "d" * 40)
 
-    assert seen == ["Bearer one"] * 2 + ["Bearer two"] * 2
+    proved_with = [
+        f"Bearer {token}" for token in ("one", "two", "ghs_first", "ghs_other", "ghu_person")
+    ]
+    assert seen == [header for header in proved_with for _ in range(2)]
 
 
 @pytest.mark.parametrize("warmup_fails", [False, True])
@@ -808,7 +811,6 @@ async def test_git_failures_leave_squash_proofs_to_retry(monkeypatch) -> None:
         return await merge_file(base, ours, theirs)
 
     monkeypatch.setattr(github_http, "merge_file", flaky)
-    github_http._squash_proofs.clear()
     base = b"".join(f"line {i}\n".encode() for i in range(8))
     main, head = b"main\n" + base[7:], base[:-7] + b"head\n"
     merged = await merge_file(base, main, head)

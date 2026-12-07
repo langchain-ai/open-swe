@@ -84,8 +84,7 @@ _TREE_MODE = 0o040000
 _SQUASH_MERGED_PATHS = 50
 _SQUASH_BLOB_BYTES = 5 * 1024 * 1024
 _REGULAR_FILE_MODES = frozenset({0o100644, 0o100755})
-_SQUASH_PROOFS_KEPT = 1024
-_squash_proofs: dict[tuple[str, str, str, str, str, str | None], bool] = {}
+_SQUASH_PROOFS_KEPT_FOR = timedelta(hours=24)
 
 
 class _HistoryUser(BaseModel):
@@ -536,11 +535,31 @@ class GitHubClient:
     answers with something other than the expected shape.
     """
 
-    def __init__(self, http: httpx2.AsyncClient, *, login: str | None = None) -> None:
-        """``login`` is the person whose OAuth token ``http`` carries, if it is one."""
+    def __init__(
+        self,
+        http: httpx2.AsyncClient,
+        *,
+        login: str | None = None,
+        installation_id: int | None = None,
+    ) -> None:
+        """``login`` is the person whose OAuth token ``http`` carries, if it is one;
+        ``installation_id`` the App installation whose token it carries, if it is one."""
         self.http = http
         self.login = login
+        self.installation_id = installation_id
         self._refresh: asyncio.Future[str] | None = None
+
+    @property
+    def credential(self) -> str:
+        """Whose access this client's answers stand for: its App installation, whose tokens
+        rotate, or else its exact token."""
+        authorization = self.http.headers.get("Authorization", "")
+        if (
+            self.installation_id is not None
+            and MeteredTransport.token_kind(authorization) == "installation"
+        ):
+            return f"installation:{self.installation_id}"
+        return "token:" + hashlib.sha256(authorization.encode()).hexdigest()
 
     @asynccontextmanager
     async def fork(self) -> AsyncIterator[Self]:
@@ -549,7 +568,7 @@ class GitHubClient:
             headers=dict(self.http.headers), timeout=self.http.timeout
         ) as http:
             http.event_hooks = self.http.event_hooks
-            yield type(self)(http, login=self.login)
+            yield type(self)(http, login=self.login, installation_id=self.installation_id)
 
     @classmethod
     @asynccontextmanager
@@ -647,14 +666,11 @@ class GitHubClient:
             raise GitHubAppUnavailable("GitHub App token unavailable")
         # Metering names this installation only on requests whose token is an installation's.
         resolved_installation = str(installation_id or GITHUB_APP_INSTALLATION_ID).strip()
+        installation = int(resolved_installation) if resolved_installation.isdecimal() else None
         async with github_client(
-            token=token,
-            timeout=timeout,
-            installation_id=int(resolved_installation)
-            if resolved_installation.isdecimal()
-            else None,
+            token=token, timeout=timeout, installation_id=installation
         ) as http:
-            yield cls(http)
+            yield cls(http, installation_id=installation)
 
     def repo(self, owner: str, name: str) -> RepoClient:
         return RepoClient(self, owner, name)
@@ -925,6 +941,52 @@ class CommitCI:
             for index, run in enumerate(runs)
             if index not in identities or orders[index] == latest[identities[index]]
         ]
+
+
+@dataclass(frozen=True, slots=True)
+class KeptSquashProof:
+    """A squash proof in the shared cache, visible only to the credential that proved it."""
+
+    credential: str
+    repository: str
+    commit: str
+    parent: str
+    head: str
+    stack_base: str | None
+
+    @property
+    def key(self) -> str:
+        return ":".join(
+            (
+                "openswe:squash-proof:v1",
+                self.credential,
+                self.repository,
+                self.commit,
+                self.parent,
+                self.head,
+                self.stack_base or "",
+            )
+        )
+
+    async def read(self) -> bool | None:
+        """The kept answer, or None when there is none or the cache can't be read."""
+        from langgraph_api.cache import cache_get
+
+        try:
+            proven: object = await cache_get(self.key)
+        except Exception:
+            logger.warning("Squash proof cache read failed", exc_info=True)
+            return None
+        return proven if isinstance(proven, bool) else None
+
+    async def keep(self, proven: bool) -> None:
+        """Keep ``proven``; a cache failure only means the next read proves it again."""
+        from langgraph_api.cache import cache_set
+
+        try:
+            await cache_set(self.key, proven, _SQUASH_PROOFS_KEPT_FOR)
+        except Exception:
+            logger.warning("Squash proof cache write failed", exc_info=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1423,19 +1485,15 @@ class RepoClient:
         Where only one side changed an entry, ``commit`` must hold that side's entry; where
         both changed a regular file, Git's clean three-way merge of it. Anything else, such
         as a conflict or both sides changing a submodule, mode or file type, answers False.
-        Proofs over these immutable commits are kept for the process, per credential; a Git
-        failure answers None, unknown, without being kept, so the next snapshot retries.
+        Proofs over these immutable commits are shared by every replica, per App installation
+        (or per token for other credentials), so call this only after reading the repository
+        with the same client; a Git failure answers None, unknown, without being kept, so the
+        next snapshot retries.
         """
-        authorization = self.github.http.headers.get("Authorization", "")
-        key = (
-            hashlib.sha256(authorization.encode()).hexdigest(),
-            self.full_name.lower(),
-            commit,
-            parent,
-            head,
-            stack_base,
+        kept = KeptSquashProof(
+            self.github.credential, self.full_name.lower(), commit, parent, head, stack_base
         )
-        if (cached := _squash_proofs.get(key)) is not None:
+        if (cached := await kept.read()) is not None:
             return cached
         base = await self.merge_base(parent, head)
         if stack_base is not None and base != stack_base:
@@ -1449,9 +1507,7 @@ class RepoClient:
         except MergeFileError:
             logger.warning("Squash proof for %s deferred: Git failed", commit, exc_info=True)
             return None
-        if len(_squash_proofs) >= _SQUASH_PROOFS_KEPT:
-            _squash_proofs.pop(next(iter(_squash_proofs)))
-        _squash_proofs[key] = proven
+        await kept.keep(proven)
         return proven
 
     async def _merged_tree(self, base: str, parent: str, commit: str, head: str) -> bool:
