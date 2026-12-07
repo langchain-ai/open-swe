@@ -27,7 +27,7 @@ dependencies = [
     "markdown-it-py==4.3.0",
     "langchain-anthropic>=1.9.0",
     "langsmith[sandbox-auth]>=0.16.9",
-    "langchain-openai>=1.8.7,<2.0.0",
+    "langchain-openai>=1.8.8,<2.0.0",
     "openai>=3.10.0",
     "langchain-fireworks>=1.8.0",
     # langchain-fireworks 1.4.2 pins a pre-release fireworks-ai; opt in explicitly so uv resolves it.

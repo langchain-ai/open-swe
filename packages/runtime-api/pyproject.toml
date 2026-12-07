@@ -9,7 +9,7 @@ dependencies = [
     "pillow>=13",
     # Both sides build the run's chat models from the one table and builder (models.py).
     "langchain>=1.4.10",
-    "langchain-openai>=1.8.7,<2.0.0",
+    "langchain-openai>=1.8.8,<2.0.0",
     # Jev, the gateway's classifier, which both sides ask (classifier.py).
     "langchain-typesafe==0.1.0",
     "httpx2>=2.12.0",
