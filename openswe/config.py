@@ -423,6 +423,12 @@ ENV.var(
     default="https://api.smith.langchain.com",
 )
 ENV.var(
+    "ROBIN_GATEWAY_AGENT_ID",
+    "This deployment's LangSmith agent id, which picks a person's Robin budget out of the "
+    "gateway spend caps on Robin's usage page; production's agent when OPENSWE_ENV is "
+    "`production`, and no Robin budget elsewhere unless set.",
+)
+ENV.var(
     "LANGSMITH_OAUTH_CLIENT_ID",
     "Confidential OAuth application registered in the LangSmith organization (Settings > "
     "OAuth applications) for personal LangSmith connections. Unset hides the connection.",

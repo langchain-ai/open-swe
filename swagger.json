@@ -1394,6 +1394,13 @@
         "title": "BrowserTab",
         "type": "object"
       },
+      "Budget": {
+        "enum": [
+          "personal",
+          "robin"
+        ],
+        "type": "string"
+      },
       "BundleResponse": {
         "properties": {
           "html": {
@@ -3440,6 +3447,10 @@
       },
       "GatewaySpendWindow": {
         "properties": {
+          "budget": {
+            "$ref": "#/components/schemas/Budget",
+            "default": "personal"
+          },
           "limit_usd": {
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Limit Usd",

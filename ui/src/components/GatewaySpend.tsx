@@ -7,6 +7,8 @@ import { ProgressBar } from "@langchain/macaw-components/ProgressBar"
 import { Skeleton } from "@/components/Skeleton"
 import { Text } from "@langchain/macaw-components/Text"
 
+import type { GatewaySpendLimit } from "@/lib/api"
+
 import {
   capName,
   gatewaySpendQueryOptions,
@@ -57,8 +59,8 @@ export function GatewaySpend({ userId }: { userId: string }) {
         </div>
       </div>
       <Text variant="sm" color="secondary">
-        Your personal limits on model usage across LangSmith, not just Robin.
-        Workspace and organization limits may also apply.
+        Your limits on model usage across LangSmith, not just Robin. Workspace
+        and organization limits may also apply.
       </Text>
       {spend.isPending ? (
         <Skeleton aria-label="Loading spend limits" className="h-16 w-full" />
@@ -79,81 +81,128 @@ export function GatewaySpend({ userId }: { userId: string }) {
           is unlimited.
         </Text>
       ) : (
-        <div className="grid gap-space-5 sm:grid-cols-2">
-          {data?.limits.map((limit) => {
-            const cap = Number(limit.limit_usd)
-            const used =
-              limit.spend_usd === null ? null : Number(limit.spend_usd)
-            const reached = used !== null && used >= cap
-            const labels = spendLabels(used ?? 0, cap)
-            const name = capName(limit)
-            const title = name ?? windowLabel(limit)
-            const details = [
-              name ? limit.window : null,
-              limit.providers.length > 0
-                ? `${limit.providers.join(", ")} (BYOK)`
-                : null,
-            ]
-              .filter(Boolean)
-              .join(" · ")
-            return (
-              <div
-                key={`${limit.policy_id}:${limit.window}:${limit.providers.join(",")}`}
-                className="flex flex-col gap-space-2"
-              >
-                <div className="flex flex-wrap items-baseline justify-between gap-space-2">
-                  <Text variant="sm" weight="medium">
-                    {title}
-                    {details && (
-                      <span className="ml-space-2 font-normal text-secondary">
-                        {details}
-                      </span>
-                    )}
-                  </Text>
-                  <Text variant="sm" className="tabular-nums">
-                    {used === null ? (
-                      <span className="text-secondary">Spend unavailable</span>
-                    ) : (
-                      <span className="font-medium">{labels.used}</span>
-                    )}
-                    <span className="text-secondary">
-                      {" of "}
-                      {labels.cap}
-                    </span>
-                  </Text>
-                </div>
-                {used !== null && (
-                  <ProgressBar
-                    aria-label={`${title} spend`}
-                    value={cap === 0 ? 100 : Math.min(100, (used / cap) * 100)}
-                    color={reached ? "error" : "brand"}
-                    size="sm"
-                  />
-                )}
-                <div className="flex flex-wrap items-baseline justify-between gap-space-2">
-                  {reached ? (
-                    <Text variant="sm" color="error">
-                      Limit reached
-                    </Text>
-                  ) : used !== null && cap > 0 ? (
-                    <Text variant="sm" color="secondary">
-                      {Math.floor((used / cap) * 100)}% used
-                    </Text>
-                  ) : null}
-                  {limit.resets_at && (
-                    <Text variant="sm" color="secondary" className="ml-auto">
-                      Resets{" "}
-                      <time dateTime={limit.resets_at}>
-                        {resetTime.format(new Date(limit.resets_at))}
-                      </time>
-                    </Text>
-                  )}
-                </div>
-              </div>
-            )
-          })}
-        </div>
+        <BudgetGroups limits={data?.limits ?? []} />
       )}
     </Card>
+  )
+}
+
+/**
+ * Robin's budget, then everything else, once the gateway bills Robin's Auto
+ * calls to it; one plain list while the person has no Robin budget.
+ */
+function BudgetGroups({ limits }: { limits: Array<GatewaySpendLimit> }) {
+  const robin = limits.filter((limit) => limit.budget === "robin")
+  const personal = limits.filter((limit) => limit.budget !== "robin")
+  if (robin.length === 0) return <LimitGrid limits={personal} />
+  return (
+    <div className="flex flex-col gap-space-5">
+      <section className="flex flex-col gap-space-3">
+        <div>
+          <Text variant="h4">Robin</Text>
+          <Text variant="sm" color="secondary">
+            Robin threads on Auto or Auto Fast.
+          </Text>
+        </div>
+        <LimitGrid limits={robin} />
+      </section>
+      <section className="flex flex-col gap-space-3">
+        <div>
+          <Text variant="h4">Everything else</Text>
+          <Text variant="sm" color="secondary">
+            Other LangSmith usage, including Robin threads where you picked the
+            model.
+          </Text>
+        </div>
+        {personal.length === 0 ? (
+          <Text variant="sm">
+            You have no personal spend limits. This does not mean this usage is
+            unlimited.
+          </Text>
+        ) : (
+          <LimitGrid limits={personal} />
+        )}
+      </section>
+    </div>
+  )
+}
+
+function LimitGrid({ limits }: { limits: Array<GatewaySpendLimit> }) {
+  return (
+    <div className="grid gap-space-5 sm:grid-cols-2">
+      {limits.map((limit) => (
+        <LimitMeter
+          key={`${limit.policy_id}:${limit.window}:${limit.providers.join(",")}`}
+          limit={limit}
+        />
+      ))}
+    </div>
+  )
+}
+
+function LimitMeter({ limit }: { limit: GatewaySpendLimit }) {
+  const cap = Number(limit.limit_usd)
+  const used = limit.spend_usd === null ? null : Number(limit.spend_usd)
+  const reached = used !== null && used >= cap
+  const labels = spendLabels(used ?? 0, cap)
+  const name = capName(limit)
+  const title = name ?? windowLabel(limit)
+  const details = [
+    name ? limit.window : null,
+    limit.providers.length > 0 ? `${limit.providers.join(", ")} (BYOK)` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ")
+  return (
+    <div className="flex flex-col gap-space-2">
+      <div className="flex flex-wrap items-baseline justify-between gap-space-2">
+        <Text variant="sm" weight="medium">
+          {title}
+          {details && (
+            <span className="ml-space-2 font-normal text-secondary">
+              {details}
+            </span>
+          )}
+        </Text>
+        <Text variant="sm" className="tabular-nums">
+          {used === null ? (
+            <span className="text-secondary">Spend unavailable</span>
+          ) : (
+            <span className="font-medium">{labels.used}</span>
+          )}
+          <span className="text-secondary">
+            {" of "}
+            {labels.cap}
+          </span>
+        </Text>
+      </div>
+      {used !== null && (
+        <ProgressBar
+          aria-label={`${title} spend`}
+          value={cap === 0 ? 100 : Math.min(100, (used / cap) * 100)}
+          color={reached ? "error" : "brand"}
+          size="sm"
+        />
+      )}
+      <div className="flex flex-wrap items-baseline justify-between gap-space-2">
+        {reached ? (
+          <Text variant="sm" color="error">
+            Limit reached
+          </Text>
+        ) : used !== null && cap > 0 ? (
+          <Text variant="sm" color="secondary">
+            {Math.floor((used / cap) * 100)}% used
+          </Text>
+        ) : null}
+        {limit.resets_at && (
+          <Text variant="sm" color="secondary" className="ml-auto">
+            Resets{" "}
+            <time dateTime={limit.resets_at}>
+              {resetTime.format(new Date(limit.resets_at))}
+            </time>
+          </Text>
+        )}
+      </div>
+    </div>
   )
 }

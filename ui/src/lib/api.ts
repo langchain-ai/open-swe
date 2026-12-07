@@ -268,6 +268,8 @@ async function loadPrDetails(
 
 /** One window of a personal gateway spend cap, with amounts as decimal strings. */
 export interface GatewaySpendLimit {
+  /** `robin`: Robin's budget for the person's Auto calls; `personal`: their own caps. */
+  budget?: "personal" | "robin"
   policy_id: string
   name: string
   window: string

@@ -86,6 +86,52 @@ it("shows personal cap windows without treating missing spend as zero", async ()
   ).toBeTruthy()
 })
 
+it("shows Robin's budget apart from everything else", async () => {
+  const monthly = {
+    window: "monthly",
+    providers: [],
+    resets_at: "2027-01-01T00:00:00Z",
+  }
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue(
+      Response.json({
+        status: "ready",
+        limits: [
+          {
+            ...monthly,
+            budget: "robin",
+            policy_id: "robin",
+            name: "Robin auto-route",
+            limit_usd: "5000",
+            spend_usd: "40",
+          },
+          {
+            ...monthly,
+            budget: "personal",
+            policy_id: "personal",
+            name: "Default User Spend",
+            limit_usd: "2000",
+            spend_usd: "500",
+          },
+        ],
+      })
+    )
+  )
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <GatewaySpend userId="user" />
+    </QueryClientProvider>
+  )
+  const robin = (await screen.findByText("Robin")).closest("section")
+  const rest = screen.getByText("Everything else").closest("section")
+  expect(robin?.textContent).toContain("$40")
+  expect(robin?.textContent).toContain("$5,000")
+  expect(robin?.textContent).not.toContain("$2,000")
+  expect(rest?.textContent).toContain("$500")
+  expect(rest?.textContent).toContain("$2,000")
+})
+
 it("does not describe an empty cap list as unlimited", async () => {
   vi.stubGlobal(
     "fetch",

@@ -9,12 +9,24 @@ import httpx2
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
+from openswe.config import ENV
 from openswe.dashboard.langsmith_login import LangSmithLogin
 from openswe.dashboard.langsmith_oauth import langsmith_issuer
 from openswe.dashboard.principal import DashboardPrincipal
 from openswe.utils.http_pool import pooled_transport
 
 logger = logging.getLogger(__name__)
+
+# Robin's production agent (``open-swe-mda-prod``), whose spend the gateway caps per person.
+PRODUCTION_AGENT = "01a138e6-f2a5-7465-8e9a-c65d24a8df7f"
+
+
+def robin_agent() -> str | None:
+    """This deployment's agent; None where none is set, so another deployment shows no
+    one else's Robin budget."""
+    if configured := ENV.ROBIN_GATEWAY_AGENT_ID.optional():
+        return configured
+    return PRODUCTION_AGENT if ENV.OPENSWE_ENV.optional() == "production" else None
 
 
 class SpendLimit(BaseModel):
@@ -80,17 +92,31 @@ class SpendPolicy(BaseModel):
             SubjectMatcher(key="user_id", value=subject)
         ]
 
-    async def usage(self) -> list[GatewaySpendWindow]:
+    async def robin(self, subject: str, agent: str) -> bool:
+        """Robin's budget for the person: its agent's spend on their behalf.
+
+        An empty ``subject`` asks for the default policy every person's is made from.
+        """
+        matchers = {(matcher.key, matcher.value) for matcher in self.subject_matchers}
+        return self.enabled and {("agent_uuid", agent), ("obo_user_id", subject)} <= matchers
+
+    async def usage(
+        self, budget: Budget = "personal", *, unspent: bool = False
+    ) -> list[GatewaySpendWindow]:
+        """The policy's windows; ``unspent`` reads a default policy as nothing spent yet."""
         now = datetime.now(UTC)
         return [
             GatewaySpendWindow(
+                budget=budget,
                 policy_id=self.id,
                 name=self.name,
                 window=limit.window,
                 providers=limit.providers,
                 limit_usd=limit.limit_usd,
                 resets_at=await limit.next_reset(now),
-                spend_usd=(
+                spend_usd=Decimal(0)
+                if unspent
+                else (
                     next(
                         (
                             counter.spend_usd
@@ -114,7 +140,14 @@ class SpendPolicy(BaseModel):
         ]
 
 
+# ``personal``: the person's own caps, which count everything but Robin's Auto calls.
+# ``robin``: Robin's budget for them, which counts the calls Auto or Auto Fast chose a
+# model for once the gateway bills Robin's agent on their behalf.
+type Budget = Literal["personal", "robin"]
+
+
 class GatewaySpendWindow(SpendLimit):
+    budget: Budget = "personal"
     policy_id: str
     name: str
     spend_usd: Decimal | None
@@ -137,6 +170,7 @@ class GatewaySpend(BaseModel):
             if identity is None:
                 return cls(status="sign_in_required")
             token = await LangSmithLogin().authorize_user(user)
+            subject = identity.external_id
             async with httpx2.AsyncClient(
                 timeout=httpx2.Timeout(15.0, connect=5.0), transport=pooled_transport()
             ) as client:
@@ -146,24 +180,22 @@ class GatewaySpend(BaseModel):
                     params={
                         "policy_type": "spend_cap",
                         "subject_matcher_key": "user_id",
-                        "subject_matcher_value": identity.external_id,
+                        "subject_matcher_value": subject,
                     },
                 )
-            if response.status_code == 401:
-                return cls(status="sign_in_required")
-            if response.status_code == 403:
-                return cls(status="forbidden")
-            response.raise_for_status()
-            policies = TypeAdapter(list[SpendPolicy]).validate_python(response.json())
-            return cls(
-                status="ready",
-                limits=[
+                if response.status_code == 401:
+                    return cls(status="sign_in_required")
+                if response.status_code == 403:
+                    return cls(status="forbidden")
+                response.raise_for_status()
+                policies = TypeAdapter(list[SpendPolicy]).validate_python(response.json())
+                limits = [
                     window
                     for policy in policies
-                    if await policy.personal(identity.external_id)
+                    if await policy.personal(subject)
                     for window in await policy.usage()
-                ],
-            )
+                ]
+                return cls(status="ready", limits=await cls._robin(client, token, subject) + limits)
         except HTTPException as exc:
             logger.warning(
                 "Gateway spend authorization failed", extra={"status_code": exc.status_code}
@@ -174,3 +206,56 @@ class GatewaySpend(BaseModel):
         except (httpx2.HTTPError, ValidationError, ValueError) as exc:
             logger.warning("Gateway spend unavailable", extra={"error_type": type(exc).__name__})
             return cls(status="unavailable")
+
+    @staticmethod
+    async def _robin(
+        client: httpx2.AsyncClient, token: str, subject: str
+    ) -> list[GatewaySpendWindow]:
+        """Robin's budget for the person, or none when the gateway has none to show.
+
+        The gateway keeps one per person, made from a default policy on Robin's agent at
+        their first Robin call, and lists it by the person it spends for. Before then, the
+        default policy's limits show with nothing spent. Failing to read either leaves the
+        person's own caps to show, since those still apply.
+        """
+        agent = robin_agent()
+        if agent is None:
+            return []
+        try:
+            response = await client.get(
+                langsmith_issuer() + "/v1/platform/gateway-policies",
+                headers={"Authorization": f"Bearer {token}"},
+                params={
+                    "policy_type": "spend_cap",
+                    "subject_matcher_key": "obo_user_id",
+                    "subject_matcher_value": subject,
+                },
+            )
+            response.raise_for_status()
+            policies = TypeAdapter(list[SpendPolicy]).validate_python(response.json())
+            windows = [
+                window
+                for policy in policies
+                if await policy.robin(subject, agent)
+                for window in await policy.usage("robin")
+            ]
+            if windows:
+                return windows
+            response = await client.get(
+                langsmith_issuer() + "/v1/platform/gateway-policies",
+                headers={"Authorization": f"Bearer {token}"},
+                params={"policy_type": "default_spend_cap"},
+            )
+            response.raise_for_status()
+            defaults = TypeAdapter(list[SpendPolicy]).validate_python(response.json())
+            return [
+                window
+                for policy in defaults
+                if await policy.robin("", agent)
+                for window in await policy.usage("robin", unspent=True)
+            ]
+        except (httpx2.HTTPError, ValidationError, ValueError) as exc:
+            logger.warning(
+                "Robin gateway budget unavailable", extra={"error_type": type(exc).__name__}
+            )
+            return []

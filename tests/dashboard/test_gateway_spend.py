@@ -68,6 +68,8 @@ async def test_gateway_spend_uses_caller_and_matches_provider_counters(
 
     def respond(request):
         assert request.headers["authorization"] == "Bearer langsmith-test-token"
+        if request.url.params.get("subject_matcher_key") != "user_id":
+            return httpx2.Response(200, json=[])
         assert dict(request.url.params) == {
             "policy_type": "spend_cap",
             "subject_matcher_key": "user_id",
@@ -115,6 +117,158 @@ async def test_gateway_spend_uses_caller_and_matches_provider_counters(
     assert [limit["spend_usd"] for limit in result["limits"]] == ["3.25", "1.5", None]
     assert [limit["limit_usd"] for limit in result["limits"]] == ["10", "5", "100"]
     assert [limit["resets_at"] for limit in result["limits"]] == ["2027-01-01T00:00:00Z"] * 3
+
+
+ROBIN = "01a138e6-f2a5-7465-8e9a-c65d24a8df7f"
+
+
+@pytest.fixture
+def production(monkeypatch):
+    monkeypatch.setenv("OPENSWE_ENV", "production")
+    monkeypatch.delenv("ROBIN_GATEWAY_AGENT_ID", raising=False)
+
+
+def _policy(policy_id: str, matchers: dict[str, str], *, limit: int, spend: float) -> dict:
+    return {
+        "id": policy_id,
+        "name": policy_id,
+        "enabled": True,
+        "subject_matchers": [{"key": key, "value": value} for key, value in matchers.items()],
+        "config": {"version": 3, "limits": [{"window": "monthly", "limit_usd": limit}]},
+        "current_spend": [{"window": "monthly", "spend_usd": spend}],
+    }
+
+
+@pytest.mark.asyncio
+async def test_gateway_spend_shows_robins_budget_before_the_persons_own(
+    monkeypatch, langsmith_users, production
+):
+    user = langsmith_users.add("alice")
+    robin = {"agent_uuid": ROBIN, "model_route": "auto", "obo_user_id": "ls-alice"}
+    by_key = {
+        "user_id": [_policy("personal", {"user_id": "ls-alice"}, limit=2000, spend=12.5)],
+        "obo_user_id": [
+            _policy("robin", robin, limit=5000, spend=40),
+            {**_policy("off", robin, limit=1, spend=0), "enabled": False},
+            _policy("other agent", {**robin, "agent_uuid": "other"}, limit=1, spend=0),
+            _policy("someone else", {**robin, "obo_user_id": "ls-bob"}, limit=1, spend=0),
+        ],
+    }
+    monkeypatch.setattr(
+        gateway,
+        "pooled_transport",
+        lambda: httpx2.MockTransport(
+            lambda request: httpx2.Response(
+                200, json=by_key[request.url.params.get("subject_matcher_key", "default")]
+            )
+        ),
+    )
+    principal = gateway.DashboardPrincipal("github", "alice", user.id)
+    result = await gateway.GatewaySpend.for_person(principal)
+    assert result.status == "ready"
+    assert [(limit.budget, limit.policy_id, limit.spend_usd) for limit in result.limits] == [
+        ("robin", "robin", 40),
+        ("personal", "personal", gateway.Decimal("12.5")),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_robins_budget_shows_unspent_before_the_first_robin_call(
+    monkeypatch, langsmith_users, production
+):
+    user = langsmith_users.add("alice")
+    default = {"agent_uuid": ROBIN, "model_route": "auto", "obo_user_id": ""}
+    requested: list[dict[str, str]] = []
+
+    def respond(request):
+        requested.append(dict(request.url.params))
+        key = request.url.params.get("subject_matcher_key")
+        if key == "user_id":
+            return httpx2.Response(200, json=[])
+        if key == "obo_user_id":
+            return httpx2.Response(200, json=[])
+        robin = _policy("robin", default, limit=5000, spend=0)
+        robin.pop("current_spend")
+        return httpx2.Response(
+            200,
+            json=[
+                robin,
+                _policy("other agent", {**default, "agent_uuid": "other"}, limit=1, spend=0),
+                _policy("everyone", {"user_id": ""}, limit=2000, spend=0),
+            ],
+        )
+
+    monkeypatch.setattr(gateway, "pooled_transport", lambda: httpx2.MockTransport(respond))
+    principal = gateway.DashboardPrincipal("github", "alice", user.id)
+    result = await gateway.GatewaySpend.for_person(principal)
+    assert requested[-1] == {"policy_type": "default_spend_cap"}
+    assert [(w.budget, w.policy_id, w.limit_usd, w.spend_usd) for w in result.limits] == [
+        ("robin", "robin", 5000, 0)
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("env", "agent", "expected"),
+    [
+        pytest.param("preview", None, [], id="preview-shows-no-production-budget"),
+        pytest.param("preview", "preview-agent", ["preview-agent"], id="preview-own-agent"),
+        pytest.param("production", None, [ROBIN], id="production-default"),
+    ],
+)
+async def test_each_deployment_shows_only_its_own_agents_robin_budget(
+    monkeypatch, langsmith_users, env, agent, expected
+):
+    user = langsmith_users.add("alice")
+    monkeypatch.setenv("OPENSWE_ENV", env)
+    if agent is None:
+        monkeypatch.delenv("ROBIN_GATEWAY_AGENT_ID", raising=False)
+    else:
+        monkeypatch.setenv("ROBIN_GATEWAY_AGENT_ID", agent)
+    budgets = [
+        _policy(
+            agent_id,
+            {"agent_uuid": agent_id, "model_route": "auto", "obo_user_id": "ls-alice"},
+            limit=5000,
+            spend=1,
+        )
+        for agent_id in (ROBIN, "preview-agent")
+    ]
+    keys: list[str | None] = []
+
+    def respond(request):
+        key = request.url.params.get("subject_matcher_key")
+        keys.append(key)
+        return httpx2.Response(200, json=budgets if key == "obo_user_id" else [])
+
+    monkeypatch.setattr(gateway, "pooled_transport", lambda: httpx2.MockTransport(respond))
+    principal = gateway.DashboardPrincipal("github", "alice", user.id)
+    result = await gateway.GatewaySpend.for_person(principal)
+    assert [limit.policy_id for limit in result.limits] == expected
+    assert ("obo_user_id" in keys) == bool(expected)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [400, 403, 500])
+async def test_an_unreadable_robin_budget_still_shows_the_persons_own_caps(
+    monkeypatch, langsmith_users, status, production
+):
+    user = langsmith_users.add("alice")
+
+    def respond(request):
+        if request.url.params["subject_matcher_key"] == "obo_user_id":
+            return httpx2.Response(status)
+        return httpx2.Response(
+            200, json=[_policy("personal", {"user_id": "ls-alice"}, limit=2000, spend=1)]
+        )
+
+    monkeypatch.setattr(gateway, "pooled_transport", lambda: httpx2.MockTransport(respond))
+    principal = gateway.DashboardPrincipal("github", "alice", user.id)
+    result = await gateway.GatewaySpend.for_person(principal)
+    assert result.status == "ready"
+    assert [(limit.budget, limit.policy_id) for limit in result.limits] == [
+        ("personal", "personal")
+    ]
 
 
 @pytest.mark.asyncio
