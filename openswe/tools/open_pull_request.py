@@ -38,7 +38,11 @@ from openswe.threads.plan_store import get_plan_content
 from openswe.threads.store import THREADS
 from openswe.threads.summary import upsert_pull_request_record
 from openswe.utils.authorship import PR_ATTRIBUTION_TEXTS, add_pr_collaboration_note
-from openswe.utils.dashboard_links import dashboard_plan_url, dashboard_thread_url
+from openswe.utils.dashboard_links import (
+    dashboard_base_url,
+    dashboard_plan_url,
+    dashboard_thread_url,
+)
 from openswe.utils.http_pool import pooled_transport
 from openswe.utils.langsmith import create_langsmith_thread_feedback
 from openswe.utils.run_usage import summarize_run_usage
@@ -986,11 +990,19 @@ async def _stamp_attribution_footer(body: str, state: dict[str, Any] | None = No
                     effort = value
         except Exception:
             logger.debug("Could not read the thread's model for the PR footer", exc_info=True)
+    automated = bool(
+        cfg.automation_invocation_id and cfg.automation_invocation_id == cfg.invocation_id
+    )
+    automation_url = None
+    if automated and cfg.schedule_id and (base_url := dashboard_base_url()):
+        automation_url = f"{base_url}/agents/automations/{quote(cfg.schedule_id, safe='')}"
     return add_pr_collaboration_note(
         body,
         thread_url=dashboard_thread_url(cfg.thread_id) if cfg.thread_id else None,
         model_id=model_id,
         reasoning_effort=effort,
+        automated=automated,
+        automation_url=automation_url,
     )
 
 

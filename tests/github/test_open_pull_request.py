@@ -475,13 +475,13 @@ async def _passthrough_body(body: str, _state: dict[str, Any] | None = None) -> 
     return body
 
 
-def _stub_token(monkeypatch: pytest.MonkeyPatch) -> None:
+def _stub_token(monkeypatch: pytest.MonkeyPatch, *, stamp_footer: bool = False) -> None:
     _listens(monkeypatch, False)
     monkeypatch.setattr(opr, "private_credential_login", AsyncMock(return_value="test-owner"))
     monkeypatch.setattr(opr, "pr_author_login", AsyncMock(return_value="alice"))
     monkeypatch.setattr(opr, "_resolve_pr_author_token", lambda *_a, **_k: _coro(("tok", "user")))
-    # Footer stamping has its own test; here the body under assertion stays the caller's.
-    monkeypatch.setattr(opr, "_stamp_attribution_footer", _passthrough_body)
+    if not stamp_footer:
+        monkeypatch.setattr(opr, "_stamp_attribution_footer", _passthrough_body)
 
 
 def _stub_plan(monkeypatch: pytest.MonkeyPatch, plan: dict[str, Any] | None) -> None:
@@ -544,7 +544,6 @@ def test_public_repo_appends_plan_and_slack_reference(
         monkeypatch.delenv("OPENSWE_ENV", raising=False)
     else:
         monkeypatch.setenv("OPENSWE_ENV", environment)
-    stamp_footer = opr._stamp_attribution_footer
     monkeypatch.setenv("DASHBOARD_BASE_URL", "https://dashboard.example")
     _set_config(
         monkeypatch,
@@ -554,7 +553,7 @@ def test_public_repo_appends_plan_and_slack_reference(
             "slack_thread": {"channel_id": "C123", "thread_ts": "1700000000.000100"},
         },
     )
-    _stub_token(monkeypatch)
+    _stub_token(monkeypatch, stamp_footer=True)
     _stub_plan(
         monkeypatch,
         {
@@ -572,7 +571,6 @@ def test_public_repo_appends_plan_and_slack_reference(
     )
     _install_client(monkeypatch, client)
 
-    monkeypatch.setattr(opr, "_stamp_attribution_footer", stamp_footer)
     _open_with_body(
         f"body\n\nMade by [{footer_name}](https://example.com/old)",
         state={"selected_model_id": "test-model"},
@@ -588,6 +586,49 @@ def test_public_repo_appends_plan_and_slack_reference(
         " · test-model"
     )
     assert "https://example.com/old" not in sent_body
+
+
+@pytest.mark.parametrize(
+    ("invocation_id", "schedule_id", "attribution"),
+    [
+        (
+            "automation-run",
+            "automation-1",
+            " · opened by [an automation](https://dashboard.example/agents/automations/automation-1)",
+        ),
+        ("automation-run", None, " · opened by an automation"),
+        ("human-follow-up", "automation-1", ""),
+    ],
+)
+def test_pr_footer_attributes_only_the_automation_invocation(
+    monkeypatch: pytest.MonkeyPatch,
+    invocation_id: str,
+    schedule_id: str | None,
+    attribution: str,
+) -> None:
+    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://dashboard.example")
+    _set_config(
+        monkeypatch,
+        {
+            "source": "schedule",
+            "thread_id": "thread-1",
+            "schedule_id": schedule_id,
+            "invocation_id": invocation_id,
+            "automation_invocation_id": "automation-run",
+        },
+    )
+    _stub_token(monkeypatch, stamp_footer=True)
+    _stub_plan(monkeypatch, None)
+    client = _FakeClient(post=_FakeResponse(201, {"html_url": "u", "number": 1, "user": {}}))
+    _install_client(monkeypatch, client)
+
+    _open_with_body("body", state={"selected_model_id": "test-model"})
+
+    footer = client.post_calls[0]["json"]["body"].splitlines()[-1]
+    assert footer.endswith(
+        f"{attribution} · [view thread](https://dashboard.example/agents/thread-1) · test-model"
+    )
+    assert ("opened by" in footer) == bool(attribution)
 
 
 @pytest.mark.parametrize("source", ["linear", "github_issue"])

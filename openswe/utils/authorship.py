@@ -50,6 +50,8 @@ def build_pr_attribution_footer(
     *,
     model_id: str | None = None,
     reasoning_effort: str | None = None,
+    automated: bool = False,
+    automation_url: str | None = None,
 ) -> str:
     """Build the Robin PR footer with deployment and model details."""
     url = thread_url.strip() if isinstance(thread_url, str) and thread_url.strip() else ""
@@ -57,6 +59,9 @@ def build_pr_attribution_footer(
     environment = ENV.OPENSWE_ENV.optional()
     if environment in {"staging", "preview"}:
         footer += f" ({environment})"
+    if automated:
+        origin = f"[an automation]({automation_url})" if automation_url else "an automation"
+        footer += f" · opened by {origin}"
     if url:
         footer += f" · [view thread]({url})"
     model = _normalize_text(model_id).replace("`", "")
@@ -409,6 +414,8 @@ def add_pr_collaboration_note(
     *,
     model_id: str | None = None,
     reasoning_effort: str | None = None,
+    automated: bool = False,
+    automation_url: str | None = None,
 ) -> str:
     """Make the Open SWE attribution footer the PR body's last line.
 
@@ -417,7 +424,11 @@ def add_pr_collaboration_note(
     line — is replaced rather than kept alongside.
     """
     note = build_pr_attribution_footer(
-        thread_url, model_id=model_id, reasoning_effort=reasoning_effort
+        thread_url,
+        model_id=model_id,
+        reasoning_effort=reasoning_effort,
+        automated=automated,
+        automation_url=automation_url,
     )
     kept: list[str] = []
     legacy_names = (
