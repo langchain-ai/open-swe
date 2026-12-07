@@ -13,6 +13,7 @@ from langchain_core.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from pydantic import JsonValue
+from runtime_api.catalog import ModelSpec
 from runtime_api.operations import OPERATION, OperationResult, RunOperation
 from runtime_api.sandbox_setup import GitIdentity
 from starlette.types import Message, Receive, Scope, Send
@@ -40,6 +41,7 @@ from openswe.run_config import RunConfig
 from openswe.sandboxes.managed import ManagedSandbox
 from openswe.sandboxes.providers.langsmith import LangSmithCreateOptions
 from openswe.sandboxes.tool_runtime import ToolSurface
+from tests.support.models import TestModels
 
 # The thread's sandbox, as the backend plans it for every run.
 _MANAGED = ManagedSandbox(create=LangSmithCreateOptions.resolve())
@@ -912,6 +914,75 @@ async def test_remote_prompts_include_deployment_context(
         for rendered in (main_context, subagent_prompt):
             assert rendered.count(f"**{environment}**") == 1
         assert subagent_prompt.endswith("subagent instructions")
+
+
+def test_every_model_a_run_starts_with_falls_back_to_its_providers_backup() -> None:
+    from runtime_api.models import PROVIDER_FALLBACK_MODELS, FallbackModels
+
+    from openswe.agent_api.run_catalog import RunCatalog
+    from openswe.sandboxes.tool_runtime import ModelChoice, SurfaceModels
+
+    surface = ToolSurface(
+        models=SurfaceModels(
+            main=ModelChoice(TestModels.ANTHROPIC, {}),
+            subagent=ModelChoice(TestModels.OPENAI, {}),
+            routes={"fast": ModelChoice(TestModels.GOOGLE, {})},
+            vision=ModelChoice(TestModels.ANTHROPIC_ALT, {}),
+        )
+    )
+    chosen = {"anthropic": None, "google_genai": TestModels.OPENAI}
+    models = RunCatalog(RunKind(), RUN, surface, {}, fallbacks=FallbackModels(chosen)).models()
+
+    def fallback(spec: ModelSpec | None) -> str | None:
+        return spec.fallback.model_id if spec and spec.fallback else None
+
+    assert {
+        "main": fallback(models.model),
+        "subagent": fallback(models.subagent_model),
+        "fast": fallback(models.routes["fast"]),
+        "vision": fallback(models.vision),
+    } == {
+        "main": None,
+        "subagent": PROVIDER_FALLBACK_MODELS["openai"],
+        "fast": TestModels.OPENAI,
+        "vision": None,
+    }
+    # So a model the run picks later, such as one a person asks for, falls back alike.
+    assert (models.fallback_models, models.fallback_model_id) == (chosen, None)
+
+
+def test_a_run_without_fallback_has_none_for_any_model_it_calls() -> None:
+    from runtime_api.models import FallbackModels, model_for
+
+    from openswe.agent_api.run_catalog import RunCatalog
+    from openswe.sandboxes.tool_runtime import ModelChoice, SurfaceModels
+
+    surface = ToolSurface(
+        models=SurfaceModels(
+            main=ModelChoice(TestModels.ANTHROPIC, {}),
+            subagent=ModelChoice(TestModels.OPENAI, {}),
+            routes={"fast": ModelChoice(TestModels.OPENAI, {})},
+            falls_back=False,
+        )
+    )
+    deployment = FallbackModels(deployment=TestModels.ANTHROPIC_ALT)
+    models = RunCatalog(RunKind(), RUN, surface, {}, fallbacks=deployment).models()
+    asked_for = model_for(models, {"requested_model": TestModels.OPENAI})
+
+    assert [m.fallback for m in (models.model, models.subagent_model, asked_for)] == [None] * 3
+    assert models.routes["fast"].fallback is None
+
+    # A model a person asks for mid-run is their pin, though the run's own models fall back.
+    surface.models = SurfaceModels(
+        main=ModelChoice(TestModels.ANTHROPIC, {}),
+        subagent=ModelChoice(TestModels.ANTHROPIC, {}),
+        requested_falls_back=False,
+    )
+    models = RunCatalog(RunKind(), RUN, surface, {}, fallbacks=deployment).models()
+    asked_for = model_for(models, {"requested_model": TestModels.OPENAI})
+
+    assert models.model.fallback is not None
+    assert asked_for.fallback is None
 
 
 async def test_app_lifespan_exits_without_managed_deep_agents(

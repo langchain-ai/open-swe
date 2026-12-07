@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react"
 import type { ModelOption, Repository, RobinSettings } from "@/lib/api"
 import { SettingsRow, SettingsSection } from "@/components/AppShell"
-import { ModelSelect } from "@/components/ModelSelect"
+import { ModelSelect, modelProvider } from "@/components/ModelSelect"
 import { Select } from "@langchain/macaw-components/Select"
 import { Switch } from "@langchain/macaw-components/Switch"
 import { RepoSelector } from "@/features/settings/components/RepoSelector"
@@ -160,6 +160,77 @@ export function ModelDefaultsSection({
           modelField="default_review_scout_model"
           effortField="default_review_scout_reasoning_effort"
         />
+      </div>
+    </SettingsSection>
+  )
+}
+
+const DEFAULT_BACKUP = "__default__"
+const NO_BACKUP = "__none__"
+
+/** Each provider's backup model: its default, none, or another provider's model. */
+export function BackupModelsSection({
+  models,
+}: {
+  models: Array<ModelOption>
+}) {
+  const settings = useInstanceSettings()
+  const chosen = settings.data?.fallback_models ?? {}
+  const defaults = settings.data?.fallback_model_defaults ?? {}
+  const label = (id: string | null | undefined) =>
+    id ? (models.find((m) => m.id === id)?.label ?? id) : "no backup"
+  const choose = (provider: string, value: string | undefined) => {
+    if (!value) return
+    const next = { ...chosen }
+    if (value === DEFAULT_BACKUP) delete next[provider]
+    else next[provider] = value === NO_BACKUP ? null : value
+    settings.save({ fallback_models: next })
+  }
+
+  return (
+    <SettingsSection
+      title="Backup Models"
+      description="When a provider keeps failing, Robin retries the call on that provider's backup model."
+    >
+      <div className="divide-y divide-default">
+        {Object.keys(defaults).map((provider) => {
+          const name = modelProvider(provider).name
+          const value =
+            provider in chosen
+              ? (chosen[provider] ?? NO_BACKUP)
+              : DEFAULT_BACKUP
+          const leading = [
+            {
+              value: DEFAULT_BACKUP,
+              label: `Default (${label(defaults[provider])})`,
+            },
+            { value: NO_BACKUP, label: "No backup" },
+          ]
+          return (
+            <SettingsRow
+              key={provider}
+              label={name}
+              description={`Used while ${name} models fail.`}
+              control={
+                <ModelSelect
+                  aria-label={`${name} backup model`}
+                  models={models.filter(
+                    (m) => !m.id.startsWith(`${provider}:`)
+                  )}
+                  leadingOptions={leading}
+                  variant="outlined"
+                  value={value}
+                  placeholder={
+                    leading.find((option) => option.value === value)?.label
+                  }
+                  onChange={(next) => choose(provider, next)}
+                  disabled={!settings.data}
+                  triggerClassName="w-56"
+                />
+              }
+            />
+          )
+        })}
       </div>
     </SettingsSection>
   )

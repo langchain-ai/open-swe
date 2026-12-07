@@ -3,6 +3,7 @@ from collections.abc import Callable
 
 import pytest
 from pydantic import ValidationError
+from runtime_api.models import PROVIDER_FALLBACK_MODELS
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openswe.dashboard.settings import (
@@ -65,6 +66,45 @@ async def test_manage_model_defaults_sets_and_resets_review_scout(
 
     await manage_model_defaults("set", "review_scout")
     assert (await get_settings()).review_scout_model == REVIEW_SCOUT_FALLBACK_MODEL
+
+
+@pytest.mark.usefixtures("registry_db")
+async def test_manage_model_defaults_sets_disables_and_clears_a_providers_backup(
+    grant_tool_access: Callable[..., None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    grant_tool_access(admin=True, admin_surface=True)
+    monkeypatch.delenv("LLM_FALLBACK_MODEL_ID", raising=False)
+    await upsert_instance_settings(SettingsUpdate(org_guidelines="Keep me"))
+
+    def backup(result: dict[str, object], provider: str) -> object:
+        backups = result["backups"]
+        assert isinstance(backups, dict)
+        return backups[provider]
+
+    read = await manage_model_defaults("read")
+    assert backup(read, "google_genai") == {"model": None, "source": "default"}
+
+    await manage_model_defaults("set_backup", model=TestModels.OPENAI, provider="google_genai")
+    disabled = await manage_model_defaults("disable_backup", provider="anthropic")
+    assert backup(disabled, "google_genai") == {"model": TestModels.OPENAI, "source": "setting"}
+    assert backup(disabled, "anthropic") == {"model": None, "source": "setting"}
+    assert (await get_settings())["org_guidelines"] == "Keep me"
+
+    with pytest.raises(ValidationError, match="another provider"):
+        await manage_model_defaults("set_backup", model=TestModels.ANTHROPIC, provider="anthropic")
+
+    cleared = await manage_model_defaults("clear_backup", provider="anthropic")
+    assert backup(cleared, "anthropic") == {
+        "model": PROVIDER_FALLBACK_MODELS["anthropic"],
+        "source": "default",
+    }
+    assert backup(cleared, "google_genai") == {"model": TestModels.OPENAI, "source": "setting"}
+    monkeypatch.setenv("LLM_FALLBACK_MODEL_ID", TestModels.GOOGLE)
+    assert backup(await manage_model_defaults("read"), "anthropic") == {
+        "model": TestModels.GOOGLE,
+        "source": "env",
+    }
 
 
 @pytest.mark.usefixtures("registry_db")

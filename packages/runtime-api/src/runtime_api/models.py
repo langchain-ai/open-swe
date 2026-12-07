@@ -11,8 +11,9 @@ model, never from what the other side sends.
 
 import os
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, Final, Literal, TypedDict, Unpack, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, Self, TypedDict, Unpack, cast
 
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
@@ -47,6 +48,9 @@ from runtime_api.model_catalog import (
     FABLE_MODEL_IDS as FABLE_MODEL_IDS,
 )
 from runtime_api.model_catalog import (
+    MODEL_PROVIDERS as MODEL_PROVIDERS,
+)
+from runtime_api.model_catalog import (
     PROVIDER_FALLBACK_MODELS as PROVIDER_FALLBACK_MODELS,
 )
 from runtime_api.model_catalog import (
@@ -60,9 +64,6 @@ from runtime_api.model_catalog import (
 )
 from runtime_api.model_catalog import (
     _option as _option,
-)
-from runtime_api.model_catalog import (
-    fallback_model_id_for as fallback_model_id_for,
 )
 from runtime_api.model_catalog import (
     model_context_window as model_context_window,
@@ -496,48 +497,107 @@ def make_model(
 _json_object = TypeAdapter(dict[str, JsonValue])
 
 
-def fallback_spec(
-    primary_model_id: str, *, fallback_model_id: str | None = None
-) -> ModelSpec | None:
-    """The model a call on ``primary_model_id`` falls back to, if any.
+FallbackSource = Literal["setting", "env", "default"]
 
-    ``fallback_model_id`` is the deployment's choice (the backend's
-    ``LLM_FALLBACK_MODEL_ID``), which the catalog carries; without it, the other
-    provider's default.
+
+@dataclass(frozen=True)
+class FallbackModels:
+    """The model a call on each provider's models falls back to while it fails transiently.
+
+    An admin's choice for the provider wins (``None``: no fallback), then the deployment's
+    one fallback model for every provider (``LLM_FALLBACK_MODEL_ID``), then the other
+    provider's default (``PROVIDER_FALLBACK_MODELS``). A provider with none of them, such as
+    Google, has no fallback.
     """
-    model_id = fallback_model_id or fallback_model_id_for(primary_model_id)
-    if not model_id or model_id == primary_model_id:
+
+    chosen: Mapping[str, str | None] = field(default_factory=dict)
+    deployment: str | None = None
+
+    @classmethod
+    def of(cls, models: RunModels) -> Self:
+        return cls(models.fallback_models, models.fallback_model_id)
+
+    @classmethod
+    def none(cls) -> Self:
+        """No provider's models fall back."""
+        return cls(dict.fromkeys(MODEL_PROVIDERS))
+
+    @staticmethod
+    def refusal(provider: str, model_id: str | None) -> str | None:
+        """Why an admin may not make ``model_id`` (None: no fallback) the fallback of
+        ``provider``'s models.
+
+        Only another provider's model the catalog offers as a default, and one the gateway
+        routes: a fallback never takes a call off the gateway to a provider it doesn't
+        govern, such as a local or self-hosted one.
+        """
+        if provider not in MODEL_PROVIDERS:
+            return f"{provider!r} isn't a model provider; use one of {', '.join(MODEL_PROVIDERS)}"
+        if model_id is None:
+            return None
+        option = _option(model_id)
+        if option is None or option.get("hidden", False):
+            return f"{model_id!r} isn't a supported model"
+        if not option.get("can_be_default", True):
+            return f"{model_id!r} cannot be a backup model"
+        target = model_id.partition(":")[0]
+        if target == provider:
+            return f"{provider}'s backup model must come from another provider"
+        if target not in _GATEWAY_PROVIDER_PATHS:
+            return f"{model_id!r} isn't served through the LangSmith gateway"
         return None
-    kwargs: ModelKwargs = {"max_tokens": DEFAULT_LLM_MAX_TOKENS}
-    if model_id.startswith("openai:"):
-        kwargs["reasoning"] = DEFAULT_LLM_REASONING
-    return ModelSpec(
-        model_id=model_id,
-        kwargs=_json_object.validate_python(dict(kwargs)),
-        reads_images=model_supports_images(model_id),
-    )
+
+    def source(self, provider: str) -> FallbackSource:
+        """Where ``provider``'s fallback comes from."""
+        if provider in self.chosen:
+            return "setting"
+        return "env" if self.deployment else "default"
+
+    def for_provider(self, provider: str) -> str | None:
+        """The fallback of ``provider``'s models, None for none."""
+        if provider in self.chosen:
+            return self.chosen[provider]
+        return self.deployment or PROVIDER_FALLBACK_MODELS.get(provider)
+
+    def defaults(self) -> dict[str, str | None]:
+        """Each provider's fallback without an admin's choice."""
+        unchosen = FallbackModels(deployment=self.deployment)
+        return {provider: unchosen.for_provider(provider) for provider in MODEL_PROVIDERS}
+
+    def spec(self, primary_model_id: str) -> ModelSpec | None:
+        """The model a call on ``primary_model_id`` falls back to, if any."""
+        provider, sep, _ = primary_model_id.partition(":")
+        model_id = self.for_provider(provider) if sep else None
+        if not model_id or model_id == primary_model_id:
+            return None
+        kwargs = provider_model_kwargs(model_id, None, max_tokens=DEFAULT_LLM_MAX_TOKENS)
+        return ModelSpec(
+            model_id=model_id,
+            kwargs=_json_object.validate_python(dict(kwargs)),
+            reads_images=model_supports_images(model_id),
+        )
 
 
 def model_spec(
-    model_id: str, kwargs: Mapping[str, object], *, fallback_model_id: str | None = None
+    model_id: str, kwargs: Mapping[str, object], *, fallbacks: FallbackModels | None = None
 ) -> ModelSpec:
     """``model_id`` as the runtime calls it: whether it reads images, and its fallback."""
     return ModelSpec(
         model_id=model_id,
         kwargs=_json_object.validate_python(dict(kwargs)),
         reads_images=model_supports_images(model_id),
-        fallback=fallback_spec(model_id, fallback_model_id=fallback_model_id),
+        fallback=(fallbacks or FallbackModels()).spec(model_id),
     )
 
 
 def chosen_model(
-    model_id: str, effort: object, *, fallback_model_id: str | None = None
+    model_id: str, effort: object, *, fallbacks: FallbackModels | None = None
 ) -> ModelSpec:
     """A model the run calls by id, such as one a person asked for, at ``effort``."""
     kwargs = provider_model_kwargs(
         model_id, effort if isinstance(effort, str) else None, max_tokens=DEFAULT_LLM_MAX_TOKENS
     )
-    return model_spec(model_id, kwargs, fallback_model_id=fallback_model_id)
+    return model_spec(model_id, kwargs, fallbacks=fallbacks)
 
 
 def model_for(models: RunModels, held: Mapping[str, object]) -> ModelSpec:
@@ -550,7 +610,11 @@ def model_for(models: RunModels, held: Mapping[str, object]) -> ModelSpec:
     requested = held.get("requested_model")
     if isinstance(requested, str) and requested in SUPPORTED_MODEL_IDS:
         return chosen_model(
-            requested, held.get("requested_effort"), fallback_model_id=models.fallback_model_id
+            requested,
+            held.get("requested_effort"),
+            fallbacks=FallbackModels.of(models)
+            if models.requested_falls_back
+            else FallbackModels.none(),
         )
     route = kept_route(held.get("model_route"))
     routed = models.routes.get(route) if route not in (None, "default") else None
@@ -563,6 +627,6 @@ def model_for(models: RunModels, held: Mapping[str, object]) -> ModelSpec:
         and selected != models.model.model_id
     ):
         return chosen_model(
-            selected, held.get("selected_effort"), fallback_model_id=models.fallback_model_id
+            selected, held.get("selected_effort"), fallbacks=FallbackModels.of(models)
         )
     return models.model

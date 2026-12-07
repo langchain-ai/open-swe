@@ -24,15 +24,23 @@ const PROVIDERS = new Map([
   ["xai", { name: "xAI", icon: <CpuIcon size={16} /> }],
 ])
 
+/** A model provider's display name and mark, by its model-id prefix. */
+export function modelProvider(provider: string) {
+  return (
+    PROVIDERS.get(provider) ?? { name: provider, icon: <CpuIcon size={16} /> }
+  )
+}
+
 type ModelSelectProps = Omit<ChatComposerModelSelectProps, "options"> & {
   models: ModelOption[]
-  leadingOption?: ChatComposerModelOption
+  /** Choices listed ahead of the models, such as Auto. */
+  leadingOptions?: ChatComposerModelOption[]
   requireImageSupport?: boolean
 }
 
 export function ModelSelect({
   models,
-  leadingOption,
+  leadingOptions = [],
   requireImageSupport = false,
   contentClassName,
   ...props
@@ -52,7 +60,7 @@ export function ModelSelect({
     })
   return (
     <ChatComposerModelSelect
-      options={leadingOption ? [leadingOption, ...options] : options}
+      options={[...leadingOptions, ...options]}
       searchThreshold={0}
       contentClassName={cn(
         "[&_[cmdk-group-heading]]:normal-case",

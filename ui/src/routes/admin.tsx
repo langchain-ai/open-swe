@@ -9,6 +9,7 @@ import { ReviewSettings } from "@/features/settings/components/ReviewSettings"
 import { SandboxGitHubBudgetSection } from "@/features/settings/components/SandboxGitHubBudgetSection"
 import { ShadowReviewSection } from "@/features/settings/components/ShadowReviewSection"
 import {
+  BackupModelsSection,
   DefaultRepoSection,
   ModelDefaultsSection,
   ModelRoutingSection,
@@ -39,6 +40,11 @@ function AdminDefaultsPage() {
         )}
       />
       <ModelRoutingSection
+        models={(modelOptions.data?.models ?? []).filter(
+          (model) => model.can_be_default !== false
+        )}
+      />
+      <BackupModelsSection
         models={(modelOptions.data?.models ?? []).filter(
           (model) => model.can_be_default !== false
         )}

@@ -1504,6 +1504,17 @@ async def _process_slack_mention_impl(
         if allowed_bot or (signed_out_ask and not thread_record.started)
         else "user",
         public_only=signed_out_ask,
+        # The thread's pin, as the dashboard and ``switch_to_performance_model`` record it, so
+        # later turns run on it as picked (``ThreadRecord.model_choice``).
+        extra_metadata=(
+            {
+                "model_selection": "explicit",
+                "model": thread_model_choice[0],
+                "effort": thread_model_choice[1],
+            }
+            if performance_command and thread_model_choice
+            else None
+        ),
     )
     if (visibility == "private" or allowed_bot is not None or signed_out_ask) and not persisted:
         # Dispatch would create the thread itself, with no metadata and so public.

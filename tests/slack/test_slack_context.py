@@ -14,6 +14,7 @@ from pydantic import JsonValue
 from runtime_api.provenance import PROVENANCE_KEY, Provenance
 from runtime_api.slack import SlackMessageOrigin
 
+from openswe.agent_api.connections import SENDER_USER_KEY
 from openswe.dashboard.langsmith_login import LangSmithAccessToken
 from openswe.github.token_scope import GITHUB_TOKEN_REPOSITORIES_KEY
 from openswe.routing.store import INTEGRATIONS
@@ -1961,6 +1962,9 @@ async def test_reviewer_picker_wake_id_reaches_the_slack_run(
     assert isinstance(run, dict)
     assert run["kwargs"]["config"]["configurable"]["reviewer_pick_wake_id"] == "wake-1"
     assert run["kwargs"]["multitask_strategy"] == "enqueue"
+    # Robin wrote the wake, so the run acts as no one, though it is attributed to U123.
+    assert run["kwargs"]["metadata"]["user_id"]
+    assert SENDER_USER_KEY not in run["kwargs"]["metadata"]
 
 
 def test_process_slack_mention_runs_an_edit_when_queueing_fails(
@@ -2057,6 +2061,8 @@ async def test_performance_directive_switches_unless_quoted(
     monkeypatch.setattr(slack_utils, "add_slack_reaction", receipt)
     dispatch = AsyncMock(return_value={"run_id": "run-perf"})
     monkeypatch.setattr(slack_webhooks, "_dispatch_or_queue_slack_run", dispatch)
+    upsert = AsyncMock(wraps=webhook_common.upsert_agent_thread_metadata)
+    monkeypatch.setattr(webhook_common, "upsert_agent_thread_metadata", upsert)
     await slack_webhooks.process_slack_mention(
         SlackRequest(
             channel_id="C123",
@@ -2097,3 +2103,8 @@ async def test_performance_directive_switches_unless_quoted(
         # Slack never names the model.
         assert notice.call_args.args[2] == "Switched to the performance model."
         assert notice.call_args.kwargs["thread_ts"] == "1700000000.000100"
+    # The pick stays the thread's pin, which later turns read back as explicit.
+    pin = upsert.call_args.kwargs["extra_metadata"]
+    assert webhook_common.ThreadRecord(exists=True, metadata=pin or {}).model_choice == (
+        (TestModels.ALT, "low") if switches else None
+    )

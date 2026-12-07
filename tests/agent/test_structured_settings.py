@@ -36,8 +36,12 @@ def private_admin(grant_tool_access: Callable[..., None], monkeypatch: pytest.Mo
 async def test_all_global_fields_are_discoverable_and_roundtrip() -> None:
     result = await read_settings("instance", schema_only=True)
     assert set(result["schema"]["properties"]) == set(SettingsUpdate.model_fields)
-    await upsert_instance_settings(SettingsUpdate(pr_summaries=False))
-    version = (await read_settings("instance"))["version"]
+    await INSTANCE_SETTINGS.put(
+        "", {"pr_summaries": False, "fallback_models": {"xai": "xai:retired", "anthropic": None}}
+    )
+    result = await read_settings("instance")
+    assert result["values"]["fallback_models"] == {"anthropic": None}
+    version = result["version"]
     await patch_settings(
         "instance",
         {"org_guidelines": "Keep this", "review_browser_domains": ["EXAMPLE.COM"]},
@@ -46,6 +50,7 @@ async def test_all_global_fields_are_discoverable_and_roundtrip() -> None:
     stored = await get_instance_settings()
     assert stored["org_guidelines"] == "Keep this"
     assert stored["pr_summaries"] is False
+    assert stored["fallback_models"] == {"anthropic": None}
     assert stored["review_browser_domains"] == ["example.com"]
     version = (await read_settings("instance"))["version"]
     await patch_settings("instance", {"org_guidelines": None}, version)

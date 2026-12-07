@@ -4,7 +4,7 @@ import asyncio
 import logging
 import math
 import re
-from collections.abc import Generator, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, get_args
@@ -17,6 +17,7 @@ from runtime_api.models import (
     DEFAULT_ROUTING_BALANCED_MODEL,
     DEFAULT_ROUTING_FAST_MODEL,
     DEFAULT_ROUTING_PERFORMANCE_MODEL,
+    FallbackModels,
 )
 from runtime_api.models import (
     DEFAULT_THREAD_TITLE_MODEL as _DEFAULT_THREAD_TITLE_MODEL,
@@ -170,6 +171,20 @@ class SettingsUpdate(BaseModel):
     review_shadow_percent: int | None = Field(default=None, ge=0, le=100, strict=True)
     review_shadow_model: str | None = None
     review_shadow_reasoning_effort: str | None = None
+    fallback_models: dict[str, str | None] | None = None
+    """Each provider's backup model, which a model call switches to while that provider
+    fails transiently: a model id, or None for no backup. A provider left out keeps the
+    deployment's choice (``FallbackModels``); managed with ``manage_model_defaults``."""
+
+    @field_validator("fallback_models")
+    @classmethod
+    def _fallback_models(cls, v: dict[str, str | None] | None) -> dict[str, str | None] | None:
+        if not v:
+            return None
+        for provider, model in v.items():
+            if (refusal := FallbackModels.refusal(provider, model)) is not None:
+                raise ValueError(refusal)
+        return v
 
     @field_validator("review_apps")
     @classmethod
@@ -359,7 +374,7 @@ _MODEL_PAIRS: tuple[tuple[str, str, str], ...] = (
 
 
 def normalize_settings_for_response(settings: dict[str, Any]) -> dict[str, Any]:
-    value = dict(settings)
+    value = Settings.normalize_stored_backups(settings)
     for model_field, effort_field, _ in _MODEL_PAIRS:
         model = value.get(model_field)
         effort = value.get(effort_field)
@@ -434,6 +449,7 @@ def _default_settings() -> dict[str, Any]:
         "review_shadow_percent": 0,
         "review_shadow_model": None,
         "review_shadow_reasoning_effort": None,
+        "fallback_models": {},
         "updated_at": None,
     }
 
@@ -515,6 +531,9 @@ _AUDITED_INT_FIELDS = frozenset(
 )
 
 
+_AUDITED_MODEL_FIELDS = frozenset(field for pair in _MODEL_PAIRS for field in pair[:2])
+
+
 def _audit_setting_value(field: str, value: object) -> AuditedSettingValue:
     if value is None:
         return None
@@ -531,6 +550,14 @@ def _audit_setting_value(field: str, value: object) -> AuditedSettingValue:
         return float(value)
     if field == "sandbox_github_budget_mode" and value in get_args(SandboxGitHubBudgetMode):
         return str(value)
+    # Model choices are catalog ids and efforts, never free text: an admin reading the log
+    # needs them to see what changed.
+    if field in _AUDITED_MODEL_FIELDS and type(value) is str:
+        return value
+    if field == "fallback_models" and isinstance(value, Mapping):
+        return ", ".join(
+            f"{provider}={model or 'none'}" for provider, model in sorted(value.items())
+        )
     return "[REDACTED]"
 
 
@@ -622,9 +649,60 @@ class Settings(Mapping[str, Any]):
     @staticmethod
     async def patch(changes: Mapping[str, object]) -> dict[str, object]:
         """Atomically merge ``changes`` into the instance record, validate, and persist."""
+        return await Settings._edit(lambda _before: changes)
+
+    @staticmethod
+    async def choose_fallback_model(provider: str, model: str | None) -> dict[str, object]:
+        """Make ``model`` (None: no backup) the backup model of ``provider``'s models."""
+        return await Settings._edit(
+            lambda before: {
+                "fallback_models": {**Settings(before).fallbacks.chosen, provider: model}
+            }
+        )
+
+    @staticmethod
+    async def reset_fallback_model(provider: str) -> dict[str, object]:
+        """Give ``provider``'s models the deployment's backup model again."""
+        if (refusal := FallbackModels.refusal(provider, None)) is not None:
+            raise ValueError(refusal)
+        return await Settings._edit(
+            lambda before: {
+                "fallback_models": {
+                    key: model
+                    for key, model in Settings(before).fallbacks.chosen.items()
+                    if key != provider
+                }
+            }
+        )
+
+    @staticmethod
+    def normalize_stored_backups(record: Mapping[str, object]) -> dict[str, object]:
+        value = dict(record)
+        if value.get("fallback_models") is not None:
+            value["fallback_models"] = Settings._chosen_backups(value)
+        return value
+
+    @staticmethod
+    def _chosen_backups(record: Mapping[str, object]) -> dict[str, str | None]:
+        value = record.get("fallback_models")
+        if not isinstance(value, Mapping):
+            return {}
+        return {
+            provider: model
+            for provider, model in value.items()
+            if (model is None or isinstance(model, str))
+            and FallbackModels.refusal(provider, model) is None
+        }
+
+    @staticmethod
+    async def _edit(
+        changes_to: Callable[[Mapping[str, Any]], Mapping[str, object]],
+    ) -> dict[str, object]:
+        """Merge the changes ``changes_to`` makes of the locked instance record, validate,
+        and persist."""
         async with postgres.session() as session:
             before = _set_fields(await INSTANCE_SETTINGS.lock("", session=session))
-            update = SettingsUpdate.model_validate({**before, **changes})
+            update = SettingsUpdate.model_validate({**before, **changes_to(before)})
             update.apply_fable_policy(fable_enabled=bool(update.fable_enabled))
             value = _record_values(update)
             await INSTANCE_SETTINGS.put("", value, session=session)
@@ -654,6 +732,24 @@ class Settings(Mapping[str, Any]):
 
     def __repr__(self) -> str:
         return f"Settings({self._values!r})"
+
+    def response(self) -> dict[str, Any]:
+        """The settings as the settings API answers, with each provider's backup model
+        without an admin's choice."""
+        fallbacks = self.fallbacks
+        return {
+            **self._values,
+            "fallback_models": fallbacks.chosen,
+            "fallback_model_defaults": fallbacks.defaults(),
+        }
+
+    @property
+    def fallbacks(self) -> FallbackModels:
+        """Each provider's backup model: an admin's choices the catalog still allows, over
+        the deployment's."""
+        return FallbackModels(
+            Settings._chosen_backups(self._values), ENV.LLM_FALLBACK_MODEL_ID.optional()
+        )
 
     @property
     def default_repo(self) -> dict[str, str] | None:
@@ -882,7 +978,7 @@ router = APIRouter(tags=["settings"])
 @router.get("/team-settings", include_in_schema=False)
 async def api_get_instance_settings(_session: dict[str, Any] = SESSION_DEP) -> dict[str, Any]:
     """The global defaults."""
-    return dict(await get_instance_settings())
+    return (await get_instance_settings()).response()
 
 
 @router.put("/settings")
@@ -893,6 +989,6 @@ async def api_put_instance_settings(
 ) -> dict[str, Any]:
     try:
         await upsert_instance_settings(body)
-        return dict(await get_instance_settings())
+        return (await get_instance_settings()).response()
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc

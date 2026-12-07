@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from langgraph.graph.state import RunnableConfig
 
+from openswe.agent_api.connections import SENDER_USER_KEY
 from openswe.agent_api.tokens import AGENT_TURN_KEY, AgentTurnSettings
 from openswe.dashboard.settings import Settings
 from openswe.mcp.runtime import MCPTools
@@ -891,6 +892,124 @@ async def test_a_picked_model_is_run_and_recorded(
     followup["configurable"].update(source="dashboard", model_selection="auto")
     followup_agent = await _agent_catalog(followup, thread_settings=snapshot)
     assert _main_model(followup_agent).model_id == TestModels.ALT
+
+
+_PICKED = {"model_selection": "explicit", "agent_model_id": TestModels.ALT, "agent_effort": "high"}
+_PERSON_IN_SLACK = {
+    "source": "slack",
+    "origin": "slack",
+    "slack_thread": {"channel_id": "C1", "triggering_user_id": "U1"},
+}
+_DASHBOARD = {"source": "dashboard", "origin": "dashboard"}
+_SENT = {SENDER_USER_KEY: "user-1"}
+# A person's words reached the run, but no person sent this message: another thread's
+# relay, or Robin replaying a Slack thread to its owner.
+_RELAYED = {"human_input": True}
+
+
+@pytest.mark.parametrize(
+    ("configurable", "run_metadata", "pinned_thread", "falls_back"),
+    [
+        ({**_PERSON_IN_SLACK, **_PICKED}, _SENT, None, False),
+        ({**_DASHBOARD, **_PICKED}, _SENT, None, False),
+        # A later Slack turn names no selection; the thread's pin still holds.
+        (_PERSON_IN_SLACK, _SENT, "picker", False),
+        # Asking for a model in a message pins it as the picker does.
+        (_PERSON_IN_SLACK, _SENT, "message", False),
+        (_PERSON_IN_SLACK, _RELAYED, "message", True),
+        ({**_DASHBOARD, "model_selection": "auto"}, _SENT, None, True),
+        ({**_DASHBOARD, **_PICKED}, _RELAYED, None, True),
+        ({**_PERSON_IN_SLACK, **_PICKED}, _RELAYED, None, True),
+        (
+            {"source": "schedule", "origin": "schedule", "schedule_id": "schedule-1", **_PICKED},
+            _SENT,
+            None,
+            True,
+        ),
+        (
+            {
+                **_PERSON_IN_SLACK,
+                **_PICKED,
+                "slack_thread": {"channel_id": "C1", "triggering_bot_id": "B1"},
+            },
+            _SENT,
+            None,
+            True,
+        ),
+        ({**_PERSON_IN_SLACK, **_PICKED, "origin": "github"}, _SENT, None, True),
+    ],
+)
+async def test_only_a_person_watching_their_pinned_model_goes_without_a_fallback(
+    configurable: dict[str, object],
+    run_metadata: dict[str, object],
+    pinned_thread: str | None,
+    falls_back: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Even a person's own automation runs unwatched.
+    monkeypatch.setattr(
+        AutomationPolicy, "for_schedule", AsyncMock(return_value=AutomationPolicy(None))
+    )
+    config = _base_config()
+    config["configurable"].update(configurable)
+    config["metadata"] = dict(run_metadata)
+    stored: dict[str, object] = {}
+    if pinned_thread == "picker":
+        await index.create("thread-ctx", runtime="mda", metadata={"model_selection": "explicit"})
+    if pinned_thread is not None:
+        stored = {
+            "model_id": TestModels.ALT,
+            "effort": "high",
+            "model_routing_enabled": False,
+            "model_handoff_complete": True,
+        }
+    if pinned_thread == "message":
+        stored["requested_model"] = TestModels.ALT
+    with patch("openswe.server.store_thread_settings", new_callable=AsyncMock):
+        agent = await _agent_catalog(config, thread_settings=stored)
+
+    assert _models(agent).falls_back is falls_back
+
+
+async def test_a_slack_message_on_a_pinned_model_goes_without_a_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openswe.dispatch import CHANNEL_METADATA_KEY, prepare_durable_run
+    from openswe.threads import runtimes
+    from openswe.users import User
+
+    monkeypatch.setenv("ALLOWED_GITHUB_USERS", "octocat")
+    person = await User.sign_in("github", "1", login="octocat")
+    monkeypatch.setattr(User, "for_identity", AsyncMock(return_value=person))
+    monkeypatch.setattr(runtimes, "remote_run_context", AsyncMock(return_value={}))
+    # As ``slack.channel._prepare_run`` starts a turn: MDA's Slack channel writes the
+    # prompt only once the run has started, so the run's input holds no message yet.
+    run_config = await prepare_durable_run(
+        "agent",
+        {"configurable": {**_PERSON_IN_SLACK, **_PICKED, "thread_id": "thread-ctx"}},
+        {CHANNEL_METADATA_KEY: "slack"},
+        source="slack",
+        origin="slack",
+    )
+    started = await runtimes.MdaRuntime("http://mda.test").run_payload(
+        "thread-ctx",
+        {
+            "assistant_id": "agent",
+            "input": {"messages": []},
+            "config": run_config,
+            "metadata": run_config["metadata"],
+        },
+        thread_metadata={},
+    )
+    metadata = cast(dict[str, object], started["metadata"])
+    assert "human_input" not in metadata
+    config = _base_config()
+    config["configurable"].update(cast(dict[str, object], run_config["configurable"]))
+    config["metadata"] = metadata
+    with patch("openswe.server.store_thread_settings", new_callable=AsyncMock):
+        agent = await _agent_catalog(config)
+
+    assert _models(agent).falls_back is False
 
 
 @pytest.mark.parametrize("reply_thread_ts", ["", "123.456"])

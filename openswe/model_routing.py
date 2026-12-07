@@ -1,9 +1,12 @@
 """The model experiment's arms: which tier a person's thread on Auto runs on."""
 
 import hashlib
+from collections.abc import Mapping
 from typing import Final, Literal
 
+from openswe.agent_api.connections import SENDER_USER_KEY
 from openswe.run_config import RunConfig
+from openswe.trace_metadata import RunOrigin
 
 ModelTier = Literal["balanced", "performance"]
 
@@ -40,4 +43,20 @@ class RoutingArm:
             cfg.source in cls.AUTOMATED_SOURCES
             or cfg.schedule_id is not None
             or bool(cfg.slack_thread and cfg.slack_thread.triggering_bot_id)
+        )
+
+    @classmethod
+    def person_started(cls, cfg: RunConfig, run_metadata: Mapping[str, object]) -> bool:
+        """Whether a person's own message on Slack or the dashboard started the run.
+
+        Not an automation (a person's own included), an API client, a Slack bot, a GitHub
+        event, another thread's relay or Robin's own wakeup. ``SENDER_USER_KEY`` is the
+        backend's word for who sent it, stamped before the run's prompt exists: MDA's Slack
+        channel writes a Slack turn's prompt only after the run starts.
+        """
+        return (
+            bool(run_metadata.get(SENDER_USER_KEY))
+            and cfg.origin in (RunOrigin.SLACK, RunOrigin.DASHBOARD)
+            and not cls.automated(cfg)
+            and not cfg.eval
         )

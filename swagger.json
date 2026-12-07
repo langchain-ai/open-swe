@@ -9073,6 +9073,27 @@
             ],
             "title": "Fable Enabled"
           },
+          "fallback_models": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fallback Models"
+          },
           "featured_apps": {
             "anyOf": [
               {

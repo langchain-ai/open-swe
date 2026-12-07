@@ -129,6 +129,10 @@ SUPPORTED_MODELS: list[ModelOption] = [
 ]
 
 SUPPORTED_MODEL_IDS: frozenset[str] = frozenset(m["id"] for m in SUPPORTED_MODELS)
+# The providers of the supported models, in catalog order.
+MODEL_PROVIDERS: tuple[str, ...] = tuple(
+    dict.fromkeys(m["id"].partition(":")[0] for m in SUPPORTED_MODELS)
+)
 # Models the deployment's Fable switch (ZDR) gates.
 FABLE_MODEL_IDS: frozenset[str] = frozenset(
     m["id"] for m in SUPPORTED_MODELS if m["id"].startswith("anthropic:claude-fable")
@@ -146,7 +150,8 @@ DEFAULT_ROUTING_PERFORMANCE_MODEL: Final[tuple[str, str]] = (DEFAULT_ANTHROPIC_M
 DEFAULT_REVIEW_SCOUT_MODEL: Final[tuple[str, str]] = (DEFAULT_MODEL_ID, DEFAULT_MODEL_EFFORT)
 DEFAULT_THREAD_TITLE_MODEL: Final[tuple[str, str]] = ("openai:gpt-6-luna", "low")
 
-# Cross-provider fallback used when a primary provider fails.
+# Cross-provider fallback used when a primary provider fails, unless an admin or the
+# deployment picks another (``runtime_api.models.FallbackModels``).
 PROVIDER_FALLBACK_MODELS: Final[Mapping[str, str]] = {
     "anthropic": "openai:gpt-6.2-sol",
     "openai": DEFAULT_ANTHROPIC_MODEL,
@@ -173,16 +178,3 @@ def model_supports_images(model_id: str) -> bool:
 def model_context_window(model_id: str) -> int | None:
     option = _option(model_id)
     return None if option is None else option["context_window"]
-
-
-def fallback_model_id_for(primary_model_id: str) -> str | None:
-    """Return the cross-provider fallback model id for a given primary, if any.
-
-    Anthropic primaries fall back to OpenAI and vice versa. Returns ``None``
-    when the provider has no configured cross-provider fallback (e.g. Google,
-    local, or self-hosted providers we don't want to silently route off-host).
-    """
-    provider, sep, _ = primary_model_id.partition(":")
-    if not sep:
-        return None
-    return PROVIDER_FALLBACK_MODELS.get(provider)

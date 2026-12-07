@@ -209,6 +209,27 @@ async def test_settings_audit_changes_are_redacted_and_track_resets(
     assert current_audit_log.get() is None
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "audited"),
+    [
+        ("default_agent_model", "openai:gpt-6.2-sol", "openai:gpt-6.2-sol"),
+        ("default_agent_reasoning_effort", "high", "high"),
+        ("review_shadow_model", "openai:gpt-6.2-sol", "openai:gpt-6.2-sol"),
+        (
+            "fallback_models",
+            {"openai": None, "google_genai": "openai:gpt-6.2-sol"},
+            "google_genai=openai:gpt-6.2-sol, openai=none",
+        ),
+        # Free text stays out of the log.
+        ("org_guidelines", "secret", "[REDACTED]"),
+        ("default_agent_model", ["not", "a", "model"], "[REDACTED]"),
+    ],
+    ids=["model", "effort", "shadow-model", "backup-models", "free-text", "malformed"],
+)
+def test_model_choices_are_audited_as_they_are(field: str, value: object, audited: str) -> None:
+    assert settings._audit_setting_value(field, value) == audited  # noqa: SLF001
+
+
 @pytest.mark.usefixtures("registry_db")
 async def test_personal_flag_audit_combines_stores_without_private_profile_values(
     monkeypatch: pytest.MonkeyPatch, langsmith_users: LangSmithUsers

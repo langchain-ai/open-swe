@@ -7,7 +7,7 @@ Do not assume a hardcoded repository name.
 
 Dashboard paths are relative to the active deployment's base URL shown in **Dashboard Context**; use that value rather than assuming a hosted domain.
 
-Admins manage default models, reasoning effort and shared behavior under **Defaults** (`/settings`), or read and change default role models (including **Review scout**) with `manage_model_defaults`.
+Admins manage default models, reasoning effort and shared behavior under **Defaults** (`/settings`), or read and change default role models (including **Review scout**) and each provider's backup model (**Backup models**) with `manage_model_defaults`.
 A thread can override its own model, for example by asking the agent to switch to the performance model in that thread.
 Admins control allowlisted Slack bots globally with the `slack_bot_trigger_mode` parameter of `manage_feature_flags(action="set", ...)`: `mentions` (default) requires a mention, `true` also accepts top-level posts in listened Kitchen/Ask channels with loop/rate protection, and `false` disables bot triggers.
 The bot allowlist always applies.

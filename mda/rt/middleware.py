@@ -93,7 +93,7 @@ from runtime_api.loop import (
     RunStarted,
 )
 from runtime_api.model_errors import classify_exception, is_model_failure_reply
-from runtime_api.models import FABLE_MODEL_IDS, chosen_model
+from runtime_api.models import FABLE_MODEL_IDS, FallbackModels, chosen_model
 from runtime_api.workers import LAUNCH_WORKER, WORKER_LAUNCHED, Launch, Launched, LaunchReply
 
 from rt.backend import (
@@ -838,6 +838,7 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
             request = request.override(model=build_model(model))
             trace.record_model(model.model_id)
         fallback = planned.fallback
+        trace.record_configured_fallback(fallback.model_id if fallback is not None else None)
         planned_model_id = model.model_id if model is not None else own_model_id
         fell_back: ModelFallback | None = (
             {"planned": planned_model_id, "answered": fallback.model_id}
@@ -1297,9 +1298,7 @@ class AsyncWorkerLaunchMiddleware(AgentMiddleware):
             or reply.model_id in FABLE_MODEL_IDS
         ):
             return catalog
-        model = chosen_model(
-            reply.model_id, reply.effort, fallback_model_id=models.fallback_model_id
-        )
+        model = chosen_model(reply.model_id, reply.effort, fallbacks=FallbackModels.of(models))
         return catalog.model_copy(update={"models": models.model_copy(update={"model": model})})
 
     async def _register(

@@ -27,7 +27,7 @@ from runtime_api.catalog import (
     SubagentSpec,
     ToolSpec,
 )
-from runtime_api.models import model_spec
+from runtime_api.models import FallbackModels, model_spec
 
 from openswe.agent_api.connections import operation_connections
 from openswe.agent_api.git_metadata import trace_actor
@@ -38,8 +38,8 @@ from openswe.agent_api.run_sandbox import RunSandbox
 from openswe.agent_api.runs import run_config
 from openswe.agent_api.tokens import AGENT_TURN_KEY, AgentTurnSettings, RemoteRun, RunSettings
 from openswe.agent_api.tool_sets import ToolSet
-from openswe.config import ENV
 from openswe.dashboard.profiles import get_profile
+from openswe.dashboard.settings import Settings
 from openswe.dashboard.settings_cache import cached_settings
 from openswe.dispatch import COMPLETION_WEBHOOK_URL
 from openswe.execution import ExecutionProfile
@@ -121,6 +121,7 @@ class RunCatalog:
         config: RunnableConfig,
         execution: ExecutionProfile | None = None,
         visibility: str | None = None,
+        fallbacks: FallbackModels | None = None,
     ) -> None:
         self.kind = kind
         self.run = run
@@ -128,6 +129,8 @@ class RunCatalog:
         self.config = config
         self.execution = execution
         self.visibility = visibility
+        # Each provider's backup model, from the defaults the run started on.
+        self.fallbacks = fallbacks if fallbacks is not None else Settings({}).fallbacks
         self.feature_flags: dict[str, JsonValue] = {}
 
     @classmethod
@@ -151,7 +154,7 @@ class RunCatalog:
                     await surface.prepare()
                 with apm_span("start_run.catalog.visibility", {}):
                     visibility = await cls.thread_visibility(run.thread_id)
-                catalog = cls(kind, run, surface, config, execution, visibility)
+                catalog = cls(kind, run, surface, config, execution, visibility, defaults.fallbacks)
                 try:
                     catalog.feature_flags = await catalog._feature_flags()
                 except Exception:
@@ -238,17 +241,20 @@ class RunCatalog:
         if models is None:
             raise RuntimeError("Starting the run picked no models")
 
-        fallback_model_id = ENV.LLM_FALLBACK_MODEL_ID.optional()
+        # Carried in ``fallback_models`` too, so a model the runtime picks itself follows suit.
+        fallbacks = self.fallbacks if models.falls_back else FallbackModels.none()
 
         def spec(choice: ModelChoice) -> ModelSpec:
-            return model_spec(choice.model_id, choice.kwargs, fallback_model_id=fallback_model_id)
+            return model_spec(choice.model_id, choice.kwargs, fallbacks=fallbacks)
 
         return RunModels(
             model=spec(models.main),
             subagent_model=spec(models.subagent),
             routes={route: spec(choice) for route, choice in models.routes.items()},
             vision=None if models.vision is None else spec(models.vision),
-            fallback_model_id=fallback_model_id,
+            fallback_models=dict(fallbacks.chosen),
+            fallback_model_id=fallbacks.deployment,
+            requested_falls_back=models.requested_falls_back,
         )
 
     def build(self) -> Catalog:

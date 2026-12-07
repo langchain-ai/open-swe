@@ -106,11 +106,13 @@ export function ModelPicker({
     <div className="flex min-w-0 flex-wrap items-center gap-x-space-1">
       <ModelSelect
         models={models}
-        leadingOption={{
-          value: AUTO_ID,
-          label: "Auto",
-          icon: <SparkleIcon size={16} />,
-        }}
+        leadingOptions={[
+          {
+            value: AUTO_ID,
+            label: "Auto",
+            icon: <SparkleIcon size={16} />,
+          },
+        ]}
         value={selection?.modelId ?? AUTO_ID}
         placeholder={selection?.modelId ?? "Select a model"}
         requireImageSupport={requireImageSupport}

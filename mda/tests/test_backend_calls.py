@@ -2081,6 +2081,16 @@ def test_labeled_calls_skip_their_parent_steps_own_tags() -> None:
     assert metadata["ls_git_repo"] == "org/repo"
 
 
+@pytest.mark.parametrize(("fallback", "tagged"), [("openai:gpt", "openai:gpt"), (None, "none")])
+def test_a_turn_is_tagged_with_its_backup_model(fallback: str | None, tagged: str) -> None:
+    trace = TurnTrace()
+    trace.root = RunTree(name="turn", run_type="chain")
+
+    trace.record_configured_fallback(fallback)
+
+    assert trace.root.metadata["fallback_model"] == tagged
+
+
 async def test_a_resumed_runs_calls_are_labeled_without_its_root() -> None:
     client = MagicMock(spec=Client)
     trace = TurnTrace()

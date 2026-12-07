@@ -1951,6 +1951,20 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
     indexed_settings = (
         indexed_thread.metadata.get(THREAD_SETTINGS_KEY) if indexed_thread is not None else None
     )
+    # A person watching a run on the model they pinned, in the picker or by asking for it in
+    # a message, would rather see its provider's error than be switched to another
+    # provider's model; a run nobody watches falls back. A Slack turn that swaps in a vision
+    # model for an image names no selection, so the thread's own pin decides.
+    person_started = RoutingArm.person_started(cfg, config.get("metadata") or {})
+    pinned = not adaptive_model_routing and (
+        (
+            cfg.model_selection
+            or (indexed_thread.metadata.get("model_selection") if indexed_thread else None)
+        )
+        == "explicit"
+        or bool(thread_settings.get("requested_model"))
+    )
+    falls_back = not (pinned and person_started)
     tool_mode = thread_settings.get("tool_mode")
     if isinstance(indexed_settings, dict):
         tool_mode = normalize_thread_settings(indexed_settings)[0].get("tool_mode")
@@ -2292,6 +2306,8 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
             if adaptive_model_routing
         },
         vision=vision_model,
+        falls_back=falls_back,
+        requested_falls_back=not person_started,
     )
     surface.subagents = [
         SurfaceSubagent(

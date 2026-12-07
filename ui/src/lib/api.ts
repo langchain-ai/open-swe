@@ -504,6 +504,10 @@ export interface RobinSettings {
   review_shadow_percent?: number | null
   review_shadow_model?: string | null
   review_shadow_reasoning_effort?: string | null
+  /** Each provider's backup model: a model id, or null for none. A provider left out uses its default. */
+  fallback_models?: Record<string, string | null> | null
+  /** Read-only: each provider's backup model when `fallback_models` leaves it out (null: none). */
+  fallback_model_defaults?: Record<string, string | null>
   /** Instance only: how sandboxes' GitHub API calls on Robin's App token are metered. */
   sandbox_github_budget_mode?: SandboxGitHubBudgetMode | null
   /** Instance only: API calls one thread's sandbox may make in any 60 minutes. */

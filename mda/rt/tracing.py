@@ -174,6 +174,11 @@ class TurnTrace:
         if self.root is not None:
             self.root.metadata["model"] = model_id
 
+    def record_configured_fallback(self, model_id: str | None) -> None:
+        """Tag the turn with its configured backup, or none."""
+        if self.root is not None:
+            self.root.metadata["fallback_model"] = model_id or "none"
+
     def record_fallback(self, planned: str, answered: str) -> None:
         """Tag the turn as one where ``answered`` replied because ``planned`` failed."""
         if self.root is None:
