@@ -5,9 +5,11 @@ description: Bring a person's local coding-agent setup into Robin with one appro
 
 # Migrate to Robin
 
-Everything to migrate lives on the person's machine, so this needs a run on it: a thread started from the Robin desktop app.
-`upload_session` and the local file and shell tools are offered only there.
-If they are not among your tools, tell the person to start a thread from the desktop app and ask again there; do not try to reach their machine another way.
+Everything to migrate lives on the person's machine, which a run reaches only through the local tools (`local_ls`, `local_read_file`, `local_execute` and the rest), offered together with `upload_session`.
+They are offered only to a message the person sends from the Robin desktop app in a private thread they own, so first check whether you have them, on your tool list or found with `search_tools`.
+The desktop app shows the dashboard, so a run it starts is still described as handled in the dashboard: if you have the local tools, you can reach their machine, so start the scan.
+If you don't, nothing on their machine can be read from this run: change nothing, and tell them to send `/migrate` again from the Robin desktop app in a private thread of theirs, which can be this one if it is private and theirs.
+Never try to reach their machine another way, and never hand the scan or the import to another thread, such as one `start_thread` opens, which cannot reach their machine.
 
 The person approves once.
 Scan everything without changing anything, show one checklist, and apply only what they approve.
@@ -88,6 +90,7 @@ While scanning, work out what each item becomes (section 3) and check skills, co
 Send one message: a numbered checklist grouped like this, every item ticked unless noted, then ask the person to reply "go", or "go" with what to change (for example "skip 4 and 9", "all sessions", "linear: oauth").
 
 1. **Sessions:** counts per agent and project; sessions from the last 30 days are ticked, older ones are offered as one unticked line with their count.
+   Importing sessions needs a linked GitHub account: if their `person` block has no `github_login`, list the sessions under **Left behind** instead, saying they can import them after linking GitHub, and leave out unpushed work.
 1. **Preferences:** each standing preference found, quoted as the line that would be added to their instructions; one-off task details, facts about a particular team and credentials are not offered.
 1. **Repository memory:** each note about one repository, ticked to be kept personal as a line starting `In <owner>/<repo>:` (repository from `git -C <dir> remote get-url origin`); say they can instead share it as that repository's Robin instructions (admins only) or in its `AGENTS.md` through a pull request.
 1. **Skills, commands and subagents:** each with the Robin skill name it gets and any files it brings.

@@ -533,6 +533,12 @@ const BUNDLED_SKILLS: Array<Skill> = [
       "Monitor a GitHub pull request until CI is green, diagnose failures, and rerun only evidence-backed flaky GitHub Actions jobs.",
     instructions: "",
   },
+  {
+    name: "migrate",
+    description:
+      "Bring your local Claude Code and Codex setup into Robin: sessions, instructions, skills, commands and MCP servers.",
+    instructions: "",
+  },
 ]
 
 async function listPersonalSkills() {
