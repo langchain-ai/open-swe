@@ -22,9 +22,27 @@ export function formatElapsed(ms: number): string {
   return `${Math.floor(secs / 3600)}h ${Math.floor((secs % 3600) / 60)}m ${secs % 60}s`
 }
 
-const secondsFormat = new Intl.RelativeTimeFormat("en", { numeric: "auto" })
 /** Durations are rounded, so calendar words like "yesterday" could name the wrong day. */
 const rtf = new Intl.RelativeTimeFormat("en", { numeric: "always" })
+
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+const DAY = 24 * HOUR
+const WEEK = 7 * DAY
+const MONTH = 30 * DAY
+const YEARS = { unit: "year", ms: 365 * DAY, until: Infinity } as const
+const RELATIVE_UNITS = [
+  { unit: "minute", ms: MINUTE, until: HOUR },
+  { unit: "hour", ms: HOUR, until: DAY },
+  { unit: "day", ms: DAY, until: WEEK },
+  { unit: "week", ms: WEEK, until: MONTH },
+  { unit: "month", ms: MONTH, until: YEARS.ms },
+  YEARS,
+] as const
+
+function relativeUnit(absMs: number) {
+  return RELATIVE_UNITS.find(({ until }) => absMs < until) ?? YEARS
+}
 
 /**
  * Format a timestamp as a relative time string.
@@ -32,8 +50,7 @@ const rtf = new Intl.RelativeTimeFormat("en", { numeric: "always" })
  * @returns The relative time string.
  *
  * @example
- * formatRelativeTime(Date.now()) // "now"
- * formatRelativeTime(Date.now() - 1000) // "1 second ago"
+ * formatRelativeTime(Date.now() - 30 * 1000) // "a few seconds ago"
  * formatRelativeTime(Date.now() - 60 * 1000) // "1 minute ago"
  * formatRelativeTime(Date.now() - 60 * 60 * 1000) // "1 hour ago"
  * formatRelativeTime(Date.now() - 24 * 60 * 60 * 1000) // "1 day ago"
@@ -43,21 +60,22 @@ export function formatRelativeTime(ts: number): string {
   const diffMs = ts - Date.now() // negative for past
   const absMs = Math.abs(diffMs)
 
-  if (absMs < 60_000)
-    return secondsFormat.format(Math.round(diffMs / 1000), "second")
-  if (absMs < 60 * 60_000)
-    return rtf.format(Math.round(diffMs / 60_000), "minute")
-  if (absMs < 24 * 60 * 60_000) {
-    return rtf.format(Math.round(diffMs / (60 * 60_000)), "hour")
-  }
-  if (absMs < 7 * 24 * 60 * 60_000) {
-    return rtf.format(Math.round(diffMs / (24 * 60 * 60_000)), "day")
-  }
-  if (absMs < 30 * 24 * 60 * 60_000) {
-    return rtf.format(Math.round(diffMs / (7 * 24 * 60 * 60_000)), "week")
-  }
-  if (absMs < 365 * 24 * 60 * 60_000) {
-    return rtf.format(Math.round(diffMs / (30 * 24 * 60 * 60_000)), "month")
-  }
-  return rtf.format(Math.round(diffMs / (365 * 24 * 60 * 60_000)), "year")
+  if (absMs < MINUTE)
+    return diffMs > 0 ? "in a few seconds" : "a few seconds ago"
+  const { unit, ms } = relativeUnit(absMs)
+  return rtf.format(Math.round(diffMs / ms), unit)
+}
+
+/** The first moment after `now` at which `formatRelativeTime(ts)` reads differently. */
+export function relativeTimeChangesAt(ts: number, now: number): number {
+  const diffMs = ts - now
+  const absMs = Math.abs(diffMs)
+
+  if (absMs < MINUTE) return diffMs > 0 ? ts : ts + MINUTE
+  const { ms, until } = relativeUnit(absMs)
+  const count = Math.abs(Math.round(diffMs / ms))
+  // Math.round takes exact halves up, so a count changes 1ms past its half mark in either direction.
+  return diffMs > 0
+    ? ts - Math.max((count - 0.5) * ms, ms) + 1
+    : ts + Math.min((count + 0.5) * ms + 1, until)
 }
