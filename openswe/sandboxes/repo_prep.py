@@ -10,12 +10,20 @@ Best-effort: any failure leaves the sandbox usable (the review still works off
 the fetched diff) and returns ``False`` so callers can skip skill wiring.
 """
 
+import asyncio
+import base64
+import hashlib
+import json
 import logging
 import posixpath
 import shlex
 from collections.abc import Sequence
+from datetime import timedelta
 
-from deepagents.backends.protocol import SandboxBackendProtocol
+from deepagents.backends.protocol import FileDownloadResponse, SandboxBackendProtocol
+from pydantic import TypeAdapter
+
+from openswe.sandboxes.read_only_backend import ReadOnlyBackend
 
 logger = logging.getLogger(__name__)
 
@@ -210,7 +218,111 @@ async def materialize_trusted_skills(
     )
     result = await sandbox_backend.aexecute(f"bash -c {shlex.quote(command)}")
     extracted = set(result.output.splitlines())
-    return [f"{dest}/" for dest in dests.values() if dest in extracted], result.exit_code not in (
-        0,
-        None,
+    return [f"{dest}/" for dest in dests.values() if dest in extracted], (
+        result.truncated or result.exit_code != 0
     )
+
+
+_SKILL_BATCH_LIMIT = 1_048_576
+_SKILL_BATCH_TOO_LARGE = 75
+_SKILL_BATCH_RESPONSE = TypeAdapter(list[str | None])
+_SKILL_BATCH_SCRIPT = """
+import base64, json, sys
+from pathlib import Path
+
+limit, too_large = map(int, sys.argv[1:3])
+remaining = limit * 3 // 4
+files = []
+for name in sys.argv[3:]:
+    requested = Path(name)
+    root = requested.parents[1].resolve()
+    path = requested.resolve()
+    if not path.is_relative_to(root) or not path.is_file():
+        files.append(None)
+        continue
+    with path.open('rb') as file:
+        data = file.read(remaining + 1)
+    remaining -= len(data)
+    if remaining < 0:
+        sys.exit(too_large)
+    files.append(base64.b64encode(data).decode('ascii'))
+output = json.dumps(files)
+if len(output) > limit:
+    sys.exit(too_large)
+print(output)
+"""
+
+
+class TrustedSkillFiles(ReadOnlyBackend):
+    """Batch the reviewer's catalog reads without changing the shared backend."""
+
+    def __init__(
+        self, sandbox: SandboxBackendProtocol, sources: list[str], repo_dir: str, trusted_ref: str
+    ) -> None:
+        super().__init__(sandbox)
+        self._sandbox = sandbox
+        self._roots = {path.rstrip("/") for path in sources}
+        self._cache_key = None
+        if isinstance(sandbox.id, str) and sandbox.id:
+            key = json.dumps([sandbox.id, repo_dir, trusted_ref, sources]).encode()
+            self._cache_key = f"openswe:trusted-skill-prompt:v2:{hashlib.sha256(key).hexdigest()}"
+
+    async def cached_prompt(self) -> str | None:
+        if self._cache_key is None:
+            return None
+        try:
+            from langgraph_api.cache import cache_get
+
+            async with asyncio.timeout(0.5):
+                cached = await cache_get(self._cache_key)
+        except Exception:
+            logger.warning("Could not read the trusted skill catalog cache", exc_info=True)
+            return None
+        return cached if isinstance(cached, str) else None
+
+    async def remember_prompt(self, prompt: str) -> None:
+        if self._cache_key is None:
+            return
+        try:
+            from langgraph_api.cache import cache_set
+
+            async with asyncio.timeout(0.5):
+                await cache_set(self._cache_key, prompt, timedelta(hours=1))
+        except Exception:
+            logger.warning("Could not keep the trusted skill catalog", exc_info=True)
+
+    async def adownload_files(self, paths: list[str]) -> list[FileDownloadResponse]:
+        if any(
+            posixpath.normpath(path) != path
+            or posixpath.basename(path) != "SKILL.md"
+            or posixpath.dirname(posixpath.dirname(path)) not in self._roots
+            for path in paths
+        ):
+            raise ValueError("Skill batch requested a file outside the trusted sources")
+        result = await self._sandbox.aexecute(
+            shlex.join(
+                [
+                    "python3",
+                    "-I",
+                    "-c",
+                    _SKILL_BATCH_SCRIPT,
+                    str(_SKILL_BATCH_LIMIT),
+                    str(_SKILL_BATCH_TOO_LARGE),
+                    *paths,
+                ]
+            )
+        )
+        if result.exit_code == _SKILL_BATCH_TOO_LARGE and len(paths) > 1:
+            mid = len(paths) // 2
+            return await self.adownload_files(paths[:mid]) + await self.adownload_files(paths[mid:])
+        if result.exit_code != 0 or result.truncated or len(result.output) > _SKILL_BATCH_LIMIT + 1:
+            raise ReviewRepoPreparationError(
+                "Could not collect the trusted skill files in one batch"
+            )
+        contents = _SKILL_BATCH_RESPONSE.validate_json(result.output)
+        return [
+            FileDownloadResponse(path=path, content=base64.b64decode(content, validate=True))
+            if content is not None
+            else FileDownloadResponse(path=path, content=None, error="file_not_found")
+            for path, content in zip(paths, contents, strict=True)
+        ]

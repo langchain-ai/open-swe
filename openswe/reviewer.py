@@ -87,7 +87,11 @@ from openswe.runtime import (
 )
 from openswe.sandboxes.errors import SandboxHandedOverError, SandboxUnreachableError
 from openswe.sandboxes.paths import resolve_sandbox_work_dir
-from openswe.sandboxes.repo_prep import materialize_trusted_skills, prepare_review_repo
+from openswe.sandboxes.repo_prep import (
+    TrustedSkillFiles,
+    materialize_trusted_skills,
+    prepare_review_repo,
+)
 from openswe.sandboxes.tool_runtime import ModelChoice, SurfaceModels, SurfaceSubagent, ToolSurface
 from openswe.search_policy import SHELL_SEARCH_EXCLUDED_TOOLS
 from openswe.threads.store import THREADS
@@ -107,7 +111,7 @@ from openswe.tools.review_apps import ReviewAppTools
 from openswe.utils import ttl_cache
 from openswe.utils.agents_md import fetch_agents_md, fetch_scoped_agents_md
 from openswe.utils.api_standards_skill import fetch_api_standards_skill
-from openswe.utils.startup_trace import aphase
+from openswe.utils.startup_trace import aphase, asubphase
 
 REVIEWER_SUBAGENT_SYSTEM_PROMPT = prompt("reviewer/subagent")
 
@@ -533,16 +537,22 @@ async def _trusted_skills_prompt(
     error_type = None
     try:
         async with asyncio.timeout(_TRUSTED_SKILLS_TIMEOUT_SECONDS):
-            sources, extraction_failed = await materialize_trusted_skills(
-                sandbox_backend, repo_dir=repo_dir, trusted_ref=trusted_ref
-            )
+            async with asubphase("review_skills.extract"):
+                sources, extraction_failed = await materialize_trusted_skills(
+                    sandbox_backend, repo_dir=repo_dir, trusted_ref=trusted_ref
+                )
             if extraction_failed:
                 error_type = "SkillsExtractionFailed"
             if sources:
-                middleware = SkillsMiddleware(backend=sandbox_backend, sources=sources)
-                update = (
-                    await middleware.abefore_agent(cast(SkillsState, {}), runtime, config) or {}
-                )
+                files = TrustedSkillFiles(sandbox_backend, sources, repo_dir, trusted_ref)
+                cached = None if extraction_failed else await files.cached_prompt()
+                async with asubphase("review_skills.catalog", cache_hit=cached is not None):
+                    if cached is not None:
+                        return cached, False
+                    middleware = SkillsMiddleware(backend=files, sources=sources)
+                    update = (
+                        await middleware.abefore_agent(cast(SkillsState, {}), runtime, config) or {}
+                    )
                 errors = update.get("skills_load_errors", [])
                 if errors and error_type is None:
                     error_type = "SkillsSourceLoadFailed"
@@ -554,6 +564,8 @@ async def _trusted_skills_prompt(
                             update.get("skills_metadata", [])
                         ),
                     )
+                if error_type is None and prompt is not None:
+                    await files.remember_prompt(prompt)
     except Exception as exc:  # noqa: BLE001
         error_type = type(exc).__name__
     if error_type is not None:

@@ -12,6 +12,7 @@ from deepagents.backends.protocol import ExecuteResponse, SandboxBackendProtocol
 from openswe.review.diff import materialize_review_diff
 from openswe.sandboxes.repo_prep import (
     ReviewRepoPreparationError,
+    TrustedSkillFiles,
     materialize_trusted_skills,
     prepare_review_repo,
     prepare_review_repo_or_raise,
@@ -21,6 +22,8 @@ from openswe.sandboxes.repo_prep import (
 class _ShellBackend:
     def __init__(self) -> None:
         self.processes: list[asyncio.subprocess.Process] = []
+
+    id = "local-shell"
 
     async def aexecute(self, command: str, *, timeout: int = 10) -> ExecuteResponse:
         process = await asyncio.create_subprocess_exec(
@@ -98,16 +101,61 @@ async def test_prepare_review_repo_returns_false_on_nonzero_exit() -> None:
     assert ok is False
 
 
-async def test_materialize_trusted_skills_extracts_from_trusted_ref() -> None:
-    backend = _FakeSandboxBackend(outputs=["/work/.review-skills/.agents/skills\n"])
-    sources, failed = await materialize_trusted_skills(
-        cast(SandboxBackendProtocol, backend), repo_dir="/work/widget", trusted_ref="def456"
+async def test_trusted_skill_batch_reads_the_base_not_the_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shell = _ShellBackend()
+    repo = tmp_path / "repo"
+    skill = repo / ".agents/skills/example/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("trusted instructions\n")
+    linked = skill.parent.with_name("linked") / "SKILL.md"
+    linked.parent.mkdir()
+    linked.symlink_to("../example/SKILL.md")
+    outside = skill.parent.with_name("outside") / "SKILL.md"
+    outside.parent.mkdir()
+    outside.symlink_to(skill)
+    setup = await shell.aexecute(
+        f"cd {shlex.quote(str(repo))} && git init -q && git add . && "
+        "git -c user.name=Test -c user.email=test@example.com commit -qm base && git rev-parse HEAD"
     )
-    assert sources == ["/work/.review-skills/.agents/skills/"]
+    assert setup.exit_code == 0, setup.output
+    skill.write_text("PR instructions\n")
+    head = await shell.aexecute(
+        f"cd {shlex.quote(str(repo))} && "
+        "git -c user.name=Test -c user.email=test@example.com commit -qam head && git rev-parse HEAD"
+    )
+    assert head.exit_code == 0, head.output
+
+    backend = cast(SandboxBackendProtocol, shell)
+    base = setup.output.strip()
+    sources, failed = await materialize_trusted_skills(
+        backend, repo_dir=str(repo), trusted_ref=base
+    )
     assert not failed
-    [cmd] = backend.commands
-    assert "git ls-tree def456 --" in cmd
-    assert "git archive def456" in cmd
+    [source] = sources
+    trusted = TrustedSkillFiles(backend, sources, str(repo), base)
+    files = await trusted.adownload_files(
+        [f"{source}{name}/SKILL.md" for name in ("example", "linked", "outside", "missing")]
+    )
+    assert [file.content for file in files] == [b"trusted instructions\n"] * 2 + [None, None]
+    assert files[2].error == files[3].error == "file_not_found"
+
+    entries: dict[str, str] = {}
+    monkeypatch.setattr("langgraph_api.cache.cache_get", AsyncMock(side_effect=entries.get))
+    monkeypatch.setattr(
+        "langgraph_api.cache.cache_set",
+        AsyncMock(side_effect=lambda key, value, _: entries.update({key: value})),
+    )
+    await trusted.remember_prompt("trusted catalog")
+    assert (
+        await TrustedSkillFiles(backend, sources, str(repo), base).cached_prompt()
+        == "trusted catalog"
+    )
+    assert (
+        await TrustedSkillFiles(backend, sources, str(repo), head.output.strip()).cached_prompt()
+        is None
+    )
 
 
 @pytest.mark.parametrize("cancel_old", [False, True])
