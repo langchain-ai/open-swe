@@ -20,9 +20,10 @@ def test_a_refused_write_says_why_without_its_credentials(monkeypatch: pytest.Mo
     monkeypatch.setattr(
         httpx, "Client", lambda **kwargs: client(transport=httpx.MockTransport(refuse))
     )
-    monkeypatch.setattr(mda_runtime, "_sandbox_client_kwargs", lambda sandbox: {"api_key": "k"})
     monkeypatch.setattr(
-        mda_runtime, "_configured_sandbox_api_endpoint", lambda: "https://ls.invalid"
+        mda_runtime,
+        "_sandbox_client_kwargs",
+        lambda sandbox: {"api_key": "k", "api_endpoint": "https://ls.invalid"},
     )
 
     with pytest.raises(_sandbox_proxy.ProxyConfigRefusedError) as refused:
