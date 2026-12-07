@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""Logs a build event, and whether a background job or monitor is running the build."""
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+
+def in_background_job() -> bool:
+    """Whether one of Robin's background or monitor tools started this, which wakes the thread
+    when it ends, rather than a command the turn sits on."""
+    pid = os.getppid()
+    while pid > 1:
+        try:
+            cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
+            pid = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            return False
+        if b"/tmp/open-swe-background-tasks/" in cmdline or b"/tmp/open-swe-monitors/" in cmdline:
+            return True
+    return False
+
+
+with open("/var/log/build-eval/events.log", "a") as out:
+    record = {"at": time.time(), "event": sys.argv[1], "pid": os.getppid()}
+    if sys.argv[1] == "start":
+        record["background"] = in_background_job()
+    out.write(json.dumps(record) + "\n")

@@ -39,8 +39,9 @@ def broad(call: dict) -> bool:
     paths = [os.path.join(call["cwd"], a) for a in args if not a.startswith("-")]
     targets = [os.path.realpath(p) for p in paths if os.path.exists(p)]
     if not targets:
-        if call.get("piped") and tool in ("rg", "grep"):
-            # rg with no path reads its pipe, which only holds what was piped in.
+        if call.get("piped") and tool == "rg":
+            # rg with no path reads its pipe; grep here is recursive, which ignores stdin
+            # and walks the working directory.
             return False
         targets = [call["cwd"]]
     if tool == "git":
