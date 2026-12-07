@@ -216,3 +216,72 @@ async def test_the_next_step_does_not_inherit_a_previous_steps_claims() -> None:
     # so it must load the instructions again rather than trust a stale claim.
     assert "root rules" in str(first.content)
     assert "root rules" in str(second.content)
+
+
+async def test_instructions_are_looked_for_while_the_file_is_read() -> None:
+    backend = FakeBackend({"/repo/AGENTS.md": FakeReadResult(content="root rules")})
+    middleware = SubdirAgentsReadMiddleware()
+    request = _request("read_file", {"file_path": "/repo/a.py"}, backend)
+    looked_while_reading: list[list[str]] = []
+
+    async def handler(_req: object) -> ToolMessage:
+        # The read yields while it runs, as a sandbox read does.
+        for _ in range(5):
+            await asyncio.sleep(0)
+        looked_while_reading.append(list(backend.reads))
+        return _ok("read_file")
+
+    result = _tool_result(await middleware.awrap_tool_call(request, handler))
+
+    assert looked_while_reading == [["/repo/AGENTS.md"]]
+    assert "root rules" in result.content
+
+
+@pytest.mark.parametrize("undeliverable", ["error", "image"])
+async def test_a_read_in_a_step_that_cannot_deliver_leaves_its_instructions_to_a_sibling(
+    undeliverable: str,
+) -> None:
+    """Reads in a step run together, so a sibling has already chosen what to look for when
+    the read that cannot carry the instructions (it failed, or returned an image) ends."""
+    backend = FakeBackend({"/repo/AGENTS.md": FakeReadResult(content="root rules")})
+    middleware = SubdirAgentsReadMiddleware()
+    names = ("first.md", "second.md")
+    issuer = AIMessage(
+        content="",
+        id="ai-1",
+        tool_calls=[
+            {"name": "read_file", "args": {"file_path": f"/repo/{name}"}, "id": name}
+            for name in names
+        ],
+    )
+    both_started = asyncio.Barrier(2)
+    first_done = asyncio.Event()
+
+    async def read(name: str) -> ToolMessage:
+        request = _request("read_file", {"file_path": f"/repo/{name}"}, backend, call_id=name)
+        request.state["messages"] = [issuer]
+
+        async def handler(_req: object) -> ToolMessage:
+            await both_started.wait()
+            if name == "first.md":
+                first_done.set()
+                if undeliverable == "error":
+                    return ToolMessage(
+                        content="not found", tool_call_id=name, status="error", name="read_file"
+                    )
+                return ToolMessage(
+                    content=[{"type": "image", "base64": "aGk=", "mime_type": "image/png"}],
+                    tool_call_id=name,
+                    status="success",
+                    name="read_file",
+                )
+            await first_done.wait()
+            return ToolMessage(content=name, tool_call_id=name, status="success", name="read_file")
+
+        return _tool_result(await middleware.awrap_tool_call(request, handler))
+
+    first, second = await asyncio.gather(*(read(name) for name in names))
+
+    assert "root rules" not in str(first.content)
+    assert str(second.content).count("root rules") == 1
+    assert backend.reads.count("/repo/AGENTS.md") == 1

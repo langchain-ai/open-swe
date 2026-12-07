@@ -26,7 +26,7 @@ _MAX_AGENTS_LINES = 1_000
 _MAX_AGENTS_BYTES = 64 * 1024
 _DELIVERED_AGENTS = "robin_loaded_agents"
 _ABSENT_AGENTS = "robin_absent_agents"
-# Steps whose in-flight AGENTS.md claims are remembered; a step's parallel reads finish together.
+# Steps whose shared AGENTS.md lookups and claims are remembered; a step's parallel reads finish together.
 _MAX_CLAIMED_STEPS = 256
 _MISSING_FILE = re.compile(r"(?::\s*file_not_found|^File '.*' not found)$")
 
@@ -130,6 +130,32 @@ def _can_append_reminder(result: ToolMessage | Command) -> bool:
     )
 
 
+def _start_lookup(backend: BackendProtocol, path: str) -> asyncio.Future[str | None]:
+    lookup = asyncio.ensure_future(_read_agents_file(backend, path))
+    lookup.add_done_callback(lambda task: task.cancelled() or task.exception())
+    return lookup
+
+
+def _cancel(lookups: Iterable[asyncio.Future[str | None]]) -> None:
+    for lookup in lookups:
+        lookup.cancel()
+
+
+class _Step:
+    """One model step's parallel reads: the lookups any of them started, shared so each
+    instruction file is read once, and the paths a successful read claimed to deliver."""
+
+    def __init__(self) -> None:
+        self.claimed: set[str] = set()
+        self.lookups: dict[str, asyncio.Future[str | None]] = {}
+
+    def lookup(self, backend: BackendProtocol, path: str) -> asyncio.Future[str | None]:
+        lookup = self.lookups.get(path)
+        if lookup is None:
+            lookup = self.lookups[path] = _start_lookup(backend, path)
+        return lookup
+
+
 class SubdirAgentsReadMiddleware(AgentMiddleware):
     """Append applicable ancestor ``AGENTS.md`` files to ``read_file`` results."""
 
@@ -140,11 +166,11 @@ class SubdirAgentsReadMiddleware(AgentMiddleware):
     def __init__(self) -> None:
         super().__init__()
         # Parallel reads in one step all see the state from before it, so none sees what a
-        # sibling delivered. Each step's claimed paths stop siblings appending the same files.
-        self._claimed: OrderedDict[tuple[str, str], set[str]] = OrderedDict()
+        # sibling delivered. Each step shares its lookups, and the paths a read delivered.
+        self._steps: OrderedDict[tuple[str, str], _Step] = OrderedDict()
 
-    def _step_claims(self, request: ToolCallRequest) -> set[str] | None:
-        """Paths a sibling read in this step already claimed, keyed by the issuing AI message."""
+    def _step(self, request: ToolCallRequest) -> _Step | None:
+        """The step this read belongs to, keyed by the issuing AI message."""
         call_id = (getattr(request, "tool_call", None) or {}).get("id")
         messages = (request.state or {}).get("messages") or []
         issuer = next(
@@ -160,12 +186,12 @@ class SubdirAgentsReadMiddleware(AgentMiddleware):
             return None
         configurable = (getattr(request.runtime, "config", None) or {}).get("configurable") or {}
         key = (str(configurable.get("thread_id", "")), issuer.id)
-        claims = self._claimed.get(key)
-        if claims is None:
-            claims = self._claimed[key] = set()
-            while len(self._claimed) > _MAX_CLAIMED_STEPS:
-                self._claimed.popitem(last=False)
-        return claims
+        step = self._steps.get(key)
+        if step is None:
+            step = self._steps[key] = _Step()
+            while len(self._steps) > _MAX_CLAIMED_STEPS:
+                self._steps.popitem(last=False)
+        return step
 
     def backend(self, request: ToolCallRequest) -> BackendProtocol | None:
         """The thread's files: its sandbox, behind the run's backend."""
@@ -185,24 +211,6 @@ class SubdirAgentsReadMiddleware(AgentMiddleware):
                     paths.update(path for path in recorded if isinstance(path, str))
         return paths
 
-    async def _load_async(
-        self, request: ToolCallRequest, file_path: str
-    ) -> tuple[list[tuple[str, str]], list[str]]:
-        backend = self.backend(request)
-        if backend is None:
-            return [], []
-        settled = self._settled_paths(request)
-        claims = self._step_claims(request)
-        if claims is not None:
-            settled |= claims
-        paths = [path for path in _candidate_agents_paths(file_path) if path not in settled]
-        if claims is not None:
-            # Claimed before awaiting, so a sibling starting meanwhile skips these paths.
-            claims.update(paths)
-        texts = await asyncio.gather(*(_read_agents_file(backend, path) for path in paths))
-        read = list(zip(paths, texts, strict=True))
-        return [(path, text) for path, text in read if text], [p for p, t in read if t == ""]
-
     async def awrap_tool_call(
         self,
         request: ToolCallRequest,
@@ -210,26 +218,61 @@ class SubdirAgentsReadMiddleware(AgentMiddleware):
     ) -> ToolMessage | Command:
         if _tool_name(request) != _READ_FILE:
             return await handler(request)
-        result = await handler(request)
         file_path = _file_path(_tool_args(request))
+        backend = self.backend(request)
+        step = self._step(request)
+        # The instruction files are looked for while the file is read, not after. A step's
+        # reads share their lookups, and a read claims files for the step only once it
+        # succeeds, so a read that fails leaves them to a sibling.
+        lookups: dict[str, asyncio.Future[str | None]] = {}
+        if (
+            file_path is not None
+            and backend is not None
+            and posixpath.basename(file_path) != _AGENTS_MD
+        ):
+            settled = self._settled_paths(request) | (step.claimed if step else set())
+            for path in _candidate_agents_paths(file_path):
+                if path not in settled:
+                    lookups[path] = (
+                        step.lookup(backend, path) if step else _start_lookup(backend, path)
+                    )
+        try:
+            result = await handler(request)
+        except BaseException:
+            if step is None:
+                _cancel(lookups.values())
+            raise
         if (
             file_path is None
             or not isinstance(result, ToolMessage)
             or not _can_append_reminder(result)
         ):
+            if step is None:
+                _cancel(lookups.values())
             return result
         content = result.content
         if posixpath.basename(file_path) == _AGENTS_MD:
             recorded = {_DELIVERED_AGENTS: [file_path]}
         else:
-            loaded, absent = await self._load_async(request, file_path)
+            paths = [path for path in lookups if step is None or path not in step.claimed]
+            if step is not None:
+                step.claimed.update(paths)
+            try:
+                texts = await asyncio.gather(*(asyncio.shield(lookups[path]) for path in paths))
+            except BaseException:
+                if step is not None:
+                    step.claimed.difference_update(paths)
+                raise
+            read = list(zip(paths, texts, strict=True))
+            loaded = [(path, text) for path, text in read if text]
+            absent = [path for path, text in read if text == ""]
             recorded = {
-                key: paths
-                for key, paths in (
+                key: found
+                for key, found in (
                     (_DELIVERED_AGENTS, [path for path, _ in loaded]),
                     (_ABSENT_AGENTS, absent),
                 )
-                if paths
+                if found
             }
             if not recorded:
                 return result
