@@ -1922,6 +1922,21 @@ def gh_graphql(request: Request, body: _JsonBody) -> JSONResponse:
             "pageInfo": {"hasNextPage": False, "endCursor": None},
         }
         return JSONResponse({"data": {"repository": {"pullRequest": {"reviewThreads": threads}}}})
+    if "PullRequestMergePreflight" in query:
+        pull = {
+            "state": "MERGED" if pr["merged"] else pr["state"].upper(),
+            "headRefOid": pr["head_sha"],
+            "baseRefName": pr["base"],
+            "mergeStateStatus": pr["mergeable_state"].upper(),
+            "reviewThreads": {
+                "nodes": [
+                    {"id": f"PRRT_{index}", "isResolved": bool(thread.get("is_resolved", False))}
+                    for index, thread in enumerate(pr["review_threads"])
+                ],
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+            },
+        }
+        return JSONResponse({"data": {"repository": {"pullRequest": pull}}})
     if "PullRequestThreadCount" in query:
         return JSONResponse(
             {
@@ -1935,7 +1950,10 @@ def gh_graphql(request: Request, body: _JsonBody) -> JSONResponse:
             }
         )
     review_threads = {
-        "nodes": [fakes.review_thread_graphql(thread) for thread in pr["review_threads"]],
+        "nodes": [
+            {"id": f"PRRT_{index}", **fakes.review_thread_graphql(thread)}
+            for index, thread in enumerate(pr["review_threads"])
+        ],
         "pageInfo": {"hasNextPage": False, "endCursor": None},
     }
     pull_request: dict[str, Any] = {"reviewThreads": review_threads}

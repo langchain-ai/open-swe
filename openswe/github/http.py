@@ -59,6 +59,7 @@ from openswe.github.queue import (
 )
 from openswe.github.revalidation import GITHUB_TRANSPORT
 from openswe.utils.dashboard_links import DashboardLinks, dashboard_api_base_url
+from openswe.utils.startup_trace import apm_span
 from openswe.utils.url_safety import request_with_safe_redirects
 
 if TYPE_CHECKING:
@@ -453,7 +454,11 @@ async def github_request(
                     attempt + 1,
                     max_retries,
                 )
-                await asyncio.sleep(delay)
+                with apm_span(
+                    "github.retry_wait",
+                    {"retry.reason": type(exc).__name__, "retry.attempt": attempt + 1},
+                ):
+                    await asyncio.sleep(delay)
                 continue
             raise
 
@@ -474,7 +479,11 @@ async def github_request(
                     attempt + 1,
                     max_retries,
                 )
-                await asyncio.sleep(delay)
+                with apm_span(
+                    "github.retry_wait",
+                    {"http.status_code": response.status_code, "retry.attempt": attempt + 1},
+                ):
+                    await asyncio.sleep(delay)
                 continue
             logger.warning(
                 "GitHub API %s %s returned %d after %d retries, giving up",

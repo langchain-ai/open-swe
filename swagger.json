@@ -4320,6 +4320,14 @@
             "title": "Resolve Conversations",
             "type": "boolean"
           },
+          "resolve_thread_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "title": "Resolve Thread Ids",
+            "type": "array"
+          },
           "sha": {
             "pattern": "^[0-9a-fA-F]{40,64}$",
             "title": "Sha",
@@ -4369,6 +4377,41 @@
           "request_key"
         ],
         "title": "MergeIntent",
+        "type": "object"
+      },
+      "MergePreflight": {
+        "properties": {
+          "blocking_thread_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blocking Thread Ids",
+            "type": "array"
+          },
+          "conversation_rule_unknown": {
+            "default": false,
+            "title": "Conversation Rule Unknown",
+            "type": "boolean"
+          },
+          "head_sha": {
+            "title": "Head Sha",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "open",
+              "closed",
+              "merged"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "head_sha"
+        ],
+        "title": "MergePreflight",
         "type": "object"
       },
       "MessageIntent": {
@@ -20231,6 +20274,72 @@
         ]
       }
     },
+    "/dashboard/api/repos/{owner}/{repo}/pulls/{number}/merge-preflight": {
+      "get": {
+        "operationId": "api_merge_preflight_dashboard_api_repos__owner___repo__pulls__number__merge_preflight_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "owner",
+            "required": true,
+            "schema": {
+              "title": "Owner",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "repo",
+            "required": true,
+            "schema": {
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "number",
+            "required": true,
+            "schema": {
+              "title": "Number",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergePreflight"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "DashboardSession": []
+          }
+        ],
+        "summary": "Api Merge Preflight",
+        "tags": [
+          "dashboard",
+          "pull-requests"
+        ]
+      }
+    },
     "/dashboard/api/repos/{owner}/{repo}/pulls/{number}/review-threads/resolve": {
       "post": {
         "operationId": "api_resolve_review_threads_dashboard_api_repos__owner___repo__pulls__number__review_threads_resolve_post",
@@ -21902,6 +22011,16 @@
             "schema": {
               "title": "Pr Number",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "selected_only",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Selected Only",
+              "type": "boolean"
             }
           }
         ],

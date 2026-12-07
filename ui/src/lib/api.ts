@@ -1134,7 +1134,7 @@ export type PullRequestActionRequest =
       sha: string | null
       merge_method: MergeMethod
       auto_merge?: boolean
-      resolve_conversations?: boolean
+      resolve_thread_ids?: string[]
       bypass_rules?: boolean
     }
   | { action: "disable-auto-merge" }
@@ -1774,6 +1774,16 @@ export const api = {
     ),
   pullRequestStatus: (repo: string, number: number, refresh = false) =>
     loadPrDetails(repo, number, refresh),
+  mergePreflight: (repo: string, number: number) =>
+    request<{
+      state: OpenPullRequest["state"]
+      head_sha: string
+      blocking_thread_ids: string[]
+      conversation_rule_unknown: boolean
+    }>(
+      `/repos/${repo.split("/").map(encodeURIComponent).join("/")}/pulls/${number}/merge-preflight`,
+      { cache: "no-store" }
+    ),
   fixUpPullRequest: (pr: OpenPullRequest) =>
     pullRequestThread(pr.repo, pr.number, { intent: "fix-up", context: pr }),
   resolveReviewThreads: (
@@ -1800,7 +1810,7 @@ export const api = {
   mergePullRequest: (
     pr: OpenPullRequest,
     method: MergeMethod,
-    resolveConversations = false,
+    resolveThreadIds: string[] | false = false,
     autoMerge: boolean | "only" = false,
     bypassRules = false
   ): Promise<PullRequestActionResult> =>
@@ -1816,7 +1826,7 @@ export const api = {
           : autoMerge === true
             ? { auto_merge: true }
             : {}),
-      ...(resolveConversations ? { resolve_conversations: true } : {}),
+      ...(resolveThreadIds ? { resolve_thread_ids: resolveThreadIds } : {}),
     }),
   disablePullRequestAutoMerge: (
     pr: OpenPullRequest
@@ -1888,7 +1898,12 @@ export const api = {
       `/reviews/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}/description`,
       { method: "PATCH", body: JSON.stringify({ body }) }
     ),
-  getPullRequestLabels: (owner: string, repo: string, number: number) =>
+  getPullRequestLabels: (
+    owner: string,
+    repo: string,
+    number: number,
+    selectedOnly = false
+  ) =>
     request<{
       available: Array<{
         name: string
@@ -1901,7 +1916,7 @@ export const api = {
         description: string | null
       }>
     }>(
-      `/reviews/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}/labels`
+      `/reviews/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}/labels${selectedOnly ? "?selected_only=true" : ""}`
     ),
   changePullRequestLabel: (
     owner: string,

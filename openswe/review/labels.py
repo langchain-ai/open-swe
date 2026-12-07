@@ -23,9 +23,9 @@ class PullRequestLabels(BaseModel):
     selected: list[PullRequestLabel]
 
     @classmethod
-    async def read(cls, pull: PullRequestClient) -> Self:
+    async def read(cls, pull: PullRequestClient, *, selected_only: bool = False) -> Self:
         return cls(
-            available=_LABELS.validate_python(await pull.repo.labels()),
+            available=[] if selected_only else _LABELS.validate_python(await pull.repo.labels()),
             selected=_LABELS.validate_python(await pull.labels()),
         )
 

@@ -5,7 +5,7 @@ import {
   DropdownMenuSeparator,
 } from "@langchain/macaw-components/DropdownMenu"
 import { useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useContext, useRef, useState } from "react"
+import { useContext, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/ConfirmDialog"
@@ -13,10 +13,15 @@ import { DropdownMenuItem } from "@/components/MenuItem"
 import { api, type MergeMethod, type OpenPullRequest } from "@/lib/api"
 import { expiresInBrowser } from "@/lib/query"
 import { useSession } from "@/lib/session"
+import { startSpan, type SpanHandle } from "@/lib/perf/trace"
 import { SplitButton } from "@/components/SplitButton"
 import { PullRequestCache, pullRequestStatusQuery } from "../lib/cache"
 import { PullRequestListActive } from "../lib/listActive"
-import { actionLabel, githubActions } from "../lib/githubActions"
+import {
+  actionLabel,
+  githubActions,
+  type GithubActionInput,
+} from "../lib/githubActions"
 import {
   mergeMethodCopy,
   mergeMethods,
@@ -43,16 +48,26 @@ export function MergePullRequest({
   const [preferred] = useState(readPreferredMergeMethod)
   const [menuOpen, setMenuOpen] = useState(false)
   const [bypassRules, setBypassRules] = useState(false)
-  const [confirmation, setConfirmation] = useState<
-    "label" | "unknown" | "conversations" | "bypass" | null
-  >(null)
+  const [confirmation, setConfirmation] = useState<{
+    reason: "label" | "unknown" | "conversations" | "bypass"
+    blockingThreadIds: string[]
+    rulesUnknown: boolean
+    head: string
+  } | null>(null)
   const [checkingRequirements, setCheckingRequirements] = useState(false)
-  const checking = useRef(false)
+  const activeSpan = useRef<SpanHandle | null>(null)
+  useEffect(
+    () => () => {
+      activeSpan.current?.end({ outcome: "unmounted" })
+      activeSpan.current = null
+    },
+    []
+  )
   const enabled = useContext(PullRequestListActive)
   const allowed = useQuery({
+    enabled,
     queryKey: ["repo-merge-methods", pr.repo],
     queryFn: () => api.repoMergeMethods(pr.repo),
-    enabled,
     ...expiresInBrowser,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
@@ -162,12 +177,8 @@ export function MergePullRequest({
     : merge.data?.auto_merge === true && !autoMergeEnabled
       ? labels.idle
       : actionLabel(labels, merge)
-  const rulesUnknown = pr.conversationResolutionRequired == null
-  const blocking =
-    pr.conversationResolutionRequired === true ||
-    (rulesUnknown && pr.mergeState !== "clean")
-      ? (pr.unresolvedThreads ?? 0)
-      : 0
+  const rulesUnknown = confirmation?.rulesUnknown ?? false
+  const blocking = confirmation?.blockingThreadIds.length ?? 0
   const [owner, repo] = pr.repo.split("/")
   const conversations = `${blocking} unresolved conversation${blocking === 1 ? "" : "s"}`
   const action = bypassRules
@@ -185,10 +196,73 @@ export function MergePullRequest({
     : blocking > 0
       ? `Resolve and ${action}`
       : `${labels.idle} anyway`
+  const submit = async (
+    span: SpanHandle,
+    input: Omit<GithubActionInput, "method">
+  ) => {
+    if (queryClient.isMutating({ mutationKey }) > 0) {
+      span.end({ outcome: "already_pending" })
+      return
+    }
+    span.mark("mutation_start", {
+      path: input.bypassRules
+        ? "bypass"
+        : input.autoMerge
+          ? "auto_only"
+          : pr.mergeQueueEnabled
+            ? "queue"
+            : autoMerge
+              ? "auto"
+              : "direct",
+      resolve_conversations: Boolean(input.resolveThreadIds),
+    })
+    try {
+      const result = await merge.mutateAsync(input)
+      span.end({
+        outcome: result.in_merge_queue
+          ? "queued"
+          : result.auto_merge
+            ? "auto_merge"
+            : "merged",
+      })
+    } catch {
+      span.end({ outcome: "mutation_error" })
+    }
+  }
+  const rejectChangedPullRequest = (span: SpanHandle) => {
+    span.end({ outcome: "pr_changed" })
+    toast.error(
+      "This pull request changed. Review its latest state before merging."
+    )
+    void queryClient
+      .fetchQuery({
+        ...pullRequestStatusQuery(session?.login ?? "", pr),
+        queryFn: () => api.pullRequestStatus(pr.repo, pr.number, true),
+        staleTime: 0,
+        retry: false,
+      })
+      .catch(() => console.warn("Could not refresh the changed pull request"))
+  }
+  const confirm = (input: Omit<GithubActionInput, "method">) => {
+    const span = activeSpan.current
+    activeSpan.current = null
+    setConfirmation(null)
+    if (!span) return
+    if (
+      !confirmation ||
+      confirmation.head !== pr.headSha ||
+      pr.state !== "open"
+    ) {
+      rejectChangedPullRequest(span)
+      return
+    }
+    span.mark("confirmed")
+    void submit(span, { ...input, expectedHead: confirmation.head })
+  }
   const start = async (bypass = false) => {
     if (
       (inMergeQueue && !bypass) ||
-      checking.current ||
+      activeSpan.current !== null ||
       queryClient.isMutating({ mutationKey }) > 0
     )
       return
@@ -196,54 +270,48 @@ export function MergePullRequest({
       disable.mutate()
       return
     }
-    if (!method) {
+    if (!method || !pr.headSha) {
       setMenuOpen(true)
       return
     }
+    const span = startSpan("pr_merge", { bypass_rules: bypass })
+    activeSpan.current = span
     setBypassRules(bypass)
-    checking.current = true
     setCheckingRequirements(true)
-    const statusQuery = pullRequestStatusQuery(session?.login ?? "", pr)
-    if (!bypass)
-      await queryClient.cancelQueries({ queryKey: statusQuery.queryKey })
+    span.mark("preflight_start")
     const [statusResult, labelsResult] = await Promise.allSettled([
       bypass
-        ? Promise.resolve(pr)
-        : queryClient.fetchQuery({
-            ...statusQuery,
-            queryFn: () => api.pullRequestStatus(pr.repo, pr.number, true),
-            staleTime: 0,
-            retry: false,
-          }),
-      queryClient.fetchQuery({
-        queryKey: ["pullRequestLabels", owner, repo, pr.number],
-        queryFn: () => api.getPullRequestLabels(owner!, repo!, pr.number),
-        staleTime: 0,
-        retry: false,
-      }),
+        ? Promise.resolve({
+            state: pr.state,
+            head_sha: pr.headSha,
+            blocking_thread_ids: [],
+            conversation_rule_unknown: false,
+          })
+        : api
+            .mergePreflight(pr.repo, pr.number)
+            .finally(() => span.mark("status_done")),
+      api
+        .getPullRequestLabels(owner!, repo!, pr.number, true)
+        .finally(() => span.mark("labels_done")),
     ])
-    checking.current = false
+    if (activeSpan.current !== span) return
+    activeSpan.current = null
     setCheckingRequirements(false)
+    span.mark("preflight_done")
     const latest =
       statusResult.status === "fulfilled" ? statusResult.value : null
-    if (!latest || (!bypass && latest.unresolvedThreads == null)) {
+    if (!latest) {
+      span.end({ outcome: "status_unavailable" })
       toast.error(
         "Could not check review conversations. Try again before merging."
       )
       return
     }
-    if (latest.state !== "open" || latest.headSha !== pr.headSha) {
-      toast.error(
-        "This pull request changed. Review its latest state before merging."
-      )
+    if (latest.state !== "open" || latest.head_sha !== pr.headSha) {
+      rejectChangedPullRequest(span)
       return
     }
-    const latestBlocking =
-      latest.conversationResolutionRequired === true ||
-      (latest.conversationResolutionRequired == null &&
-        latest.mergeState !== "clean")
-        ? (latest.unresolvedThreads ?? 0)
-        : 0
+    const blockingThreadIds = latest.blocking_thread_ids
     const reason =
       labelsResult.status === "rejected"
         ? "unknown"
@@ -252,9 +320,22 @@ export function MergePullRequest({
             )
           ? "label"
           : null
-    if (bypass || reason || latestBlocking > 0)
-      setConfirmation(reason ?? (bypass ? "bypass" : "conversations"))
-    else if (queryClient.isMutating({ mutationKey }) === 0) merge.mutate()
+    span.set({
+      blocking_threads: blockingThreadIds.length,
+      label_check: reason ?? "clear",
+    })
+    if (bypass || reason || blockingThreadIds.length > 0) {
+      span.mark("confirmation_shown")
+      activeSpan.current = span
+      setConfirmation({
+        reason: reason ?? (bypass ? "bypass" : "conversations"),
+        blockingThreadIds,
+        rulesUnknown: latest.conversation_rule_unknown,
+        head: latest.head_sha,
+      })
+    } else {
+      void submit(span, { expectedHead: latest.head_sha })
+    }
   }
   return (
     <>
@@ -340,14 +421,16 @@ export function MergePullRequest({
         open={confirmation !== null}
         onOpenChange={(open) => {
           if (!open) {
+            activeSpan.current?.end({ outcome: "cancelled" })
+            activeSpan.current = null
             setConfirmation(null)
             setBypassRules(false)
           }
         }}
         title={
-          confirmation === "label"
+          confirmation?.reason === "label"
             ? `PR #${pr.number} is labeled do-not-merge`
-            : confirmation === "unknown"
+            : confirmation?.reason === "unknown"
               ? `Could not check labels on PR #${pr.number}`
               : bypassRules
                 ? `Bypass rules for PR #${pr.number}?`
@@ -355,10 +438,10 @@ export function MergePullRequest({
         }
         description={
           bypassRules
-            ? `${confirmation === "label" ? "This PR is labeled do-not-merge. " : confirmation === "unknown" ? "Could not check whether this PR is labeled do-not-merge. " : ""}${bypassWarning}`
-            : confirmation === "conversations"
+            ? `${confirmation?.reason === "label" ? "This PR is labeled do-not-merge. " : confirmation?.reason === "unknown" ? "Could not check whether this PR is labeled do-not-merge. " : ""}${bypassWarning}`
+            : confirmation?.reason === "conversations"
               ? conversationWarning
-              : `${confirmation === "label" ? "This PR is labeled do-not-merge." : "Could not check whether this PR is labeled do-not-merge."} ${blocking > 0 ? `${conversations}. ${conversationWarning}` : `Are you sure you want to ${action} anyway?`}`
+              : `${confirmation?.reason === "label" ? "This PR is labeled do-not-merge." : "Could not check whether this PR is labeled do-not-merge."} ${blocking > 0 ? `${conversations}. ${conversationWarning}` : `Are you sure you want to ${action} anyway?`}`
         }
         confirmLabel={confirmationLabel}
         additionalActions={
@@ -366,25 +449,22 @@ export function MergePullRequest({
             <Button
               color="secondary"
               variant="outlined"
-              onClick={() => {
-                setConfirmation(null)
-                if (queryClient.isMutating({ mutationKey }) === 0)
-                  merge.mutate({ autoMerge: true })
-              }}
+              onClick={() => confirm({ autoMerge: true })}
             >
               Enable auto-merge without resolving
             </Button>
           ) : undefined
         }
-        destructive={confirmation !== "conversations"}
-        onConfirm={() => {
-          setConfirmation(null)
-          if (queryClient.isMutating({ mutationKey }) === 0)
-            merge.mutate({
-              resolveConversations: !bypassRules && blocking > 0,
-              bypassRules,
-            })
-        }}
+        destructive={confirmation?.reason !== "conversations"}
+        onConfirm={() =>
+          confirm({
+            resolveThreadIds:
+              !bypassRules && confirmation && blocking > 0
+                ? confirmation.blockingThreadIds
+                : false,
+            bypassRules,
+          })
+        }
       />
     </>
   )

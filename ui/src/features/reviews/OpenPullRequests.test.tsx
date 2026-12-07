@@ -41,6 +41,7 @@ vi.mock("@/lib/api", () => ({
     fixUpPullRequest: vi.fn(),
     pullRequestThreadStatus: vi.fn(),
     mergePullRequest: vi.fn(),
+    mergePreflight: vi.fn(),
     disablePullRequestAutoMerge: vi.fn(),
     closePullRequest: vi.fn(),
     markPullRequestReady: vi.fn(),
@@ -235,6 +236,30 @@ beforeEach(() => {
       ) ?? pull(number, { repo })
     )
   })
+  vi.mocked(api.mergePreflight).mockImplementation(async (repo, number) => {
+    const listing: OpenPullRequestsPayload | undefined = await vi
+      .mocked(api.openPullRequests)
+      .mock.results.at(-1)?.value
+    const pr =
+      listing?.pullRequests.find(
+        (candidate) =>
+          candidate.repo.toLowerCase() === repo.toLowerCase() &&
+          candidate.number === number
+      ) ?? pull(number, { repo })
+    return {
+      state: pr.state,
+      head_sha: pr.headSha ?? "",
+      blocking_thread_ids:
+        pr.conversationResolutionRequired === false ||
+        (pr.conversationResolutionRequired == null && pr.mergeState === "clean")
+          ? []
+          : Array.from(
+              { length: pr.unresolvedThreads ?? 0 },
+              (_, i) => `PRRT_${i}`
+            ),
+      conversation_rule_unknown: pr.conversationResolutionRequired == null,
+    }
+  })
   vi.mocked(api.searchPullRequests).mockResolvedValue({
     pull_requests: [],
     has_more: false,
@@ -427,7 +452,7 @@ describe("My PRs", () => {
         expect(api.mergePullRequest).toHaveBeenCalledWith(
           expect.objectContaining({ number: 1 }),
           "squash",
-          mergeState === "blocked",
+          mergeState === "blocked" ? ["PRRT_0", "PRRT_1"] : false,
           false,
           false
         )
@@ -545,20 +570,6 @@ describe("My PRs", () => {
       expect(
         within(dialog).getByText(/2 unresolved conversations/)
       ).toBeTruthy()
-      await act(async () => {
-        client.setQueryData(
-          pullRequestStatusQuery("octocat", pull(1)).queryKey,
-          pull(1, {
-            unresolvedThreads: 3,
-            conversationResolutionRequired: true,
-            ci: autoMerge ? "pending" : "passing",
-          })
-        )
-      })
-      await within(dialog).findByText(/3 unresolved conversations/)
-      expect(
-        within(dialog).queryByText(/2 unresolved conversations/)
-      ).toBeNull()
       expect(api.mergePullRequest).not.toHaveBeenCalled()
       fireEvent.click(
         within(dialog).getByRole("button", {
@@ -571,7 +582,7 @@ describe("My PRs", () => {
         expect(api.mergePullRequest).toHaveBeenCalledWith(
           expect.objectContaining({ number: 1 }),
           "squash",
-          true,
+          ["PRRT_0", "PRRT_1"],
           autoMerge,
           false
         )
@@ -591,8 +602,10 @@ describe("My PRs", () => {
         ...payload,
         pullRequests: [initial],
       })
-      let finish!: (status: OpenPullRequest) => void
-      vi.mocked(api.pullRequestStatus).mockImplementation(
+      let finish!: (
+        status: Awaited<ReturnType<typeof api.mergePreflight>>
+      ) => void
+      vi.mocked(api.mergePreflight).mockImplementation(
         () =>
           new Promise((resolve) => {
             finish = resolve
@@ -617,17 +630,16 @@ describe("My PRs", () => {
       await screen.findByRole("button", { name: "Checking requirements…" })
       expect(api.mergePullRequest).not.toHaveBeenCalled()
       const latest = {
-        ...initial,
-        repo: "Acme/App",
-        unresolvedThreads: unresolvedThreads ? 0 : 3,
+        state: "open" as const,
+        head_sha: initial.headSha!,
+        blocking_thread_ids: unresolvedThreads
+          ? []
+          : ["PRRT_0", "PRRT_1", "PRRT_2"],
+        conversation_rule_unknown: false,
       }
       await act(async () => finish(latest))
-      expect(api.pullRequestStatus).toHaveBeenCalledExactlyOnceWith(
-        "Acme/App",
-        1,
-        true
-      )
-      if (latest.unresolvedThreads) {
+      expect(api.mergePreflight).toHaveBeenCalledExactlyOnceWith("Acme/App", 1)
+      if (latest.blocking_thread_ids.length) {
         const dialog = await screen.findByRole("dialog")
         within(dialog).getByText(/3 unresolved conversations/)
         fireEvent.click(
@@ -643,35 +655,53 @@ describe("My PRs", () => {
           expect.objectContaining({ number: 1 }),
           "squash",
           false,
-          latest.unresolvedThreads ? "only" : true,
+          latest.blocking_thread_ids.length ? "only" : true,
           false
         )
       )
     }
   )
 
-  it.each(["failed", "unknown"] as const)(
+  it.each(["failed", "changed head"] as const)(
     "does not enable auto-merge when conversation refresh is %s",
     async (result) => {
+      const initial = pull(1, { ci: "pending" })
+      const newHead = "b".repeat(40)
       vi.mocked(api.openPullRequests).mockResolvedValue({
         ...payload,
-        pullRequests: [pull(1, { ci: "pending" })],
+        pullRequests: [initial],
       })
       if (result === "failed")
-        vi.mocked(api.pullRequestStatus).mockRejectedValue(
+        vi.mocked(api.mergePreflight).mockRejectedValue(
           new Error("Unavailable")
         )
-      else
-        vi.mocked(api.pullRequestStatus).mockResolvedValue(
-          pull(1, { ci: "pending", unresolvedThreads: null })
-        )
+      else {
+        vi.mocked(api.pullRequestStatus).mockResolvedValue({
+          ...initial,
+          headSha: newHead,
+          title: "Updated PR",
+        })
+        vi.mocked(api.mergePullRequest).mockResolvedValue({
+          action: "enable-auto-merge",
+          done: true,
+          auto_merge: true,
+        })
+        vi.mocked(api.mergePreflight).mockResolvedValue({
+          state: "open",
+          head_sha: newHead,
+          blocking_thread_ids: [],
+          conversation_rule_unknown: false,
+        })
+      }
       mount()
       await screen.findByText("Change 1")
       await chooseMergeMethod(1, "Squash merge")
       fireEvent.click(screen.getByRole("button", { name: "Enable auto-merge" }))
       await waitFor(() =>
         expect(toast.error).toHaveBeenCalledWith(
-          "Could not check review conversations. Try again before merging."
+          result === "failed"
+            ? "Could not check review conversations. Try again before merging."
+            : "This pull request changed. Review its latest state before merging."
         )
       )
       expect(api.mergePullRequest).not.toHaveBeenCalled()
@@ -683,6 +713,16 @@ describe("My PRs", () => {
           }) as HTMLButtonElement
         ).disabled
       ).toBe(false)
+      if (result === "changed head") {
+        await screen.findByText("Updated PR")
+        fireEvent.click(
+          screen.getByRole("button", { name: "Enable auto-merge" })
+        )
+        await screen.findByRole("button", { name: "Disable auto-merge" })
+      }
+      expect(
+        vi.mocked(api.mergePullRequest).mock.calls.map(([pr]) => pr.headSha)
+      ).toEqual(result === "changed head" ? [newHead] : [])
     }
   )
 
@@ -808,7 +848,7 @@ describe("My PRs", () => {
         expect(api.mergePullRequest).toHaveBeenCalledWith(
           expect.objectContaining({ number: 1 }),
           method,
-          unresolvedThreads > 0,
+          unresolvedThreads > 0 ? ["PRRT_0", "PRRT_1"] : false,
           autoMerge,
           false
         )

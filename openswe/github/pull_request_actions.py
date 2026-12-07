@@ -135,6 +135,7 @@ class MergeAction(_PullRequestActionBase):
     merge_method: MergeMethod
     auto_merge: bool = False
     resolve_conversations: bool = False
+    resolve_thread_ids: list[str] = Field(default_factory=list, max_length=1000)
     bypass_rules: bool = False
     queue_only: bool = False
 
@@ -155,7 +156,12 @@ class MergeAction(_PullRequestActionBase):
             raise HTTPException(422, "Auto-merge cannot bypass repository rules.")
         pull = GitHubClient(client).repo(owner, repo).pull_request(number)
         resolved: list[str] = []
-        if self.resolve_conversations and not self.bypass_rules:
+        thread_ids = (
+            self.resolve_thread_ids if "resolve_thread_ids" in self.model_fields_set else None
+        )
+        if not self.bypass_rules and (
+            thread_ids or (thread_ids is None and self.resolve_conversations)
+        ):
             current = await pull.pull()
             head = current.get("head")
             if not isinstance(head, dict) or head.get("sha") != self.sha:
@@ -170,7 +176,7 @@ class MergeAction(_PullRequestActionBase):
                 raise HTTPException(
                     409, "The PR is not ready to merge. No conversations were resolved."
                 )
-            result = await resolve_review_threads(pull)
+            result = await resolve_review_threads(pull, thread_ids)
             resolved = result.resolved
             if result.failed:
                 raise HTTPException(

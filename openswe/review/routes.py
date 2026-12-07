@@ -253,9 +253,12 @@ async def api_get_pull_request_labels(
     repo: str,
     pr_number: int,
     session: dict[str, Any] = SESSION_DEP,
+    selected_only: bool = False,
 ) -> PullRequestLabels:
     async with _as_viewer(session, owner, repo) as repository:
-        return await PullRequestLabels.read(repository.pull_request(pr_number))
+        return await PullRequestLabels.read(
+            repository.pull_request(pr_number), selected_only=selected_only
+        )
 
 
 @router.patch("/reviews/{owner}/{repo}/{pr_number}/labels", status_code=204)

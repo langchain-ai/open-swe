@@ -29,8 +29,8 @@ export interface GithubAction {
 export interface GithubActionInput {
   method?: MergeMethod
   reason?: string
-  /** Resolve every open conversation before merging. */
-  resolveConversations?: boolean
+  resolveThreadIds?: string[] | false
+  expectedHead?: string
   autoMerge?: boolean
   bypassRules?: boolean
 }
@@ -52,13 +52,17 @@ export const githubActions: Record<PullRequestActionName, GithubAction> = {
     failed: (subject) => `Could not merge ${subject}`,
     run: async (
       pr,
-      { method, resolveConversations = false, autoMerge, bypassRules }
+      { method, resolveThreadIds = false, autoMerge, bypassRules, expectedHead }
     ) => {
       if (!method) throw new Error("Choose a merge method.")
+      if (expectedHead && expectedHead !== pr.headSha)
+        throw new Error(
+          "This pull request changed. Review its latest state before merging."
+        )
       return api.mergePullRequest(
         pr,
         method,
-        resolveConversations && !bypassRules,
+        !bypassRules && resolveThreadIds,
         !bypassRules && (autoMerge ? "only" : (autoMerge ?? mergesLater(pr))),
         bypassRules ?? false
       )

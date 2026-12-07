@@ -105,6 +105,20 @@ query PullRequestTitleAndBody($owner: String!, $repo: String!, $number: Int!) {
   }
 }
 """
+_MAX_MERGE_PREFLIGHT_PAGES = 10
+_MERGE_PREFLIGHT_QUERY = """
+query PullRequestMergePreflight($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      state headRefOid baseRefName mergeStateStatus
+      reviewThreads(first: 100, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes { id isResolved }
+      }
+    }
+  }
+}
+"""
 _REVIEW_THREADS_QUERY = """
 query PullRequestReviewThreads($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
   repository(owner: $owner, name: $repo) {
@@ -306,6 +320,13 @@ PullRequestState = Literal["open", "closed", "merged"]
 MergeOutcome = Literal["merged", "auto_merge", "queued"]
 
 _ANY_STATE: frozenset[PullRequestState] = frozenset({"open", "closed", "merged"})
+
+
+class MergePreflight(BaseModel):
+    state: PullRequestState
+    head_sha: str
+    blocking_thread_ids: list[str] = Field(default_factory=list)
+    conversation_rule_unknown: bool = False
 
 
 class _GithubReviewUser(BaseModel):
@@ -1724,6 +1745,64 @@ class PullRequestClient:
                     return unresolved
         except _CursorLoop, httpx2.HTTPError, ValueError:
             return None
+
+    async def merge_preflight(self) -> MergePreflight:
+        """Read merge guards without loading CI or review comments."""
+        cursor: str | None = None
+        seen: set[str] = set()
+        snapshot: tuple[str, str] | None = None
+        unresolved: dict[str, None] = {}
+        for _ in range(_MAX_MERGE_PREFLIGHT_PAGES):
+            data = await self.repo.graphql(
+                _MERGE_PREFLIGHT_QUERY, {"number": self.number, "cursor": cursor}
+            )
+            pull = _graphql_pull(data)
+            if pull is None:
+                raise ValueError("GitHub did not return the pull request")
+            state = _PULL_REQUEST_STATES.get(_as_str(pull.get("state"), ""))
+            head = _as_str(pull.get("headRefOid"), "")
+            if state is None or not _SHA_PATTERN.fullmatch(head):
+                raise ValueError("GitHub did not return the pull request state and head")
+            if state != "open":
+                return MergePreflight(state=state, head_sha=head)
+            base = _as_str(pull.get("baseRefName"), "")
+            if not base or (snapshot is not None and (head, base) != snapshot):
+                raise ValueError("Pull request changed between review pages")
+            snapshot = (head, base)
+            threads = pull.get("reviewThreads")
+            if not isinstance(threads, Mapping) or not isinstance(
+                nodes := threads.get("nodes"), list
+            ):
+                raise ValueError("GitHub did not return review threads")
+            page = threads.get("pageInfo")
+            if not isinstance(page, Mapping) or not isinstance(page.get("hasNextPage"), bool):
+                raise ValueError("GitHub did not return review pagination")
+            for node in nodes:
+                if not isinstance(node, Mapping) or not isinstance(node.get("isResolved"), bool):
+                    raise ValueError("GitHub did not return conversation resolution status")
+                thread_id = node.get("id")
+                if not isinstance(thread_id, str) or not thread_id:
+                    raise ValueError("GitHub did not return the conversation ID")
+                if not node["isResolved"]:
+                    unresolved[thread_id] = None
+            cursor = _next_cursor(threads, seen)
+            if cursor is None:
+                config = (
+                    await BranchConfig(self.repo.full_name, base).read(self.repo.github.login)
+                    if unresolved
+                    else None
+                )
+                required = config.requires_conversation_resolution if config is not None else None
+                clean = pull.get("mergeStateStatus") == "CLEAN"
+                return MergePreflight(
+                    state=state,
+                    head_sha=head,
+                    blocking_thread_ids=list(unresolved)
+                    if required is True or (required is None and not clean)
+                    else [],
+                    conversation_rule_unknown=required is None,
+                )
+        raise ValueError("Could not read all review conversations")
 
     async def _read_status(self, *, thread_comments: bool = False, ci: bool = True) -> _StatusRead:
         """The status query's answer; without ``ci`` it leaves out the head commit's checks."""

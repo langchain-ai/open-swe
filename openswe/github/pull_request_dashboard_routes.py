@@ -1,5 +1,6 @@
 """Dashboard API for pull requests and the coding threads that work on them."""
 
+import logging
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
@@ -21,6 +22,7 @@ from openswe.github.pull_request_actions import (
 )
 from openswe.github.pull_request_key import PullRequestKey
 from openswe.github.pull_request_status import (
+    MergePreflight,
     OpenPullRequest,
     OpenPullRequests,
     list_open_pull_requests,
@@ -40,6 +42,7 @@ from openswe.ui_invalidations.topics import Topic
 from openswe.users import User
 
 router = APIRouter(tags=["pull-requests"])
+logger = logging.getLogger(__name__)
 
 
 class PullRequestSearchResult(BaseModel):
@@ -129,6 +132,23 @@ async def api_pull_request_details(
         if refresh:
             return await SharedPullRequestStatus.refresh(pull)
         return await SharedPullRequestStatus.read(pull)
+
+
+@router.get("/repos/{owner}/{repo}/pulls/{number}/merge-preflight")
+async def api_merge_preflight(
+    owner: str,
+    repo: str,
+    number: int,
+    session: dict[str, str] = SESSION_DEP,
+) -> MergePreflight:
+    if pull_request_identity({"repo_full_name": f"{owner}/{repo}", "number": number}) is None:
+        raise HTTPException(422, "invalid pull request")
+    async with GitHubClient.as_user(session["sub"]) as github:
+        try:
+            return await github.repo(owner, repo).pull_request(number).merge_preflight()
+        except ValueError as exc:
+            logger.warning("Could not read merge preflight: %s", type(exc).__name__)
+            raise HTTPException(502, "Could not check review conversations") from exc
 
 
 @router.post("/repos/{owner}/{repo}/pulls/{number}/action")

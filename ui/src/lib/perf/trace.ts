@@ -17,6 +17,7 @@ export type PerfSpanName =
   | "thread_list_load"
   | "thread_list_request"
   | "agent_run"
+  | "pr_merge"
 export type PerfSpanStatus = "open" | "ended" | "abandoned"
 /** The backend that served a thread (`ThreadSource.kind`), as the `thread_source` span attribute. */
 export type PerfThreadSource = "stream" | "use_transcript"

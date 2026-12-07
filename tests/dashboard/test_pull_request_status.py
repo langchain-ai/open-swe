@@ -75,6 +75,50 @@ def test_normalize_checks_classifies_failures_and_pending() -> None:
     ]
 
 
+@pytest.mark.parametrize("second_resolution", [False, None])
+async def test_merge_preflight_reads_only_conversation_flags(
+    monkeypatch: pytest.MonkeyPatch, second_resolution: bool | None
+) -> None:
+    calls: list[str | None] = []
+
+    async def graphql(query: str, variables: dict[str, str | None]) -> dict[str, object]:
+        assert "statusCheckRollup" not in query and "comments" not in query
+        assert "nodes { id isResolved }" in query
+        cursor = variables["cursor"]
+        calls.append(cursor)
+        return {
+            "repository": {
+                "pullRequest": {
+                    "state": "OPEN",
+                    "headRefOid": "a" * 40,
+                    "baseRefName": "main",
+                    "mergeStateStatus": "BLOCKED",
+                    "reviewThreads": {
+                        "nodes": [
+                            {
+                                "id": "PRRT_2" if cursor else "PRRT_1",
+                                "isResolved": second_resolution if cursor else True,
+                            }
+                        ],
+                        "pageInfo": {"hasNextPage": cursor is None, "endCursor": "next"},
+                    },
+                }
+            }
+        }
+
+    monkeypatch.setattr(github_http.RepoClient, "graphql", AsyncMock(side_effect=graphql))
+    monkeypatch.setattr(pull_request_status.BranchConfig, "read", AsyncMock(return_value=None))
+    pull = _github().repo("owner", "repo").pull_request(7)
+    if second_resolution is None:
+        with pytest.raises(ValueError, match="conversation resolution status"):
+            await pull.merge_preflight()
+    else:
+        result = await pull.merge_preflight()
+        assert result.blocking_thread_ids == ["PRRT_2"]
+        assert result.conversation_rule_unknown
+    assert calls == [None, "next"]
+
+
 async def test_get_statuses_normalizes_live_state_and_paginates_review_threads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

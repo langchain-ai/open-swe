@@ -263,6 +263,24 @@ async def test_merge_requires_github_confirmation(github, status, merged):
     }
 
 
+async def test_empty_thread_scope_does_not_fall_back_to_bulk_resolution() -> None:
+    def github(request: httpx2.Request) -> httpx2.Response:
+        assert request.method == "PUT"
+        assert request.url.path == "/repos/acme/app/pulls/1/merge"
+        return response({"merged": True})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(github)) as http:
+        pull = GitHubClient(http).repo("acme", "app").pull_request(1)
+        action = actions.MergeAction(
+            action="merge",
+            sha="a" * 40,
+            merge_method="merge",
+            resolve_conversations=True,
+            resolve_thread_ids=[],
+        )
+        assert (await actions.act_on_pull_request(pull, action)).done
+
+
 @pytest.mark.parametrize("status", [200, 403, 405, 409])
 async def test_explicit_bypass_merges_immediately_or_reports_refusal(status: int) -> None:
     requests: list[dict[str, object]] = []
@@ -529,8 +547,9 @@ async def test_auto_merge_refuses_a_changed_head() -> None:
 
 @pytest.mark.parametrize("refused", [set(), {"T2"}])
 @pytest.mark.parametrize("auto_merge", [False, True])
-async def test_merging_resolves_every_open_conversation_first(
-    refused: set[str], auto_merge: bool
+@pytest.mark.parametrize("scoped", [False, True])
+async def test_merging_resolves_confirmed_conversations_first(
+    refused: set[str], auto_merge: bool, scoped: bool
 ) -> None:
     resolved: list[str] = []
     merged: list[str] = []
@@ -566,6 +585,8 @@ async def test_merging_resolves_every_open_conversation_first(
         thread_id = body["variables"].get("threadId")
         if thread_id is None:
             threads = [{"id": "T1", "isResolved": False}, {"id": "T2", "isResolved": False}]
+            if scoped:
+                threads.append({"id": "late", "isResolved": False})
             return response(
                 {
                     "data": {
@@ -589,8 +610,9 @@ async def test_merging_resolves_every_open_conversation_first(
         action="merge",
         sha="a" * 40,
         merge_method="merge",
-        resolve_conversations=True,
+        resolve_conversations=not scoped,
         auto_merge=auto_merge,
+        **({"resolve_thread_ids": ["T1", "T2", "T3", "other-pr"]} if scoped else {}),
     )
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(github)) as http:
         pull = GitHubClient(http).repo("acme", "app").pull_request(1)
