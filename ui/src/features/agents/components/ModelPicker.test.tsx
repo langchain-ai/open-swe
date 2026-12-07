@@ -2,6 +2,7 @@
 
 import { TooltipProvider } from "@langchain/macaw-components/Tooltip"
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -111,6 +112,37 @@ describe("ModelPicker", () => {
     expect(
       within(details).getByText("Auto picked Balanced: GPT-6.1 Sol")
     ).toBeTruthy()
+  })
+
+  it("keeps the hover tooltip out of the open Auto details popover", () => {
+    vi.useFakeTimers()
+    try {
+      renderPicker({
+        selection: null,
+        routed: { route: "balanced", modelId: "openai:gpt-6.1-sol" },
+      })
+      const tier = screen.getByRole("button", {
+        name: "Balanced model details",
+      })
+      fireEvent.pointerMove(tier, { pointerType: "mouse" })
+      act(() => vi.advanceTimersByTime(500))
+      expect(screen.getByRole("tooltip").textContent).toBe(
+        "Auto picked Balanced: GPT-6.1 Sol"
+      )
+
+      fireEvent.pointerDown(tier, { pointerType: "mouse" })
+      fireEvent.pointerUp(tier, { pointerType: "mouse" })
+      fireEvent.click(tier)
+      fireEvent.pointerLeave(tier, { pointerType: "mouse" })
+      fireEvent.pointerMove(tier, { pointerType: "mouse" })
+      act(() => vi.advanceTimersByTime(500))
+      expect(
+        screen.getByRole("dialog", { name: "Auto model details" })
+      ).toBeTruthy()
+      expect(screen.queryByRole("tooltip")).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("clears the explicit selection when choosing Auto", async () => {

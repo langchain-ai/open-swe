@@ -9,6 +9,7 @@ import { Text } from "@langchain/macaw-components/Text"
 import { Tooltip } from "@langchain/macaw-components/Tooltip"
 import { InfoIcon } from "@phosphor-icons/react/dist/ssr/Info"
 import { SparkleIcon } from "@phosphor-icons/react/dist/ssr/Sparkle"
+import { useState } from "react"
 
 import { ModelSelect } from "@/components/ModelSelect"
 import {
@@ -30,6 +31,54 @@ interface ModelPickerProps {
 }
 
 const AUTO_ID = "__auto__"
+
+function RoutedModelDetails({
+  tier,
+  details,
+}: {
+  tier: string
+  details: string
+}) {
+  const [overlay, setOverlay] = useState<"tooltip" | "popover" | null>(null)
+
+  return (
+    <Popover
+      open={overlay === "popover"}
+      onOpenChange={(open) => setOverlay(open ? "popover" : null)}
+    >
+      <Tooltip
+        title={details}
+        side="top"
+        open={overlay === "tooltip"}
+        onOpenChange={(open) =>
+          setOverlay((current) =>
+            current === "popover" ? current : open ? "tooltip" : null
+          )
+        }
+      >
+        <PopoverTrigger asChild>
+          <Button
+            variant="plain"
+            color="secondary"
+            size="sm"
+            className="text-tertiary"
+            rightDecorator={InfoIcon}
+            aria-label={`${tier} model details`}
+          >
+            {tier}
+          </Button>
+        </PopoverTrigger>
+      </Tooltip>
+      <PopoverContent
+        side="top"
+        aria-label="Auto model details"
+        className="w-max max-w-[calc(100vw-2rem)] p-space-2"
+      >
+        <Text variant="sm">{details}</Text>
+      </PopoverContent>
+    </Popover>
+  )
+}
 
 export function ModelPicker({
   models,
@@ -94,29 +143,7 @@ export function ModelPicker({
         </Text>
       )}
       {routedTier && !disabled && (
-        <Popover>
-          <Tooltip title={routedDetails} side="top">
-            <PopoverTrigger asChild>
-              <Button
-                variant="plain"
-                color="secondary"
-                size="sm"
-                className="text-tertiary"
-                rightDecorator={InfoIcon}
-                aria-label={`${routedTier} model details`}
-              >
-                {routedTier}
-              </Button>
-            </PopoverTrigger>
-          </Tooltip>
-          <PopoverContent
-            side="top"
-            aria-label="Auto model details"
-            className="w-max max-w-[calc(100vw-2rem)] p-space-2"
-          >
-            <Text variant="sm">{routedDetails}</Text>
-          </PopoverContent>
-        </Popover>
+        <RoutedModelDetails tier={routedTier} details={routedDetails} />
       )}
       {selectedModel && selectedEffort && (
         <Select
