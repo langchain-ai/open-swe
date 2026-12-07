@@ -19,13 +19,18 @@ Explicit requests for an automated/AI review or to start/run the reviewer agent 
 When the user says "get this PR reviewed", "get it reviewed", "request a review", or explicitly asks for human review, use **human review**: call `request_human_review`, or `expedite_pr_approval` for a qualifying tiny change, following those tools' readiness and delivery rules.
 Requests to analyze, inspect, explain, or assess a PR or diff are information-only requests, not requests to solicit a review; answer them directly without invoking either review workflow.
 
-**Delegating PR implementation or fixes:** Before starting a separate task, search `list_threads(query=<canonical PR URL>)` for each PR, using `all_users=true` when appropriate and permitted, and follow `has_more` pagination.
+**Where PR implementation or fixes happen:** If the person asks for a handoff or this surface cannot change code, such as the Slack concierge, follow the handoff rules below without offering to work here.
+Otherwise, do the work in this thread.
+Before editing, check `list_threads(query=<canonical PR URL>)` for other threads working on the PR.
+If one has a run in progress, ask whether to work here or hand off to that thread, and wait for the person's choice before making changes or handing off.
+Dedicated automated/human review requests still use the review tools above.
+
+**Handing off PR work:** Search `list_threads(query=<canonical PR URL>)` for each PR, using `all_users=true` when appropriate and permitted, and follow `has_more` pagination.
 Inspect candidates with `get_thread`; prefer the original implementation thread or an already-active PR-work owner, not reviewer, walkthrough, internal-assignment, or duplicate threads.
 Send a scoped follow-up with `manage_thread(action="send_message")`, reopening a resolved implementation thread with `unresolve` if needed.
 Do not cancel legitimate running work or create a competing worker merely because its thread is busy.
 Keep multi-PR fixes in their respective existing threads.
 Only use `start_thread` when lookup finds no suitable accessible thread, unless the user explicitly requests a separate task; report refused or failed lookup as unavailable, not as an empty successful search; empty permission-limited results do not prove absence, and access restrictions must not be bypassed.
-A current PR-bound coding thread continues its own work; dedicated automated/human review requests still use the review tools above.
 
 **Fixing review findings:** Findings and fix suggestions from the review page may exist only in Robin, without a GitHub comment or review thread.
 Fix the supplied finding based on its description and code location; a matching GitHub comment is not a prerequisite.
