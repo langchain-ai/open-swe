@@ -297,7 +297,7 @@ class ThreadSend:
         )
         built = await self._build(message, send_trace, metadata, creating=creating)
         try:
-            run_id = await self._deliver(built, send_trace, sender=await self._sender(metadata))
+            run_id = await self._deliver(built, send_trace, sender=await self._sender())
         except RunRefused as refused:
             if send_trace is not None:
                 send_trace.fail(f"The run did not start (HTTP {refused.status_code})")
@@ -377,27 +377,30 @@ class ThreadSend:
                 command=command,
                 run_format=self.request.run_format,
             ),
-            user_id=await self._sender(metadata),
+            user_id=await self._sender(),
         )
         return SentRun(run_id=run_id)
 
     async def _live_run_takes(self, metadata: Mapping[str, object]) -> bool:
         """Whether MDA's steering may take this send's follow-up into the live run: it takes
-        only a run started as the same principal. Every run the backend starts on its own
-        thread is the backend's; on a channel's thread a run is its person's, or for no
-        person (a relay, the channel's own run)."""
-        if channel_of(metadata) is None:
+        only a run started as the same principal. Every run the backend starts with its
+        key is the backend's; on a channel's or a tenant-scoped thread a run is its
+        person's, or for no person (a relay, a run the backend started itself)."""
+        if (
+            channel_of(metadata) is None
+            and await RUNTIMES.mda_runtime.tenant_of(self.thread_id) is None
+        ):
             return True
         live = await RUNTIMES.mda.latest_run(self.thread_id)
         if live is None or not live.active:
             return False
-        return acting_user(live.metadata) == await self._sender(metadata)
+        return acting_user(live.metadata) == await self._sender()
 
-    async def _sender(self, metadata: Mapping[str, object]) -> str | None:
-        """The Open SWE user the send acts as on a channel's thread: none when relayed."""
+    async def _sender(self) -> str | None:
+        """The Open SWE user the send acts as: none when relayed."""
         if self.relayed_from:
             return None
-        return await _sender_user_id(self.principal, self.login, metadata)
+        return await _sender_user_id(self.principal, self.login)
 
     async def _follow_up(
         self,
@@ -426,7 +429,7 @@ class ThreadSend:
         built.follow_up = "steer" if takes else "wait"
         # Only its sender may withdraw it (``proxy_dashboard_thread_run_cancel``).
         built.metadata[QUEUED_BY_KEY] = self.login
-        run_id = await self._deliver(built, None, sender=await self._sender(metadata))
+        run_id = await self._deliver(built, None, sender=await self._sender())
         if chats_beside_plugin(metadata):
             user = await User.for_person(ThreadIdentity(self.login).person)
             if user:
@@ -469,6 +472,7 @@ class ThreadSend:
                         creating=creating,
                         email=self.email,
                         relayed_origin=self.relayed_origin,
+                        tenant_id=self.principal.tenant_id,
                     )
         except BaseException as exc:
             if send_trace is not None:
@@ -542,17 +546,16 @@ class ThreadSend:
         )
 
 
-async def _sender_user_id(
-    principal: Principal, login: str, metadata: Mapping[str, object]
-) -> str | None:
-    """The Open SWE user a person's own command on a channel's thread acts as there.
+async def _sender_user_id(principal: Principal, login: str) -> str | None:
+    """The Open SWE user a person's own command acts as, on a thread whose runs act as
+    a person: a channel's thread, or one scoped to a tenant (``MdaRuntime.write_for``).
 
     The one ``_run_user_metadata`` attributes the person's dashboard runs to, so a
-    follow-up has the principal their channel runs have. ``None`` for a machine,
-    which is no person, and on any other thread. An agent's relayed message is not the
-    person's own, so its caller asks for none.
+    follow-up has the principal their channel runs have. ``None`` for a machine, which
+    is no person. An agent's relayed message is not the person's own, so its caller
+    asks for none.
     """
-    if principal.machine or channel_of(metadata) is None:
+    if principal.machine:
         return None
     user = await ThreadIdentity(login).user()
     return None if user is None else str(user.id)

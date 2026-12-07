@@ -255,6 +255,14 @@ ENV.var(
     default="true",
 )
 ENV.var(
+    "MDA_TENANT_SCOPED_THREADS",
+    "Whether the backend creates its new threads on MDA scoped to the caller's workspace, or "
+    "Robin's sign-in workspace when no caller names one, through MDA's trusted-backend "
+    "ingress (MDA_SERVICE_SECRET), so their runs act as the person who sent them. The thread "
+    "index records each thread's tenant. Needs an MDA deployment that accepts "
+    "`x-mda-tenant-id`. Threads already scoped stay scoped when it is off; off by default.",
+)
+ENV.var(
     "TOOL_MODE_EXPERIMENT",
     "Whether new human-started agent threads split 50/50 between calling tools from code "
     "(`eval`) and calling them directly, tagged `tool_mode` on their traces. Defaults to true; "

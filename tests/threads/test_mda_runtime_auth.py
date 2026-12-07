@@ -11,7 +11,12 @@ import pytest
 from httpcore2._async import http11
 from pydantic import JsonValue
 
+from openswe.agent_api.connections import TENANT_RUN_KEY
+from openswe.dashboard.langsmith_login import LANGSMITH_ORG_DISCOVERY
+from openswe.dispatch import CHANNEL_METADATA_KEY
 from openswe.threads import runtimes
+from openswe.threads.index import MDA_TENANT_KEY
+from openswe.threads.store import for_mda
 from openswe.utils.http_pool import close_pool
 
 
@@ -68,6 +73,11 @@ async def test_thread_reads_and_writes_take_their_own_clients(
         transport=httpx.MockTransport(write),
     )
 
+    async def indexed_thread(thread_id: str) -> SimpleNamespace:
+        return SimpleNamespace(metadata={})
+
+    monkeypatch.setattr(runtimes.index, "get", indexed_thread)
+
     await threads.get("t1")
     await threads.indexed("t1")
     await threads.state("t1")
@@ -82,6 +92,100 @@ async def test_thread_reads_and_writes_take_their_own_clients(
         ("GET", "/threads/t1/runs", "langsmith"),
         ("PATCH", "/threads/t1", None),
     ]
+
+
+async def test_a_tenant_scoped_thread_is_written_in_its_tenant_as_its_sender(
+    mda: runtimes.MdaRuntime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MDA_SERVICE_SECRET", "secret")
+    indexed: dict[str, dict[str, JsonValue]] = {
+        "scoped": {MDA_TENANT_KEY: "ws-robin"},
+        "unscoped": {"tenant_id": "ws-robin"},
+        "elsewhere": {MDA_TENANT_KEY: "ws-other"},
+    }
+
+    async def indexed_thread(thread_id: str) -> SimpleNamespace:
+        return SimpleNamespace(metadata=indexed[thread_id])
+
+    async def principal(self: runtimes.MdaRuntime, user_id: str) -> str:
+        raise AssertionError("MDA resolves a tenant-scoped write's principal itself")
+
+    async def deployment_workspace() -> str:
+        return "ws-robin"
+
+    monkeypatch.setattr(runtimes.index, "get", indexed_thread)
+    monkeypatch.setattr(runtimes.MdaRuntime, "user_principal", principal)
+    monkeypatch.setattr(runtimes.MdaRuntime, "_workspace", staticmethod(deployment_workspace))
+
+    # The user's id, as resolve-user names a channel's sender, so MDA resolves the same
+    # principal; MDA drops a principal header off a channel's thread.
+    sender = await mda.backend_write("scoped", user_id="u1")
+    assert dict(sender.headers) == {
+        "x-mda-ingress-secret": "secret",
+        "x-mda-user-id": "u1",
+        "x-mda-tenant-id": "ws-robin",
+    }
+    assert sender.acting({"acting_user_id": "someone-else", TENANT_RUN_KEY: False}) == {
+        "acting_user_id": "u1",
+        TENANT_RUN_KEY: True,
+    }
+    no_one = await mda.backend_write("scoped")
+    assert no_one.headers["x-mda-user-id"] == runtimes.CHANNEL_SERVICE_USER
+    assert no_one.acting({"acting_user_id": "u1"}) == {TENANT_RUN_KEY: True}
+    # Only the index's tenant scopes a thread, never a tenant_id it names.
+    assert not (await mda.backend_write("unscoped", user_id="u1")).headers
+    # Metadata the caller already read stands in for the index.
+    passed = await mda.write_for("unindexed", {MDA_TENANT_KEY: "ws-robin"}, user_id="u1")
+    assert passed.tenant == "ws-robin"
+    # A principal resolved in the deployment's workspace never acts in another tenant.
+    with pytest.raises(runtimes.ChannelThreadError):
+        await mda.backend_write("elsewhere", user_id="u1")
+    # A deployment that ignores the tenant header leaves the thread unscoped.
+    with pytest.raises(runtimes.ChannelThreadError):
+        mda.created("made", sender, {"metadata": {"owner": runtimes.CHANNEL_SERVICE_USER}})
+    mda.created("made", sender, {"metadata": {"ls_mda_tenant_id": "ws-robin"}})
+    # Turning the flag off never strands a thread already scoped.
+    monkeypatch.setenv("MDA_TENANT_SCOPED_THREADS", "false")
+    assert (await mda.backend_write("scoped")).tenant == "ws-robin"
+    monkeypatch.delenv("MDA_SERVICE_SECRET")
+    with pytest.raises(runtimes.ChannelThreadError):
+        await mda.backend_write("scoped")
+
+
+async def test_a_new_thread_is_created_in_its_callers_tenant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def sign_in_workspace() -> tuple[str, str]:
+        return "org", "ws-robin"
+
+    deployment = "ws-robin"
+
+    async def deployment_workspace() -> str:
+        return deployment
+
+    monkeypatch.setattr(LANGSMITH_ORG_DISCOVERY, "resolve", sign_in_workspace)
+    monkeypatch.setattr(runtimes.MdaRuntime, "_workspace", staticmethod(deployment_workspace))
+    monkeypatch.setenv("MDA_SERVICE_SECRET", "secret")
+    named = {"title": "t", MDA_TENANT_KEY: "ws-robin"}
+
+    assert await runtimes.MdaRuntime.new_thread_metadata(named) == {"title": "t"}
+    monkeypatch.setenv("MDA_TENANT_SCOPED_THREADS", "true")
+    assert (await runtimes.MdaRuntime.new_thread_metadata(named))[MDA_TENANT_KEY] == "ws-robin"
+    # With no caller, Robin's sign-in workspace.
+    assert (await runtimes.MdaRuntime.new_thread_metadata({}))[MDA_TENANT_KEY] == "ws-robin"
+    # Refused before it is indexed when MDA resolves people in another workspace.
+    deployment = "ws-other"
+    with pytest.raises(runtimes.ChannelThreadError):
+        await runtimes.MdaRuntime.new_thread_metadata(named)
+    deployment = "ws-robin"
+    # MDA scopes a channel's thread to its conversation instead.
+    channel = {CHANNEL_METADATA_KEY: "slack", MDA_TENANT_KEY: "ws-caller"}
+    assert MDA_TENANT_KEY not in await runtimes.MdaRuntime.new_thread_metadata(channel)
+    # MDA keeps its own tenant key, never the index's.
+    assert MDA_TENANT_KEY not in for_mda({MDA_TENANT_KEY: "ws-caller"})
+    monkeypatch.delenv("MDA_SERVICE_SECRET")
+    with pytest.raises(runtimes.ChannelThreadError):
+        await runtimes.MdaRuntime.new_thread_metadata({})
 
 
 async def test_a_missing_thread_reads_as_none(

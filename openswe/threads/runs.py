@@ -77,6 +77,7 @@ from openswe.threads.access import (
 from openswe.threads.attachments import PendingAttachment
 from openswe.threads.creation import create_thread
 from openswe.threads.identity import ThreadIdentity
+from openswe.threads.index import MDA_TENANT_KEY
 from openswe.threads.principals import STARTED_BY_ID, STARTED_BY_NAME, Principal, ThreadType
 from openswe.threads.start_request import StartRequest
 from openswe.threads.store import MAC_THREAD, THREADS
@@ -311,6 +312,7 @@ async def create_dashboard_thread_record(
     extra_metadata: Mapping[str, Any] | None = None,
     profile: dict[str, Any] | None = None,
     if_exists: Literal["raise", "do_nothing"] = "raise",
+    tenant_id: str | None = None,
 ) -> dict[str, Any]:
     """Create a dashboard thread with immutable ownership and visibility.
 
@@ -318,6 +320,7 @@ async def create_dashboard_thread_record(
     yet, named by ``title``. ``profile`` is the person's profile when the caller
     already read it. With ``do_nothing`` a thread that already exists keeps its
     metadata and gets the creation record an earlier attempt may not have written.
+    ``tenant_id`` is the caller's authorized workspace, the MDA tenant it is created in.
     """
     if prompt is None and not title:
         raise ValueError("a thread opened without a message needs a title")
@@ -378,6 +381,9 @@ async def create_dashboard_thread_record(
         metadata["repo_explicitly_none"] = True
     if extra_metadata:
         metadata.update(extra_metadata)
+    metadata.pop(MDA_TENANT_KEY, None)
+    if tenant_id:
+        metadata[MDA_TENANT_KEY] = tenant_id
 
     client = langgraph_client()
     await create_thread(
@@ -513,7 +519,7 @@ class ThreadCreateBody(BaseModel):
 
 
 async def create_dashboard_session(
-    body: SessionCreateBody, login: str, *, email: str | None = None
+    body: SessionCreateBody, login: str, *, email: str | None = None, tenant_id: str | None = None
 ) -> str:
     """Create a fresh owned thread using the person's dashboard defaults."""
     profile = RepositoryDefaults.model_validate(await get_profile(login) or {})
@@ -546,6 +552,7 @@ async def create_dashboard_session(
         if identity.user_id is not None
         else await _requested_visibility({"visibility": body.visibility}, login=login),
         repo_explicitly_none=identity.user_id is not None,
+        tenant_id=tenant_id,
     )
     return str(thread["thread_id"])
 
@@ -952,6 +959,7 @@ async def _enrich_run_start_command(
     creating: bool = False,
     email: str | None = None,
     relayed_origin: RunOrigin | None = None,
+    tenant_id: str | None = None,
 ) -> dict[str, Any]:
     if command.get("method") != "run.start":
         return command
@@ -1077,6 +1085,7 @@ async def _enrich_run_start_command(
                     model_selection=model_selection or "auto",
                     extra_metadata=extra_metadata or None,
                     profile=await profile_read or {},
+                    tenant_id=tenant_id,
                 )
             except httpx.HTTPStatusError as exc:
                 if external_sandbox is not None and exc.response.status_code == 409:
@@ -1401,6 +1410,8 @@ async def _create_system_thread_record(
         metadata["repo_explicitly_none"] = True
     if external_sandbox is not None:
         metadata.update(external_sandbox.metadata())
+    if principal.tenant_id:
+        metadata[MDA_TENANT_KEY] = principal.tenant_id
     client = langgraph_client()
     try:
         await create_thread(

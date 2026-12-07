@@ -131,7 +131,9 @@ async def api_create_session(
     prompt) creates nothing: it gets back a thread the caller can read, and 404 otherwise."""
     if isinstance(body, ThreadCreateBody):
         return JSONResponse(await body.existing(session["sub"], email=session.get("email")))
-    thread_id = await create_dashboard_session(body, session["sub"], email=session.get("email"))
+    thread_id = await create_dashboard_session(
+        body, session["sub"], email=session.get("email"), tenant_id=session.get("tenant_id")
+    )
     if body.start:
         status, content, _ = await proxy_dashboard_thread_commands(
             thread_id,

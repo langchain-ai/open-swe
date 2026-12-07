@@ -6,7 +6,12 @@ from unittest.mock import AsyncMock
 import pytest
 
 from openswe import credential_scope
-from openswe.agent_api.connections import ACTING_USER_KEY, carrying, operation_connections
+from openswe.agent_api.connections import (
+    ACTING_USER_KEY,
+    TENANT_RUN_KEY,
+    carrying,
+    operation_connections,
+)
 from openswe.dashboard import profiles
 from openswe.github import thread_token
 from openswe.github import token as auth
@@ -172,6 +177,9 @@ async def test_the_runs_github_grant_opens_only_its_requesters_own_pr(
         # all such runs share.
         ("open-swe-github-test", {}, []),
         ("open-swe-github-test", {"user_id": "user-1"}, []),
+        # MDA's tenant ingress resolves a user connection to another principal than the
+        # person's, so a run started through it reads none.
+        ("open-swe-github-test", {ACTING_USER_KEY: "user-1", TENANT_RUN_KEY: True}, []),
         # A setting MDA would refuse leaves the operation as it was without it.
         ("mda/github-token", {ACTING_USER_KEY: "user-1"}, []),
         ("Open-Swe-GitHub", {ACTING_USER_KEY: "user-1"}, []),

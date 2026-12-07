@@ -33,6 +33,8 @@ SelectField = Literal[
 
 # When someone last stopped the thread, in epoch milliseconds.
 STOPPED_AT_KEY: Final = "stopped_at_ms"
+# The MDA tenant a thread was created in. Set once at creation; updates never change it.
+MDA_TENANT_KEY: Final = "mda_tenant"
 _LIVE_RUN: Final = frozenset({"pending", "running"})
 # What the index keeps of an Agent Server thread; its values are its whole conversation.
 INDEXED_FIELDS: Final[list[ThreadSelectField]] = [
@@ -145,6 +147,11 @@ class IndexedThread(BaseModel):
             updated_at=updated_at,
         )
 
+    @staticmethod
+    def updatable(metadata: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
+        """``metadata`` an update may write: every key but the tenant, set once at creation."""
+        return {key: value for key, value in metadata.items() if key != MDA_TENANT_KEY}
+
     async def update_if_current(
         self, metadata: Mapping[str, JsonValue], status: ThreadStatus
     ) -> Self | None:
@@ -163,7 +170,7 @@ class IndexedThread(BaseModel):
                         {
                             "thread_id": self.thread_id,
                             "updated_at": self.updated_at,
-                            "metadata": json.dumps(dict(metadata)),
+                            "metadata": json.dumps(IndexedThread.updatable(metadata)),
                             "status": status,
                         },
                     )
@@ -513,7 +520,10 @@ async def update(
                         f"updated_at = clock_timestamp() WHERE thread_id = :thread_id {locked}"
                         f"RETURNING {_COLUMNS}"
                     ),
-                    {"thread_id": thread_id, "metadata": json.dumps(dict(metadata))},
+                    {
+                        "thread_id": thread_id,
+                        "metadata": json.dumps(IndexedThread.updatable(metadata)),
+                    },
                 )
             )
             .mappings()

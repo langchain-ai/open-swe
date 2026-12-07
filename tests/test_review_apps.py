@@ -712,13 +712,9 @@ class _Preview:
         # The review thread's runs, newest first, as LangGraph lists them.
         self.runs: list[dict[str, JsonValue]] = []
         self.cancel_each_run = False
-        runs = Mock()
-        runs.list = AsyncMock(side_effect=self._list)
-        runs.cancel = AsyncMock()
-        self.cancelled = runs.cancel
-        monkeypatch.setattr(
-            thread_runtimes.RUNTIMES, "runs_on", lambda _runtime: Mock(client=Mock(runs=runs))
-        )
+        runs = Mock(runs=AsyncMock(side_effect=self._list), cancel_run=AsyncMock())
+        self.cancelled = runs.cancel_run
+        monkeypatch.setattr(thread_runtimes.RUNTIMES, "runs_on", lambda _runtime: runs)
         self.dispatch = AsyncMock(side_effect=self._dispatch)
         monkeypatch.setattr(webhook_common, "dispatch_agent_run", self.dispatch)
         self.jobs: dict[str | None, Job] = {}
@@ -1186,12 +1182,8 @@ async def test_a_run_queued_on_a_successor_thread_is_cancelled_where_it_runs(
             )
         ),
     )
-    mda_runs = Mock(cancel=AsyncMock())
-    monkeypatch.setattr(
-        type(thread_runtimes.RUNTIMES),
-        "mda",
-        property(lambda _runtimes: Mock(client=Mock(runs=mda_runs))),
-    )
+    mda_runs = Mock(cancel_run=AsyncMock())
+    monkeypatch.setattr(type(thread_runtimes.RUNTIMES), "mda", property(lambda _runtimes: mda_runs))
     queue_run = preview._dispatch
 
     async def closing(*args: object, **kwargs: object) -> dict[str, JsonValue]:
@@ -1202,7 +1194,7 @@ async def test_a_run_queued_on_a_successor_thread_is_cancelled_where_it_runs(
     await PreviewReady.run(_check_passed())
     await preview.work()
 
-    mda_runs.cancel.assert_awaited_once_with("successor", "run-1")
+    mda_runs.cancel_run.assert_awaited_once_with("successor", "run-1")
     preview.cancelled.assert_not_awaited()
 
 

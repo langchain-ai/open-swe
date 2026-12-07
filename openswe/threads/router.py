@@ -22,7 +22,9 @@ keeps working unchanged:
   interrupt or a cancel there reaches MDA as the backend acting in that conversation,
   through MDA's trusted-backend ingress, so a conversation started in Slack, Linear
   or GitHub continues here on the same thread. A copy or a cron there is refused
-  with 409, as is every write without the secret it takes.
+  with 409, as is every write without the secret it takes. A thread MDA scopes to a
+  tenant is written through the same ingress, naming its tenant and, for a run, the
+  person it acts as.
 - A thread the index does not know yet is read from the Agent Server, indexed,
   and served from then on.
 """
@@ -59,6 +61,7 @@ from openswe.dispatch import CHANNEL_METADATA_KEY, channel_of
 from openswe.sandboxes.errors import SandboxDeletedError
 from openswe.threads import index
 from openswe.threads.index import (
+    MDA_TENANT_KEY,
     IndexedThread,
     SandboxAlreadyBoundError,
     ThreadExistsError,
@@ -69,6 +72,7 @@ from openswe.threads.runtimes import (
     RUNTIMES,
     ChannelThreadError,
     ChannelWrite,
+    MdaRuntime,
     now_ms,
 )
 from openswe.threads.start_request import RunRefused
@@ -221,22 +225,21 @@ async def _refuse_channel_write(send: Send, thread: IndexedThread) -> bool:
     return True
 
 
-async def _channel_write(
+async def _write(
     send: Send, thread: IndexedThread, *, user_id: str | None = None
 ) -> ChannelWrite | None:
-    """Who a write on ``thread`` is from: the backend on its own, its channel conversation
-    for ``user_id``, or ``None`` once the write was refused because that can't be had."""
-    if channel_of(thread.metadata) is None:
-        return ChannelWrite()
+    """Who a write on ``thread`` is from (:meth:`MdaRuntime.write_for`) for ``user_id``,
+    or ``None`` once the write was refused because that can't be had."""
     try:
-        return await RUNTIMES.mda_runtime.channel_write(thread.thread_id, user_id=user_id)
+        return await RUNTIMES.mda_runtime.write_for(
+            thread.thread_id, thread.metadata, user_id=user_id
+        )
     except ChannelThreadError, httpx2.HTTPError:
         logger.warning(
-            "Can't act on an MDA channel's thread",
-            extra={"thread_id": thread.thread_id},
-            exc_info=True,
+            "Can't write a thread on MDA", extra={"thread_id": thread.thread_id}, exc_info=True
         )
-        await _refuse_channel_write(send, thread)
+        if not await _refuse_channel_write(send, thread):
+            await send_json(send, 503, {"detail": "The thread can't be written on MDA"})
         return None
 
 
@@ -347,6 +350,12 @@ class ThreadRouter:
                 send, 409, {"detail": f"Sandbox {exc} is already bound to another thread"}
             )
             return
+        except ChannelThreadError:
+            logger.warning(
+                "Can't create a thread on MDA", extra={"thread_id": thread_id}, exc_info=True
+            )
+            await send_json(send, 503, {"detail": "The thread can't be created on MDA"})
+            return
         await send_json(send, 200, thread.as_langgraph())
 
     async def _index_new(
@@ -360,7 +369,9 @@ class ThreadRouter:
 
         if if_exists == "do_nothing" and (known := await THREADS.get(thread_id)) is not None:
             return known
-        metadata = await ThreadMetadata.for_new_thread(metadata)
+        metadata = await MdaRuntime.new_thread_metadata(
+            await ThreadMetadata.for_new_thread(metadata)
+        )
         thread = await index.create(
             thread_id,
             runtime="mda",
@@ -449,10 +460,10 @@ class ThreadRouter:
                 return
         # The person the run acts as, which only the backend writes, for a run that
         # person started (``dispatch.prepare_durable_run``); never whom it is attributed
-        # to. A run that acts as no one is the channel's own.
+        # to. A run that acts as no one is the channel's, or the backend's, own.
         raw_metadata = payload.get("metadata")
         run_metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
-        write = await _channel_write(send, thread, user_id=acting_user(run_metadata))
+        write = await _write(send, thread, user_id=acting_user(run_metadata))
         if write is None:
             return
         payload["metadata"] = write.acting(run_metadata)
@@ -499,17 +510,20 @@ class ThreadRouter:
                 send, 409, {"detail": "Threads attached to an external sandbox cannot be copied"}
             )
             return
-        made = _object.validate_python(
-            await RUNTIMES.runs_on(thread.runtime).client.http.post(
-                f"/threads/{thread_id}/copy", json={}
-            )
-        )
+        made = await RUNTIMES.mda.copy(thread_id)
         copy_id = made.get("thread_id")
         if not isinstance(copy_id, str):
             raise RuntimeError("The runtime's thread copy returned no thread id")
         made_metadata = made.get("metadata")
         raw = dict(made_metadata) if isinstance(made_metadata, dict) else dict(thread.metadata)
-        metadata = {key: value for key, value in raw.items() if key not in RUN_KEYS}
+        metadata = {
+            key: value
+            for key, value in raw.items()
+            if key not in RUN_KEYS and key != MDA_TENANT_KEY
+        }
+        # MDA made the copy in the source's tenant, through the source's write.
+        if (tenant := thread.metadata.get(MDA_TENANT_KEY)) is not None:
+            metadata[MDA_TENANT_KEY] = tenant
         copied = await index.create(
             copy_id, runtime=thread.runtime, metadata=metadata, if_exists="do_nothing"
         )
@@ -525,12 +539,12 @@ class ThreadRouter:
             reads = _reads(scope["method"], rest)
             if reads:
                 write: ChannelWrite | None = ChannelWrite()
-            elif _stops_run(scope["method"], scope["path"], rest):
-                write = await _channel_write(send, thread)
-            elif await _refuse_channel_write(send, thread):
+            elif not _stops_run(scope["method"], scope["path"], rest) and (
+                await _refuse_channel_write(send, thread)
+            ):
                 return
             else:
-                write = ChannelWrite()
+                write = await _write(send, thread)
             if write is None:
                 return
             mda = RUNTIMES.mda_runtime

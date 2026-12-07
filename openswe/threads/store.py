@@ -33,12 +33,13 @@ from openswe.sandboxes.this_mac import MacSandbox
 from openswe.tasks.store import sidebar_memberships
 from openswe.threads import index
 from openswe.threads.attachments import InlineImage, ThreadAttachments
-from openswe.threads.index import IndexedThread, ThreadStatus
+from openswe.threads.index import MDA_TENANT_KEY, IndexedThread, ThreadStatus
 from openswe.threads.runtimes import (
     MDA_BLOB_CONNECTIONS,
     RUNTIMES,
     ChannelThreadError,
     ChannelWrite,
+    MdaRuntime,
     now_ms,
 )
 from openswe.threads.start_request import RunRefused, StartRequest
@@ -85,8 +86,9 @@ _REPLAY_ONLY: Final[Mapping[str, tuple[str, ...]]] = {
 
 
 def for_mda(metadata: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
-    """Metadata as MDA keeps it: there every Open SWE graph is ``open-swe``."""
-    copied = dict(metadata)
+    """Metadata as MDA keeps it: there every Open SWE graph is ``open-swe``, and the
+    thread's tenant is MDA's own ``ls_mda_tenant_id``."""
+    copied = {key: value for key, value in metadata.items() if key != MDA_TENANT_KEY}
     if "graph_id" in copied:
         copied["graph_id"] = MDA_GRAPH_ID
     return copied
@@ -232,7 +234,9 @@ class ThreadStore:
 
         if (known := await self.get(thread_id)) is not None:
             return known
-        metadata = await ThreadMetadata.for_new_thread(metadata)
+        metadata = await MdaRuntime.new_thread_metadata(
+            await ThreadMetadata.for_new_thread(metadata)
+        )
         thread = await index.create(
             thread_id,
             runtime="mda",
@@ -566,10 +570,18 @@ class ThreadStore:
         refusal = channel_write_refusal(thread) if thread is not None else None
         if refusal is not None and method not in READ_COMMANDS:
             return CommandReply.json(409, {"detail": refusal})
+        write = ChannelWrite()
         if thread is not None and thread.runtime == "mda":
             mda = RUNTIMES.mda_runtime
             if refusal is None:
-                await mda.ensure_remote_thread(thread_id)
+                try:
+                    await mda.ensure_remote_thread(thread_id)
+                    write = await mda.backend_write(thread_id, metadata=thread.metadata)
+                except ChannelThreadError:
+                    logger.warning(
+                        "Can't write a thread on MDA", extra={"thread_id": thread_id}, exc_info=True
+                    )
+                    return CommandReply.json(503, {"detail": "The thread can't be written on MDA"})
             # A channel's thread: read as Studio reads it.
             http = mda.read_http if refusal is not None else mda.http
         else:
@@ -578,7 +590,7 @@ class ThreadStore:
             response = await http.post(
                 f"/threads/{thread_id}/commands",
                 content=body,
-                headers={"Content-Type": "application/json"},
+                headers={"Content-Type": "application/json", **write.headers},
             )
         return CommandReply(
             response.status_code, response.content, response.headers.get("content-type")
@@ -605,8 +617,8 @@ class ThreadStore:
     ) -> str:
         """Start ``start`` on the thread's runtime, and return its run's id.
 
-        ``user_id`` is the Open SWE user who sent it, which a run on a channel's thread
-        acts as; without one it is the channel's own, for no person. ``trace_headers`` name
+        ``user_id`` is the Open SWE user who sent it, which a run on a channel's thread or
+        a tenant-scoped one acts as; without one it is for no person. ``trace_headers`` name
         a LangSmith trace the run nests in. A run that can't start raises
         :class:`RunRefused`.
         """
@@ -623,21 +635,19 @@ class ThreadStore:
             raise RunRefused(410, READ_ONLY)
         if thread.on_a_mac:
             thread = await self.move_off_mac(thread)
-        write = ChannelWrite()
-        if (refusal := channel_write_refusal(thread)) is not None:
-            # A run on a channel's thread: as its sender, in its conversation.
-            try:
-                write = await RUNTIMES.mda_runtime.channel_write(thread_id, user_id=user_id)
-            except ChannelThreadError, httpx2.HTTPError:
-                logger.warning(
-                    "Can't act on an MDA channel's thread",
-                    extra={"thread_id": thread_id},
-                    exc_info=True,
-                )
-                # Protocol v2 refused a start with its error, and an answer with a status.
-                code = None if start.command is not None else "invalid_argument"
-                raise RunRefused(409, refusal, code=code) from None
         mda = RUNTIMES.mda_runtime
+        # As its sender: in a channel's conversation, or in the thread's tenant.
+        try:
+            write = await mda.write_for(thread_id, thread.metadata, user_id=user_id)
+        except ChannelThreadError, httpx2.HTTPError:
+            logger.warning(
+                "Can't write a thread on MDA", extra={"thread_id": thread_id}, exc_info=True
+            )
+            # Protocol v2 refused a start with its error, and an answer with a status.
+            code = None if start.command is not None else "invalid_argument"
+            if (refusal := channel_write_refusal(thread)) is not None:
+                raise RunRefused(409, refusal, code=code) from None
+            raise RunRefused(503, "the thread can't be written on MDA", code=code) from None
         starting_ms = now_ms()
         run = await self.run_payload(
             thread_id,

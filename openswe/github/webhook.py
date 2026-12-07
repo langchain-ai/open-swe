@@ -1306,11 +1306,11 @@ class PreviewReady:
         thread = await index.get(thread_id)
         if thread is None:
             return
-        runs = RUNTIMES.runs_on(thread.runtime).client.runs
+        runs = RUNTIMES.runs_on(thread.runtime)
         for status in ("pending", "running"):
-            for run in await runs.list(thread_id, status=status, limit=100):
+            for run in await runs.runs(thread_id, status=status, limit=100):
                 if (run.get("metadata") or {}).get("reviewer_event") == "preview_ready":
-                    await runs.cancel(thread_id, run["run_id"])
+                    await runs.cancel_run(thread_id, run["run_id"])
 
     @classmethod
     async def start_job(cls, job: Job) -> None:
@@ -1401,8 +1401,8 @@ class PreviewReady:
         request_id = payload.get("request_id")
         if isinstance(request_id, str):
             mark += f":{request_id}"
-        runs = RUNTIMES.runs_on(thread.runtime).client.runs
-        recent = await runs.list(thread_id, limit=50)
+        runs = RUNTIMES.runs_on(thread.runtime)
+        recent = await runs.runs(thread_id, limit=50)
         pending_same_preview = any(
             run.get("status") in ("pending", "running")
             and (
@@ -1479,8 +1479,8 @@ class PreviewReady:
             # have looked before the run was there. A run queued on a ``local`` thread's
             # successor is on Managed Deep Agents (``succession``).
             queued_thread, queued_run = queued
-            on = runs if queued_thread == thread_id else RUNTIMES.mda.client.runs
-            await on.cancel(queued_thread, queued_run)
+            on = runs if queued_thread == thread_id else RUNTIMES.mda
+            await on.cancel_run(queued_thread, queued_run)
             return
         await cls._again(job, payload, cls.FOLLOW_UP)
 

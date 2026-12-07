@@ -4,11 +4,13 @@ The index in PostgreSQL answers every thread read. Every new thread is created a
 run on MDA; the local Agent Server keeps only the threads made before that, for
 reads, and refuses to create any thread or run (``openswe.threads.local_writes``).
 
-MDA scopes threads by owner. The backend reads through a second client that also
-says ``x-auth-scheme: langsmith``, as LangSmith Studio does, so it can read the
-threads an MDA channel owns too; every write goes through the owner-scoped one. A
-thread an MDA channel owns stays its conversation's: the backend starts, answers
-and stops runs there through MDA's trusted-backend ingress, naming that conversation.
+MDA scopes threads by owner, or by tenant. The backend reads through a second client
+that also says ``x-auth-scheme: langsmith``, as LangSmith Studio does, so it can read
+every thread; every write goes through the scoped one. A thread an MDA channel owns
+stays its conversation's: the backend starts, answers and stops runs there through
+MDA's trusted-backend ingress, naming that conversation. A thread the index records a
+tenant for (``MDA_TENANT_KEY``) is written through the same ingress, naming the tenant
+and the person a run acts as; the backend's other threads are written with its key.
 """
 
 import asyncio
@@ -20,7 +22,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
-from typing import Final, Literal
+from typing import Final, Literal, Self, cast
 from urllib.request import getproxies, proxy_bypass
 
 import httpx2
@@ -28,6 +30,7 @@ import orjson
 from langgraph_sdk import get_client
 from langgraph_sdk.client import LangGraphClient
 from langgraph_sdk.errors import NotFoundError
+from langgraph_sdk.schema import Run
 from managed_deepagents._agent_auth import AgentAuth, AgentAuthContext
 from managed_deepagents._channels.binding import handler_threads_key
 from managed_deepagents._connections import (
@@ -47,11 +50,17 @@ from openswe.agent_api.client import (
     mda_runtime_url,
     remote_run_context,
 )
-from openswe.agent_api.connections import ACTING_USER_KEY, SENDER_USER_KEY
+from openswe.agent_api.connections import ACTING_USER_KEY, SENDER_USER_KEY, TENANT_RUN_KEY
 from openswe.config import ENV, TRACE_TEAM_GROUPS
 from openswe.source_context import SourceContext
 from openswe.threads import index
-from openswe.threads.index import INDEXED_FIELDS, IndexedThread, Runtime, ThreadStatus
+from openswe.threads.index import (
+    INDEXED_FIELDS,
+    MDA_TENANT_KEY,
+    IndexedThread,
+    Runtime,
+    ThreadStatus,
+)
 from openswe.threads.start_request import RunRefused, StartRequest
 from openswe.trace_metadata import (
     BILLING_FIELDS,
@@ -81,6 +90,7 @@ _TOKEN_METADATA_KEYS: Final = (
     "ls_attribution_identifier",
     ACTING_USER_KEY,
     SENDER_USER_KEY,
+    TENANT_RUN_KEY,
     *BILLING_FIELDS,
     # The dashboard send or Slack message that started the run, which its reports time as
     # the run reaches each mark (``DashboardRunTimeline``, ``SlackRunTimeline``).
@@ -96,13 +106,17 @@ _ATTRIBUTION_KEYS: Final = BILLING_FIELDS | {SENDER_USER_KEY}
 
 # MDA's channel threads are owned by ``mda:source-thread:<provider>:<conversation key>``.
 _CHANNEL_OWNER_PREFIX: Final = "mda:source-thread:"
-# Who the backend's writes on a channel's thread that name no person's principal are
-# from: MDA's channel service principal, which owns no user connections. Keep it a
-# service id: MDA takes any other id for a person, so on Slack threads every such
-# write would share that one id's user connections.
+# Who the backend's ingress writes that name no person's principal are from: MDA's
+# channel service principal, which owns no user connections. Keep it a service id: MDA
+# takes any other id for a person, so every such write would share that one id's user
+# connections.
 CHANNEL_SERVICE_USER: Final = "mda:channel"
 # Beside ``x-mda-user-id``, the Agent Auth principal MDA's channels stamp a run's sender with.
 _PRINCIPAL_HEADER: Final = "x-mda-agent-auth-principal-id"
+# The ingress header naming a tenant, and the thread metadata MDA scopes a thread to it
+# by, which only its ingress writes.
+_TENANT_HEADER: Final = "x-mda-tenant-id"
+_TENANT_METADATA: Final = "ls_mda_tenant_id"
 # How many channel threads' conversations an ``MdaRuntime`` keeps.
 _CHANNEL_CONVERSATIONS_LIMIT: Final = 4096
 #: How long a channel thread's conversation is kept before MDA is asked again: a run
@@ -203,21 +217,41 @@ _RUN_FIELDS: Final = tuple(("select", field) for field in MdaRun.model_fields)
 
 
 class ChannelThreadError(RuntimeError):
-    """A thread an MDA channel owns that the backend can't act on: no owner, or no secret."""
+    """A thread the backend can't write through MDA's ingress: an MDA channel's thread with
+    no owner, or a thread that needs the ingress without its secret."""
 
 
 @dataclass(frozen=True)
 class ChannelWrite:
     """Who a backend write on a thread is from, as MDA is told and as its run token says.
 
-    On a channel's thread, ``headers`` are MDA's trusted-backend ingress for its
-    conversation (:meth:`MdaRuntime.channel_write`); on the backend's own threads there
-    are none, and the write is the backend key's. ``user_id`` is the Open SWE user whose
-    principal the headers name, only when they name one.
+    ``headers`` are MDA's trusted-backend ingress: for a channel's thread its
+    conversation (:meth:`MdaRuntime.channel_write`), for a thread scoped to a tenant that
+    tenant (:meth:`MdaRuntime.backend_write`). On the backend's other threads there are
+    none, and the write is the backend key's. ``user_id`` is the Open SWE user the
+    headers name, by their principal or their id, only when they name one.
     """
 
     headers: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     user_id: str | None = None
+
+    @classmethod
+    def ingress(
+        cls, secret: str, scope: Mapping[str, str], *, user: str | None, acting: str | None
+    ) -> Self:
+        """MDA's trusted-backend ingress within ``scope``, as ``user`` (MDA's channel
+        service principal without one), acting as ``acting``."""
+        headers = {
+            "x-mda-ingress-secret": secret,
+            "x-mda-user-id": user or CHANNEL_SERVICE_USER,
+            **scope,
+        }
+        return cls(MappingProxyType(headers), acting)
+
+    @property
+    def tenant(self) -> str | None:
+        """The tenant the write names, which MDA scopes a thread it creates to."""
+        return self.headers.get(_TENANT_HEADER)
 
     def acting(self, metadata: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
         """Run ``metadata`` acting as this write's person or no one, never as it asked.
@@ -225,9 +259,15 @@ class ChannelWrite:
         So the run's token, whose catalog names a person's connections only for a run
         that acts as them, always agrees with the principal MDA starts it as.
         """
-        stamped = {key: value for key, value in metadata.items() if key != ACTING_USER_KEY}
+        stamped = {
+            key: value
+            for key, value in metadata.items()
+            if key not in {ACTING_USER_KEY, TENANT_RUN_KEY}
+        }
         if self.user_id is not None:
             stamped[ACTING_USER_KEY] = self.user_id
+        if self.tenant is not None:
+            stamped[TENANT_RUN_KEY] = True
         return stamped
 
 
@@ -270,6 +310,15 @@ class _SdkThreads:
             if await self.client.runs.list(thread_id, status=status, limit=1):
                 return True
         return False
+
+    async def runs(
+        self, thread_id: str, *, status: RunStatus | None = None, limit: int
+    ) -> list[Run]:
+        """The thread's newest runs here, only those in ``status`` when given."""
+        return await self.client.runs.list(thread_id, status=status, limit=limit)
+
+    async def cancel_run(self, thread_id: str, run_id: str) -> None:
+        await self.client.runs.cancel(thread_id, run_id)
 
     async def create(self, thread_id: str, metadata: Mapping[str, JsonValue]) -> None:
         await self.client.threads.create(
@@ -488,16 +537,85 @@ class MdaRuntime:
     async def _conversation_write(
         self, secret: str, provider: str, key: str, *, user_id: str | None = None
     ) -> ChannelWrite:
-        """MDA's trusted-backend ingress for the conversation ``(provider, key)``."""
+        """MDA's trusted-backend ingress for the conversation ``(provider, key)``, as
+        ``user_id``'s principal when Agent Auth names one, else as no person."""
         principal = await self.user_principal(user_id) if user_id else None
-        headers = {
-            "x-mda-ingress-secret": secret,
-            "x-mda-user-id": principal or CHANNEL_SERVICE_USER,
-            **({_PRINCIPAL_HEADER: principal} if principal else {}),
-            "x-mda-source-provider": provider,
-            "x-mda-source-thread-id": key,
-        }
-        return ChannelWrite(MappingProxyType(headers), user_id if principal else None)
+        return ChannelWrite.ingress(
+            secret,
+            {
+                "x-mda-source-provider": provider,
+                "x-mda-source-thread-id": key,
+                **({_PRINCIPAL_HEADER: principal} if principal else {}),
+            },
+            user=principal,
+            acting=user_id if principal else None,
+        )
+
+    async def write_for(
+        self, thread_id: str, metadata: Mapping[str, JsonValue], *, user_id: str | None = None
+    ) -> ChannelWrite:
+        """Who a backend write on the thread whose index ``metadata`` this is is from:
+        its channel conversation (:meth:`channel_write`) or the backend
+        (:meth:`backend_write`), as ``user_id`` when the write is that person's."""
+        if dispatch.channel_of(metadata) is not None:
+            return await self.channel_write(thread_id, user_id=user_id)
+        return await self.backend_write(thread_id, user_id=user_id, metadata=metadata)
+
+    async def backend_write(
+        self,
+        thread_id: str,
+        *,
+        user_id: str | None = None,
+        metadata: Mapping[str, JsonValue] | None = None,
+    ) -> ChannelWrite:
+        """Who a write on one of the backend's own threads is from.
+
+        On a thread the index records a tenant for, MDA's trusted-backend ingress naming
+        that tenant and ``user_id``, which MDA resolves to the same Agent Auth principal
+        as that person's channel runs (``trusted_backend`` in its workspace). On any other
+        thread, the backend's key.
+        ``metadata`` is the thread's index metadata when the caller already read it.
+        Raises ``ChannelThreadError`` without the ingress secret, or for a tenant that is
+        not the deployment's workspace, where Agent Auth resolves ``user_id``'s principal.
+        """
+        tenant = await self.tenant_of(thread_id, metadata)
+        if tenant is None:
+            return ChannelWrite()
+        secret = ENV.MDA_SERVICE_SECRET.optional()
+        if not secret:
+            raise ChannelThreadError("No MDA_SERVICE_SECRET to write MDA's tenant-scoped threads")
+        if tenant != await self._workspace():
+            raise ChannelThreadError("A thread's tenant is not the MDA deployment's workspace")
+        return ChannelWrite.ingress(secret, {_TENANT_HEADER: tenant}, user=user_id, acting=user_id)
+
+    @staticmethod
+    async def tenant_of(
+        thread_id: str, metadata: Mapping[str, JsonValue] | None = None
+    ) -> str | None:
+        """The tenant the index records for the thread, or ``None`` for one MDA scopes by
+        owner. ``metadata`` is its index metadata when the caller already read it."""
+        if metadata is None:
+            thread = await index.get(thread_id)
+            metadata = thread.metadata if thread is not None else {}
+        tenant = metadata.get(MDA_TENANT_KEY)
+        return tenant if isinstance(tenant, str) and tenant else None
+
+    def created(self, thread_id: str, write: ChannelWrite, thread: Mapping[str, object]) -> None:
+        """Check that ``write`` created ``thread`` on MDA in its tenant, if it names one.
+
+        Raises ``ChannelThreadError`` when MDA did not scope it to that tenant, as a
+        deployment that ignores ``x-mda-tenant-id`` does.
+        """
+        if write.tenant is None:
+            return
+        metadata = thread.get("metadata")
+        scoped = metadata.get(_TENANT_METADATA) if isinstance(metadata, Mapping) else None
+        if scoped != write.tenant:
+            raise ChannelThreadError("MDA did not scope a new thread to its tenant")
+
+    def forget_thread(self, thread_id: str) -> None:
+        """Drop what is kept of a thread MDA deleted."""
+        self._mda_threads.discard(thread_id)
 
     def forget_channel_conversation(self, thread_id: str) -> None:
         """Ask MDA again which conversation owns ``thread_id`` on its next write: a run
@@ -545,7 +663,7 @@ class MdaRuntime:
         """Agent Auth in the deployment's workspace, asked with the key the backend calls
         MDA with; ``None`` without either. ``deployment_id`` to read what it owns."""
         api_key = mda_runtime_api_key()
-        workspace = ENV.MDA_WORKSPACE_ID.optional() or await resolve_tenant_id()
+        workspace = await self._workspace()
         if not api_key or not workspace:
             return None
         return AgentAuth(
@@ -560,10 +678,56 @@ class MdaRuntime:
             )
         )
 
+    @staticmethod
+    async def new_thread_metadata(metadata: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
+        """A new thread's index ``metadata``, with the MDA tenant it is created in.
+
+        The tenant is the one the server code that built ``metadata`` named (the caller's
+        authorized workspace), else Robin's sign-in workspace. None while
+        ``MDA_TENANT_SCOPED_THREADS`` is off, and none on a channel's thread, which MDA
+        scopes to its conversation. Raises ``ChannelThreadError`` with the flag on but no
+        ingress secret or sign-in workspace, or for a tenant that is not the MDA deployment's
+        workspace, where Agent Auth resolves its people's principals.
+        """
+        values = dict(metadata)
+        named = values.pop(MDA_TENANT_KEY, None)
+        if not ENV.MDA_TENANT_SCOPED_THREADS.get_bool() or dispatch.channel_of(values) is not None:
+            return values
+        if not ENV.MDA_SERVICE_SECRET.optional():
+            raise ChannelThreadError("MDA_TENANT_SCOPED_THREADS is on without MDA_SERVICE_SECRET")
+        if isinstance(named, str) and named.strip():
+            tenant = named.strip()
+        else:
+            from fastapi import HTTPException
+
+            from openswe.dashboard.langsmith_login import LANGSMITH_ORG_DISCOVERY
+
+            try:
+                _, tenant = await LANGSMITH_ORG_DISCOVERY.resolve()
+            except HTTPException as exc:
+                raise ChannelThreadError(
+                    "No sign-in workspace to scope a new MDA thread to"
+                ) from exc
+        # Refused before it is indexed: a thread indexed in a tenant MDA won't take could
+        # never be written.
+        if tenant != await MdaRuntime._workspace():
+            raise ChannelThreadError("A new thread's tenant is not the MDA deployment's workspace")
+        values[MDA_TENANT_KEY] = tenant
+        return values
+
+    @staticmethod
+    async def _workspace() -> str | None:
+        """The LangSmith workspace of the MDA deployment."""
+        return ENV.MDA_WORKSPACE_ID.optional() or await resolve_tenant_id()
+
     async def ensure_remote_thread(self, thread_id: str) -> None:
         if thread_id in self._mda_threads:
             return
-        await self.sdk().threads.create(thread_id=thread_id, if_exists="do_nothing")
+        write = await self.backend_write(thread_id)
+        made = await self.sdk().threads.create(
+            thread_id=thread_id, if_exists="do_nothing", headers=write.headers
+        )
+        self.created(thread_id, write, made)
         self._mda_threads.add(thread_id)
 
     async def interrupt_if_stopped(self, thread_id: str, run_id: str, *, starting_ms: int) -> None:
@@ -587,12 +751,7 @@ class MdaRuntime:
         extra = {"thread_id": thread_id, "run_id": run_id}
         try:
             thread = await index.get(thread_id)
-            # A channel's thread is stopped as the backend acting in its conversation.
-            write = (
-                await self.channel_write(thread_id)
-                if thread is not None and dispatch.channel_of(thread.metadata) is not None
-                else ChannelWrite()
-            )
+            write = await self.write_for(thread_id, thread.metadata if thread is not None else {})
             async with self.http as client:
                 response = await client.post(
                     f"/threads/{thread_id}/runs/{run_id}/cancel",
@@ -611,7 +770,7 @@ class MdaRuntime:
         return True
 
     async def run(self, thread_id: str, run_id: str) -> MdaRun | None:
-        async with self.http as client:
+        async with self.read_http as client:
             response = await client.get(f"/threads/{thread_id}/runs/{run_id}")
         if response.status_code == 404:
             return None
@@ -638,7 +797,7 @@ class MdaRuntime:
         """The thread's unfinished runs in the order they hold it: running, then pending oldest first."""
         active: list[MdaRun] = []
         for status in ("running", "pending"):
-            async with self.http as client:
+            async with self.read_http as client:
                 response = await client.get(
                     f"/threads/{thread_id}/runs", params={"status": status, "limit": 10}
                 )
@@ -918,8 +1077,8 @@ class MdaRuntime:
     ) -> str:
         """Create ``run``, rewritten by :meth:`run_payload`, and return its id.
 
-        On a channel's thread, ``write`` (:meth:`channel_write`) starts the run in its
-        conversation, as the person it names; without one the run is the backend's own.
+        ``write`` (:meth:`write_for`) starts the run in its channel conversation or tenant,
+        as the person it names; with no headers the run is the backend key's own.
         ``starting_ms`` is when the start was asked for, which a stop since then interrupts.
         ``trace_headers`` name the LangSmith trace the run nests in. A run MDA refuses
         raises :class:`RunRefused` with MDA's status.
@@ -945,7 +1104,8 @@ class MdaRuntime:
 
 
 class _MdaThreads(_SdkThreads):
-    """MDA's runtime: SDK writes, as the backend; reads over :attr:`MdaRuntime.read_http`.
+    """MDA's runtime: SDK writes, as the backend (:meth:`MdaRuntime.backend_write`); reads
+    over :attr:`MdaRuntime.read_http`.
 
     So the backend reads the threads an MDA channel owns too, and writes only its own.
     """
@@ -953,6 +1113,54 @@ class _MdaThreads(_SdkThreads):
     def __init__(self, runtime: MdaRuntime) -> None:
         super().__init__(runtime.sdk())
         self.runtime = runtime
+
+    async def create(self, thread_id: str, metadata: Mapping[str, JsonValue]) -> None:
+        write = await self.runtime.backend_write(thread_id)
+        made = await self.client.threads.create(
+            thread_id=thread_id,
+            if_exists="do_nothing",
+            metadata=dict(metadata),
+            headers=write.headers,
+        )
+        self.runtime.created(thread_id, write, made)
+
+    async def update(self, thread_id: str, metadata: Mapping[str, JsonValue]) -> None:
+        write = await self.runtime.backend_write(thread_id)
+        await self.client.threads.update(
+            thread_id, metadata=dict(metadata), return_minimal=True, headers=write.headers
+        )
+
+    async def delete(self, thread_id: str) -> None:
+        write = await self.runtime.backend_write(thread_id)
+        try:
+            await self.client.threads.delete(thread_id, headers=write.headers)
+        except NotFoundError:
+            pass
+        self.runtime.forget_thread(thread_id)
+
+    async def runs(
+        self, thread_id: str, *, status: RunStatus | None = None, limit: int
+    ) -> list[Run]:
+        """The thread's newest runs, read as Studio reads them, so on any thread."""
+        params = {"limit": limit, **({"status": status} if status else {})}
+        async with self.runtime.read_http as client:
+            response = await client.get(f"/threads/{thread_id}/runs", params=params)
+        response.raise_for_status()
+        return cast(list[Run], response.json())
+
+    async def cancel_run(self, thread_id: str, run_id: str) -> None:
+        """Interrupt the run as the thread's writes are (:meth:`MdaRuntime.cancel`)."""
+        if not await self.runtime.cancel(thread_id, run_id):
+            raise RuntimeError("Could not cancel an MDA run")
+
+    async def copy(self, thread_id: str) -> dict[str, JsonValue]:
+        """A copy of the thread, made as its writes are."""
+        write = await self.runtime.backend_write(thread_id)
+        return _object.validate_python(
+            await self.client.http.post(
+                f"/threads/{thread_id}/copy", json={}, headers=write.headers
+            )
+        )
 
     async def get(self, thread_id: str) -> dict[str, JsonValue] | None:
         async with self.runtime.read_http as client:

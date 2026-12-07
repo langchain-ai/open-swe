@@ -27,16 +27,20 @@ logger = logging.getLogger(__name__)
 #: Run metadata naming the Open SWE user a run acts as, whose own connections it reads.
 #: Only the backend writes it, and only for a run that person started: a channel's run,
 #: which MDA starts as its verified sender, or one they started from the dashboard on a
-#: channel's thread, which the thread router starts as their principal. The run's
+#: channel's or a tenant-scoped thread, which the backend starts as their principal. The run's
 #: ``user_id`` is whom it is attributed to, which is not whom it acts as.
 ACTING_USER_KEY: Final = "acting_user_id"
 #: Run metadata naming the Open SWE user whose own message started the run, on any thread:
 #: whom its model calls bill to (``LangSmithModelAccess``). The backend writes it under the
-#: same rule as ``ACTING_USER_KEY`` but never drops it with that key: a run on the backend's
-#: own thread starts with the backend's key, so it acts as no one, yet still bills its sender.
+#: same rule as ``ACTING_USER_KEY`` but never drops it with that key: a run on a thread the
+#: backend writes with its key acts as no one, yet still bills its sender.
 #: A run's token names it only for the person the run is billed to and, if it acts as
 #: anyone, acts as (``MdaRuntime.run_payload``).
 SENDER_USER_KEY: Final = "sender_user_id"
+#: Run metadata marking a run the backend started through MDA's tenant ingress. Such a run
+#: reads no user connections: a missing grant would interrupt it, and the dashboard can't
+#: answer that, so the PR tool keeps its dashboard sign-in fallback. Only the backend writes it.
+TENANT_RUN_KEY: Final = "mda_tenant_run"
 
 _carried: ContextVar[Mapping[str, str]] = ContextVar(
     "operation_credentials", default=MappingProxyType({})
@@ -73,11 +77,12 @@ def operation_connections(operation: str, config: RunnableConfig) -> list[Connec
 
     A person's own only when the run acts as one (``ACTING_USER_KEY``), whatever person it
     is attributed to. Any other run has no person's principal: MDA starts it as a service
-    principal, MDA's channel one (``mda:channel``) on a channel's thread and the backend
-    key's own on any other, and MDA refuses user connections to a service principal, so
+    principal, MDA's channel one (``mda:channel``) on a channel's or a tenant-scoped thread
+    and the backend key's own on any other, and MDA refuses user connections to a service principal, so
     a grant there can be neither made nor read.
     """
-    for_person = acting_user(config.get("metadata") or {}) is not None
+    metadata = config.get("metadata") or {}
+    for_person = acting_user(metadata) is not None and metadata.get(TENANT_RUN_KEY) is not True
     return [
         ref
         for read in _READ_BY.get(operation, ())

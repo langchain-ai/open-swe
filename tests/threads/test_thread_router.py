@@ -48,28 +48,11 @@ AS_THE_PERSON = {
 }
 
 
-class _Http:
-    def __init__(self, threads: _Threads) -> None:
-        self._threads = threads
-
-    async def post(self, path: str, *, json: dict[str, JsonValue]) -> dict[str, JsonValue]:
-        source = path.split("/")[2]
-        copy_id = f"{source[:-4]}copy"
-        self._threads.threads[copy_id] = {**self._threads.threads[source], "thread_id": copy_id}
-        return self._threads.threads[copy_id]
-
-
-class _Client:
-    def __init__(self, threads: _Threads) -> None:
-        self.http = _Http(threads)
-
-
 class _Threads:
     """One runtime's threads, as the router copies them."""
 
     def __init__(self, *, sealed: bool = False) -> None:
         self.threads: dict[str, dict[str, JsonValue]] = {}
-        self.client = _Client(self)
         self.reachable = True
         # The local Agent Server, which refuses every create as the sealed one does.
         self.sealed = sealed
@@ -112,6 +95,11 @@ class _Threads:
                 "updated_at": now,
             },
         )
+
+    async def copy(self, thread_id: str) -> dict[str, JsonValue]:
+        copy_id = f"{thread_id[:-4]}copy"
+        self.threads[copy_id] = {**self.threads[thread_id], "thread_id": copy_id}
+        return self.threads[copy_id]
 
     async def update(self, thread_id: str, metadata: Mapping[str, JsonValue]) -> None:
         thread = self.threads[thread_id]
@@ -926,21 +914,19 @@ async def test_without_their_principal_a_persons_run_is_the_channels_own(
     assert _token_person(harness, SENDER_USER_KEY) == USER_ID
 
 
-async def test_a_dashboard_command_on_a_channel_thread_is_its_senders(
+async def test_a_dashboard_command_is_its_senders(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("ALLOWED_GITHUB_USERS", "ada")
     monkeypatch.setenv("ALLOWED_GITHUB_ORGS", "")
     ada = await User.sign_in("github", "1", login="ada")
-    channel = {"channel": "linear"}
     machine = Principal(kind="bot")
 
-    assert await proxy._sender_user_id(Principal.of_login("ada"), "ada", channel) == str(ada.id)
-    # Only on a channel's thread, for a person Open SWE knows.
-    assert await proxy._sender_user_id(Principal.of_login("ada"), "ada", {}) is None
-    assert await proxy._sender_user_id(Principal.of_login("bob"), "bob", channel) is None
-    # A machine is no person: the write is the channel's own.
-    assert await proxy._sender_user_id(machine, "ada", channel) is None
+    assert await proxy._sender_user_id(Principal.of_login("ada"), "ada") == str(ada.id)
+    # Only for a person Open SWE knows.
+    assert await proxy._sender_user_id(Principal.of_login("bob"), "bob") is None
+    # A machine is no person: the write is the thread's own.
+    assert await proxy._sender_user_id(machine, "ada") is None
 
 
 @pytest.mark.parametrize(
