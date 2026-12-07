@@ -737,7 +737,9 @@ function OpenSweRow({
     meta: { errorTitle: "Couldn't start the Robin review" },
     onSuccess: () => {
       queryClient.setQueryData(reviewQueries.detail(pr).queryKey, (old) =>
-        old ? { ...old, status: "running" as const } : old
+        old
+          ? { ...old, status: "running" as const, auto_review_paused: false }
+          : old
       )
       void queryClient.invalidateQueries({
         queryKey: reviewQueries.detail(pr).queryKey,
@@ -745,6 +747,7 @@ function OpenSweRow({
     },
   })
   const running = detail.status === "running" || reReview.isPending
+  const autoReviewPaused = Boolean(detail.auto_review_paused) && !running
   const assessment = detail.assessment
   const canExpand = detail.findings.length > 0 || Boolean(assessment)
   // Open, the assessment card below says the risk itself.
@@ -756,6 +759,7 @@ function OpenSweRow({
       : detail.status === "error"
         ? `Review failed${detail.review_error ? `: ${detail.review_error}` : ""}`
         : [
+            autoReviewPaused ? "Auto-reviews paused" : null,
             verdict ? `Risk ${verdict.risk_score}/5` : null,
             verdict
               ? verdict.approved
@@ -819,7 +823,11 @@ function OpenSweRow({
                 disabled={running}
                 onClick={() => reReview.mutate()}
               >
-                {detail.status === "none" ? "Review" : "Re-review"}
+                {detail.status === "none"
+                  ? "Review"
+                  : autoReviewPaused
+                    ? "Resume reviews"
+                    : "Re-review"}
               </Button>
             )}
           </>

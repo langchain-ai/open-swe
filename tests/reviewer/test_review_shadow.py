@@ -166,7 +166,15 @@ async def test_a_sampled_pull_requests_shadow_follows_its_reviews_from_its_own_c
 
         await ReviewShadow.follow(control(1, head_sha="h1"), kickoff="Review", pr_title="Title")
         await ReviewShadow.follow(
-            control(1, source="github_push", head_sha="h2", re_review=True, last_reviewed_sha="h1"),
+            control(
+                1,
+                source="github_push",
+                head_sha="h2",
+                re_review=True,
+                last_reviewed_sha="h1",
+                invocation_id="control-inv-2",
+                invocation_started_at="2026-01-01T00:00:00Z",
+            ),
             kickoff="Re-review",
             pr_title="Title",
         )
@@ -207,3 +215,7 @@ async def test_a_sampled_pull_requests_shadow_follows_its_reviews_from_its_own_c
         (None, None),
         (True, "h0"),
     ]
+    # Shadow runs never inherit the control run's invocation identity.
+    assert "invocation_id" not in configurables[1]
+    assert "invocation_started_at" not in configurables[1]
+    assert started[1]["config"]["configurable"]["invocation_id"] != "control-inv-2"

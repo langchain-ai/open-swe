@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import math
 import re
 from collections.abc import Generator, Iterator, Mapping
 from contextlib import contextmanager
@@ -49,6 +50,7 @@ _run_settings: ContextVar[Settings | None] = ContextVar("run_settings", default=
 # Cap the guidelines so a runaway value can't dominate the reviewer
 # prompt. Generous enough for a detailed policy, small enough to stay bounded.
 ORG_GUIDELINES_MAX_CHARS = 10_000
+DEFAULT_AUTO_REVIEW_SPEND_LIMIT_USD = 10.0
 DEFAULT_THREAD_TITLE_MODEL, DEFAULT_THREAD_TITLE_REASONING_EFFORT = _DEFAULT_THREAD_TITLE_MODEL
 REVIEW_SCOUT_FALLBACK_MODEL = DEFAULT_REVIEW_SCOUT_MODEL
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
@@ -92,6 +94,8 @@ class SettingsUpdate(BaseModel):
     review_trace_links: bool | None = Field(
         default=None, json_schema_extra={"agent_feature_flag": True}
     )
+    review_auto_spend_limit_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    """Maximum spend (USD) on automatic push re-reviews per PR before pausing (0 disables)."""
     review_apps: list[AppRelease] | None = Field(default=None, max_length=20)
     """The apps whose review step reviews follow, each at the release an admin approved;
     managed with ``manage_review_apps``."""
@@ -207,6 +211,13 @@ class SettingsUpdate(BaseModel):
                 f"an app is an app id, the id of its release, and owner/repo names: {exc}"
             ) from None
         return list(chosen.values())
+
+    @field_validator("review_auto_spend_limit_usd", mode="before")
+    @classmethod
+    def _reject_bool_spend_limit(cls, v: object) -> object:
+        if isinstance(v, bool):
+            raise ValueError("review_auto_spend_limit_usd must be a number")
+        return v
 
     @field_validator("review_app_preview_checks")
     @classmethod
@@ -380,6 +391,7 @@ def _default_settings() -> dict[str, Any]:
         "concise_walkthrough_enabled": False,
         "pr_summaries": True,
         "review_trace_links": True,
+        "review_auto_spend_limit_usd": DEFAULT_AUTO_REVIEW_SPEND_LIMIT_USD,
         "review_apps": [],
         "review_app_preview_checks": [],
         "review_browser_domains": [],
@@ -511,6 +523,12 @@ def _audit_setting_value(field: str, value: object) -> AuditedSettingValue:
         return value
     if field in _AUDITED_INT_FIELDS and type(value) is int:
         return value
+    if (
+        field == "review_auto_spend_limit_usd"
+        and isinstance(value, (int, float))
+        and not isinstance(value, bool)
+    ):
+        return float(value)
     if field == "sandbox_github_budget_mode" and value in get_args(SandboxGitHubBudgetMode):
         return str(value)
     return "[REDACTED]"
@@ -733,6 +751,19 @@ class Settings(Mapping[str, Any]):
     def review_trace_links_enabled(self) -> bool:
         """Whether GitHub review bodies should include a LangSmith trace link."""
         return bool(self.get("review_trace_links", True))
+
+    @property
+    def review_auto_spend_limit_usd(self) -> float:
+        """Maximum spend (USD) on automatic push re-reviews per PR before pausing (0 disables)."""
+        value = self.get("review_auto_spend_limit_usd")
+        if (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(value)
+            and value >= 0
+        ):
+            return float(value)
+        return DEFAULT_AUTO_REVIEW_SPEND_LIMIT_USD
 
     @property
     def review_app_preview_checks(self) -> frozenset[str]:

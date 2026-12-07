@@ -1,11 +1,19 @@
 import { useEffect, useState } from "react"
 import { Button } from "@langchain/macaw-components/Button"
+import { Select } from "@langchain/macaw-components/Select"
 import { Switch } from "@langchain/macaw-components/Switch"
 import { Textarea } from "@langchain/macaw-components/Textarea"
 
 import { SettingsRow, SettingsSection } from "@/components/AppShell"
 import { useInstanceSettings } from "@/features/settings/lib/settingsScope"
 import { ReviewAppsSettings, ReviewBrowserSettings } from "./ReviewAppsSettings"
+
+const AUTO_REVIEW_SPEND_LIMITS_USD = [0, 5, 10, 15, 20, 30, 50]
+
+function formatUsdLimit(value: number): string {
+  if (value === 0) return "Unlimited"
+  return Number.isInteger(value) ? `$${value}` : `$${value.toFixed(2)}`
+}
 
 /** Instance review guidelines and toggles. */
 export function ReviewSettings({ canEdit }: { canEdit: boolean }) {
@@ -25,6 +33,16 @@ export function ReviewSettings({ canEdit }: { canEdit: boolean }) {
   const trimmedGuidelines = guidelinesDraft.trim()
   const savedGuidelines = (settings.data?.org_guidelines ?? "").trim()
   const guidelinesDirty = trimmedGuidelines !== savedGuidelines
+
+  const spendLimitUsd = settings.data?.review_auto_spend_limit_usd ?? 10
+  const spendLimitOptions = [
+    ...new Set([...AUTO_REVIEW_SPEND_LIMITS_USD, spendLimitUsd]),
+  ]
+    .sort((a, b) => a - b)
+    .map((value) => ({
+      value: String(value),
+      label: formatUsdLimit(value),
+    }))
 
   const toggle = (
     field: "review_draft_prs" | "pr_summaries" | "review_trace_links",
@@ -90,6 +108,23 @@ export function ReviewSettings({ canEdit }: { canEdit: boolean }) {
             label="Reviewer trace links"
             description="Link each review comment to the reviewer's own LangSmith run. Only members of your LangSmith workspace can open it."
             control={toggle("review_trace_links", "Reviewer trace links")}
+          />
+          <SettingsRow
+            label="Auto-review spend limit"
+            description="Pause automatic push re-reviews on a PR once its review spend reaches this amount and notify the PR so someone can resume them."
+            control={
+              <Select
+                aria-label="Auto-review spend limit"
+                options={spendLimitOptions}
+                value={String(spendLimitUsd)}
+                onChange={(next) => {
+                  if (next)
+                    settings.save({ review_auto_spend_limit_usd: Number(next) })
+                }}
+                disabled={!editable}
+                triggerClassName="w-28"
+              />
+            }
           />
         </div>
       </SettingsSection>

@@ -458,6 +458,8 @@ export interface RobinSettings {
   review_draft_prs: boolean
   pr_summaries: boolean
   review_trace_links: boolean
+  /** Maximum spend (USD) on automatic push re-reviews per PR before pausing (0 disables). */
+  review_auto_spend_limit_usd?: number | null
   /** The apps whose review step reviews of private repositories follow, each at the release an admin approved. */
   review_apps?: Array<AppRelease> | null
   /** Checks, by name, whose success means a pull request's preview serves its head commit. */
@@ -1051,6 +1053,7 @@ export interface ReviewSummary {
   author: string
   head_sha: string
   watch: boolean
+  auto_review_paused?: boolean
   status: "running" | "error" | "idle"
   counts: ReviewCounts
   updated_at: string | null

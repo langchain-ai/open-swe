@@ -869,6 +869,9 @@
                         "type": "integer"
                       },
                       {
+                        "type": "number"
+                      },
+                      {
                         "type": "string"
                       },
                       {
@@ -7823,6 +7826,11 @@
             "title": "Author",
             "type": "string"
           },
+          "auto_review_paused": {
+            "default": false,
+            "title": "Auto Review Paused",
+            "type": "boolean"
+          },
           "base_ref": {
             "title": "Base Ref",
             "type": "string"
@@ -9219,6 +9227,18 @@
               }
             ],
             "title": "Review Apps"
+          },
+          "review_auto_spend_limit_usd": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Auto Spend Limit Usd"
           },
           "review_browser_domains": {
             "anyOf": [

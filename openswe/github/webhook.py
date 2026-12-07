@@ -16,6 +16,7 @@ from pydantic import AliasChoices, AliasPath, BaseModel, Field, JsonValue, Valid
 
 from openswe import event_claims
 from openswe.baby_sit import handle_ci_webhook
+from openswe.dashboard.settings_cache import cached_settings
 from openswe.dispatch import channel_of
 from openswe.expedited_review.reviews import REVIEW_BODY_PREFIX
 from openswe.github.comments import GitHubAuthError
@@ -36,6 +37,7 @@ from openswe.input_messages import (
     system_input,
     system_introduction,
 )
+from openswe.invocation import new_invocation_id, with_invocation_id
 from openswe.jobs import queue
 from openswe.jobs.queue import Job
 from openswe.prompts import prompt
@@ -55,6 +57,7 @@ from openswe.review.findings import (
 from openswe.review.publish import settle_review_check_run
 from openswe.review.reconcile import reconcile_linked_findings
 from openswe.review.shadow import ReviewShadow
+from openswe.review.spend_cap import AutoReviewSpendCap
 from openswe.review_apps.outcomes import ReviewOutcomes
 from openswe.run_config import Repo, RunConfig
 from openswe.slack.client import GitHubPrRef
@@ -244,9 +247,44 @@ async def trigger_pr_review_from_ref(
             "channel_id": slack_channel_id,
             "thread_ts": slack_thread_ts,
         }
-    await common.set_reviewer_thread_metadata(
-        thread_id, pr=pr_meta, watch=True, slack_thread=slack_thread_meta, head_sha=head_sha
+    existing_metadata = await common.get_thread_metadata_safe(thread_id)
+    was_paused = bool(
+        existing_metadata
+        and (
+            existing_metadata.get("auto_review_paused") is True
+            or type(existing_metadata.get("paused_check_run_id")) is int
+        )
     )
+    await AutoReviewSpendCap.clear_paused_artifacts(
+        existing_metadata,
+        owner=pr_ref.owner,
+        repo=pr_ref.repo,
+        token=app_token,
+    )
+    await common.set_reviewer_thread_metadata(
+        thread_id,
+        pr=pr_meta,
+        watch=True,
+        slack_thread=slack_thread_meta,
+        head_sha=head_sha,
+        extra=AutoReviewSpendCap.reset_metadata(),
+    )
+    if was_paused:
+        check_run_id = await common.create_review_check_run(
+            owner=pr_ref.owner,
+            repo=pr_ref.repo,
+            head_sha=head_sha,
+            token=app_token,
+            details_url=common.dashboard_thread_url(thread_id),
+        )
+        if check_run_id is not None:
+            await common.track_review_check_run(
+                thread_id,
+                owner=pr_ref.owner,
+                repo=pr_ref.repo,
+                token=app_token,
+                check_run_id=check_run_id,
+            )
     await common.post_review_started_comment(
         thread_id=thread_id,
         owner=pr_ref.owner,
@@ -345,13 +383,36 @@ async def _dispatch_first_review_from_pr_payload(payload: dict[str, Any], *, sou
         "author": (pull_request.get("user") or {}).get("login", ""),
     }
     last_reviewed_sha = ""
+    existing_metadata: dict[str, Any] | None = None
     if payload.get("action") == "ready_for_review":
         metadata = await common.get_thread_metadata_safe(thread_id)
+        existing_metadata = metadata
         if metadata is not None and metadata.get("kind") == common.REVIEWER_THREAD_KIND:
             existing_last_reviewed_sha = metadata.get("last_reviewed_sha")
             if isinstance(existing_last_reviewed_sha, str) and existing_last_reviewed_sha:
                 if existing_last_reviewed_sha == head_sha:
-                    await common.set_reviewer_thread_metadata(thread_id, pr=pr_meta, watch=True)
+                    if (
+                        type(metadata.get("paused_comment_id")) is int
+                        or type(metadata.get("paused_check_run_id")) is int
+                    ):
+                        cleanup_token, _ = await common.reviewer_token_for_repo(
+                            repo_config,
+                            repo_private=repo_private,
+                            repo_id=repo_id,
+                        )
+                        if cleanup_token:
+                            await AutoReviewSpendCap.clear_paused_artifacts(
+                                metadata,
+                                owner=repo_config["owner"],
+                                repo=repo_config["name"],
+                                token=cleanup_token,
+                            )
+                    await common.set_reviewer_thread_metadata(
+                        thread_id,
+                        pr=pr_meta,
+                        watch=True,
+                        extra=AutoReviewSpendCap.reset_metadata(),
+                    )
                     assessment = await PublishedAssessment.withheld(
                         repo_config["owner"], repo_config["name"], pr_number, head_sha
                     )
@@ -391,8 +452,18 @@ async def _dispatch_first_review_from_pr_payload(payload: dict[str, Any], *, sou
     ):
         return
 
+    await AutoReviewSpendCap.clear_paused_artifacts(
+        existing_metadata,
+        owner=repo_config["owner"],
+        repo=repo_config["name"],
+        token=app_token,
+    )
     await common.set_reviewer_thread_metadata(
-        thread_id, pr=pr_meta, watch=True, head_sha=head_sha, extra={"review_base_sha": base_sha}
+        thread_id,
+        pr=pr_meta,
+        watch=True,
+        head_sha=head_sha,
+        extra={"review_base_sha": base_sha, **AutoReviewSpendCap.reset_metadata()},
     )
 
     check_run_id = await common.create_review_check_run(
@@ -596,6 +667,14 @@ async def process_github_pr_close(payload: dict[str, Any]) -> None:
             return
         desired_watch = False
     else:
+        if action == "reopened" and metadata.get("auto_review_paused") is True:
+            common.logger.info(
+                "PR %s/%s#%s reopened while automatic reviews are paused; keeping watch off",
+                repo_config.get("owner"),
+                repo_config.get("name"),
+                pr_number,
+            )
+            return
         desired_watch = action == "reopened"
     if metadata.get("watch") == desired_watch:
         return
@@ -867,6 +946,28 @@ async def _process_github_head_update(
         )
         return
 
+    cap = AutoReviewSpendCap.from_metadata(
+        metadata, limit_usd=(await cached_settings()).review_auto_spend_limit_usd
+    )
+    if cap.reached:
+        await cap.pause(
+            thread_id=thread_id,
+            owner=repo_config["owner"],
+            repo=repo_config["name"],
+            pr_number=pr_number,
+            head_sha=head_sha,
+            token=app_token,
+        )
+        common.logger.info(
+            "Paused automatic reviews for %s/%s#%s after spending $%.2f (limit $%.2f)",
+            repo_config["owner"],
+            repo_config["name"],
+            pr_number,
+            cap.allowance_spend_usd,
+            cap.limit_usd,
+        )
+        return
+
     thread_id = await succession.succeed(thread_id, restart_deleted=True)
     langgraph_client = common.get_client(url=common.LANGGRAPH_URL)
     if not await common.ensure_thread_exists_for_metadata(
@@ -900,8 +1001,13 @@ async def _process_github_head_update(
         "base_ref": base_ref,
         "author": pull_request.author,
     }
+    invocation_id = new_invocation_id()
     await common.set_reviewer_thread_metadata(
-        thread_id, pr=pr_meta, watch=True, head_sha=head_sha, extra={"review_base_sha": base_sha}
+        thread_id,
+        pr=pr_meta,
+        watch=True,
+        head_sha=head_sha,
+        extra={"review_base_sha": base_sha, **cap.track_metadata(metadata, invocation_id)},
     )
 
     # GitHub only shows check runs on a PR's current head commit, so the check
@@ -929,19 +1035,22 @@ async def _process_github_head_update(
         f"{head_sha}. Reconcile existing findings against the new diff, add any "
         f"net-new findings, and call `publish_review` once you're done."
     )
-    configurable = await common.build_reviewer_configurable(
-        source="github_push",
-        github_login=context.actor,
-        github_user_id=context.actor_id,
-        repo_config=repo_config,
-        pr_number=pr_number,
-        pr_url=pr_url,
-        base_sha=base_sha,
-        head_sha=head_sha,
-        branch_name=head_ref,
-        repo_private=repo_private,
-        re_review=True,
-        last_reviewed_sha=last_reviewed_sha if isinstance(last_reviewed_sha, str) else "",
+    configurable = with_invocation_id(
+        await common.build_reviewer_configurable(
+            source="github_push",
+            github_login=context.actor,
+            github_user_id=context.actor_id,
+            repo_config=repo_config,
+            pr_number=pr_number,
+            pr_url=pr_url,
+            base_sha=base_sha,
+            head_sha=head_sha,
+            branch_name=head_ref,
+            repo_private=repo_private,
+            re_review=True,
+            last_reviewed_sha=last_reviewed_sha if isinstance(last_reviewed_sha, str) else "",
+        ),
+        invocation_id,
     )
 
     common.logger.info("Dispatching push re-review run for thread %s", thread_id)

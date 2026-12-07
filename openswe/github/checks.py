@@ -35,7 +35,7 @@ REVIEW_CHECK_TIMEOUT: Final = timedelta(hours=1)
 
 _GITHUB_API_BASE = GITHUB_API_BASE
 
-CheckConclusion = Literal["success", "neutral", "failure"]
+CheckConclusion = Literal["success", "neutral", "failure", "action_required"]
 
 
 def _utc_now_iso() -> str:
@@ -49,22 +49,27 @@ async def create_review_check_run(
     head_sha: str,
     token: str,
     details_url: str | None = None,
+    conclusion: CheckConclusion | None = None,
+    title: str = "Review in progress",
+    summary: str = "Robin is reviewing this pull request…",
 ) -> int | None:
-    """Create an in-progress ``Robin Review`` check run on ``head_sha``.
+    """Create a ``Robin Review`` check run on ``head_sha``.
 
-    Returns the check run id, or ``None`` on any failure (most commonly the
-    App lacking the Checks permission).
+    Starts in-progress unless ``conclusion`` is given, in which case the check
+    is created already completed. Returns the check run id, or ``None`` on any
+    failure (most commonly the App lacking the Checks permission).
     """
+    now = _utc_now_iso()
     payload: dict[str, object] = {
         "name": REVIEW_CHECK_RUN_NAME,
         "head_sha": head_sha,
-        "status": "in_progress",
-        "started_at": _utc_now_iso(),
-        "output": {
-            "title": "Review in progress",
-            "summary": "Robin is reviewing this pull request…",
-        },
+        "status": "completed" if conclusion is not None else "in_progress",
+        "started_at": now,
+        "output": {"title": title, "summary": summary},
     }
+    if conclusion is not None:
+        payload["conclusion"] = conclusion
+        payload["completed_at"] = now
     if details_url:
         payload["details_url"] = details_url
     url = f"{_GITHUB_API_BASE}/repos/{owner}/{repo}/check-runs"

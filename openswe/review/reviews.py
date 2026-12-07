@@ -164,6 +164,7 @@ class ReviewSummary(BaseModel):
     author: str
     head_sha: str
     watch: bool
+    auto_review_paused: bool = False
     status: Literal["running", "error", "idle"]
     counts: ReviewCounts
     updated_at: str | None = None
@@ -212,6 +213,7 @@ def _thread_review_summary(
         "author": pr.get("author") if isinstance(pr.get("author"), str) else "",
         "head_sha": metadata.get("head_sha") or "",
         "watch": bool(metadata.get("watch")),
+        "auto_review_paused": bool(metadata.get("auto_review_paused")),
         "status": _run_status(thread, metadata),
         "counts": _finding_counts(findings),
         "updated_at": updated_at if isinstance(updated_at, str) else None,
@@ -707,6 +709,7 @@ def _unreviewed_summary(
         "author": (author.get("login") or "") if isinstance(author, dict) else "",
         "head_sha": (pr_payload.get("head") or {}).get("sha") or "",
         "watch": False,
+        "auto_review_paused": False,
         "status": "none",
         "counts": _finding_counts([]),
         "updated_at": pr_payload.get("updated_at"),

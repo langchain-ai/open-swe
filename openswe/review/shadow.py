@@ -43,7 +43,14 @@ logger = logging.getLogger(__name__)
 
 _SENDER_ID = "system:review-shadow"
 # Keys of the control run's configurable a shadow run must not inherit.
-_CONTROL_ONLY_KEYS = ("slack_thread", "re_review", "last_reviewed_sha")
+_CONTROL_ONLY_KEYS = (
+    "slack_thread",
+    "re_review",
+    "last_reviewed_sha",
+    "invocation_id",
+    "prepare_run_id",
+    "invocation_started_at",
+)
 
 
 class ShadowPublication(TypedDict):

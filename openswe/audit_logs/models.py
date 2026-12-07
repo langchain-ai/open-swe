@@ -14,7 +14,7 @@ from openswe.database.orm import Base
 from openswe.expedited_review.eligibility import ExcludedHunk, Exclusion
 
 # A value shown as itself (a toggle, a number, an option of a fixed set) or redacted.
-AuditedSettingValue = bool | int | str | None
+AuditedSettingValue = bool | int | float | str | None
 
 
 class SettingsChange(TypedDict):

@@ -786,3 +786,219 @@ async def test_binary_patch_comparison(old_blob: str, new_blob: str, unchanged: 
             )
             is unchanged
         )
+
+
+@pytest.mark.asyncio
+async def test_push_event_pauses_when_auto_review_spend_cap_reached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://robin.example.com")
+    payload = _push_payload(ref="refs/heads/feat-x", after="newsha")
+    pr = {
+        "number": 7,
+        "html_url": "https://github.com/lc/repo/pull/7",
+        "title": "T",
+        "head": {"sha": "newsha", "ref": "feat-x"},
+        "base": {"sha": "basesha", "ref": "main"},
+    }
+    fake_client = MagicMock()
+    fake_client.runs.create = AsyncMock()
+    metadata = {
+        "kind": "reviewer",
+        "watch": True,
+        "auto_review_invocation_ids": ["auto-1", "auto-2"],
+        "run_cost_usd:initial-1": 25.0,
+        "run_cost_usd:auto-1": 6.25,
+        "run_cost_usd:auto-2": 4.0,
+    }
+    with (
+        patch("openswe.webhooks.common.is_repo_auto_review_enabled", AsyncMock(return_value=True)),
+        patch(
+            "openswe.webhooks.common.get_github_app_installation_token_with_expiry",
+            AsyncMock(return_value=("t", None)),
+        ),
+        patch("openswe.webhooks.common.fetch_open_pr_for_branch", AsyncMock(return_value=pr)),
+        patch(
+            "openswe.webhooks.common.get_thread_metadata_safe",
+            AsyncMock(return_value=metadata),
+        ),
+        patch("openswe.review.spend_cap.set_reviewer_thread_metadata", AsyncMock()) as set_meta,
+        patch(
+            "openswe.review.spend_cap.create_review_check_run", AsyncMock(return_value=777)
+        ) as create_check,
+        patch(
+            "openswe.review.spend_cap.post_status_comment", AsyncMock(return_value=555)
+        ) as post_comment,
+        patch("openswe.webhooks.common.get_client", return_value=fake_client),
+    ):
+        await github_webhooks.process_github_push_event(payload)
+
+    fake_client.runs.create.assert_not_called()
+    assert set_meta.await_args_list[0].kwargs["watch"] is False
+    assert set_meta.await_args_list[0].kwargs["extra"] == {"auto_review_paused": True}
+    assert set_meta.await_args_list[1].kwargs["extra"] == {
+        "paused_check_run_id": 777,
+        "paused_comment_id": 555,
+    }
+    assert create_check.await_args is not None
+    assert create_check.await_args.kwargs["conclusion"] == "action_required"
+    assert post_comment.await_args is not None
+    body = post_comment.await_args.kwargs["body"]
+    assert "$10.25" in body
+    assert "https://robin.example.com/reviews/lc/repo/pull/7" in body
+
+
+@pytest.mark.asyncio
+async def test_push_event_ignores_initial_or_manual_spend_and_rolls_settled_costs() -> None:
+    payload = _push_payload(ref="refs/heads/feat-x", after="newsha")
+    pr = {
+        "number": 7,
+        "html_url": "https://github.com/lc/repo/pull/7",
+        "title": "T",
+        "head": {"sha": "newsha", "ref": "feat-x"},
+        "base": {"sha": "basesha", "ref": "main"},
+    }
+    fake_client = MagicMock()
+    fake_client.runs.create = AsyncMock(return_value={"run_id": "r1"})
+    metadata = {
+        "kind": "reviewer",
+        "watch": True,
+        "auto_review_settled_spend_usd": 1.5,
+        "auto_review_invocation_ids": ["priced-auto", "unpriced-auto"],
+        "run_cost_usd:manual-or-initial": 25.0,
+        "run_cost_usd:priced-auto": 2.25,
+    }
+    with (
+        patch("openswe.webhooks.common.is_repo_auto_review_enabled", AsyncMock(return_value=True)),
+        patch(
+            "openswe.webhooks.common.get_github_app_installation_token_with_expiry",
+            AsyncMock(return_value=("t", None)),
+        ),
+        patch("openswe.webhooks.common.fetch_open_pr_for_branch", AsyncMock(return_value=pr)),
+        patch(
+            "openswe.webhooks.common.get_thread_metadata_safe",
+            AsyncMock(return_value=metadata),
+        ),
+        patch(
+            "openswe.webhooks.common.ensure_thread_exists_for_metadata",
+            AsyncMock(return_value=True),
+        ),
+        patch("openswe.webhooks.common.fetch_pr_review_threads", AsyncMock(return_value=[])),
+        patch("openswe.webhooks.common.reconcile_findings_with_review_threads", AsyncMock()),
+        patch("openswe.webhooks.common.set_reviewer_thread_metadata", AsyncMock()) as set_meta,
+        patch("openswe.webhooks.common.create_review_check_run", AsyncMock(return_value=None)),
+        patch("openswe.webhooks.common.get_client", return_value=fake_client),
+    ):
+        await github_webhooks.process_github_push_event(payload)
+
+    assert fake_client.runs.create.await_args is not None
+    dispatched_id = fake_client.runs.create.await_args.kwargs["config"]["configurable"][
+        "invocation_id"
+    ]
+    tracked_calls = [
+        c.kwargs["extra"]
+        for c in set_meta.await_args_list
+        if "auto_review_invocation_ids" in (c.kwargs.get("extra") or {})
+    ]
+    assert tracked_calls == [
+        {
+            "review_base_sha": "basesha",
+            "auto_review_settled_spend_usd": 3.75,
+            "auto_review_invocation_ids": ["unpriced-auto", dispatched_id],
+            "auto_review_paused": False,
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_manual_review_resets_spend_allowance_and_replaces_paused_check() -> None:
+    from openswe.slack.client import GitHubPrRef
+
+    pr_ref = GitHubPrRef(owner="lc", repo="repo", number=7, url="https://github.com/lc/repo/pull/7")
+    pr_meta = {
+        "draft": False,
+        "title": "T",
+        "html_url": pr_ref.url,
+        "user": {"login": "alice"},
+        "base": {"sha": "basesha", "ref": "main", "repo": {"private": True, "id": 1}},
+        "head": {"sha": "headsha", "ref": "feat-x"},
+    }
+    existing = {
+        "kind": "reviewer",
+        "watch": False,
+        "auto_review_paused": True,
+        "paused_comment_id": 555,
+        "paused_check_run_id": 777,
+        "auto_review_settled_spend_usd": 12.5,
+        "auto_review_invocation_ids": ["auto-1"],
+    }
+    with (
+        patch("openswe.webhooks.common.is_repo_allowed", return_value=True),
+        patch(
+            "openswe.webhooks.common.get_github_app_installation_token_with_expiry",
+            AsyncMock(return_value=("t", None)),
+        ),
+        patch("openswe.webhooks.common.fetch_github_pr_metadata", AsyncMock(return_value=pr_meta)),
+        patch(
+            "openswe.webhooks.common.ensure_thread_exists_for_metadata",
+            AsyncMock(return_value=True),
+        ),
+        patch(
+            "openswe.webhooks.common.get_thread_metadata_safe",
+            AsyncMock(return_value=existing),
+        ),
+        patch("openswe.review.spend_cap.delete_status_comment", AsyncMock()) as delete_comment,
+        patch(
+            "openswe.review.spend_cap.complete_review_check_run", AsyncMock(return_value=True)
+        ) as complete_check,
+        patch(
+            "openswe.webhooks.common.create_review_check_run", AsyncMock(return_value=888)
+        ) as create_check,
+        patch("openswe.webhooks.common.track_review_check_run", AsyncMock()) as track_check,
+        patch("openswe.webhooks.common.set_reviewer_thread_metadata", AsyncMock()) as set_meta,
+        patch("openswe.webhooks.common.post_review_started_comment", AsyncMock()),
+        patch("openswe.webhooks.common.build_reviewer_configurable", AsyncMock(return_value={})),
+        patch(
+            "openswe.webhooks.common.dispatch_agent_run", AsyncMock(return_value={"run_id": "r1"})
+        ),
+        patch("openswe.webhooks.common.store_current_reviewer_run_id", AsyncMock()),
+        patch("openswe.github.webhook.ReviewShadow.follow", AsyncMock()),
+        patch("openswe.webhooks.common.get_client", return_value=MagicMock()),
+    ):
+        result = await github_webhooks.trigger_pr_review_from_ref(
+            pr_ref, source="dashboard", github_login="alice", allow_draft=True
+        )
+
+    assert result["success"] is True
+    delete_comment.assert_awaited_once_with(owner="lc", repo="repo", comment_id=555, token="t")
+    assert complete_check.await_args is not None
+    assert complete_check.await_args.kwargs["check_run_id"] == 777
+    assert complete_check.await_args.kwargs["conclusion"] == "neutral"
+    create_check.assert_awaited_once()
+    track_check.assert_awaited_once()
+    assert track_check.await_args.kwargs["check_run_id"] == 888
+    assert set_meta.await_args is not None
+    assert set_meta.await_args.kwargs["watch"] is True
+    assert set_meta.await_args.kwargs["extra"] == {
+        "auto_review_settled_spend_usd": 0.0,
+        "auto_review_invocation_ids": [],
+        "auto_review_paused": False,
+        "paused_comment_id": None,
+        "paused_check_run_id": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_pr_reopened_keeps_auto_review_paused() -> None:
+    set_meta = AsyncMock()
+    with (
+        patch(
+            "openswe.webhooks.common.get_thread_metadata_safe",
+            AsyncMock(
+                return_value={"kind": "reviewer", "watch": False, "auto_review_paused": True}
+            ),
+        ),
+        patch("openswe.webhooks.common.set_reviewer_thread_metadata", set_meta),
+    ):
+        await github_webhooks.process_github_pr_close(_pr_close_payload(action="reopened"))
+    set_meta.assert_not_awaited()
