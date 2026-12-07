@@ -77,7 +77,7 @@ export function pullRequestStanding(
       headline:
         status === undefined
           ? "Checking where this stands…"
-          : "Open. GitHub didn't say whether it can merge.",
+          : "Open. Couldn't load its status from GitHub.",
       details,
       next: null,
     }

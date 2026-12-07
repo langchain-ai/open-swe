@@ -92,8 +92,11 @@ export function usePullRequestStanding(pr: PullRequestRef) {
   const statusQuery = useReviewStatus(pr)
   const open = useOpenConversations(pr)
   if (!detail) return null
-  // Undefined while loading; null once GitHub couldn't say.
-  const status = statusQuery.isError ? null : statusQuery.data
+  // Undefined while loading; null once it couldn't be read. A failed refetch keeps the last read.
+  const status =
+    statusQuery.isError && statusQuery.data === undefined
+      ? null
+      : statusQuery.data
   return {
     detail,
     status,
