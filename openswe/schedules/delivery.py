@@ -22,7 +22,7 @@ from openswe.slack.markdown import markdown_blocks, markdown_to_mrkdwn
 from openswe.slack.records import lookup_slack_thread_id
 from openswe.threads.identity import ThreadIdentity
 from openswe.users import User
-from openswe.utils.dashboard_links import dashboard_base_url, dashboard_thread_url
+from openswe.utils.dashboard_links import DashboardLinks, dashboard_thread_url
 
 logger = logging.getLogger(__name__)
 
@@ -131,7 +131,7 @@ class CreatorDelivery:
 
     def _footer(self) -> str:
         name = escape(self.schedule_name)
-        if base_url := dashboard_base_url():
+        if base_url := DashboardLinks.base_url():
             url = f"{base_url}/agents/automations/{quote(self.schedule_id, safe='')}"
             name = f"<{url}|{name}>"
         parts = [f"From the automation *{name}*"]

@@ -17,7 +17,7 @@ from openswe.slack.dm import DmOrigin, post_dm
 from openswe.slack.http import SlackRequestError
 from openswe.ui_invalidations.topics import Topic
 from openswe.users import User
-from openswe.utils.dashboard_links import dashboard_base_url
+from openswe.utils.dashboard_links import DashboardLinks
 
 logger = logging.getLogger(__name__)
 JOB_KIND = "notification-fallback"
@@ -39,10 +39,7 @@ class AppNotification(BaseModel):
     @property
     def path(self) -> str | None:
         """The in-app route for ``url``; ``None`` when it points outside the dashboard."""
-        base = dashboard_base_url()
-        if not base or not self.url.startswith(f"{base}/"):
-            return None
-        return self.url.removeprefix(base)
+        return DashboardLinks.route(self.url)
 
     @classmethod
     async def send(

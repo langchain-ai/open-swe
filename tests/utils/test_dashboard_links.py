@@ -1,9 +1,13 @@
 import pytest
 
 from openswe.utils.dashboard_links import (
+    DashboardLinks,
+    dashboard_base_url,
+    dashboard_plan_url,
     dashboard_review_pr_url,
     dashboard_review_url,
     dashboard_thread_id,
+    dashboard_thread_url,
 )
 
 
@@ -94,3 +98,28 @@ def test_dashboard_review_pr_url_rejects_other_urls(
 ) -> None:
     monkeypatch.setenv("DASHBOARD_BASE_URL", "https://openswe.example")
     assert dashboard_review_pr_url(locator) is None
+
+
+def test_links_open_robin_in_langsmith_and_parse_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    mount = "https://smith.example/o/ws-1/robin"
+    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://robin.example")
+    monkeypatch.setenv("DASHBOARD_ALLOWED_ORIGINS", "https://smith.example")
+    monkeypatch.setenv("DASHBOARD_LINK_BASE_URL", f"{mount}/")
+
+    thread = dashboard_thread_url("thread-1")
+    review = dashboard_review_url("Org", "repo.js", 12)
+    assert thread == f"{mount}/agents/thread-1"
+    assert dashboard_plan_url("thread-1") == f"{mount}/agents/thread-1/plan"
+    assert review == f"{mount}/reviews/Org/repo.js/pull/12"
+    assert dashboard_base_url() == "https://robin.example"
+
+    assert dashboard_thread_id(f"<{thread}|Open in Robin>") == "thread-1"
+    assert dashboard_thread_id("https://robin.example/agents/thread-2") == "thread-2"
+    assert dashboard_review_pr_url(review or "") == "https://github.com/Org/repo.js/pull/12"
+    assert DashboardLinks.route(f"{mount}?tab=1") == "/?tab=1"
+    for elsewhere in (
+        "https://smith.example/agents/thread-1",
+        "https://smith.example/o/ws-1/projects/agents/thread-1",
+        "https://smith.example/o/ws-1/robinx/agents/thread-1",
+    ):
+        assert dashboard_thread_id(elsewhere) is None

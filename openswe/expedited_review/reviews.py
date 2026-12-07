@@ -8,7 +8,7 @@ from openswe.github.http import GitHubClient, GitHubError, GitHubSignInRequired
 from openswe.github.pull_request_status import PullRequestClient
 from openswe.human_review.requests import HumanReviewParticipant, HumanReviewRequest
 from openswe.slack.client import get_slack_permalink
-from openswe.utils.dashboard_links import dashboard_base_url
+from openswe.utils.dashboard_links import DashboardLinks
 
 logger = logging.getLogger(__name__)
 
@@ -17,7 +17,7 @@ REVIEW_BODY_PREFIX = "Approved in Slack via"
 
 
 def settings_hint(action: str, path: str = "/my-settings") -> str:
-    base = dashboard_base_url()
+    base = DashboardLinks.base_url()
     return f"{action}: {base}{path}" if base else f"{action} in your Robin settings."
 
 

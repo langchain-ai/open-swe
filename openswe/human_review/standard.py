@@ -86,7 +86,7 @@ from openswe.slack.thread_owner import ThreadOwnerGone, WakeWorkflow, wake_threa
 from openswe.threads import index
 from openswe.threads.runtimes import RUNTIMES
 from openswe.users import User
-from openswe.utils.dashboard_links import dashboard_base_url
+from openswe.utils.dashboard_links import DashboardLinks
 from openswe.utils.json_types import JsonObject
 from openswe.utils.preview import skip_on_preview
 from openswe.utils.startup_trace import apm_span
@@ -949,7 +949,7 @@ async def assign(
         where = "review card" if added.has_card else "Slack post"
         card = f" (<{permalink}|{where}>)" if permalink else ""
         dm_text = f"Robin picked you to review {label} *{escape(pr.title)}*{card}.{why}{deadline}"
-        if not replace and (base := dashboard_base_url()):
+        if not replace and (base := DashboardLinks.base_url()):
             dm_text += f" <{base}/my-settings/agent|Turn off automatic review picks>."
         origin = added.dm_origin
         sent = await send_dm_with_location(

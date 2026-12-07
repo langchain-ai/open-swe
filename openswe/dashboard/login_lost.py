@@ -39,13 +39,13 @@ async def login_lost(user_id: UUID | None) -> None:
         return
     from openswe.notifications.service import AppNotification
     from openswe.users import User
-    from openswe.utils.dashboard_links import dashboard_base_url
+    from openswe.utils.dashboard_links import DashboardLinks
 
     try:
         person = await User.get(user_id)
         if person is None:
             return
-        url = dashboard_base_url() or ""
+        url = DashboardLinks.base_url()
         link = f"<{url}|sign in to Robin again>" if url else "sign in to Robin again"
         await AppNotification.send(
             person,

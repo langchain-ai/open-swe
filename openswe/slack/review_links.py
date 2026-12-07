@@ -7,7 +7,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import cast
 
-from openswe.utils.dashboard_links import dashboard_base_url, dashboard_review_url
+from openswe.utils.dashboard_links import DashboardLinks, dashboard_review_url
 
 _PRESERVE_GITHUB_LINKS: ContextVar[bool] = ContextVar("preserve_github_links", default=False)
 
@@ -103,7 +103,7 @@ async def pr_review_links(
     """Show displayed PR links as the review page plus a GitHub link, keeping button values."""
     if (
         _PRESERVE_GITHUB_LINKS.get()
-        or not dashboard_base_url()
+        or not DashboardLinks.base_url()
         or "github.com/" not in (text + str(blocks)).lower()
     ):
         return text, blocks

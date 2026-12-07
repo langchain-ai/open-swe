@@ -48,7 +48,7 @@ from openswe.plugins.records import (
 from openswe.review_apps.triage import AppTriage
 from openswe.run_config import RunConfig
 from openswe.sandboxes.state import get_sandbox_backend
-from openswe.utils.dashboard_links import dashboard_base_url
+from openswe.utils.dashboard_links import DashboardLinks
 from openswe.utils.json_types import JsonObject
 
 # Where a review's browser saves the screenshots run code takes, in the run's sandbox.
@@ -177,7 +177,7 @@ class ReviewApp:
         return cls(release.app, release.id, manifest.name, manifest.display_name, step)
 
     def result_url(self, repository: str, number: int) -> str | None:
-        base = dashboard_base_url()
+        base = DashboardLinks.base_url()
         if not base or self.step.path is None:
             return None
         repository = normalize_repo_full_name(repository).lower()

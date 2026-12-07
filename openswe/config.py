@@ -375,6 +375,14 @@ ENV.var(
     "the dashboard (bundled build or DASHBOARD_DEV_SERVER_URL).",
 )
 ENV.var(
+    "DASHBOARD_LINK_BASE_URL",
+    "Base URL of the dashboard links Robin sends (Slack, GitHub, notifications), when another "
+    "frontend serves the same routes, e.g. https://smith.langchain.com/o/<workspace>/robin for "
+    "Robin in LangSmith; defaults to DASHBOARD_BASE_URL, which keeps serving sign-in, CORS and "
+    "the desktop app. A browser opening these links must have its origin in "
+    "DASHBOARD_ALLOWED_ORIGINS.",
+)
+ENV.var(
     "SANDBOX_PUBLIC_BASE_URL",
     "Public HTTPS URL sandboxes reach the backend through, for its proxy callback and tool "
     "channel; defaults to DASHBOARD_API_BASE_URL. Use the ngrok URL when the backend runs on "

@@ -162,9 +162,67 @@ def dashboard_is_same_origin() -> bool:
     return frontend is not None and frontend == _origin(dashboard_api_base_url())
 
 
+class DashboardLinks:
+    """Where links sent outside a request (Slack, GitHub, notifications, prompts) open Robin.
+
+    ``DASHBOARD_LINK_BASE_URL`` points them at another frontend that serves the same
+    routes, such as Robin mounted in LangSmith
+    (``https://smith.langchain.com/o/<workspace>/robin``). Without it they open
+    ``dashboard_base_url()``, which serves sign-in, CORS and the desktop app either way.
+    """
+
+    @staticmethod
+    def base_url() -> str:
+        """Base URL of the links this deployment sends."""
+        explicit = ENV.DASHBOARD_LINK_BASE_URL.optional()
+        return explicit.rstrip("/") if explicit else dashboard_base_url()
+
+    @classmethod
+    def route(cls, url: str) -> str | None:
+        """The dashboard route (path, query and fragment) ``url`` opens, or None.
+
+        Accepts links under ``base_url()`` and URLs on any origin that serves the dashboard.
+        """
+        try:
+            parsed = urlsplit(url)
+            has_credentials = parsed.username is not None or parsed.password is not None
+        except ValueError:
+            return None
+        origin = _origin(url)
+        if has_credentials or origin is None:
+            return None
+        link_base = cls.base_url()
+        path = cls._path_under(link_base, origin, parsed.path)
+        if path is None:
+            path = cls._path_under(dashboard_base_url(), origin, parsed.path)
+        if (
+            path is None
+            and origin in _dashboard_origins()
+            # Not other pages on a separate link frontend, such as the rest of LangSmith.
+            and (link_base == dashboard_base_url() or origin != _origin(link_base))
+        ):
+            path = parsed.path or "/"
+        if path is None:
+            return None
+        return (
+            path
+            + (f"?{parsed.query}" if parsed.query else "")
+            + (f"#{parsed.fragment}" if parsed.fragment else "")
+        )
+
+    @staticmethod
+    def _path_under(base: str, origin: str, path: str) -> str | None:
+        if not base or origin != _origin(base):
+            return None
+        prefix = urlsplit(base).path.rstrip("/")
+        if path.rstrip("/") == prefix:
+            return "/"
+        return path.removeprefix(prefix) if path.startswith(f"{prefix}/") else None
+
+
 def dashboard_thread_url(thread_id: str) -> str | None:
     """Build the dashboard thread URL for a given thread id."""
-    base_url = dashboard_base_url()
+    base_url = DashboardLinks.base_url()
     if not base_url or not thread_id:
         return None
     return f"{base_url}/agents/{quote(thread_id, safe='')}"
@@ -190,14 +248,12 @@ def dashboard_thread_id(locator: str) -> str | None:
         return None
     if not parsed.scheme and not parsed.netloc:
         return value if "/" not in value and "?" not in value and "#" not in value else None
-    if (
-        parsed.scheme not in {"http", "https"}
-        or not parsed.netloc
-        or has_credentials
-        or _origin(value) not in _dashboard_origins()
-    ):
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc or has_credentials:
         return None
-    segments = parsed.path.split("/")
+    route = DashboardLinks.route(value)
+    if route is None:
+        return None
+    segments = urlsplit(route).path.split("/")
     if len(segments) not in {3, 4} or segments[:2] != ["", "agents"]:
         return None
     if len(segments) == 4 and segments[3] != "plan":
@@ -213,7 +269,7 @@ def dashboard_thread_id(locator: str) -> str | None:
 
 def dashboard_plan_url(thread_id: str) -> str | None:
     """Build the dashboard plan-review URL for a given thread id."""
-    base_url = dashboard_base_url()
+    base_url = DashboardLinks.base_url()
     if not base_url or not thread_id:
         return None
     return f"{base_url}/agents/{quote(thread_id, safe='')}/plan"
@@ -229,7 +285,7 @@ def dashboard_workflow_approval_url(thread_id: str, fingerprint: str) -> str | N
 
 def dashboard_review_url(owner: str, repo: str, pr_number: int) -> str | None:
     """Build the dashboard review-detail URL for a PR."""
-    base_url = dashboard_base_url()
+    base_url = DashboardLinks.base_url()
     if not base_url or not owner or not repo or not pr_number:
         return None
     return (
@@ -240,17 +296,10 @@ def dashboard_review_url(owner: str, repo: str, pr_number: int) -> str | None:
 
 def dashboard_review_pr_url(locator: str) -> str | None:
     """Resolve a review URL on a configured dashboard origin to its canonical GitHub PR."""
-    try:
-        parsed = urlsplit(locator)
-    except ValueError:
+    route = DashboardLinks.route(locator)
+    if route is None:
         return None
-    if (
-        parsed.username is not None
-        or parsed.password is not None
-        or _origin(locator) not in _dashboard_origins()
-    ):
-        return None
-    segments = parsed.path.rstrip("/").split("/")
+    segments = urlsplit(route).path.rstrip("/").split("/")
     if len(segments) == 6 and segments[:3] == ["", "agents", "reviews"]:
         owner, repo, number = segments[3:]
     elif len(segments) == 6 and segments[:2] == ["", "reviews"] and segments[4] == "pull":

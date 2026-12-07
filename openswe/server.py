@@ -303,7 +303,7 @@ from openswe.utils.authorship import (
     resolve_participant_identities,
     resolve_triggering_user_identity,
 )
-from openswe.utils.dashboard_links import dashboard_base_url, dashboard_plan_url
+from openswe.utils.dashboard_links import DashboardLinks, dashboard_plan_url
 from openswe.utils.deferred_model import make_deferred_error_model
 from openswe.utils.json_types import as_json_object, thread_metadata
 from openswe.utils.startup_trace import aphase
@@ -1597,7 +1597,7 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
             self._thread_id, "prepare.default_repo", _resolve_prompt_default_repo(cfg)
         )
         return construct_system_prompt(
-            dashboard_base_url=dashboard_base_url(),
+            dashboard_base_url=DashboardLinks.base_url(),
             artifact_url=dashboard_plan_url(self._thread_id),
             default_repo=default_repo,
             repo_custom_instructions=self._repo_instructions,

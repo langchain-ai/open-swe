@@ -6,7 +6,7 @@ from openswe.audit_logs.tools import audit_tool
 from openswe.tools.access import Policy, access
 from openswe.tools.admin_gate import configurable
 from openswe.users import User
-from openswe.utils.dashboard_links import dashboard_base_url
+from openswe.utils.dashboard_links import DashboardLinks
 
 
 @audit_tool()
@@ -30,7 +30,7 @@ async def send_announcement(text: str) -> dict[str, object]:
         raise PermissionError(
             "Only the owner of a private admin thread may prepare an announcement."
         )
-    base = dashboard_base_url()
+    base = DashboardLinks.base_url()
     if not base:
         raise ValueError("A dashboard URL is required to review the announcement.")
     approval = await AnnouncementApproval.prepare(cfg.thread_id, author.id, text)

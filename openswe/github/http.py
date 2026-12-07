@@ -58,7 +58,7 @@ from openswe.github.queue import (
     WorkflowRun,
 )
 from openswe.github.revalidation import GITHUB_TRANSPORT
-from openswe.utils.dashboard_links import dashboard_api_base_url, dashboard_base_url
+from openswe.utils.dashboard_links import DashboardLinks, dashboard_api_base_url
 from openswe.utils.url_safety import request_with_safe_redirects
 
 if TYPE_CHECKING:
@@ -491,7 +491,7 @@ async def github_request(
 
 def github_reauth_message(login: str | None = None) -> str:
     person = f" for {login}" if login else ""
-    url = f"{dashboard_base_url() or dashboard_api_base_url()}/my-settings/connections"
+    url = f"{DashboardLinks.base_url() or dashboard_api_base_url()}/my-settings/connections"
     return (
         f"GitHub token unavailable{person}. Link GitHub again in Robin's connections "
         f"settings: {url}. Then retry the action."
