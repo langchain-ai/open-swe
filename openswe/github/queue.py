@@ -231,6 +231,16 @@ class NativeQueueSnapshot(Snapshot):
             sorted((entry for entry in entries if not entry.skipped), key=lambda e: e.position)
         )
 
+    def building_after(self, count: int) -> bool:
+        """Whether the entry after the first `count` still awaits GitHub's build or its squash proof."""
+        return any(
+            entry.head_sha is None
+            or entry.parent_count == 1
+            and not entry.squash_proven
+            and not entry.squash_disproven
+            for entry in self.buildable[count : count + 1]
+        )
+
     @property
     def candidates(self) -> dict[str, NativeCandidate]:
         candidates: dict[str, NativeCandidate] = {}

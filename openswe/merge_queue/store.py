@@ -561,6 +561,23 @@ class MergeQueue(Record):
             )
             queue.updated_by = None
 
+    @staticmethod
+    async def _awaiting_native_build(
+        session: AsyncSession,
+        queue_id: UUID,
+        snapshot: NativeQueueSnapshot,
+        selected: Sequence[NativeEntry],
+        now: datetime,
+    ) -> bool:
+        # A batch that just finished held GitHub's build window, so the entries behind it
+        # get merge-group commits only after main advances.
+        if not snapshot.building_after(len(selected)):
+            return False
+        advanced = await session.scalar(
+            select(func.max(Batch.finished_at)).where(Batch.queue_id == queue_id)
+        )
+        return advanced is not None and now < advanced + NATIVE_MAIN_ADVANCE_GRACE
+
     async def _awaiting_native_main_advance(
         self,
         session: AsyncSession,
@@ -651,8 +668,9 @@ class MergeQueue(Record):
                 if not selected:
                     return None
                 oldest = min(entry.enqueued_at for entry in selected)
-                if len(selected) < policy.max_batch_size and now < oldest + timedelta(
-                    seconds=policy.collection_seconds
+                if len(selected) < policy.max_batch_size and (
+                    now < oldest + timedelta(seconds=policy.collection_seconds)
+                    or await self._awaiting_native_build(session, queue.id, snapshot, selected, now)
                 ):
                     return None
                 selection = NativeSelection(entries=tuple(selected))

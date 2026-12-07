@@ -1477,13 +1477,19 @@ async def test_queue_dashboard_authorization(
 
 
 def native_snapshot(
-    numbers: tuple[int, ...] = (1, 2, 3), *, main: str = "a" * 40, age: int = 90
+    numbers: tuple[int, ...] = (1, 2, 3),
+    *,
+    main: str = "a" * 40,
+    age: int = 90,
+    built: int | None = None,
 ) -> NativeQueueSnapshot:
     from tests.merge_queue.test_queue_controller import native_response
 
     response = native_response(numbers, main)
-    for entry in response["mergeQueue"]["entries"]["nodes"]:
+    for position, entry in enumerate(response["mergeQueue"]["entries"]["nodes"]):
         entry["enqueuedAt"] = (datetime.now(UTC) - timedelta(seconds=age)).isoformat()
+        if built is not None and position >= built:
+            entry["state"], entry["headCommit"] = "QUEUED", None
     return NativeQueueSnapshot.model_validate(response)
 
 
@@ -1522,6 +1528,36 @@ async def test_expired_batch_without_attempts_makes_way_for_a_new_batch(queue):
     fresh = await queue.prepare_native_validation(snapshot, 600, lease, **kwargs)
     assert fresh is not None and fresh.dispatch
     assert fresh.batch.id != work.batch.id and fresh.attempt.number == 1
+
+
+async def test_native_batch_waits_for_github_to_build_entries_after_a_landing(queue):
+    policy, lease, _ = await enable_native_validation(queue)
+    kwargs = {"policy": policy, "trust": "trusted-policy"}
+    async with postgres.session() as session:
+        landed = Batch(
+            queue_id=queue.id,
+            request_key="landed",
+            base_sha="b" * 40,
+            policy={},
+            deadline=func.clock_timestamp(),
+            max_attempts=1,
+            max_plans=0,
+            state="landed",
+            finished_at=func.clock_timestamp(),
+        )
+        session.add(landed)
+    building = native_snapshot((1, 2, 3), built=2)
+    assert await queue.prepare_native_validation(building, 600, lease, **kwargs) is None
+    async with postgres.session() as session:
+        await session.execute(
+            update(Batch)
+            .where(Batch.id == landed.id)
+            .values(finished_at=func.clock_timestamp() - timedelta(minutes=1))
+        )
+    work = await queue.prepare_native_validation(building, 600, lease, **kwargs)
+    assert work is not None
+    selection = NativeSelection.model_validate(work.batch.candidate)
+    assert [entry.pull.number for entry in selection.entries] == [1, 2]
 
 
 async def test_native_selection_survives_restart_and_recovers_ac_before_def(queue):
