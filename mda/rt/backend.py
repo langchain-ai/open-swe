@@ -295,6 +295,7 @@ class Run:
         self.trace = TurnTrace()
         # The route the run's model calls take, once the run starts; its subagents follow it.
         self.route: str | None = None
+        self.requested: bool | None = None
         # Jev's answers about the run's request, for its trace, once the classifier ran.
         self.classified: dict[str, str] = {}
         self._locals: dict[object, object] = {}

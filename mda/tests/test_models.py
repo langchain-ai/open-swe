@@ -166,9 +166,11 @@ def test_an_xai_model_uses_gateway_responses_and_catalog_window() -> None:
     ("rules", "held_route", "routed"),
     [
         (LoopRules(routing=RoutingRules(mode="auto")), "fast", "auto"),
-        (LoopRules(routing=RoutingRules(mode="fast")), "fast", "default"),
+        (LoopRules(routing=RoutingRules(mode="fast")), "fast", "auto"),
         (LoopRules(routing=RoutingRules(shadow=True)), "fast", "default"),
-        (LoopRules(routing=RoutingRules(mode="auto")), "performance", "default"),
+        # Auto falls back to the default model for a tier the catalog lacks.
+        (LoopRules(routing=RoutingRules(mode="auto")), "performance", "auto"),
+        (LoopRules(), "fast", "default"),
     ],
 )
 async def test_a_shared_model_calls_the_gateway_as_each_run_acts_for(

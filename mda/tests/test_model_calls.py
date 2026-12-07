@@ -49,13 +49,14 @@ from langchain_openai.chat_models.base import (
     OpenAIStreamServerError,
     OpenAITimeoutError,
 )
+from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.runtime import Runtime
 from langsmith.run_trees import RunTree
 from pydantic import SecretStr
 from rt.backend import Run, RunContext
 from rt.gateway import RUN_GATEWAY
 from rt.loop import RunLoop
-from rt.middleware import BackendRunMiddleware, ModelCall, ReportRepliesMiddleware
+from rt.middleware import BackendRunMiddleware, ModelCall, ReportRepliesMiddleware, RunState
 from rt.model_calls import (
     MODEL_OUTAGE_MESSAGE,
     LooseOpenAIToolsMiddleware,
@@ -71,7 +72,8 @@ from rt.model_calls import (
 from rt.model_retries import ModelCallTimeoutError, ModelRetriesMiddleware
 from rt.models import ModelSpec, build_model
 from rt.run_prompt import RunPromptMiddleware, ThreadPromptMiddleware
-from rt.run_tools import RunModelCallLimit
+from rt.run_tools import RunModelCallLimit, RunToolsMiddleware
+from rt.tools import STATE_KEY
 from rt.tracing import TurnTrace
 from runtime_api.catalog import (
     Catalog,
@@ -928,14 +930,18 @@ async def test_a_text_only_model_hands_images_to_the_vision_model(
 
     async def handler(request: ModelRequest) -> ModelResponse:
         assert request.model is (_OPENAI if with_image else _FIREWORKS)
-        assert await RUN_GATEWAY.route() == ("default" if with_image else "auto")
+        # The vision model Auto hands images to is Auto's choice too.
+        assert await RUN_GATEWAY.route() == "auto"
         return ModelResponse(result=[AIMessage(content="ok")])
 
     await BackendRunMiddleware(run.backend).awrap_model_call(
         ModelRequest(
             model=_ANTHROPIC,
             messages=messages,
-            state=cast(AgentState, {"messages": messages, "open_swe_call": call.model_dump()}),
+            state=cast(
+                RunState,
+                {"messages": messages, "open_swe_call": call.model_dump(), STATE_KEY: {}},
+            ),
         ),
         handler,
     )
@@ -995,7 +1001,8 @@ async def test_the_system_prompt_is_cached_up_to_what_only_the_thread_says(
 
     async def handler(request: ModelRequest) -> ModelResponse:
         sent.append(request)
-        assert await RUN_GATEWAY.route() == ("auto" if request.model is _ANTHROPIC else "default")
+        # Retrying on another provider is still Auto's call.
+        assert await RUN_GATEWAY.route() == "auto"
         if request.model is _ANTHROPIC:
             raise TimeoutError("overloaded")
         return ModelResponse(result=[AIMessage(content="ok")])
@@ -1022,7 +1029,10 @@ async def test_the_system_prompt_is_cached_up_to_what_only_the_thread_says(
             messages=messages,
             system_message=static,
             tools=[_search],
-            state=cast(AgentState, {"messages": messages, "open_swe_call": call.model_dump()}),
+            state=cast(
+                RunState,
+                {"messages": messages, "open_swe_call": call.model_dump(), STATE_KEY: {}},
+            ),
         )
         await BackendRunMiddleware(run.backend).awrap_model_call(request, _through(layers, handler))
 
@@ -1836,3 +1846,86 @@ async def test_credential_and_policy_failures_do_not_retry_models(
         assert "private-policy" not in text
     if status == 424:
         assert "ANTHROPIC_API_KEY" in text
+
+
+@pytest.mark.parametrize(
+    ("held", "routed"),
+    [
+        pytest.param({}, "auto", id="auto-model"),
+        pytest.param({"requested_model": "openai:gpt"}, "default", id="named-model"),
+        pytest.param(None, "default", id="subagent-without-parent-state"),
+    ],
+)
+async def test_a_resumed_call_counts_as_auto_only_when_the_model_choice_is_known(
+    monkeypatch: pytest.MonkeyPatch, held: dict[str, str] | None, routed: str
+) -> None:
+    monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
+    spec = ModelSpec(model_id="openai:gpt", kwargs={})
+    catalog = Catalog(
+        loop=LoopRules(routing=RoutingRules(mode="auto")),
+        models=RunModels(model=spec, subagent_model=spec, routes={"fast": spec}),
+    )
+    # A new run object, as after a drain: no hook ran on it.
+    run = Run(RunContext.model_validate({"__catalog": catalog.model_dump(mode="json")}))
+    seen: list[str] = []
+
+    async def handler(request: ModelRequest) -> ModelResponse:
+        seen.append(await RUN_GATEWAY.route())
+        return ModelResponse(result=[AIMessage(content="ok")])
+
+    request = ModelRequest(
+        model=_OPENAI,
+        messages=[HumanMessage("hi")],
+        state=cast(
+            RunState, {"messages": []} if held is None else {"messages": [], STATE_KEY: held}
+        ),
+    )
+    await RUN_GATEWAY.call(request, handler, run=run)
+    assert seen == [routed]
+
+
+@pytest.mark.parametrize(
+    ("held", "routed"),
+    [
+        pytest.param({}, "auto", id="auto-model"),
+        pytest.param({"requested_model": "openai:gpt"}, "default", id="named-model"),
+    ],
+)
+async def test_a_subagent_resumed_on_a_fresh_worker_bills_as_its_parent_chose(
+    monkeypatch: pytest.MonkeyPatch, held: dict[str, str], routed: str
+) -> None:
+    """The parent's ``task`` call carries its model choice to the subagent's calls."""
+    monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
+    spec = ModelSpec(model_id="openai:gpt", kwargs={})
+    catalog = Catalog(
+        loop=LoopRules(routing=RoutingRules(mode="fast")),
+        models=RunModels(model=spec, subagent_model=spec, routes={"fast": spec}),
+    )
+    # A new run object, as after a drain: the parent's model hook has not run on it.
+    run = Run(RunContext.model_validate({"__catalog": catalog.model_dump(mode="json")}))
+    monkeypatch.setattr("rt.run_tools.current_run", lambda: run)
+    toolsets = MagicMock(ready=AsyncMock(return_value=MagicMock(runs_last=frozenset())))
+    parent = RunToolsMiddleware(toolsets)
+    seen: list[str] = []
+
+    async def handler(request: ModelRequest) -> ModelResponse:
+        seen.append(await RUN_GATEWAY.route())
+        return ModelResponse(result=[AIMessage(content="ok")])
+
+    async def subagent(request: ToolCallRequest) -> ToolMessage:
+        # The subagent's own state holds no model choice.
+        call = ModelRequest(
+            model=_OPENAI, messages=[HumanMessage("hi")], state=cast(RunState, {"messages": []})
+        )
+        await RUN_GATEWAY.call(call, handler, run=run)
+        return ToolMessage(content="done", tool_call_id="task-1", name="task")
+
+    monkeypatch.setattr(parent, "_call", lambda request, _handler, _tools: subagent(request))
+    request = ToolCallRequest(
+        tool_call={"name": "task", "args": {}, "id": "task-1", "type": "tool_call"},
+        tool=None,
+        state={"messages": [], STATE_KEY: held},
+        runtime=MagicMock(),
+    )
+    await parent.awrap_tool_call(request, AsyncMock())
+    assert seen == [routed]

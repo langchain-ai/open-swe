@@ -15,20 +15,18 @@ run's credential and current model route.
 import asyncio
 import logging
 import os
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from contextvars import ContextVar
 from typing import Final
 
 from langchain.agents.middleware.types import ModelRequest, ModelResponse
-from langchain_core.language_models import BaseChatModel
-from runtime_api.catalog import ROUTES, kept_route
 from runtime_api.endpoint import call
 from runtime_api.gateway_auth import GatewayBearer
 from runtime_api.loop import GATEWAY_CREDENTIAL, GatewayCredential
 from runtime_api.models import GatewayModelRoute, gateway_api_key
 from runtime_api.operations import RunRequest
 
-from rt.backend import BackendCallError, Run, RunLocal, current_run
+from rt.backend import STATE_KEY, BackendCallError, Run, RunLocal, current_run
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +76,22 @@ class _KeptCredential:
             )
 
 
+def model_requested(state: object) -> bool | None:
+    """Whether the run's checkpointed state says the person named a model; None if it
+    holds no choice, as a subagent's own state does not."""
+    held = state.get(STATE_KEY) if isinstance(state, Mapping) else None
+    if not isinstance(held, Mapping):
+        return None
+    requested = held.get("requested_model")
+    return isinstance(requested, str) and bool(requested)
+
+
+def _requested(request: ModelRequest, run: Run) -> bool | None:
+    """Whether the person named a model, or None if the choice is unknown."""
+    found = model_requested(request.state)
+    return run.requested if found is None else found
+
+
 class RunGateway:
     """The gateway credential of the run in progress."""
 
@@ -93,22 +107,20 @@ class RunGateway:
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
         *,
         run: Run,
-        routed_model: BaseChatModel | str | None,
     ) -> ModelResponse:
-        """Attribute only the routed model call, not fixed-model work or fallbacks."""
-        route: GatewayModelRoute = "default"
-        if routed_model is not None and request.model is routed_model:
-            rules = run.catalog.loop
-            models = run.catalog.models
-            selected = kept_route(run.route)
-            if (
-                rules.routing is not None
-                and rules.routing.mode == "auto"
-                and selected in ROUTES
-                and models is not None
-                and selected in models.routes
-            ):
-                route = "auto"
+        """Attribute the call to Auto when Auto or Auto Fast chose its model.
+
+        Every model a routed run calls is Robin's choice, tier fallbacks and retries on
+        another provider included, unless the person asked for one by name.
+        """
+        routing = run.catalog.loop.routing
+        route: GatewayModelRoute = (
+            "auto"
+            if routing is not None
+            and routing.mode in ("auto", "fast")
+            and _requested(request, run) is False
+            else "default"
+        )
         token = self._route.set(route)
         try:
             return await handler(request)

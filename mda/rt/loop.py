@@ -332,6 +332,8 @@ class RunLoop:
         ):
             self._backend.run.route = kept
         current = {**held, **update}
+        requested = current.get("requested_model")
+        self._backend.run.requested = isinstance(requested, str) and bool(requested)
         model = (
             None
             if self._models is None

@@ -40,7 +40,7 @@ from runtime_api.provenance import Provenance
 
 from rt.backend import BackendCallError, OpenSweBackend, Run, RunLocal, current_run, harness_message
 from rt.file_tools import FILE_TOOLS, FileToolsMiddleware
-from rt.gateway import RUN_GATEWAY
+from rt.gateway import RUN_GATEWAY, model_requested
 from rt.loop import latest_with_id, visible_messages
 from rt.mcp import McpTools
 from rt.models import build_model
@@ -333,6 +333,10 @@ class RunToolsMiddleware(AgentMiddleware):
         self, request: ToolCallRequest, handler: ToolHandler
     ) -> ToolMessage | Command:
         tools = await self._toolsets.ready(request.state)
+        if self._subagent is None and (requested := model_requested(request.state)) is not None:
+            # A subagent's state holds no model choice, and a run resumed inside one has
+            # not planned a call of its own since; its calls bill as the choice says.
+            current_run().requested = requested
         return await self._turns.get(current_run()).run(
             request, lambda call: self._call(call, handler, tools), tools.runs_last
         )
@@ -402,7 +406,7 @@ class RunSubagentMiddleware(AgentMiddleware):
             request = request.override(system_message=SystemMessage(content=text))
         if (model := tools.subagent_model_for(current_run().route)) is not None:
             request = request.override(model=model)
-        return await RUN_GATEWAY.call(request, handler, run=current_run(), routed_model=model)
+        return await RUN_GATEWAY.call(request, handler, run=current_run())
 
 
 @dataclass

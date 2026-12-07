@@ -779,7 +779,6 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
                     attempt_request,
                     handler=handler,
                     run=self._backend.run,
-                    routed_model=request.model if model is planned.model else None,
                 )
             if answering is not None:
                 trace.record_fallback(answering["planned"], answering["answered"])
