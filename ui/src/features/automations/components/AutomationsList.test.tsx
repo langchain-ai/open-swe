@@ -16,7 +16,19 @@ import { AutomationsList, type AutomationsFilter } from "./AutomationsList"
 const viewer = vi.hoisted(() => ({ user_id: "me", is_admin: true }))
 
 vi.mock("@tanstack/react-router", () => ({
-  Link: ({ children }: { children: React.ReactNode }) => <a>{children}</a>,
+  Link: ({
+    to,
+    params = {},
+    ...props
+  }: React.ComponentProps<"a"> & {
+    to: string
+    params?: Record<string, string>
+  }) => (
+    <a
+      {...props}
+      href={to.replace(/\$(\w+)/g, (segment, key) => params[key] ?? segment)}
+    />
+  ),
   useNavigate: () => vi.fn(),
 }))
 vi.mock("@/lib/session", () => ({
@@ -33,6 +45,7 @@ vi.mock("@/features/agents/lib/queries", () => ({
         ownerId: "me",
         createdBy: "alice",
         enabled: true,
+        lastThreadId: "latest-thread",
         triggers: [],
       },
       {
@@ -138,7 +151,7 @@ describe("AutomationsList", () => {
     expect(screen.getByText("No automations for this user")).toBeTruthy()
   })
 
-  it("keeps member views scoped to their own automations", () => {
+  it("keeps member views scoped to their own automations", async () => {
     viewer.is_admin = false
     render(<TestAutomations initialFilter="all" initialOwner="them" />, {
       wrapper: TooltipProvider,
@@ -149,5 +162,19 @@ describe("AutomationsList", () => {
     expect(
       screen.queryByRole("combobox", { name: "Filter by user" })
     ).toBeNull()
+
+    const row = within(screen.getByRole("listitem"))
+    expect(row.getByRole("button", { name: "Run now" }).textContent).toBe(
+      "Run now"
+    )
+    expect(screen.queryByRole("menuitem", { name: "Pause" })).toBeNull()
+
+    fireEvent.keyDown(row.getByRole("button", { name: /more actions/i }), {
+      key: "ArrowDown",
+    })
+    expect(await screen.findByRole("menuitem", { name: "Pause" })).toBeTruthy()
+    const latestRun = screen.getByRole("menuitem", { name: "Open latest run" })
+    expect(latestRun).toBeInstanceOf(HTMLAnchorElement)
+    expect(latestRun.getAttribute("href")).toBe("/agents/latest-thread")
   })
 })

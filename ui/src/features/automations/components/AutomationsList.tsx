@@ -6,6 +6,11 @@ import { Link, useNavigate } from "@tanstack/react-router"
 import { Banner } from "@langchain/macaw-components/Banner"
 import { Button } from "@langchain/macaw-components/Button"
 import { Divider } from "@langchain/macaw-components/Divider"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "@langchain/macaw-components/DropdownMenu"
 import { EmptyState } from "@langchain/macaw-components/EmptyState"
 import { GroupedTabs } from "@langchain/macaw-components/GroupedTabs"
 import type { IconComponent } from "@langchain/macaw-components/Icon"
@@ -18,15 +23,19 @@ import {
   TabPanel,
   TabPanels,
 } from "@langchain/macaw-components/Tabs"
+import { DropdownMenuItem } from "@/components/MenuItem"
 import { Skeleton } from "@/components/Skeleton"
 import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/ssr/ArrowSquareOut"
 import { ClockIcon } from "@phosphor-icons/react/dist/ssr/Clock"
+import { DotsThreeIcon } from "@phosphor-icons/react/dist/ssr/DotsThree"
 import { GithubLogoIcon } from "@phosphor-icons/react/dist/ssr/GithubLogo"
 import { KanbanIcon } from "@phosphor-icons/react/dist/ssr/Kanban"
 import { LightningIcon } from "@phosphor-icons/react/dist/ssr/Lightning"
 import { PauseIcon } from "@phosphor-icons/react/dist/ssr/Pause"
 import { PlayIcon } from "@phosphor-icons/react/dist/ssr/Play"
 import { SlackLogoIcon } from "@phosphor-icons/react/dist/ssr/SlackLogo"
+
+import { useRef } from "react"
 
 import type {
   AgentSchedule,
@@ -44,7 +53,7 @@ import {
 } from "@/features/agents/lib/queries"
 import { usePendingVariables } from "@/lib/optimistic"
 import { useSession } from "@/lib/session"
-import { cn, formatRelativeTime } from "@/lib/utils"
+import { formatRelativeTime } from "@/lib/utils"
 
 export type AutomationsTab = "automations" | "runs"
 
@@ -320,6 +329,9 @@ function AutomationRow({
     triggerSchedule.isPending && triggerSchedule.variables === schedule.id
   const busy = isStarting || isToggling
   const firstTrigger = schedule.triggers[0]
+  const { lastThreadId } = schedule
+  const openingLatestRun = useRef(false)
+  const ToggleIcon = schedule.enabled ? PauseIcon : PlayIcon
 
   const onRun = () => {
     if (busy) return
@@ -355,8 +367,8 @@ function AutomationRow({
   const owner = [creator, editor].filter(Boolean).join(" · ")
 
   return (
-    <li className="group flex items-start gap-space-3 rounded-lg px-space-3 py-space-3 transition-colors hover:bg-surface-level-1-hover">
-      <div className="min-w-0 flex-1">
+    <li className="flex flex-wrap items-start gap-x-space-3 gap-y-space-2 rounded-lg px-space-3 py-space-3 transition-colors hover:bg-surface-level-1-hover">
+      <div className="min-w-0 grow basis-48">
         <Link
           to="/agents/automations/$scheduleId"
           params={{ scheduleId: schedule.id }}
@@ -408,53 +420,73 @@ function AutomationRow({
           </div>
         )}
       </div>
-      <div
-        className={cn(
-          "flex shrink-0 items-center gap-0.5 self-center transition-opacity",
-          // Revealed on hover where there is one; a touch screen always shows them.
-          "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
-        )}
-      >
-        {schedule.lastThreadId && (
-          <IconButton
-            asChild
-            icon={ArrowSquareOutIcon}
-            label="Open latest run"
-            color="secondary"
-            variant="plain"
-            size="md"
-          >
-            <Link
-              to="/agents/$threadId"
-              params={{ threadId: schedule.lastThreadId }}
-            />
-          </IconButton>
-        )}
-        {canManage && (
-          <>
-            <IconButton
-              icon={LightningIcon}
-              label={isStarting ? "Starting…" : "Run now"}
+      {(canManage || lastThreadId) && (
+        <div className="ml-auto flex shrink-0 items-center gap-space-1 self-center">
+          {canManage && (
+            <Button
+              type="button"
+              leftDecorator={LightningIcon}
               color="secondary"
-              variant="plain"
+              variant="outlined"
               size="md"
               onClick={onRun}
               disabled={busy}
-              className="disabled:bg-transparent"
-            />
-            <IconButton
-              icon={schedule.enabled ? PauseIcon : PlayIcon}
-              label={schedule.enabled ? "Pause" : "Resume"}
-              color="secondary"
-              variant="plain"
-              size="md"
-              onClick={onToggle}
-              disabled={busy}
-              className="disabled:bg-transparent"
-            />
-          </>
-        )}
-      </div>
+            >
+              {isStarting ? "Starting…" : "Run now"}
+            </Button>
+          )}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <IconButton
+                icon={DotsThreeIcon}
+                iconWeight="bold"
+                label={`More actions for ${schedule.name}`}
+                color="secondary"
+                variant="plain"
+                size="md"
+                tooltipProps={{ disabled: true }}
+              />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="end"
+              onCloseAutoFocus={(event) => {
+                if (openingLatestRun.current) event.preventDefault()
+                openingLatestRun.current = false
+              }}
+            >
+              {lastThreadId && (
+                <DropdownMenuItem asChild>
+                  <Link
+                    to="/agents/$threadId"
+                    params={{ threadId: lastThreadId }}
+                    onClick={(event) => {
+                      openingLatestRun.current =
+                        event.button === 0 &&
+                        !event.metaKey &&
+                        !event.ctrlKey &&
+                        !event.shiftKey &&
+                        !event.altKey
+                    }}
+                  >
+                    <ArrowSquareOutIcon
+                      aria-hidden
+                      size={16}
+                      weight="regular"
+                    />
+                    Open latest run
+                  </Link>
+                </DropdownMenuItem>
+              )}
+              {canManage && (
+                <DropdownMenuItem onSelect={onToggle} disabled={busy}>
+                  <ToggleIcon aria-hidden size={16} weight="regular" />
+                  {schedule.enabled ? "Pause" : "Resume"}
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      )}
     </li>
   )
 }
