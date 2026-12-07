@@ -105,6 +105,7 @@ from openswe.middleware.require_user_reply import (
     CARD_TOOLS,
     REPLY_GUARD,
     SLACK_REPLY_SURFACE,
+    WAKEUP_TOOLS,
     WEB_REPLY_SURFACE,
     ReplySurface,
     reply_nudge,
@@ -2312,6 +2313,7 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
                     *CARD_TOOLS,
                 }
             ),
+            wakeups=dict(WAKEUP_TOOLS),
             nudges=reply_nudge(reply_tool, no_reply_tool),
             nudge_sender=REPLY_GUARD["id"],
         ),

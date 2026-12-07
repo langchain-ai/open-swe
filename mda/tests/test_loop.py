@@ -718,6 +718,74 @@ async def test_a_reply_this_turn_satisfies_the_run_even_after_a_nudge(
     assert (answered.jump_to is None) is satisfied
 
 
+async def test_a_wakeup_tool_lets_a_slack_turn_yield(monkeypatch: pytest.MonkeyPatch) -> None:
+    from rt.backend import reporting, subagent_of
+    from runtime_api.loop import ToolCallReport
+
+    rules = LoopRules(
+        reply=_REPLY.model_copy(
+            update={"wakeups": {"background_execute": None, "monitor": "start"}}
+        )
+    )
+    backend, _calls = _backend(monkeypatch, {}, rules)
+    loop = RunLoop(backend)
+    asked, waiting = HumanMessage(content="Fix it", id="h1"), AIMessage(content="Waiting.", id="a1")
+
+    def step(name: str, args: dict[str, object], call_id: str) -> list[BaseMessage]:
+        return [
+            AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": call_id}]),
+            ToolMessage(content='{"success": true}', tool_call_id=call_id),
+        ]
+
+    bg = step("background_execute", {"command": "pytest"}, "bg")
+    progress = step("slack_reply", {"response_type": "progress", "message": "Running."}, "p1")
+    after_work = step("execute", {"command": "echo done"}, "ex1")
+    assert (
+        await loop.after_model(_state(asked, *bg, *progress, waiting, reply_surface="slack"))
+    ).jump_to is None
+    assert (
+        await loop.after_model(_state(asked, *bg, *after_work, waiting, reply_surface="slack"))
+    ).jump_to == "model"
+    assert (
+        await loop.after_model(
+            _state(
+                asked, *step("monitor", {"action": "list"}, "mon"), waiting, reply_surface="slack"
+            )
+        )
+    ).jump_to == "model"
+
+    with subagent_of("eval-1"), reporting("eval-1"):
+        backend.run.tool_finished(
+            ToolCallReport(
+                run_id="run-1",
+                tool_call_id="eval-1:monitor:1",
+                name="monitor",
+                arguments={"action": "start"},
+            ),
+            ToolMessage(content='{"success": true}', tool_call_id="eval-1:monitor:1"),
+        )
+    with subagent_of("task-1"), subagent_of("eval-2"), reporting("eval-2"):
+        backend.run.tool_finished(
+            ToolCallReport(
+                run_id="run-1",
+                tool_call_id="eval-2:monitor:1",
+                name="monitor",
+                arguments={"action": "start"},
+            ),
+            ToolMessage(content='{"success": true}', tool_call_id="eval-2:monitor:1"),
+        )
+    assert (
+        await loop.after_model(
+            _state(asked, *step("eval", {"code": "..."}, "eval-1"), waiting, reply_surface="slack")
+        )
+    ).jump_to is None
+    assert (
+        await loop.after_model(
+            _state(asked, *step("eval", {"code": "..."}, "eval-2"), waiting, reply_surface="slack")
+        )
+    ).jump_to == "model"
+
+
 async def test_the_end_of_a_run_is_reported_and_its_graph_work_done_by_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

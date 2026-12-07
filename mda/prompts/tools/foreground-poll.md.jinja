@@ -1,2 +1,2 @@
-This command waits in the foreground on a `background_execute` job's output, which holds the turn until the job ends.
-The job already wakes you when it ends, so end your turn and let it, or use `monitor` with `interval` to be woken when a check passes.
+This command waits in the foreground, which holds the turn until it ends.
+Start long-running work with `background_execute` and end your turn to be woken when it finishes, or use `monitor` to watch output or wait for a check.

@@ -22,7 +22,7 @@ import random
 import re
 import shlex
 import time
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from functools import partial, wraps
 from time import monotonic
 from typing import Final
@@ -91,6 +91,10 @@ _LEADING_SLEEP: Final = re.compile(r"\s*(?:cd[ \t]+[^\s;&|]+[ \t]*(?:&&|;)[ \t]*
 # already wakes the thread when it ends, so waiting on its output in the foreground only holds
 # the turn, the same as a leading sleep.
 _BACKGROUND_TASKS: Final = "/tmp/open-swe-background-tasks/"
+_HEREDOC: Final = re.compile(
+    r"""('[^']*'|"(?:[^"\\]|\\.)*"|(?:^|(?<=[\s;&|()]))#.*$)"""
+    r"""|(?<![<])<<(-?)(?!<)[ \t]*(?:'([^']*)'|"([^"]*)"|([^\s;&|()<>]+))"""
+)
 # A redirection, from its descriptor through its target, which a command never sees as
 # arguments; quoted words and the `&&` and `||` operators are matched only to keep them.
 _REDIRECTION: Final = re.compile(
@@ -272,10 +276,8 @@ class FileToolsMiddleware(AgentMiddleware):
                 )
             elif isinstance(command, str) and (duration := self._foreground_sleep(command)):
                 refusal = prompt("tools/foreground-sleep", duration=duration)
-            elif (
-                isinstance(command, str)
-                and _BACKGROUND_TASKS in command
-                and self._foreground_poll(command)
+            elif isinstance(command, str) and self._foreground_poll(
+                command, background_task=_BACKGROUND_TASKS in command
             ):
                 refusal = prompt("tools/foreground-poll")
         if refusal is not None:
@@ -291,11 +293,13 @@ class FileToolsMiddleware(AgentMiddleware):
         return await handler(screened)
 
     @classmethod
-    def _foreground_poll(cls, command: str, depth: int = 0) -> bool:
+    def _foreground_poll(
+        cls, command: str, *, background_task: bool = False, depth: int = 0
+    ) -> bool:
         if depth > _GUARDED_SHELLS:
             return False
         # The `&` of a redirection such as `2>&1` or `&>file` sends nothing to the background.
-        unredirected = _REDIRECTION.sub(lambda match: match[1] or " ", command)
+        unredirected = _REDIRECTION.sub(lambda match: match[1] or " ", cls._strip_heredocs(command))
         shell = shlex.shlex(unredirected, posix=True, punctuation_chars=";&|()\n")
         shell.whitespace = " \t\r"
         shell.whitespace_split = True
@@ -328,24 +332,46 @@ class FileToolsMiddleware(AgentMiddleware):
                 loops += 1
                 words = words[1:]
                 condition = next((word for word in words if not re.match(r"\w+=", word)), "")
-                if loop in {"while", "until"} and condition != "read":
+                if background_task and loop in {"while", "until"} and condition != "read":
                     return True
+            timeout_seconds: float | None = None
+            timeout_foreground = False
             if words and words[0] == "timeout":
                 # Past its options, such as `-k 5`, to the duration and the command it runs.
                 index = 1
                 while index < len(words) and words[index].startswith("-"):
+                    if words[index] == "--":
+                        index += 1
+                        break
+                    if words[index] == "--foreground" or (
+                        not words[index].startswith("--")
+                        and "f" in words[index][1:].split("k", 1)[0].split("s", 1)[0]
+                    ):
+                        timeout_foreground = True
                     index += 2 if words[index] in {"-k", "-s", "--kill-after", "--signal"} else 1
+                if index < len(words) and (match := _SLEEP_OPERAND.fullmatch(words[index])):
+                    timeout_seconds = float(match[1]) * _SLEEP_UNITS[match[2]]
                 words = words[index + 1 :]
             if not words:
                 continue
+            bounded_short = (
+                not background_task
+                and timeout_seconds is not None
+                and 0 < timeout_seconds < _SLEEP_SECONDS
+            )
             executable, *arguments = words
             executable = posixpath.basename(executable)
-            if executable in {"sh", "bash", "dash", "zsh"} and (
-                script := cls._shell_script(arguments)
+            if (
+                not in_background
+                and (not bounded_short or timeout_foreground)
+                and executable in {"sh", "bash", "dash", "zsh"}
+                and (script := cls._shell_script(arguments))
             ):
-                if cls._foreground_poll(script, depth + 1):
+                if cls._foreground_poll(script, background_task=background_task, depth=depth + 1):
                     return True
-            if executable == "watch" or (loops and executable == "sleep"):
+            if (executable == "watch" and not in_background and not bounded_short) or (
+                background_task and loops and executable == "sleep"
+            ):
                 return True
             if executable == "sleep" and not in_background:
                 # A long pause between reads of the job's output holds the turn as a loop does.
@@ -356,17 +382,94 @@ class FileToolsMiddleware(AgentMiddleware):
                     seconds += float(match[1]) * _SLEEP_UNITS[match[2]]
                 if seconds >= _SLEEP_SECONDS:
                     return True
-            if executable == "tail":
-                options = iter(arguments)
-                for option in options:
-                    if option == "--":
+            if (
+                executable == "tail"
+                and not in_background
+                and not bounded_short
+                and cls._tail_follows(arguments)
+            ):
+                return True
+        return False
+
+    @classmethod
+    def _strip_heredocs(cls, command: str) -> str:
+        """Drop here-document bodies so literal file writes are not scanned; fails open on parse misses."""
+        if "<<" not in command:
+            return command
+        kept: list[str] = []
+        pending: list[tuple[str, bool]] = []
+        continuing = False
+        for line in command.splitlines():
+            if pending and not continuing:
+                delimiter, strip_tabs = pending[0]
+                if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                    pending.pop(0)
+                continue
+
+            def take(match: re.Match[str]) -> str:
+                if match[1] is not None:
+                    return match[1]
+                delimiter = (
+                    match[3]
+                    if match[3] is not None
+                    else match[4]
+                    if match[4] is not None
+                    else re.sub(r"""['"\\]""", "", match[5])
+                )
+                pending.append((delimiter, bool(match[2])))
+                return " "
+
+            continues = cls._line_continues(line)
+            cleaned = _HEREDOC.sub(take, line[:-1] if continues else line)
+            if continuing and kept:
+                kept[-1] += cleaned
+            else:
+                kept.append(cleaned)
+            continuing = continues
+        return "\n".join(kept)
+
+    @staticmethod
+    def _line_continues(line: str) -> bool:
+        """Whether ``line`` ends with an unescaped shell line-continuation backslash."""
+        in_single = False
+        in_double = False
+        escaped = False
+        for index, char in enumerate(line):
+            if in_single:
+                if char == "'":
+                    in_single = False
+            elif escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif in_double:
+                if char == '"':
+                    in_double = False
+            elif char == "'":
+                in_single = True
+            elif char == '"':
+                in_double = True
+            elif char == "#" and (index == 0 or line[index - 1] in " \t;&|()"):
+                break
+        return escaped
+
+    @staticmethod
+    def _tail_follows(arguments: Sequence[str]) -> bool:
+        """Whether ``tail`` arguments include a follow option."""
+        options = iter(arguments)
+        for option in options:
+            if option == "--":
+                break
+            if option in {"-n", "-c", "-s", "--lines", "--bytes", "--pid", "--sleep-interval"}:
+                next(options, None)
+            elif option == "--follow" or option.startswith("--follow="):
+                return True
+            elif option.startswith("-") and not option.startswith("--"):
+                for flag in option[1:]:
+                    if flag in {"f", "F"}:
+                        return True
+                    if flag in {"n", "c", "s"}:
                         break
-                    if option in {"-n", "-c", "--lines", "--bytes", "--pid", "--sleep-interval"}:
-                        next(options, None)
-                    elif option == "--follow" or option.startswith("--follow="):
-                        return True
-                    elif re.fullmatch(r"-[a-zA-Z]*[fF][a-zA-Z]*", option):
-                        return True
         return False
 
     @staticmethod

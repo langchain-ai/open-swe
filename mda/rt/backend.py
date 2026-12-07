@@ -15,6 +15,7 @@ its own.
 """
 
 import asyncio
+import json
 import logging
 import os
 import socket
@@ -298,6 +299,7 @@ class Run:
         self.requested: bool | None = None
         # Jev's answers about the run's request, for its trace, once the classifier ran.
         self.classified: dict[str, str] = {}
+        self.wakeup_calls: set[str] = set()
         self._locals: dict[object, object] = {}
         self._adopting = asyncio.Lock()
 
@@ -314,6 +316,27 @@ class Run:
             and isinstance(result.artifact, Mapping)
             and result.artifact.get("exit_code", 0) != 0,
         )
+        if (
+            (outer := reported_call()) is not None
+            and namespace() == [outer]
+            and outer != report.tool_call_id
+            and (reply := self.catalog.loop.reply) is not None
+            and reply.is_wakeup(report.name, report.arguments)
+            and not self._tool_failed(result)
+        ):
+            self.wakeup_calls.add(outer)
+
+    @staticmethod
+    def _tool_failed(result: ToolMessage) -> bool:
+        if result.status == "error":
+            return True
+        if not isinstance(result.content, str):
+            return False
+        try:
+            payload = json.loads(result.content)
+        except ValueError:
+            return False
+        return isinstance(payload, dict) and payload.get("success") is False
 
     def local[T](self, key: object, make: Callable[[], T]) -> T:
         """Keep a lazily created value for this run alone."""

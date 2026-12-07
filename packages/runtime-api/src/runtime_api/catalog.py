@@ -275,9 +275,19 @@ class ReplyRules(Nudging):
     surface: Literal["slack", "web"] = "web"
     # Other tools whose successful call answers the person.
     replies: list[str] = []
+    wakeups: dict[str, str | None] = {}
     # Whom ``nudges`` are sent as.
     nudge_sender: str = ""
     max_nudges: int = 2
+
+    def is_wakeup(self, name: object, args: object) -> bool:
+        """Whether calling ``name`` with ``args`` schedules work that wakes this thread."""
+        if not isinstance(name, str) or name not in self.wakeups:
+            return False
+        action = self.wakeups[name]
+        if action is None:
+            return True
+        return isinstance(args, Mapping) and args.get("action") == action
 
 
 # A route a run's model calls take: the classifier picks one of ``ROUTES``; ``default``

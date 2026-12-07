@@ -2430,6 +2430,18 @@ async def test_a_command_the_guards_refuse_is_recorded_with_their_reason(
             "tail -n 10 /tmp/open-swe-background-tasks/cmd-1/output.log",
             300,
         ),
+        (
+            "P=$(pgrep -f pytest | head -1); timeout 280 tail --pid=$P -f /dev/null; cat /tmp/t1.log",
+            300,
+        ),
+        ("watch cat /tmp/t2.log", 300),
+        ("(pytest > /tmp/t2.log 2>&1 &); sleep 120; cat /tmp/t2.log", 300),
+        ("tail -fn50 /tmp/test.log", 300),
+        ("cat > follow.sh <<'EOF'\ntail -f test.log\nEOF\ntail -f real.log", 300),
+        ("cat > settings.env <<'EOF' \\\n  && tail -f server.log\nPORT=3000\nEOF", 300),
+        ("timeout 60 tail -f server.log | grep -m1 ready", 300),
+        ("timeout 0 tail -f server.log", 300),
+        ("timeout --foreground 10 bash -c 'tail -f server.log | grep -m1 ready'", 300),
     ],
 )
 async def test_a_foreground_command_past_the_limit_is_sent_to_the_background(
@@ -2498,6 +2510,13 @@ async def test_a_foreground_command_past_the_limit_is_sent_to_the_background(
         "sleep 58 2>&1; tail -n 10 /tmp/open-swe-background-tasks/cmd-1/output.log",
         "tail -n 10 /tmp/open-swe-background-tasks/cmd-1/output.log > '/tmp/a b' 2>&1",
         "timeout -k 5 285 tail -n 10 /tmp/open-swe-background-tasks/cmd-1/output.log",
+        "tail -n 50 /tmp/t2.log",
+        "tail -n50 /tmp/test.log",
+        "for i in 1 2 3; do curl -sf localhost:3000 && break; sleep 1; done",
+        "cat > follow.sh <<'EOF'\ntail -f test.log\nEOF",
+        "timeout 10 tail -f server.log | grep -m1 ready",
+        'timeout 30 tail -F app.log | grep -q "listening"',
+        "timeout --foreground 10 bash -c 'tail -f server.log | grep -m1 ready' >ready.log 2>&1 </dev/null & echo $!",
     ],
 )
 async def test_nonblocking_or_short_sleeps_reach_the_sandbox(

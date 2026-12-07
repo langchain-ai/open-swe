@@ -22,6 +22,13 @@ logger = logging.getLogger(__name__)
 
 # Tools that post a card as the turn's final Slack reply.
 CARD_TOOLS = frozenset({"add_managed_tools_server", "connect_managed_tools"})
+WAKEUP_TOOLS: dict[str, str | None] = {
+    "background_execute": None,
+    "monitor": "start",
+    "listen_events": "subscribe",
+    "schedule_thread_wakeup": None,
+    "start_async_task": None,
+}
 
 ReplySurface = Literal["slack", "web"]
 

@@ -224,6 +224,13 @@ class _Turn:
             for tool_call in message.tool_calls
         ]
 
+    def call_batches(self) -> list[list[Mapping[str, object]]]:
+        return [
+            list(message.tool_calls)
+            for message in self.messages
+            if isinstance(message, AIMessage) and message.tool_calls
+        ]
+
     def succeeded(self, call_ids: set[str]) -> bool:
         return any(
             isinstance(message, ToolMessage)
@@ -579,7 +586,7 @@ class RunLoop:
         if (moved := self.moved_to_web(state)) is not None:
             return PhaseResult(update={**update, **moved})
         turn = _Turn(_messages(state), self._guards)
-        if self._replied(rules, turn):
+        if self._replied(rules, turn, self._backend.run.wakeup_calls):
             return PhaseResult(update={**update, "reply_nudges": 0})
         nudges = held.get("reply_nudges")
         asked = nudges if isinstance(nudges, int) else 0
@@ -601,8 +608,8 @@ class RunLoop:
         await call(self._backend, REPLY_ON_BEHALF, reply)
 
     @staticmethod
-    def _replied(rules: ReplyRules, turn: _Turn) -> bool:
-        """Whether a call this turn answered the person, or said there is nothing to answer."""
+    def _replied(rules: ReplyRules, turn: _Turn, wakeup_calls: Collection[str] = ()) -> bool:
+        """Whether this turn answered the person, said no reply is needed, or yielded to a wakeup."""
         # A result that says a completion reply is owed still needs one: no "no reply".
         owed = any(
             isinstance(payload := _json_payload(result), dict)
@@ -624,7 +631,34 @@ class RunLoop:
                 and args.get("response_type") == "final"
             )
         }
-        return turn.succeeded(call_ids)
+        if turn.succeeded(call_ids):
+            return True
+        return not owed and RunLoop._has_trailing_wakeup(rules, turn, wakeup_calls)
+
+    @staticmethod
+    def _has_trailing_wakeup(rules: ReplyRules, turn: _Turn, wakeup_calls: Collection[str]) -> bool:
+        """Whether the turn's last non-progress tool step scheduled a wakeup."""
+        for batch in reversed(turn.call_batches()):
+            non_progress = [
+                tool_call
+                for tool_call in batch
+                if not (
+                    tool_call.get("name") == rules.tool
+                    and isinstance(args := tool_call.get("args"), Mapping)
+                    and args.get("response_type") == "progress"
+                )
+            ]
+            if not non_progress:
+                continue
+            return any(
+                str(tool_call.get("id")) in wakeup_calls
+                or (
+                    rules.is_wakeup(tool_call.get("name"), tool_call.get("args"))
+                    and turn.succeeded({str(tool_call.get("id"))})
+                )
+                for tool_call in non_progress
+            )
+        return False
 
     def after_agent(self, state: Mapping[str, object]) -> None:
         """Ask for the graph's own end-of-run work, then report the run's end.
