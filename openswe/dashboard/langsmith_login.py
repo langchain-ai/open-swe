@@ -283,20 +283,29 @@ class LangSmithLogin:
         self, token: str, *, userinfo_endpoint: str | None = None
     ) -> LangSmithAccount:
         await self.require_configured()
-        data = await self.request(
-            "GET", userinfo_endpoint or self.issuer + "/userinfo", token=token
+        # The organization list is fetched alongside the identity, but read only once the
+        # identity is valid, so its errors still come first.
+        listing = asyncio.ensure_future(
+            self.request("GET", self.issuer + "/orgs?skip_create=true", token=token)
         )
         try:
-            account = LangSmithAccount.model_validate(data)
-        except ValidationError as exc:
-            raise HTTPException(502, "Invalid LangSmith identity response") from exc
-        try:
-            account.require_allowed_org(self.org_id)
-        except UnauthorizedUser as exc:
-            raise HTTPException(403, "Your LangSmith organization is not authorized") from exc
-        organizations = await self.request(
-            "GET", self.issuer + "/orgs?skip_create=true", token=token
-        )
+            data = await self.request(
+                "GET", userinfo_endpoint or self.issuer + "/userinfo", token=token
+            )
+            try:
+                account = LangSmithAccount.model_validate(data)
+            except ValidationError as exc:
+                raise HTTPException(502, "Invalid LangSmith identity response") from exc
+            try:
+                account.require_allowed_org(self.org_id)
+            except UnauthorizedUser as exc:
+                raise HTTPException(403, "Your LangSmith organization is not authorized") from exc
+        except BaseException:
+            # The identity's error is the one raised; a failed listing's is dropped.
+            listing.add_done_callback(lambda task: task.cancelled() or task.exception())
+            listing.cancel()
+            raise
+        organizations = await listing
         if not isinstance(organizations, list):
             raise HTTPException(502, "Invalid LangSmith organization response")
         if not any(isinstance(org, dict) and org.get("id") == self.org_id for org in organizations):

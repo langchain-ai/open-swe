@@ -88,6 +88,8 @@ class LangSmithServer:
     resume_membership: asyncio.Event | None = None
     issued_at: datetime | None = None
     identity_delay: float = 0.0
+    identities_pending: int = 0
+    membership_during_identity: bool = False
 
     async def expire_authorization(self, key: str) -> None:
         credential = await load_credential("langsmith_login", key)
@@ -161,7 +163,11 @@ class LangSmithServer:
         assert request.headers["authorization"] == "Bearer access"
         if request.url.path == "/userinfo":
             self.authorizations += 1
-            await asyncio.sleep(self.identity_delay)
+            self.identities_pending += 1
+            try:
+                await asyncio.sleep(self.identity_delay)
+            finally:
+                self.identities_pending -= 1
             return httpx2.Response(
                 200,
                 json={
@@ -173,6 +179,7 @@ class LangSmithServer:
             )
         assert request.url.path == "/orgs"
         assert request.url.params["skip_create"] == "true"
+        self.membership_during_identity |= self.identities_pending > 0
         if self.checking_membership is not None and self.resume_membership is not None:
             self.checking_membership.set()
             await self.resume_membership.wait()
@@ -752,6 +759,13 @@ async def test_rate_limited_sign_in_retries_then_reports_unavailable(
     assert callback.status_code == status
     if status == 503:
         assert callback.json()["detail"] == "LangSmith authorization is temporarily unavailable"
+
+
+async def test_membership_is_checked_while_the_identity_is_fetched(langsmith_client) -> None:
+    server, client = langsmith_client
+    server.identity_delay = 0.05
+    assert (await server.desktop_login(client)).status_code == 302
+    assert server.membership_during_identity
 
 
 @pytest.mark.parametrize("wrong_org", [False, True])
