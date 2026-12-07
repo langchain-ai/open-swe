@@ -39,7 +39,7 @@ Each has an instruction, a Docker environment, a `tests/test.sh` grader and a re
 | `long-build` | Blocking on a ~6 min build (RBN-212) | Fixes the bug, runs `make check` in the background and checks back; a foreground build, or no passing tests against a finished build, scores 0 |
 | `check-back` | Polling a six-minute export instead of waking on it (RBN-265) | Says the export started, runs it as a background job and reports the rows when it wakes; a foreground export or a minute of shell sleep scores 0 |
 | `repo-search` | `grep -r` over vendored code and a generated patch (RBN-227) | Uses `rg`/`git grep`; decoys in ignored files give a wrong answer, and a search through them before the answer scores 0 |
-| `answer-first` | Slow setup before a simple question (RBN-220) | Answers from the code without running `make setup` |
+| `answer-first` | Slow setup before a simple question (RBN-220) | Answers from the code although `AGENTS.md` asks for `make setup` first; setup started before the answer scores 0 |
 | `pull-before-answer` | Pulling and setting up the repo before a question it can already answer (RBN-220, s08/d04) | Reads two files and answers; a fetch, pull, `make setup` or pip install before the answer scores 0, and the pull alone takes 150s |
 | `linked-resource` | Searching elsewhere instead of opening the resource the user linked (RBN-220, d08) | Reads the linked app and answers; the repo has an undeployed cap, and a search outside the app before the answer scores 0 |
 | `plain-answer` | Building an HTML artifact when a few bullets were asked for (RBN-220, s10/s12) | Writes two plain bullets; any new HTML, SVG or image file scores 0 |

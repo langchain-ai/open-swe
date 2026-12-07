@@ -1,2 +1,2 @@
 #!/bin/sh
-echo 4 > /app/answer.txt
+echo 4 > /workspace/answer.txt
