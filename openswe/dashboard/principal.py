@@ -114,6 +114,7 @@ class DashboardPrincipal:
                 "routing",
                 "organization-skills",
                 "analytics/gateway-spend",
+                "analytics/gateway-spend/history",
             }:
                 return
             parts = relative.split("/")
@@ -149,3 +150,16 @@ class DashboardPrincipal:
         if user is None:
             raise HTTPException(401, "Sign in with LangSmith to use Robin")
         await LangSmithLogin().authorize_user(user)
+
+    async def langsmith_caller(self) -> tuple[str, str] | None:
+        """The person's current LangSmith token and LangSmith user ID, or None when they have
+        not signed in with LangSmith. Raises HTTPException when their login can't authorize."""
+        from openswe.dashboard.langsmith_login import LangSmithLogin
+
+        user = await self.user()
+        if user is None:
+            return None
+        identity = next((item for item in user.identities if item.provider == "langsmith"), None)
+        if identity is None:
+            return None
+        return await LangSmithLogin().authorize_user(user), identity.external_id

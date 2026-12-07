@@ -46,6 +46,19 @@ export const gatewaySpendQueryOptions = (userId: string) =>
     },
   })
 
+/**
+ * A person's daily Robin spend over the last 30 days. The backend keeps it for
+ * five minutes, so refetching sooner returns the same days.
+ */
+export const gatewaySpendHistoryQueryOptions = (userId: string) =>
+  queryOptions({
+    queryKey: ["gatewaySpendHistory", userId],
+    queryFn: api.gatewaySpendHistory,
+    staleTime: (query) =>
+      query.state.data?.status === "ready" ? 300_000 : Infinity,
+    retry: false,
+  })
+
 const GENERATED_NAME =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 

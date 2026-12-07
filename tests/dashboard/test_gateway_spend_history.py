@@ -1,0 +1,179 @@
+import json
+from datetime import UTC, datetime
+from decimal import Decimal
+from unittest.mock import Mock
+
+import httpx
+import httpx2
+import pytest
+from fastapi import FastAPI
+
+from openswe.analytics import gateway, gateway_history, routes
+from openswe.analytics.gateway_history import GatewaySpendHistory
+from openswe.dashboard import oauth
+
+TOTAL = gateway_history._TOTAL
+ROUTES = gateway_history._ROUTES
+
+
+@pytest.fixture
+def history(monkeypatch):
+    """The gateway workspace, today, and an empty cache; returns the requests made."""
+    gateway_history._KEPT.clear()
+    monkeypatch.setattr(gateway_history, "langsmith_issuer", lambda: "https://smith.example")
+
+    async def workspace():
+        return "workspace-1"
+
+    monkeypatch.setattr(gateway_history, "resolve_tenant_id", workspace)
+    monkeypatch.setattr(
+        gateway_history,
+        "datetime",
+        Mock(wraps=datetime, now=Mock(return_value=datetime(2026, 12, 7, 15, tzinfo=UTC))),
+    )
+    requests: list[httpx2.Request] = []
+    return requests
+
+
+def _serve(monkeypatch, requests, *, projects=None, points=(), status=200):
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        if request.url.path == "/sessions":
+            return httpx2.Response(
+                status, json=[{"id": "project-1"}] if projects is None else projects
+            )
+        assert request.url.path == "/charts/preview"
+        return httpx2.Response(200, json={"data": list(points)})
+
+    monkeypatch.setattr(gateway_history, "pooled_transport", lambda: httpx2.MockTransport(respond))
+
+
+def _point(series: str, day: str, value: float | None, group: str | None = None) -> dict:
+    return {"series_id": series, "timestamp": f"{day}T00:00:00", "value": value, "group": group}
+
+
+@pytest.mark.asyncio
+async def test_daily_robin_spend_splits_auto_from_everything_else(
+    monkeypatch, langsmith_users, history
+):
+    user = langsmith_users.add("alice")
+    _serve(
+        monkeypatch,
+        history,
+        points=[
+            _point(TOTAL, "2026-12-06", 10.5),
+            _point(ROUTES, "2026-12-06", 6.25, "auto"),
+            _point(ROUTES, "2026-12-06", 3.0, "default"),
+            _point(TOTAL, "2026-12-07", 2.0),
+            _point(ROUTES, "2026-12-07", None, "auto"),
+        ],
+    )
+
+    result = await GatewaySpendHistory.for_person(
+        gateway.DashboardPrincipal("github", "alice", user.id)
+    )
+
+    assert result.status == "ready"
+    assert len(result.days) == gateway_history.DAYS
+    assert result.days[0].day.isoformat() == "2026-11-08"
+    assert [(d.day.isoformat(), d.auto_usd, d.other_usd) for d in result.days[-2:]] == [
+        # Calls without a route count as everything else, as the person's own caps do.
+        ("2026-12-06", Decimal("6.25"), Decimal("4.25")),
+        ("2026-12-07", Decimal(0), Decimal("2.0")),
+    ]
+    sessions, chart = history
+    for request in history:
+        assert request.headers["authorization"] == "Bearer langsmith-test-token"
+        assert request.headers["x-tenant-id"] == "workspace-1"
+    assert dict(sessions.url.params) == {"name": "gateway", "limit": "1"}
+    body = json.loads(chart.content)
+    assert body["bucket_info"] == {
+        "start_time": "2026-11-08T00:00:00+00:00",
+        "end_time": "2026-12-08T00:00:00+00:00",
+        "stride": {"days": 1},
+    }
+    total, routes = body["chart"]["series"]
+    assert total["filters"]["session"] == ["project-1"]
+    assert '"gateway.user_id"), eq(metadata_value, "ls-alice")' in total["filters"]["filter"]
+    assert '"gateway.service"), eq(metadata_value, "robin")' in total["filters"]["filter"]
+    assert routes["filters"] == total["filters"]
+    assert routes["group_by"] == {"attribute": "metadata", "path": "gateway.model_route"}
+
+    # A reload within five minutes checks the person can still see the project, and
+    # keeps the chart query.
+    again = await GatewaySpendHistory.for_person(
+        gateway.DashboardPrincipal("github", "alice", user.id)
+    )
+    assert again == result
+    assert [request.url.path for request in history[2:]] == ["/sessions"]
+
+    # Once LangSmith stops listing the project to them, what was kept is not served.
+    _serve(monkeypatch, history, projects=[])
+    revoked = await GatewaySpendHistory.for_person(
+        gateway.DashboardPrincipal("github", "alice", user.id)
+    )
+    assert revoked.status == "unavailable"
+    assert [request.url.path for request in history[3:]] == ["/sessions"]
+
+
+@pytest.mark.asyncio
+async def test_langsmith_only_session_does_not_report_zero_for_an_unlisted_project(
+    monkeypatch, langsmith_users, history
+):
+    user = langsmith_users.add("alice")
+    user.identities = [identity for identity in user.identities if identity.provider != "github"]
+    _serve(monkeypatch, history, projects=[])
+    monkeypatch.setenv("DASHBOARD_JWT_SECRET", "gateway-history-test-signing-secret")
+    token = oauth.issue_session(
+        login=f"user:{user.id}",
+        email=None,
+        avatar_url=None,
+        user_id=str(user.id),
+        provider="langsmith",
+        langsmith_subject="ls-alice",
+    )
+    app = FastAPI()
+    app.include_router(routes.router, prefix="/dashboard/api")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        client.cookies.set(oauth.COOKIE_NAME, token)
+        response = await client.get("/dashboard/api/analytics/gateway-spend/history")
+        restricted = await client.get("/dashboard/api/analytics/pr-merge-rate-by-model")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "unavailable", "days": []}
+    assert restricted.status_code == 403
+    assert [request.url.path for request in history] == ["/sessions"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "expected"), [(401, "sign_in_required"), (403, "forbidden"), (500, "unavailable")]
+)
+async def test_a_login_langsmith_refuses_says_why_and_is_not_kept(
+    monkeypatch, langsmith_users, history, status, expected
+):
+    user = langsmith_users.add("alice")
+    _serve(monkeypatch, history, status=status)
+    principal = gateway.DashboardPrincipal("github", "alice", user.id)
+
+    assert (await GatewaySpendHistory.for_person(principal)).status == expected
+    await GatewaySpendHistory.for_person(principal)
+    assert len(history) == 2
+
+
+@pytest.mark.asyncio
+async def test_no_workspace_to_read_is_unavailable(monkeypatch, langsmith_users, history):
+    user = langsmith_users.add("alice")
+
+    async def none():
+        return None
+
+    monkeypatch.setattr(gateway_history, "resolve_tenant_id", none)
+
+    result = await GatewaySpendHistory.for_person(
+        gateway.DashboardPrincipal("github", "alice", user.id)
+    )
+
+    assert result.status == "unavailable"

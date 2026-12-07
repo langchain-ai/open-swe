@@ -2327,6 +2327,32 @@
         "title": "CursorModel",
         "type": "object"
       },
+      "DailySpend": {
+        "properties": {
+          "auto_usd": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Auto Usd",
+            "type": "string"
+          },
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "other_usd": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Other Usd",
+            "type": "string"
+          }
+        },
+        "required": [
+          "day",
+          "auto_usd",
+          "other_usd"
+        ],
+        "title": "DailySpend",
+        "type": "object"
+      },
       "DatadogRumConfig": {
         "properties": {
           "application_id": {
@@ -3443,6 +3469,32 @@
           "status"
         ],
         "title": "GatewaySpend",
+        "type": "object"
+      },
+      "GatewaySpendHistory": {
+        "properties": {
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/DailySpend"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "ready",
+              "sign_in_required",
+              "forbidden",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "GatewaySpendHistory",
         "type": "object"
       },
       "GatewaySpendWindow": {
@@ -11847,6 +11899,33 @@
           }
         ],
         "summary": "Api Gateway Spend",
+        "tags": [
+          "dashboard",
+          "analytics"
+        ]
+      }
+    },
+    "/dashboard/api/analytics/gateway-spend/history": {
+      "get": {
+        "operationId": "api_gateway_spend_history_dashboard_api_analytics_gateway_spend_history_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewaySpendHistory"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "DashboardSession": []
+          }
+        ],
+        "summary": "Api Gateway Spend History",
         "tags": [
           "dashboard",
           "analytics"

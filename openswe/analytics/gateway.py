@@ -10,7 +10,6 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from openswe.config import ENV
-from openswe.dashboard.langsmith_login import LangSmithLogin
 from openswe.dashboard.langsmith_oauth import langsmith_issuer
 from openswe.dashboard.principal import DashboardPrincipal
 from openswe.utils.http_pool import pooled_transport
@@ -161,16 +160,10 @@ class GatewaySpend(BaseModel):
     @classmethod
     async def for_person(cls, principal: DashboardPrincipal) -> GatewaySpend:
         try:
-            user = await principal.user()
-            if user is None:
+            caller = await principal.langsmith_caller()
+            if caller is None:
                 return cls(status="sign_in_required")
-            identity = next(
-                (item for item in user.identities if item.provider == "langsmith"), None
-            )
-            if identity is None:
-                return cls(status="sign_in_required")
-            token = await LangSmithLogin().authorize_user(user)
-            subject = identity.external_id
+            token, subject = caller
             async with httpx2.AsyncClient(
                 timeout=httpx2.Timeout(15.0, connect=5.0), transport=pooled_transport()
             ) as client:

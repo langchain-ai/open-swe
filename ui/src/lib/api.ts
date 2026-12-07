@@ -279,6 +279,15 @@ export interface GatewaySpendLimit {
   resets_at?: string | null
 }
 
+/** One UTC day of a person's Robin spend, as the gateway priced it, in decimal strings. */
+export interface GatewaySpendDay {
+  day: string
+  /** Calls Auto chose a model for: what Robin's budget counts. */
+  auto_usd: string
+  /** Robin's other calls, which the person's own caps count. */
+  other_usd: string
+}
+
 export interface SessionUser {
   login: string
   auth_provider?: "github" | "langsmith"
@@ -1672,6 +1681,11 @@ export const api = {
       status: "ready" | "sign_in_required" | "forbidden" | "unavailable"
       limits: Array<GatewaySpendLimit>
     }>("/analytics/gateway-spend"),
+  gatewaySpendHistory: () =>
+    request<{
+      status: "ready" | "sign_in_required" | "forbidden" | "unavailable"
+      days: Array<GatewaySpendDay>
+    }>("/analytics/gateway-spend/history"),
   usageLeaderboard: (
     period: UsageLeaderboardPeriod = "7d",
     limit = 10,
