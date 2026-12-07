@@ -47,9 +47,7 @@ def _vote_summary(approval: HumanReviewRequest) -> str:
 
 
 def _header(approval: HumanReviewRequest, title: str, author: str) -> list[Block]:
-    pr = approval.pull_request
-    label = pr.label
-    blocks = [section(f"*Expedited review requested*\n<{pr.url}|{label}> {escape(title)}")]
+    blocks = [section(f"*Expedited review requested*\n{approval.slack_pr_link()} {escape(title)}")]
     if approval.approval_condition:
         blocks.extend(
             section(f"*You're approving:* {escape(chunk)}")
@@ -307,12 +305,11 @@ def open_card(
     """
     pr = approval.pull_request
     if approval.approved and not approval.awaiting_ready:
-        label = pr.label
         heading = f"Expedited review: {_vote_summary(approval)}"
         author_label = f" — Author {escape(author_login)}" if author_login else ""
         return f"{heading} — {pr.url}{author_label}", [
             section(
-                f":white_check_mark: *{heading}*\n<{pr.url}|{label}> {escape(title)}{author_label}"
+                f":white_check_mark: *{heading}*\n{approval.slack_pr_link()} {escape(title)}{author_label}"
             )
         ]
     header = _header(approval, title, author)
@@ -357,7 +354,7 @@ def closed_card(
         author_label = f" — Author {escape(author_login)}" if author_login else ""
         return f"{icon}Expedited review: {outcome} — {pr.url}{author_label}", [
             section(
-                f"{icon}*Expedited review: {outcome}*\n<{pr.url}|{pr.label}> {escape(title)}{author_label}"
+                f"{icon}*Expedited review: {outcome}*\n{approval.slack_pr_link()} {escape(title)}{author_label}"
             )
         ]
     head = [*_header(approval, title, author), divider()]

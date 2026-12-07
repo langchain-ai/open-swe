@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from openswe.expedited_review import card as expedited_card
 from openswe.github.pull_requests import PullRequest
 from openswe.human_review import card
 from openswe.human_review.pick_modals import DECLINE_REASONS, SNOOZE_DURATIONS
@@ -19,6 +20,62 @@ def _request() -> HumanReviewRequest:
     request = HumanReviewRequest(pull_request_id=pr.id, head_sha="abc", kind="standard")
     request.pull_request = pr
     return request
+
+
+@pytest.mark.parametrize("kind", ["standard", "expedited"])
+@pytest.mark.parametrize(
+    ("description", "tickets"),
+    [
+        (
+            "Fixes https://linear.app/acme/issue/ENG-123/keep-the-card-compact.\n"
+            "[Duplicate](https://linear.app/acme/issue/ENG-123?foo=bar)\n"
+            "[Follow-up][ticket]\n\n[ticket]: https://linear.app/acme/issue/ENG-124\n"
+            "<https://linear.app/acme/issue/ENG-125> and https://linear.app/acme/issue/ENG-126: follow-up",
+            "  ·  Linear: <https://linear.app/acme/issue/ENG-123|ENG-123>, "
+            "<https://linear.app/acme/issue/ENG-124|ENG-124>, "
+            "<https://linear.app/acme/issue/ENG-125|ENG-125> +1 more in PR",
+        ),
+        (
+            "ENG-123, https://linear.app.evil.example/acme/issue/ENG-123\n"
+            "[https://linear.app/acme/issue/ENG-123](https://example.com)\n"
+            "`https://linear.app/acme/issue/ENG-123`\n\n"
+            "<!-- https://linear.app/acme/issue/ENG-123 -->",
+            "",
+        ),
+    ],
+)
+async def test_review_card_links_to_explicit_linear_issues(
+    kind: str, description: str, tickets: str
+) -> None:
+    request = _request()
+    request.pull_request.body = description
+    if kind == "expedited":
+        request.kind = "expedited"
+        _, blocks = expedited_card.open_card(request, title="Fix", author="@ada", files=[])
+        heading = "*Expedited review requested*\n"
+        title = " Fix"
+    else:
+        _, blocks = await card.open_card(
+            request, title="Fix", author="@ada", requester=None, review_states={}, files=None
+        )
+        heading = ":mag: *Review requested*  "
+        title = "\n*Fix*"
+    pr = request.pull_request
+    assert blocks[0]["text"]["text"] == f"{heading}<{pr.url}|{pr.label}>{tickets}{title}"
+
+
+@pytest.mark.parametrize("state", ["merged", "cancelled"])
+def test_closed_expedited_review_keeps_linear_links(state: str) -> None:
+    request = _request()
+    request.kind = "expedited"
+    request.state = state
+    request.pull_request.body = "Fixes https://linear.app/acme/issue/ENG-123"
+
+    _, blocks = expedited_card.closed_card(
+        request, title="Fix", author="@ada", files=[], outcome=state
+    )
+
+    assert "Linear: <https://linear.app/acme/issue/ENG-123|ENG-123>" in blocks[0]["text"]["text"]
 
 
 @pytest.mark.parametrize("login", ["robin-agent[bot]", "robin-agent", "open-swe[bot]", "Open-SWE"])

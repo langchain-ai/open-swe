@@ -29,11 +29,6 @@ def _button_value(action: str, request: HumanReviewRequest) -> str:
     return json.dumps({"type": BUTTON_TYPE, "action": action, "fingerprint": str(request.id)})
 
 
-def _label(request: HumanReviewRequest) -> str:
-    pr = request.pull_request
-    return pr.label
-
-
 def _reviewer_line(reviewer: HumanReviewParticipant, states: dict[str, str]) -> str:
     state = states.get(reviewer.github_login, "")
     status = _STATE_LABELS.get(state, ":eyes: reviewing")
@@ -56,7 +51,7 @@ def _reviewers(request: HumanReviewRequest, states: dict[str, str]) -> list[Bloc
 
 
 async def _heading(request: HumanReviewRequest, states: dict[str, str]) -> str:
-    link = f"<{request.pull_request.url}|{_label(request)}>"
+    link = request.slack_pr_link()
     if "CHANGES_REQUESTED" in states.values() or "APPROVED" not in states.values():
         return f":mag: *Review requested*  {link}"
     return f":white_check_mark: *Approved by {await _approvers(request, states)}*  {link}"
@@ -165,7 +160,7 @@ async def open_card(
     if request.detail:
         blocks.append(context(f"Waiting on: {escape(request.detail)}."))
     blocks.append(actions(*_buttons(request)))
-    return f"Review requested for {_label(request)}: {title}", blocks
+    return f"Review requested for {request.pull_request.label}: {title}", blocks
 
 
 async def closed_card(
@@ -177,7 +172,7 @@ async def closed_card(
     review_states: dict[str, str],
 ) -> tuple[str, list[Block]]:
     """A finished or approved request collapses to one line; ``outcome`` is our own mrkdwn."""
-    pull = f"<{request.pull_request.url}|{_label(request)}> {escape(title)} — authored by {author}"
+    pull = f"{request.slack_pr_link()} {escape(title)} — authored by {author}"
     approvers = await _approvers(request, review_states)
     if outcome in ("approved", "queued", "merged"):
         icon = {"approved": "white_check_mark", "queued": "pr-queued", "merged": "merged"}[outcome]

@@ -14,6 +14,7 @@ unique index enforces that. A participant is a ``users.id``, never a GitHub or S
 handle.
 """
 
+import re
 from collections import Counter
 from collections.abc import AsyncIterator, Collection
 from contextlib import asynccontextmanager
@@ -21,6 +22,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal, Self, TypedDict
 from uuid import UUID, uuid7
 
+from markdown_it import MarkdownIt
 from pydantic import JsonValue
 from sqlalchemy import (
     BigInteger,
@@ -66,6 +68,15 @@ RequestState = Literal["open", "merged", "rejected", "superseded", "cancelled"]
 ParticipantDecision = Literal["approve", "reject", "review", "picked", "expired"]
 SUPPLEMENTARY_REVIEWS_KEY = "supplementary_reviews"
 AUTO_ASSIGN_ASKED = "auto_assign_asked"
+
+_PR_MARKDOWN = MarkdownIt("commonmark", {"html": True})
+_LINEAR_ISSUE_URL = re.compile(
+    r"(?<![\w/:@.?=&%#-])https://linear\.app/"
+    r"(?:(?P<workspace>[a-zA-Z0-9-]{1,80})/)?issue/"
+    r"(?P<issue>[A-Z][A-Z0-9]{0,31}-[0-9]{1,16})"
+    r"(?:/[a-zA-Z0-9_-]+)?/?(?:[?#][^\s<>]*)?"
+    r"(?=$|[\s),;!\]>]|[.:](?=$|[\s)\]>]))"
+)
 
 
 class ChannelChoice(TypedDict):
@@ -222,6 +233,39 @@ class HumanReviewRequest(Base):
         if self.requested_by is not None:
             return self.requested_by.github_login
         return RunConfig.parse(self.run_config).github_login or ""
+
+    def slack_pr_link(self) -> str:
+        pr = self.pull_request
+        link = f"<{pr.url}|{pr.label}>"
+        if "https://linear.app/" not in pr.body:
+            return link
+        issues: dict[tuple[str, str], str] = {}
+        for block in _PR_MARKDOWN.parse(pr.body):
+            in_link = False
+            for token in block.children or []:
+                if token.type == "link_close":
+                    in_link = False
+                    continue
+                if token.type == "link_open":
+                    in_link = True
+                    match = _LINEAR_ISSUE_URL.fullmatch(str(token.attrGet("href") or ""))
+                    matches = (match,) if match else ()
+                elif token.type == "text" and not in_link:
+                    matches = tuple(_LINEAR_ISSUE_URL.finditer(token.content))
+                else:
+                    continue
+                for match in matches:
+                    workspace, issue = match.group("workspace", "issue")
+                    path = f"{workspace}/" if workspace else ""
+                    issues.setdefault(
+                        ((workspace or "").lower(), issue),
+                        f"<https://linear.app/{path}issue/{issue}|{issue}>",
+                    )
+        if not issues:
+            return link
+        tickets = ", ".join(list(issues.values())[:3])
+        overflow = f" +{len(issues) - 3} more in PR" if len(issues) > 3 else ""
+        return f"{link}  ·  Linear: {tickets}{overflow}"
 
     async def author_mention(self) -> str:
         pr = self.pull_request
