@@ -55,9 +55,12 @@ async def test_control_requires_a_fresh_domain_signed_request(monkeypatch, fault
         assert handler.update.await_args.args[0].paused is True
 
 
-@pytest.mark.parametrize("operation", ["status", "pause", "batch_size"])
+@pytest.mark.parametrize(
+    "operation, omit_limit",
+    [("status", False), ("status", True), ("pause", False), ("batch_size", True)],
+)
 async def test_controls_during_github_token_failure(
-    monkeypatch: pytest.MonkeyPatch, operation: str
+    monkeypatch: pytest.MonkeyPatch, operation: str, omit_limit: bool
 ) -> None:
     monkeypatch.setenv("MERGE_QUEUE_DISPATCH_SECRET", "s" * 32)
     status = control.ControlStatus(
@@ -96,16 +99,20 @@ async def test_controls_during_github_token_failure(
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="https://queue.example"
     ) as client:
-        response = await client.post(
-            "/merge-queue/control", content=body, headers={"X-Merge-Queue-Signature": signature}
-        )
+        headers = {"X-Merge-Queue-Signature": signature}
+        if omit_limit:
+            headers["X-Merge-Queue-Omit-Limit"] = "true"
+        response = await client.post("/merge-queue/control", content=body, headers=headers)
     assert response.status_code == (503 if operation == "batch_size" else 200)
     if operation == "status":
         assert response.json() == status.model_dump(mode="json")
     elif operation == "pause":
         assert response.json() is None
-        handler.limit.assert_not_awaited()
         handler.update.assert_awaited_once()
+    if operation == "pause" or (operation == "status" and omit_limit):
+        handler.limit.assert_not_awaited()
+    else:
+        handler.limit.assert_awaited_once()
     if operation != "pause":
         handler.update.assert_not_awaited()
 

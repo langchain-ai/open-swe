@@ -261,7 +261,9 @@ async def control_queue(request: Request) -> ControlStatus | None:
         raise HTTPException(401, "Queue control request expired")
     control = await QueueControl.open(command)
     limit = None
-    if command.operation != "pause":
+    if command.operation == "batch_size" or (
+        command.operation == "status" and request.headers.get("X-Merge-Queue-Omit-Limit") != "true"
+    ):
         try:
             limit = await control.limit()
         except httpx2.HTTPError, GitHubAppUnavailable, ValueError, HTTPException:
