@@ -9,7 +9,7 @@ import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/ssr/ArrowClockwis
 import { ClockCounterClockwiseIcon } from "@phosphor-icons/react/dist/ssr/ClockCounterClockwise"
 import { HashIcon } from "@phosphor-icons/react/dist/ssr/Hash"
 import { LockSimpleIcon } from "@phosphor-icons/react/dist/ssr/LockSimple"
-import { useState } from "react"
+import { useRef, useState } from "react"
 
 import type { SlackChannelOption } from "@/lib/api"
 import {
@@ -45,10 +45,28 @@ export function SlackChannelRow({
   /** Chosen recently in this browser. */
   recent?: boolean
 }) {
+  const name = channel?.name ?? id
+  const nameRef = useRef<HTMLSpanElement>(null)
+  const [nameTooltipOpen, setNameTooltipOpen] = useState(false)
+
   return (
     <>
       <SlackChannelIcon channel={channel} />
-      <span className="min-w-0 flex-1 truncate">{channel?.name ?? id}</span>
+      <Tooltip
+        title={name}
+        open={nameTooltipOpen}
+        onOpenChange={(open) => {
+          const label = nameRef.current
+          setNameTooltipOpen(
+            open && label !== null && label.scrollWidth > label.clientWidth
+          )
+        }}
+        tooltipClassName="[overflow-wrap:anywhere]"
+      >
+        <span ref={nameRef} className="min-w-0 flex-1 truncate">
+          {name}
+        </span>
+      </Tooltip>
       {recent && (
         <Tooltip title="Recently used in this browser">
           <span className="inline-flex shrink-0">
