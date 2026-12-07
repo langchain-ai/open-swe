@@ -48,6 +48,10 @@ FIRST_OUTPUT_AT_KEY: Final = "open_swe_first_output_at_ms"
 FIRST_TEXT_AT_KEY: Final = "open_swe_first_text_at_ms"
 REPLY_MODEL_ID_KEY: Final = "open_swe_reply_model_id"
 MODEL_SELECTION_KEY: Final = "open_swe_model_selection"
+# Where an agent's reply says which attempt of its run made it, when not the first: Agent
+# Server starts a run again when a deploy drains it or its worker is lost, so a first
+# reply from a later attempt waited through that restart, not the run's startup.
+RUN_ATTEMPT_KEY: Final = "open_swe_run_attempt"
 
 
 class RunCall(RunRequest):

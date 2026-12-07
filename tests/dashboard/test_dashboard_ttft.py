@@ -12,6 +12,7 @@ from runtime_api.loop import (
     FIRST_TEXT_AT_KEY,
     MODEL_SELECTION_KEY,
     REPLY_MODEL_ID_KEY,
+    RUN_ATTEMPT_KEY,
 )
 
 from openswe.dashboard import ttft
@@ -449,7 +450,7 @@ class _Reporter:
         self.counts.append((metric.name, attributes))  # type: ignore[attr-defined]
 
 
-async def test_each_mark_goes_to_its_histogram_labelled_by_client_and_reply_model(
+async def test_each_mark_goes_to_its_histogram_labelled_by_client_reply_model_and_restart(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from langgraph_api import metrics_otlp
@@ -471,7 +472,12 @@ async def test_each_mark_goes_to_its_histogram_labelled_by_client_and_reply_mode
                 "Hi",
                 output_at=SENT_AT + 1_900,
                 text_at=SENT_AT + 2_000,
-                **{REPLY_MODEL_ID_KEY: "anthropic:claude-opus-5-5", MODEL_SELECTION_KEY: "auto"},
+                # A deploy drained the run before its text, and its next attempt gave it.
+                **{
+                    REPLY_MODEL_ID_KEY: "anthropic:claude-opus-5-5",
+                    MODEL_SELECTION_KEY: "auto",
+                    RUN_ATTEMPT_KEY: 2,
+                },
             ),
         ]
     )
@@ -488,7 +494,7 @@ async def test_each_mark_goes_to_its_histogram_labelled_by_client_and_reply_mode
         (
             "lg_api_open_swe_dashboard_thread_ttft",
             2.0,
-            {**labels, "model": "claude-opus-5-5", "model_selection": "auto"},
+            {**labels, "model": "claude-opus-5-5", "model_selection": "auto", "resumed": "true"},
         ),
     ]
 

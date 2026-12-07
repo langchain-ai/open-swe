@@ -46,6 +46,7 @@ from runtime_api.loop import (
     FIRST_TEXT_AT_KEY,
     MODEL_SELECTION_KEY,
     REPLY_MODEL_ID_KEY,
+    RUN_ATTEMPT_KEY,
 )
 from runtime_api.model_catalog import SUPPORTED_MODEL_IDS
 
@@ -452,11 +453,15 @@ class DashboardSendTrace:
 class ReplyModel:
     model: str = "unknown"
     selection: str = "unknown"
+    # Whether a later attempt of the run made the reply, after a deploy drained the run
+    # or its worker was lost: its wait includes the restart, not only the run's startup.
+    resumed: bool = False
 
     @classmethod
     def of(cls, stamps: Mapping[str, object]) -> Self:
         model = stamps.get(REPLY_MODEL_ID_KEY)
         selection = stamps.get(MODEL_SELECTION_KEY)
+        attempt = stamps.get(RUN_ATTEMPT_KEY)
         return cls(
             model.partition(":")[2]
             if isinstance(model, str) and model in SUPPORTED_MODEL_IDS
@@ -464,10 +469,17 @@ class ReplyModel:
             selection
             if isinstance(selection, str) and selection in {"auto", "explicit"}
             else "unknown",
+            resumed=isinstance(attempt, int) and not isinstance(attempt, bool) and attempt > 1,
         )
 
     def attributes(self) -> dict[str, str]:
-        return {"model": self.model, "model_selection": self.selection}
+        """The latency labels: ``resumed`` only on a restarted run's reply, so startup
+        latency is everything without it."""
+        return {
+            "model": self.model,
+            "model_selection": self.selection,
+            **({"resumed": "true"} if self.resumed else {}),
+        }
 
 
 class DashboardRunTimeline:

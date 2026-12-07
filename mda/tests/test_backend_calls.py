@@ -115,6 +115,7 @@ from runtime_api.loop import (
     MODEL_SELECTION_KEY,
     PREPARE,
     REPLY_MODEL_ID_KEY,
+    RUN_ATTEMPT_KEY,
     Done,
     GatewayCredential,
     Inbox,
@@ -1109,13 +1110,17 @@ async def test_a_stalled_model_call_goes_to_the_fallback_model(
     )
     graph = create_agent(model=FakeListChatModel(responses=["unused"]), middleware=middleware)
 
-    result = await graph.ainvoke({"messages": [HumanMessage("hi")]})
+    # Agent Server started the run again, as it does one a deploy drained.
+    result = await graph.ainvoke(
+        {"messages": [HumanMessage("hi")]}, {"metadata": {"run_attempt": 2}}
+    )
 
     reply = result["messages"][-1]
     assert reply.content == "done"
     assert fallback.sent
     assert reply.response_metadata[REPLY_MODEL_ID_KEY] == "anthropic:claude-sonnet-5-5"
     assert reply.response_metadata[MODEL_SELECTION_KEY] == "explicit"
+    assert reply.response_metadata[RUN_ATTEMPT_KEY] == 2
 
 
 async def test_a_run_whose_login_lapsed_answers_why_even_without_a_fallback(

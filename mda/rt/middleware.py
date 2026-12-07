@@ -77,6 +77,7 @@ from runtime_api.loop import (
     MODEL_SELECTION_KEY,
     PREPARE,
     REPLY_MODEL_ID_KEY,
+    RUN_ATTEMPT_KEY,
     RUN_STARTED,
     Inbox,
     InboxRead,
@@ -184,6 +185,21 @@ class RunState(AgentState):
 
 class _RunConfigurable(BaseModel):
     thread_id: str
+
+
+def _run_attempt() -> int | None:
+    """The attempt of the run this call is in, when not its first: Agent Server counts it
+    in the run's config metadata and starts a drained run again as its next attempt."""
+    try:
+        attempt = get_config().get("metadata", {}).get("run_attempt")
+    except RuntimeError:
+        # Outside a run's graph there is no attempt to tell.
+        return None
+    return (
+        attempt
+        if isinstance(attempt, int) and not isinstance(attempt, bool) and attempt > 1
+        else None
+    )
 
 
 def _held(update: Mapping[str, object] | None) -> Mapping[str, object]:
@@ -906,6 +922,7 @@ class ReportRepliesMiddleware(AgentMiddleware):
         inside = namespace()
         model_id = _REPLY_MODEL_ID.get() if not inside else None
         selection = held.get(MODEL_SELECTION_KEY) if not inside else None
+        attempt = _run_attempt() if not inside else None
         for message in response.result:
             if isinstance(message, AIMessage):
                 message.response_metadata = {
@@ -913,6 +930,7 @@ class ReportRepliesMiddleware(AgentMiddleware):
                     **({MODEL_FALLBACK_KEY: dict(fell_back)} if fell_back else {}),
                     **({REPLY_MODEL_ID_KEY: model_id} if model_id else {}),
                     **({MODEL_SELECTION_KEY: selection} if selection is not None else {}),
+                    **({RUN_ATTEMPT_KEY: attempt} if attempt is not None else {}),
                     **({"open_swe_model_route": route} if route else {}),
                     **(
                         {
