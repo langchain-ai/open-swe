@@ -28,6 +28,7 @@ from collections.abc import (
     Awaitable,
     Callable,
     Collection,
+    Coroutine,
     Iterator,
     Mapping,
     Sequence,
@@ -158,6 +159,9 @@ _WORKER_MODEL_PROPERTIES: Final[Mapping[str, JsonValue]] = {
 }
 # Waits before launching again a worker MDA failed to start for a reason that may pass.
 _LAUNCH_RETRY_SECONDS: Final = (4.0, 12.0)
+# How long an inbox read started as a step's tools finished stands for the inbox at the
+# next model call; anything queued after it reaches the call after that one.
+_INBOX_AHEAD_SECONDS: Final = 0.5
 
 
 def _merge(
@@ -358,6 +362,44 @@ class _PreparedInbox:
         return read
 
 
+class _InboxAhead:
+    """The inbox read started as a step's last tool call finished, so the next model call
+    need not wait for it."""
+
+    def __init__(self) -> None:
+        # The step's tool calls still running; the read starts when none is.
+        self.calling = 0
+        self._read: asyncio.Task[Inbox] | None = None
+        self._started = 0.0
+
+    def start(self, read: Coroutine[object, object, Inbox]) -> None:
+        self.drop()
+        self._read = asyncio.create_task(read)
+        # A read no model call takes is not waited for; its failure is not an error.
+        self._read.add_done_callback(_ignore_failure)
+        self._started = asyncio.get_running_loop().time()
+
+    def drop(self) -> None:
+        if self._read is not None:
+            self._read.cancel()
+            self._read = None
+
+    def take(self) -> asyncio.Task[Inbox] | None:
+        """The read, unless it started too long ago to stand for the inbox now."""
+        read, self._read = self._read, None
+        if read is not None and (
+            asyncio.get_running_loop().time() - self._started > _INBOX_AHEAD_SECONDS
+        ):
+            read.cancel()
+            return None
+        return read
+
+
+def _ignore_failure(task: asyncio.Task[Inbox]) -> None:
+    if not task.cancelled():
+        task.exception()
+
+
 class BackendRunMiddleware(AgentMiddleware[RunState]):
     """Prepare the run on the backend, read its inbox, and run its loop around each model call."""
 
@@ -387,6 +429,7 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
         # What later hooks read from the backend, started while the run prepares.
         self._read_ahead = read_ahead
         self._prepared_inbox = RunLocal(_PreparedInbox)
+        self._inbox_ahead = RunLocal(_InboxAhead)
 
     @property
     def _inbox(self) -> InboxSpec | None:
@@ -672,6 +715,12 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
             return prepared
         if self._inbox is None:
             return Inbox()
+        if (ahead := self._inbox_ahead.get(self._backend.run).take()) is not None:
+            try:
+                return await ahead
+            except Exception:
+                # Read again, which fails the run as any read would if the backend still does.
+                logger.info("The inbox read ahead of the model call failed", exc_info=True)
         return await call(self._backend, INBOX, self._inbox_read())
 
     def _inbox_read(self) -> InboxRead:
@@ -706,8 +755,20 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
         handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command]],
     ) -> ToolMessage | Command:
         await self._ensure_adopted(request.state)
-        with self._labeled():
-            result = await handler(request)
+        # A run resumed at its tools reads the inbox ahead from here, so the receipts its
+        # checkpoint carries must be held first, or the read gets their items again.
+        self._backend.outbox.adopt(request.state)
+        ahead = self._inbox_ahead.get(self._backend.run)
+        ahead.calling += 1
+        try:
+            with self._labeled():
+                result = await handler(request)
+        finally:
+            ahead.calling -= 1
+        if not ahead.calling and self._inbox is not None:
+            # The step's last tool call: its next model call reads the inbox from here, so
+            # the read overlaps the step starting rather than delaying the model call.
+            ahead.start(call(self._backend, INBOX, self._inbox_read()))
         # The call's reports, and its subagent's, ride with its result into the checkpoint.
         messages = (
             [result]

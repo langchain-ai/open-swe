@@ -46,6 +46,7 @@ from langchain_core.tracers.run_collector import RunCollectorCallbackHandler
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.errors import GraphInterrupt
+from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.types import Command
 from langgraph_sdk.errors import (
@@ -648,6 +649,234 @@ async def test_a_run_the_phase_ends_leaves_the_inbox_queued(
 
     assert "inbox_received" not in called
     assert "queued-1" not in [message.id for message in result["messages"]]
+
+
+def _looking_graph(
+    monkeypatch: pytest.MonkeyPatch,
+    backend: OpenSweBackend,
+    look: Callable[[], Awaitable[str]],
+    *,
+    before: Sequence[AgentMiddleware] = (),
+    steps: int = 1,
+) -> CompiledStateGraph:
+    """An agent whose model calls ``look`` ``steps`` times, then answers "done"."""
+
+    @tool
+    async def look_around() -> str:
+        """Look around."""
+        return await look()
+
+    monkeypatch.setattr(GenericFakeChatModel, "bind_tools", lambda self, *args, **kwargs: self)
+    replies = [
+        AIMessage(content="", tool_calls=[ToolCall(name="look_around", args={}, id=f"c{n}")])
+        for n in range(steps)
+    ]
+    return create_agent(
+        model=GenericFakeChatModel(messages=iter([*replies, AIMessage(content="done")])),
+        tools=[look_around],
+        middleware=cast(list[AgentMiddleware], [*before, BackendRunMiddleware(backend)]),
+    )
+
+
+def _queue_answering(
+    queued: list[int], follow_up: BaseMessage, received: list[InboxReceipt]
+) -> Callable[[str, dict[str, JsonValue]], Awaitable[BaseModel]]:
+    """A backend whose inbox hands out ``follow_up`` for what is queued and not yet received."""
+
+    async def phase(name: str, body: dict[str, JsonValue]) -> BaseModel:
+        if name == "inbox":
+            read = InboxRead.model_validate(body)
+            taken = {*read.received.queued, *(n for r in received for n in r.items.queued)}
+            owed = [seq for seq in queued if seq not in taken]
+            if not owed:
+                return Inbox()
+            return Inbox.model_validate(
+                {"messages": messages_to_dict([follow_up]), "items": {"queued": owed}}
+            )
+        if name == "inbox_received":
+            received.append(InboxReceipt.model_validate(body))
+        return PhaseResult()
+
+    return phase
+
+
+@pytest.mark.parametrize("read_ahead_stale", [False, True])
+async def test_a_follow_up_queued_mid_turn_reaches_the_next_model_call(
+    monkeypatch: pytest.MonkeyPatch, read_ahead_stale: bool
+) -> None:
+    """Queued while a tool runs, a follow-up is read before the model call after it, whether
+    that call takes the read started as the tool finished or reads again."""
+    monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
+    monkeypatch.setattr("rt.middleware.run_id", lambda: "run-1")
+    monkeypatch.setattr("rt.outbox.DRAIN_SECONDS", 0.05)
+    if read_ahead_stale:
+        monkeypatch.setattr("rt.middleware._INBOX_AHEAD_SECONDS", -1.0)
+    backend = _run_backend(invocation_id="invocation-1", catalog=Catalog(inbox=_INBOX))
+    follow_up = HumanMessage(content="Also check the docs", id="queued-7")
+    queued: list[int] = []
+    received: list[InboxReceipt] = []
+    _answering(monkeypatch, backend, _queue_answering(queued, follow_up, received))
+
+    async def look() -> str:
+        queued.append(7)
+        return "seen"
+
+    graph = _looking_graph(monkeypatch, backend, look)
+    result = await graph.ainvoke({"messages": [("user", "hello")]})
+
+    ids = [message.id for message in result["messages"]]
+    kinds = [type(message).__name__ for message in result["messages"]]
+    # The tool's result, then the follow-up, then the model's answer to both.
+    assert kinds[2:] == ["ToolMessage", "HumanMessage", "AIMessage"]
+    assert ids[3] == "queued-7"
+    assert ids.count("queued-7") == 1
+
+
+async def test_a_follow_up_queued_after_the_read_ahead_reaches_a_later_model_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Queued after the read started as the tools finished, a follow-up is not lost: the
+    model call after the next one answers it."""
+    monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
+    monkeypatch.setattr("rt.middleware.run_id", lambda: "run-1")
+    monkeypatch.setattr("rt.outbox.DRAIN_SECONDS", 0.05)
+    backend = _run_backend(invocation_id="invocation-1", catalog=Catalog(inbox=_INBOX))
+    follow_up = HumanMessage(content="Also check the docs", id="queued-7")
+    queued: list[int] = []
+    received: list[InboxReceipt] = []
+    answer = _queue_answering(queued, follow_up, received)
+    first_read_ahead = asyncio.Event()
+
+    async def phase(name: str, body: dict[str, JsonValue]) -> BaseModel:
+        read = await answer(name, body)
+        if name == "inbox" and not first_read_ahead.is_set() and looked:
+            # Queued once the read started as the first tool finished has answered.
+            first_read_ahead.set()
+            queued.append(7)
+        return read
+
+    looked: list[bool] = []
+
+    async def look() -> str:
+        looked.append(True)
+        return "seen"
+
+    _answering(monkeypatch, backend, phase)
+    graph = _looking_graph(monkeypatch, backend, look, steps=2)
+    result = await graph.ainvoke({"messages": [("user", "hello")]})
+
+    kinds = [type(message).__name__ for message in result["messages"]]
+    ids = [message.id for message in result["messages"]]
+    assert kinds == [
+        "HumanMessage",
+        "AIMessage",
+        "ToolMessage",
+        "AIMessage",
+        "ToolMessage",
+        "HumanMessage",
+        "AIMessage",
+    ]
+    assert ids[5] == "queued-7"
+    assert [receipt.items.queued for receipt in received] == [[7]]
+
+
+async def test_an_empty_inbox_is_read_before_the_next_step_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nothing queued: the next model call's read started as the tool finished, so the
+    step does not wait for it after it starts."""
+    monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
+    monkeypatch.setattr("rt.middleware.run_id", lambda: "run-1")
+    backend = _run_backend(invocation_id="invocation-1", catalog=Catalog(inbox=_INBOX))
+    calls: list[str] = []
+    second_read = asyncio.Event()
+
+    async def phase(name: str, body: dict[str, JsonValue]) -> BaseModel:
+        calls.append(name)
+        if name == "inbox" and calls.count("inbox") == 2:
+            second_read.set()
+        return Inbox() if name == "inbox" else PhaseResult()
+
+    class StepStarts(AgentMiddleware):
+        """Runs before the backend's hook, and holds each later step until the inbox is read."""
+
+        def __init__(self) -> None:
+            self.steps = 0
+
+        async def abefore_model(self, state: object, runtime: object) -> None:
+            self.steps += 1
+            if self.steps > 1:
+                await asyncio.wait_for(second_read.wait(), 5)
+
+    async def look() -> str:
+        return "seen"
+
+    _answering(monkeypatch, backend, phase)
+    graph = _looking_graph(monkeypatch, backend, look, before=[StepStarts()])
+    result = await graph.ainvoke({"messages": [("user", "hello")]})
+
+    assert result["messages"][-1].content == "done"
+    # One read for each model call, and nothing to receive.
+    assert calls.count("inbox") == 2
+    assert "inbox_received" not in calls
+
+
+async def test_a_run_resumed_at_its_tools_reads_ahead_with_its_checkpointed_receipts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run picked up at its tools node, after a drain or an interrupt, holds the receipts its
+    checkpoint carries before it reads the inbox ahead, so the read does not get them again."""
+    from rt.outbox import OUTBOX_KEY
+
+    monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
+    monkeypatch.setattr("rt.middleware.run_id", lambda: "run-1")
+    never = asyncio.Event()
+
+    async def untaken(path: str, body: dict[str, JsonValue], **kwargs: object) -> JsonValue:
+        await never.wait()
+        return PhaseResult().model_dump(mode="json")
+
+    # The earlier process answered queued item 7, and the backend never took its receipt.
+    down = _run_backend(invocation_id="invocation-1", catalog=Catalog(inbox=_INBOX))
+    monkeypatch.setattr(down, "post", untaken)
+    down.outbox.received(InboxReceipt(run_id="run-1", items=InboxItems(queued=[7])))
+    saved = down.outbox.carried({"messages": []})
+    assert saved is not None
+
+    up = _run_backend(invocation_id="invocation-1", catalog=Catalog(inbox=_INBOX))
+    reads: list[InboxRead] = []
+    read = asyncio.Event()
+
+    async def phase(name: str, body: dict[str, JsonValue]) -> BaseModel:
+        if name == "inbox":
+            reads.append(InboxRead.model_validate(body))
+            read.set()
+            return Inbox()
+        await never.wait()
+        return PhaseResult()
+
+    _answering(monkeypatch, up, phase)
+    runtime = ToolRuntime(
+        state={"messages": []},
+        context=None,
+        config={},
+        stream_writer=lambda event: None,
+        tool_call_id="call-1",
+        store=None,
+    )
+    request = ToolCallRequest(
+        tool_call={"name": "look_around", "args": {}, "id": "call-1", "type": "tool_call"},
+        tool=None,
+        state={"messages": [], OUTBOX_KEY: saved},
+        runtime=runtime,
+    )
+    looked = AsyncMock(return_value=ToolMessage(content="seen", tool_call_id="call-1"))
+
+    await BackendRunMiddleware(up).awrap_tool_call(request, looked)
+    await asyncio.wait_for(read.wait(), 5)
+    never.set()
+
+    assert [read.received.queued for read in reads] == [[7]]
 
 
 async def test_a_moved_scout_stops_before_another_model_or_tool_call(
