@@ -5,7 +5,7 @@ description = "Robin's coding agent and pull request reviewer as one Managed Dee
 requires-python = ">=3.14"
 dependencies = [
     "managed-deepagents>=0.10.4",
-    "deepagents==0.7.45",
+    "deepagents==0.7.46",
     "langchain[mcp]>=1.5.2",
     "langchain-anthropic>=1.9.0",
     # Fireworks models the dashboard offers, such as Kimi.
