@@ -58,7 +58,7 @@ from runtime_api.models import MODEL_CALL_BUDGET
 from runtime_api.provenance import Provenance
 
 from rt.backend import harness_message
-from rt.gateway import RUN_GATEWAY
+from rt.gateway import RUN_GATEWAY, GatewaySignInRequired
 from rt.input_messages import Fields
 from rt.message_times import MessageTimesMiddleware
 from rt.model_retries import ModelCallTimeoutError, ModelOutput, ModelRetriesMiddleware
@@ -379,6 +379,15 @@ def _provider_message(exc: BaseException) -> str:
 
 def model_access_message(exc: BaseException) -> str | None:
     """What to tell the person when the workspace may not use the call's model."""
+    # The login lapsed between the call's check and a request's own auth, which raises
+    # inside the provider's client.
+    seen: BaseException | None = exc
+    visited: set[int] = set()
+    while seen is not None and id(seen) not in visited:
+        if isinstance(seen, GatewaySignInRequired):
+            return str(seen)
+        visited.add(id(seen))
+        seen = seen.__cause__ or seen.__context__
     if (block := GatewayPolicyBlock.of(exc)) is not None:
         return block.message()
     if (failure := GatewayFailure.of(exc)) is not None:

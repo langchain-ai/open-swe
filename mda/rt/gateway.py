@@ -30,9 +30,11 @@ from rt.backend import STATE_KEY, BackendCallError, Run, RunLocal, current_run
 
 logger = logging.getLogger(__name__)
 
-# The backend refreshes a person's token once it has two minutes left, so one kept for a
-# minute is never sent expired.
+# The backend refreshes a person's token once it has two minutes left. A credential is
+# read again once it is a minute old; until it is 90 seconds old a model call keeps using
+# it while the read runs, so no token sent is ever expired.
 _KEEP_SECONDS: Final = 60.0
+_STALE_SECONDS: Final = 90.0
 
 
 class GatewaySignInRequired(RuntimeError):
@@ -40,25 +42,63 @@ class GatewaySignInRequired(RuntimeError):
 
 
 class _KeptCredential:
-    """One run's gateway credential, asked of the backend at most once a minute."""
+    """One run's gateway credential, asked of the backend at most once a minute, off the
+    model call's path while the one kept is still safe to send."""
 
     def __init__(self) -> None:
         self._credential: GatewayCredential | None = None
         self._fetched_at = 0.0
         self._lock = asyncio.Lock()
         self._ahead: asyncio.Task[GatewayCredential] | None = None
+        self._refreshing: asyncio.Task[GatewayCredential] | None = None
 
     async def get(self, run: Run) -> GatewayCredential:
         clock = asyncio.get_running_loop()
         async with self._lock:
-            if self._credential is None or clock.time() - self._fetched_at >= _KEEP_SECONDS:
-                self._credential = await call(run.backend, GATEWAY_CREDENTIAL, RunRequest())
-                self._fetched_at = clock.time()
-                logger.info(
-                    "Read the run's gateway credential",
-                    extra={"gateway_credential": self._credential.kind},
-                )
-            return self._credential
+            kept = self._credential
+            age = clock.time() - self._fetched_at
+            if kept is not None and age < _KEEP_SECONDS:
+                return kept
+            # A lapsed login waits for the backend's answer, so signing in again takes
+            # effect on the next call.
+            if kept is not None and kept.unavailable is None and age < _STALE_SECONDS:
+                self._refresh(run)
+                return kept
+            # Too old to send: wait on the read already under way rather than race it, and
+            # read again only if it failed.
+            if (refreshing := self._refreshing) is not None and not refreshing.done():
+                try:
+                    return await asyncio.shield(refreshing)
+                except BackendCallError:
+                    pass
+            return await self._read(run)
+
+    async def _read(self, run: Run) -> GatewayCredential:
+        # Its age counts from the asking, an upper bound on how long the backend's token
+        # has been out.
+        asked_at = asyncio.get_running_loop().time()
+        credential = await call(run.backend, GATEWAY_CREDENTIAL, RunRequest())
+        # A read asked before the one kept answers its caller but does not replace it.
+        if asked_at >= self._fetched_at:
+            self._credential = credential
+            self._fetched_at = asked_at
+            logger.info(
+                "Read the run's gateway credential",
+                extra={"gateway_credential": credential.kind},
+            )
+        return credential
+
+    def _refresh(self, run: Run) -> None:
+        """Read it again in the background, once at a time; a failure leaves the kept one
+        until it is too old to send, when a call reads it itself."""
+        if self._refreshing is None or self._refreshing.done():
+            self._refreshing = asyncio.create_task(self._read(run))
+            self._refreshing.add_done_callback(self._log_refresh_failure)
+
+    @staticmethod
+    def _log_refresh_failure(read: asyncio.Task[GatewayCredential]) -> None:
+        if not read.cancelled() and (error := read.exception()) is not None:
+            logger.warning("Could not refresh the run's gateway credential", exc_info=error)
 
     def read_ahead(self, run: Run) -> None:
         """Start asking for it, once: whoever asks next waits on this read, not their own."""

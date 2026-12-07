@@ -53,7 +53,7 @@ from langgraph.runtime import Runtime
 from langsmith.run_trees import RunTree
 from pydantic import SecretStr
 from rt.backend import Run, RunContext
-from rt.gateway import RUN_GATEWAY
+from rt.gateway import RUN_GATEWAY, GatewaySignInRequired
 from rt.loop import RunLoop
 from rt.middleware import BackendRunMiddleware, ModelCall, ReportRepliesMiddleware, RunState
 from rt.model_calls import (
@@ -1960,3 +1960,26 @@ async def test_a_subagent_resumed_on_a_fresh_worker_bills_as_its_parent_chose(
     )
     await parent.awrap_tool_call(request, AsyncMock())
     assert seen == [routed]
+
+
+@pytest.mark.parametrize("fallback", [None, lambda: _OPENAI])
+async def test_a_login_that_lapses_inside_a_request_answers_how_to_sign_in(
+    fallback: Callable[[], BaseChatModel] | None,
+) -> None:
+    """The call's check passed on a kept credential, then a read replaced it with a
+    lapsed one before a request's own auth asked for the token."""
+    lapsed = anthropic.APIConnectionError(request=httpx2.Request("POST", "https://gateway"))
+    lapsed.__cause__ = GatewaySignInRequired("Sign in to Robin again.")
+    attempts = _Attempts(lapsed)
+
+    answer = await call_with_fallback(
+        ModelRequest(model=_ANTHROPIC, messages=[]),
+        attempts,
+        fallback,
+        backoff_schedule=(0.0, 0.0, 0.0),
+    )
+
+    reply = answer.result[0]
+    assert is_model_failure_reply(reply)
+    assert reply.text == "Sign in to Robin again."
+    assert attempts.models == [_ANTHROPIC]

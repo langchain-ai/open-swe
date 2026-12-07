@@ -16,7 +16,7 @@ from langchain_core.messages import HumanMessage
 from langchain_openai import ChatOpenAI
 from pydantic import JsonValue
 from rt.backend import Run, RunContext
-from rt.gateway import GATEWAY_BEARER, GatewaySignInRequired, RunGateway
+from rt.gateway import GATEWAY_BEARER, GatewaySignInRequired, RunGateway, _KeptCredential
 from rt.loop import RunLoop
 from rt.middleware import BackendRunMiddleware, RunState
 from rt.models import _SDK_RETRY_DISABLE, _build, build_model
@@ -364,3 +364,74 @@ async def test_gateway_sign_in_required_does_not_use_the_deployment_key(
     monkeypatch.setenv("LANGSMITH_GATEWAY_API_KEY", "private-deployment-key")
     with pytest.raises(GatewaySignInRequired, match="Sign in again"):
         await gateway.token()
+
+
+@pytest.mark.parametrize(
+    ("age", "kept", "waits"),
+    [
+        # A minute old and still safe to send: the call keeps it while it is read again.
+        (70.0, GatewayCredential(token="old-token"), False),
+        # Too near the token's refresh to send: the call waits for the new one.
+        (95.0, GatewayCredential(token="old-token"), True),
+        # A lapsed login waits too, so signing in again takes effect on the next call.
+        (70.0, GatewayCredential(unavailable="Sign in again"), True),
+    ],
+)
+async def test_a_stale_gateway_credential_is_read_again_off_the_call_path_while_safe(
+    monkeypatch: pytest.MonkeyPatch, age: float, kept: GatewayCredential, waits: bool
+) -> None:
+    answered = asyncio.Event()
+    asked: list[str] = []
+
+    async def call(backend: object, endpoint: object, request: object) -> GatewayCredential:
+        asked.append("credential")
+        await answered.wait()
+        return GatewayCredential(token="new-token")
+
+    monkeypatch.setattr("rt.gateway.call", call)
+    credential = _KeptCredential()
+    credential._credential = kept
+    credential._fetched_at = asyncio.get_running_loop().time() - age
+    run = MagicMock()
+
+    pending = asyncio.ensure_future(credential.get(run))
+    await asyncio.sleep(0)
+    assert pending.done() is not waits
+    answered.set()
+    assert (await pending).token == ("new-token" if waits else kept.token)
+    # Read once either way, and the read's answer is what the next call sends.
+    await asyncio.sleep(0)
+    assert asked == ["credential"]
+    assert (await credential.get(run)).token == "new-token"
+
+
+async def test_a_call_past_the_stale_limit_waits_on_the_read_under_way(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A background read still out when the kept credential gets too old to send is
+    waited on, not raced by a second read whose answer it could later overwrite."""
+    answered = asyncio.Event()
+    asked: list[str] = []
+
+    async def call(backend: object, endpoint: object, request: object) -> GatewayCredential:
+        asked.append("credential")
+        await answered.wait()
+        return GatewayCredential(token="new-token")
+
+    monkeypatch.setattr("rt.gateway.call", call)
+    clock = asyncio.get_running_loop()
+    credential = _KeptCredential()
+    credential._credential = GatewayCredential(token="old-token")
+    credential._fetched_at = clock.time() - 70.0
+    run = MagicMock()
+
+    assert (await credential.get(run)).token == "old-token"
+    # The kept credential crosses the stale limit while its read is still out.
+    credential._fetched_at = clock.time() - 95.0
+    pending = asyncio.ensure_future(credential.get(run))
+    await asyncio.sleep(0)
+    assert not pending.done()
+    answered.set()
+
+    assert (await pending).token == "new-token"
+    assert asked == ["credential"]
