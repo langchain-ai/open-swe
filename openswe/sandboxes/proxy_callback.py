@@ -36,7 +36,7 @@ from openswe.github.sandbox_budget import METERED_HOST, ProxiedCall, SandboxGitH
 from openswe.sandboxes.lifecycle import SandboxCredentialPolicy
 from openswe.sandboxes.providers.langsmith import sandbox_proxy_config, service_identity_jwks_url
 from openswe.sandboxes.providers.langsmith_api import SandboxAPI
-from openswe.sandboxes.proxy_callback_routes import ProxyCallbackAnswer
+from openswe.sandboxes.proxy_callback_routes import ProxyCallbackAnswer, ProxyCallbackDenial
 from openswe.sandboxes.tool_access import (
     PROXY_CALLBACK_PATH,
     TOOLS_HEADER,
@@ -287,7 +287,8 @@ class CallingSandbox:
 
     async def meter(self, host: str, request: SandboxCallbackRequest) -> None:
         """Count a GitHub API call this sandbox's thread makes with its token; raises
-        ``HTTPException`` (429) when the budget refuses it, which the proxy fails as a 502.
+        ``ProxyCallbackDenial`` (429, with ``Retry-After``) when the budget refuses it, which
+        the proxy answers the sandbox's request with.
         It runs before the token is resolved, which can itself spend quota, so a refused call
         spends none. A call metering cannot count goes through."""
         if host.lower().rstrip(".") != METERED_HOST:
@@ -318,7 +319,9 @@ class CallingSandbox:
                 extra={"agent_thread_id": self.thread_id},
                 exc_info=True,
             )
-        raise HTTPException(429, f"GitHub API budget exhausted ({refusal.reason})")
+        raise ProxyCallbackDenial(
+            429, refusal.message(), headers={"Retry-After": str(refusal.retry_after())}
+        )
 
     async def headers_for(self, host: str) -> ProxyCallbackAnswer:
         """The headers a request to ``host`` from this sandbox carries: the thread's tool

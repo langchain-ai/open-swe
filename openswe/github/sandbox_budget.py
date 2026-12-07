@@ -10,12 +10,14 @@ over HTTPS to ``github.com`` spends none of the API quota and is never metered.
 ``enforce`` refuses a call once the thread made ``sandbox_github_budget_per_hour`` in the last
 60 minutes, and every call while the installation brake holds: the quota sampler sets it when
 less than ``sandbox_github_brake_percent`` of an hourly quota is left, until that quota resets.
-The proxy turns a refusal into an opaque ``502 callback resolution failed``, so the thread is
-also sent a note saying why and when calls work again. Anything that goes wrong while counting,
+The callback asks the proxy to answer a refused call with 429, the reason and a ``Retry-After``
+of when calls work again (a proxy without denial support answers an opaque ``502 callback
+resolution failed`` instead), and the thread is also sent a note saying why and until when. Anything that goes wrong while counting,
 such as the database being down, lets the call through.
 """
 
 import logging
+import math
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Final, Literal, get_args
@@ -93,13 +95,17 @@ class SandboxGitHubBudget(BaseModel):
                 select(func.pg_advisory_xact_lock(func.hashtextextended(thread_id, 0)))
             )
             window = await SandboxGitHubCalls.window(thread_id, session=session)
-            refusal = None
+            limits: list[Refusal] = []
             if brake_until is not None:
-                refusal = Refusal(reason="brake", until=brake_until, per_hour=self.per_hour)
-            elif window.total >= self.per_hour:
-                refusal = Refusal(
-                    reason="cap", until=window.frees_at(self.per_hour), per_hour=self.per_hour
+                limits.append(Refusal(reason="brake", until=brake_until, per_hour=self.per_hour))
+            if window.total >= self.per_hour:
+                limits.append(
+                    Refusal(
+                        reason="cap", until=window.frees_at(self.per_hour), per_hour=self.per_hour
+                    )
                 )
+            # Calls work again only once every limit lifts, so refuse with the last to.
+            refusal = max(limits, key=lambda limit: limit.until, default=None)
             refused = refusal is not None and self.mode == "enforce"
             if not refused:
                 await SandboxGitHubCalls.record(thread_id, session=session)
@@ -168,6 +174,23 @@ class Refusal(BaseModel):
     reason: RefusalReason
     until: datetime
     per_hour: int
+
+    def message(self) -> str:
+        """Why the call was refused, as the sandbox's client sees it."""
+        until = self.until.astimezone(UTC).strftime("%H:%M UTC")
+        if self.reason == "brake":
+            return (
+                "Robin's GitHub App is close to its hourly GitHub API limit, so GitHub API calls "
+                f"from this sandbox are paused until {until}."
+            )
+        return (
+            f"This thread used its budget of {self.per_hour} GitHub API calls an hour from the "
+            f"sandbox; calls work again at {until}. Retrying before then fails the same way."
+        )
+
+    def retry_after(self) -> int:
+        """Whole seconds until calls work again, at least 1: the refusal's ``Retry-After``."""
+        return max(1, math.ceil((self.until - datetime.now(UTC)).total_seconds()))
 
     async def tell(self, thread_id: str) -> None:
         """Send the thread a note about the refusal, once until calls work again."""

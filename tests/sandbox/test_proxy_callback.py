@@ -23,11 +23,16 @@ from openswe.database import postgres
 from openswe.github import sandbox_budget
 from openswe.github.repositories import Repository
 from openswe.github.sandbox_access import SandboxGitHubAccess
-from openswe.github.sandbox_budget import WINDOW, SandboxGitHubBudget, SandboxGitHubCalls
+from openswe.github.sandbox_budget import (
+    WINDOW,
+    ProxiedCall,
+    SandboxGitHubBudget,
+    SandboxGitHubCalls,
+)
 from openswe.message_queue import QueuedMessage
 from openswe.sandboxes import lifecycle, proxy_callback, state
 from openswe.sandboxes.proxy_callback import SandboxProxyCallback
-from openswe.sandboxes.proxy_callback_routes import ProxyCallbackAnswer, router
+from openswe.sandboxes.proxy_callback_routes import ProxyCallbackAnswer, ProxyCallbackDenial, router
 from openswe.sandboxes.tool_access import PROXY_CALLBACK_PATH
 from openswe.threads import index
 
@@ -255,6 +260,8 @@ async def _call(signer: _Signer, path: str = "/repos/acme/api/pulls") -> int:
         await SandboxProxyCallback.answer(body, signer.sign(body))
     except HTTPException as refused:
         return refused.status_code
+    except ProxyCallbackDenial as denied:
+        return denied.status
     return 200
 
 
@@ -283,6 +290,26 @@ async def test_enforce_caps_each_thread_and_tells_it_once(
     thread_id = await _thread("box-1", github_token_repositories=["acme/api"])
 
     assert [await _call(signer) for _ in range(4)] == [200, 200, 429, 429]
+    body = _body("api.github.com", path="/repos/acme/api/pulls")
+    app = FastAPI()
+    app.include_router(router)
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app), base_url="https://robin.invalid"
+    ) as client:
+        response = await client.post(
+            PROXY_CALLBACK_PATH,
+            content=body,
+            headers={"X-LangSmith-Signature-JWT": signer.sign(body)},
+        )
+    # The proxy answers the sandbox with this deny: a 429 its client can wait out, and why.
+    # It honours one only with the same 4xx status and nothing beside ``deny``.
+    assert response.status_code == 429
+    assert set(response.json()) == {"deny"}
+    deny = response.json()["deny"]
+    assert deny["status"] == 429
+    assert deny["headers"]["Content-Type"] == "application/json"
+    assert 0 < int(deny["headers"]["Retry-After"]) <= WINDOW.total_seconds() + 60
+    assert "budget of 2 GitHub API calls an hour" in json.loads(deny["body"])["message"]
 
     notes = await _notes(thread_id)
     assert len(notes) == 1
@@ -321,6 +348,23 @@ async def test_brake_refuses_the_low_quota_until_it_resets(
     minted.assert_not_awaited()
     assert await _call(signer, path="/graphql") == 200
     assert "close to its hourly GitHub API limit" in (await _notes(thread_id))[0]
+
+
+async def test_a_cap_outlasting_the_brake_sets_when_calls_work_again(
+    signer: _Signer, minted: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _budget(monkeypatch, "enforce", per_hour=1)
+    thread_id = await _thread("box-1", github_token_repositories=["acme/api"])
+    assert await _call(signer) == 200
+    budget = await SandboxGitHubBudget.configured()
+    await budget.sampled(
+        "core", limit=15_000, remaining=0, reset_at=datetime.now(UTC) + timedelta(minutes=5)
+    )
+
+    refusal = await budget.admit(thread_id, ProxiedCall(method="GET", path="/repos/acme/api"))
+    # The brake lifts in 5 minutes, but the thread's cap holds for most of an hour.
+    assert refusal is not None and refusal.reason == "cap"
+    assert refusal.retry_after() > 50 * 60
 
 
 async def test_turning_the_brake_off_lifts_one_already_engaged(

@@ -61,7 +61,7 @@ An instance admin meters those calls under **Sandbox GitHub API budget** in **De
   The backend counts each call against the thread over a rolling hour, logs it (`Sandbox GitHub API call`), and answers with the same scoped token.
   Nothing is refused, and git, which spends no API quota, is never metered.
 - `enforce`: as `observe`, and a call is refused once the thread made the per-thread limit (500 by default) in the last hour, or while less than the brake percentage (20 by default) of the installation's core or GraphQL quota is left, until it resets.
-  The proxy reports a refusal as `502 callback resolution failed`; the thread gets a note saying why and when calls work again.
+  The callback answers a refusal with a `deny` the proxy returns to the sandbox: `429`, a JSON `message` saying why, and a `Retry-After` of when calls work again (an older sandbox proxy returns `502 callback resolution failed` instead); the thread also gets a note saying why and until when.
 
 If counting fails, such as when the database is unavailable, the call goes through.
 A mode change reaches a sandbox's proxy config at its thread's next run.
