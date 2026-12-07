@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.14"
 license = { text = "MIT" }
 dependencies = [
-    "deepagents==0.7.44",
+    "deepagents==0.7.45",
     # The types of the event endpoint requests the MDA deployment's channels send (mda/),
     # from the SDK commit the deployment runs, pinned below as mda/ pins it (vendor/README.md).
     "managed-deepagents>=0.10.4",
@@ -26,7 +26,7 @@ dependencies = [
     "markdownify>=1.2.3",
     "markdown-it-py==4.3.0",
     "langchain-anthropic>=1.9.0",
-    "langsmith[sandbox-auth]>=0.16.8",
+    "langsmith[sandbox-auth]>=0.16.9",
     "langchain-openai>=1.8.7,<2.0.0",
     "openai>=3.10.0",
     "langchain-fireworks>=1.8.0",

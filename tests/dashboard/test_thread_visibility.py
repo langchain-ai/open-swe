@@ -583,8 +583,10 @@ async def test_continue_privately_inlines_images_mda_offloaded(
                 {
                     "type": "tool",
                     "content": [
+                        {**image, "extras": {"deepagents_blob": served}},
+                        {**image, "extras": {"deepagents_blob": served, "note": 1}},
                         {**image, "deepagents_blob": served},
-                        {**image, "deepagents_blob": gone},
+                        {**image, "extras": {"deepagents_blob": gone}},
                     ],
                 }
             ]
@@ -595,9 +597,13 @@ async def test_continue_privately_inlines_images_mda_offloaded(
 
     state_call, _ = client.threads.update_state.await_args_list
     # The continuation has no sandbox of its own holding the image, so it carries the bytes.
+    # Stubs keep the digest under ``extras``; ones deepagents wrote before 0.7.45 hold it on
+    # the block, and the copy reads both.
     assert state_call.kwargs["values"]["messages"][0]["content"] == [
         {**image, "base64": "iVBORw=="},
-        {**image, "deepagents_blob": gone},
+        {**image, "extras": {"note": 1}, "base64": "iVBORw=="},
+        {**image, "base64": "iVBORw=="},
+        {**image, "extras": {"deepagents_blob": gone}},
     ]
 
 

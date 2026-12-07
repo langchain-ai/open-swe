@@ -222,7 +222,8 @@ const BLOB_DIGEST = /^[0-9a-f]{64}$/
 
 /**
  * The digest of a block MDA offloaded, which carries no bytes or URL of its
- * own. Thread state keeps it on the block; the transcript, under `extras`.
+ * own, under the block's `extras`, or on the block itself for stubs
+ * deepagents wrote before 0.7.45.
  */
 function blobDigest(block: Record<string, unknown>): string | undefined {
   const { extras } = block

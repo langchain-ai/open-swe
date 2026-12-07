@@ -49,7 +49,8 @@ from openswe.utils.timing import phase
 logger = logging.getLogger(__name__)
 
 BLOB_REF_KEY: Final = "deepagents_blob"
-"""Where an image block MDA moved out of thread state keeps its digest."""
+"""Where an image block MDA moved out of thread state keeps its digest: under the block's
+``extras``, or on the block itself for stubs deepagents wrote before 0.7.45."""
 
 _object = TypeAdapter(dict[str, JsonValue])
 # Commands that add to a thread rather than read or stop it.
@@ -435,7 +436,7 @@ class ThreadStore:
                 continue
             blocks: list[object] = content
             for position, block in enumerate(blocks):
-                if isinstance(block, dict) and isinstance(digest := block.get(BLOB_REF_KEY), str):
+                if isinstance(block, dict) and (digest := self._blob_digest(block)) is not None:
                     offloaded.append((blocks, position, block, digest))
         digests = list(dict.fromkeys(digest for *_, digest in offloaded))
         slots = asyncio.Semaphore(MDA_BLOB_CONNECTIONS)
@@ -453,8 +454,32 @@ class ThreadStore:
         for blocks, position, block, digest in offloaded:
             if (blob := blobs[digest]) is None:
                 continue
-            inlined = {key: value for key, value in block.items() if key != BLOB_REF_KEY}
-            blocks[position] = {**inlined, "base64": base64.b64encode(blob[0]).decode("ascii")}
+            blocks[position] = {
+                **self._without_blob_ref(block),
+                "base64": base64.b64encode(blob[0]).decode("ascii"),
+            }
+
+    @staticmethod
+    def _blob_digest(block: Mapping[str, object]) -> str | None:
+        """The digest an image block MDA offloaded is named by, if it is one."""
+        extras = block.get("extras")
+        digest = (
+            extras.get(BLOB_REF_KEY)
+            if isinstance(extras, dict) and BLOB_REF_KEY in extras
+            else block.get(BLOB_REF_KEY)
+        )
+        return digest if isinstance(digest, str) else None
+
+    @staticmethod
+    def _without_blob_ref(block: Mapping[str, object]) -> dict[str, object]:
+        """``block`` without its digest, dropping ``extras`` once nothing else is in it."""
+        inlined = {key: value for key, value in block.items() if key != BLOB_REF_KEY}
+        if isinstance(extras := inlined.pop("extras", None), dict):
+            if rest := {key: value for key, value in extras.items() if key != BLOB_REF_KEY}:
+                inlined["extras"] = rest
+        elif extras is not None:
+            inlined["extras"] = extras
+        return inlined
 
     async def _blob_to_copy(
         self, thread: IndexedThread, digest: str, unanswered: asyncio.Event

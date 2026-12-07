@@ -11,6 +11,7 @@ type Block = {
   url?: string;
   base64?: string;
   deepagents_blob?: string;
+  extras?: { deepagents_blob?: string };
 };
 
 /** Each image of the thread's state as the stream view reads it. */
@@ -88,7 +89,9 @@ test("a thread's images reach the stream view without their bytes and still show
       async () =>
         (await stateImages(page, threadId)).map((image) =>
           !image.base64 &&
-          (image.deepagents_blob || image.url?.startsWith(links))
+          (image.extras?.deepagents_blob ||
+            image.deepagents_blob ||
+            image.url?.startsWith(links))
             ? "stored"
             : "inline",
         ),

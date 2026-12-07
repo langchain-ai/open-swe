@@ -5,7 +5,7 @@ description = "Robin's coding agent and pull request reviewer as one Managed Dee
 requires-python = ">=3.14"
 dependencies = [
     "managed-deepagents>=0.10.4",
-    "deepagents==0.7.44",
+    "deepagents==0.7.45",
     "langchain[mcp]>=1.5.2",
     "langchain-anthropic>=1.9.0",
     # Fireworks models the dashboard offers, such as Kimi.
@@ -14,7 +14,7 @@ dependencies = [
     "langchain-google-genai>=4.5.4",
     "langchain-openai>=1.8.7,<2.0.0",
     "langchain-quickjs>=0.4.0,<0.5.0",
-    "langsmith>=0.16.8",
+    "langsmith>=0.16.9",
     "httpx2>=2.12.0",
     # Renders the prompts in prompts/, as the backend renders its own.
     "jinja2>=3.1.6",
