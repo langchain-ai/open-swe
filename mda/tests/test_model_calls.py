@@ -1397,6 +1397,101 @@ async def test_a_gateway_spend_limit_names_the_blocking_policies(
     assert attempts.models == [_ANTHROPIC]
 
 
+def _robin_budget_block(
+    provider: str,
+    *,
+    windows: list[str],
+    policies: list[dict[str, str]] | None = None,
+    scopes: list[str] | None = None,
+) -> BaseException:
+    policies = policies or [{"id": "pol-1", "name": "user-1", "policy_type": "spend_cap"}]
+    metadata = {
+        "reason": "spend_limit",
+        "blocking_policies": policies,
+        # What the gateway reports for the Robin budget's child policy, which matches
+        # agent_uuid, obo_user_id, and the model_route header.
+        "scopes": scopes or ["agent", "user", "custom_header"],
+        "limit_source": "policy",
+        "limit_windows": windows,
+    }
+    names = ", ".join(p["name"] for p in policies)
+    body = {"error": {"message": f"request blocked by gateway policies: {names}"}}
+    response = httpx2.Response(
+        402,
+        request=httpx2.Request("POST", "https://gateway.example.com"),
+        json=body,
+        headers={"X-LangSmith-Gateway-Metadata": json.dumps(metadata)},
+    )
+    if provider == "google":
+        error = ChatGoogleGenerativeAIError("Error calling model")
+        error.__cause__ = ClientError(402, body, response)
+        return error
+    return openai.APIStatusError("request rejected", response=response, body=body)
+
+
+@pytest.mark.parametrize("provider", ["openai", "google"])
+@pytest.mark.parametrize(
+    ("windows", "expected"),
+    [
+        (["monthly"], "You've reached your Robin budget for the monthly window, "),
+        ([], "You've reached your Robin budget, "),
+    ],
+)
+async def test_a_robin_budget_limit_says_so_and_how_to_keep_going(
+    provider: str, windows: list[str], expected: str
+) -> None:
+    attempts = _Attempts(_robin_budget_block(provider, windows=windows))
+
+    answer = await _fallback_call(attempts)
+
+    text = answer.result[0].text
+    assert text.startswith(expected)
+    assert "pick a specific model" in text
+    # The policy is named after the person's user ID, which means nothing to them.
+    assert "user-1" not in text
+    assert is_model_failure_reply(answer.result[0])
+    assert attempts.models == [_ANTHROPIC]
+
+
+@pytest.mark.parametrize(
+    ("policies", "scopes"),
+    [
+        # The Robin budget and the organization's cap together: another model is
+        # blocked too.
+        (
+            [
+                {"id": "pol-1", "name": "user-1", "policy_type": "spend_cap"},
+                {"id": "pol-2", "name": "Org cap", "policy_type": "spend_cap"},
+            ],
+            ["organization", "agent", "user", "custom_header"],
+        ),
+        # Robin's own cap and the person's: neither is the Robin budget.
+        (
+            [
+                {"id": "pol-1", "name": "Robin cap", "policy_type": "spend_cap"},
+                {"id": "pol-2", "name": "user-1", "policy_type": "spend_cap"},
+            ],
+            ["agent", "user"],
+        ),
+        # A per-person cap on Robin for every model, not only Auto.
+        ([{"id": "pol-1", "name": "user-1", "policy_type": "spend_cap"}], ["agent", "user"]),
+    ],
+)
+async def test_other_caps_on_robin_calls_keep_the_policy_details(
+    policies: list[dict[str, str]], scopes: list[str]
+) -> None:
+    attempts = _Attempts(
+        _robin_budget_block("openai", windows=["monthly"], policies=policies, scopes=scopes)
+    )
+
+    answer = await _fallback_call(attempts)
+
+    text = answer.result[0].text
+    assert "Robin budget" not in text
+    assert "spending limit was reached: policy `" in text
+    assert "admin" in text
+
+
 async def test_a_gateway_spend_limit_from_the_openai_client_names_the_policies_cleanly() -> None:
     # The OpenAI client unwraps {"error": {...}} into `body`, unlike Anthropic's.
     response = httpx2.Response(
@@ -1841,7 +1936,7 @@ async def test_credential_and_policy_failures_do_not_retry_models(
     if status == 402:
         assert "spending limit" in text
         # Spend-cap replies name the blocking policy so people know which cap to raise.
-        assert ("private-policy" in text) == (provider != "google")
+        assert "private-policy" in text
     else:
         assert "private-policy" not in text
     if status == 424:

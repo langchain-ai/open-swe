@@ -147,10 +147,28 @@ class GatewayPolicyBlock(BaseModel):
     scopes: list[str] = []
 
     @classmethod
-    def of(
-        cls, exc: anthropic.APIStatusError | openai.APIStatusError, reason: str
-    ) -> GatewayPolicyBlock:
-        header = exc.response.headers.get("x-langsmith-gateway-metadata")
+    def of(cls, exc: BaseException) -> GatewayPolicyBlock | None:
+        """The block a gateway spend-cap 402 anywhere in the error's causes reports.
+
+        Gemini's SDK error wraps it; OpenAI's and Anthropic's are it.
+        """
+        seen: set[int] = set()
+        error: BaseException | None = exc
+        while error is not None and id(error) not in seen:
+            seen.add(id(error))
+            status = getattr(error, "status_code", None)
+            if not isinstance(status, int):
+                status = getattr(error, "code", None)
+            reason = _provider_message(error) if status == 402 else ""
+            if _GATEWAY_POLICY_BLOCK in reason.lower():
+                headers = getattr(getattr(error, "response", None), "headers", None)
+                header = headers.get("x-langsmith-gateway-metadata") if headers else None
+                return cls._read(header if isinstance(header, str) else None, reason)
+            error = error.__cause__ or error.__context__
+        return None
+
+    @classmethod
+    def _read(cls, header: str | None, reason: str) -> GatewayPolicyBlock:
         try:
             block = cls.model_validate_json(header) if header else cls()
         except ValidationError:
@@ -167,7 +185,31 @@ class GatewayPolicyBlock(BaseModel):
             ]
         return block.model_copy(update={"blocking_policies": spend_caps})
 
+    def robin_budget(self) -> bool:
+        """Whether the person's Robin budget alone blocked the call.
+
+        Its child policy matches Robin's agent, the person it acts for, and the Auto
+        route header; the gateway reports those as the agent, user, and custom_header
+        scopes. ``scopes`` is the union over every blocking policy, so a second cap
+        blocking too (an organization's, or the person's own) is not this case.
+        """
+        return len(self.blocking_policies) == 1 and set(self.scopes) == {
+            "agent",
+            "user",
+            "custom_header",
+        }
+
     def message(self) -> str:
+        if self.robin_budget():
+            window = ", ".join(self.limit_windows)
+            return (
+                "You've reached your Robin budget"
+                + (f" for the {window} window" if window else "")
+                + ", which covers threads on Auto. To keep going now, pick a specific "
+                "model for this thread: that bills your own LangSmith model limit "
+                "instead. Or ask a LangSmith organization admin to raise your Robin "
+                "budget. Sending the same request again will not resolve the limit."
+            )
         details = (
             [
                 "policy "
@@ -324,16 +366,21 @@ def _nested_str(data: dict[str, Any], *keys: str) -> str | None:
     return current if isinstance(current, str) and current else None
 
 
-def model_access_message(exc: BaseException) -> str | None:
-    """What to tell the person when the workspace may not use the call's model."""
+def _provider_message(exc: BaseException) -> str:
+    """The provider's own error message, whichever SDK raised it."""
     if isinstance(exc, (anthropic.APIStatusError, openai.APIStatusError)):
         body = _error_body(exc)
         # Anthropic keeps the {"error": {...}} wrapper in `body`; OpenAI unwraps it.
-        provider_message = (
-            _nested_str(body, "error", "message") or _nested_str(body, "message") or str(exc)
-        )
-        if exc.status_code == 402 and _GATEWAY_POLICY_BLOCK in provider_message.lower():
-            return GatewayPolicyBlock.of(exc, provider_message).message()
+        return _nested_str(body, "error", "message") or _nested_str(body, "message") or str(exc)
+    # Gemini's errors keep it in `message`.
+    message = getattr(exc, "message", None)
+    return message if isinstance(message, str) and message else str(exc)
+
+
+def model_access_message(exc: BaseException) -> str | None:
+    """What to tell the person when the workspace may not use the call's model."""
+    if (block := GatewayPolicyBlock.of(exc)) is not None:
+        return block.message()
     if (failure := GatewayFailure.of(exc)) is not None:
         return failure.access_message
     if isinstance(exc, anthropic.BadRequestError):
