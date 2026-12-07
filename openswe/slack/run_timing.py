@@ -22,6 +22,7 @@ on runs that finished.
 Each latency is labelled by what posted the message (``trigger``): a ``person``, an
 allowed Slack ``bot``, a ``reaction`` that summoned Robin, or a Robin
 ``background_event`` handed to the thread's agent, which nobody is waiting on.
+The ``first_generation`` latency also carries the model and how it was picked.
 
 When MDA's Slack channel opened a LangSmith trace for the message (``SlackSendTrace``),
 the completion webhook also adds a span per stage the run went through and closes the
@@ -41,7 +42,7 @@ from typing import ClassVar, Final, Self
 from runtime_api.provenance import Provenance
 from runtime_api.slack import SEND_DOTTED_ORDER_KEY, SEND_PROJECT_KEY, SEND_TRACE_ID_KEY
 
-from openswe.dashboard.ttft import DashboardRunTimeline, DashboardSendTrace
+from openswe.dashboard.ttft import DashboardRunTimeline, DashboardSendTrace, ReplyModel
 from openswe.input_messages import RunInput
 from openswe.invocation import resolve_invocation_id
 from openswe.threads.workflow_approval import WORKFLOW_PUSH_RETRY_KEY
@@ -133,6 +134,7 @@ class SlackRunTimeline:
         self.created_at_ms = created_at_ms
         self.trace = trace
         self.marks: dict[str, int] = {}
+        self._model = ReplyModel()
 
     @staticmethod
     def ts_ms(value: object) -> int | None:
@@ -289,9 +291,12 @@ class SlackRunTimeline:
             and (invocation_id is None or self._invocation_of(message) == invocation_id)
         ]
         since = self.posted_at_ms if invocation_id is not None else self._since_ms
-        for name, at in DashboardRunTimeline.output_marks(own, since_ms=since).items():
-            if name == "first_generation":
-                self.marks[name] = min(self.marks.get(name, at), at)
+        opening = DashboardRunTimeline.output_marks(own, since_ms=since).get("first_generation")
+        if opening is not None:
+            at, model = opening
+            if "first_generation" not in self.marks or at < self.marks["first_generation"]:
+                self.marks["first_generation"] = at
+                self._model = model
         calls = {
             call["id"]
             for message in own
@@ -419,16 +424,22 @@ class SlackRunTimeline:
         }
         if not seconds:
             return
-        OtlpMetrics.record_latencies(
-            {_METRICS[name]: value for name, value in seconds.items()},
-            attributes={"source": "slack", "trigger": self.trigger},
-        )
+        for name, value in seconds.items():
+            OtlpMetrics.record_latencies(
+                {_METRICS[name]: value},
+                attributes={
+                    "source": "slack",
+                    "trigger": self.trigger,
+                    **(self._model.attributes() if name == "first_generation" else {}),
+                },
+            )
         logger.info(
             "Slack run timing",
             extra={
                 "agent_thread_id": thread_id,
                 "run_id": self.run_id,
                 "slack_trigger": self.trigger,
+                **self._model.attributes(),
                 **{f"{name}_ms": round(value * 1000) for name, value in seconds.items()},
             },
         )

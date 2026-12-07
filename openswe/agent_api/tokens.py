@@ -78,6 +78,7 @@ class AgentTurnSettings(BaseModel):
     offers_requested_models: bool = False
     fable_enabled: bool = False
     saved_requested_model: str | None = None
+    explicit_model: bool = False
     # Why managed tool discovery failed while planning, which the prompt says.
     tool_discovery_failures: list[str] = []
     # Managed tools services a private thread's owner has yet to connect, which the prompt names.

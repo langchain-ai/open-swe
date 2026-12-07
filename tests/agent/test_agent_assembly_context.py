@@ -732,6 +732,36 @@ async def test_explicit_breakout_model_survives_startup_and_followup(
         assert prepare._requested_models is None
 
 
+async def test_slack_model_pin_attributes_followups_until_reset_to_auto() -> None:
+    config = _base_config()
+    config["configurable"].update(
+        source="slack",
+        model_selection="explicit",
+        model_selection_changed=True,
+        agent_model_id=TestModels.PERFORMANCE,
+        agent_effort="high",
+    )
+    with patch("openswe.server.store_thread_settings", new_callable=AsyncMock) as store:
+        await _agent_catalog(config)
+    snapshot = cast(dict[str, object], store.call_args.args[2])
+
+    followup = _base_config()
+    followup["configurable"].update(source="slack")
+    carried = await _agent_catalog(followup, thread_settings=snapshot)
+    assert _main_model(carried).model_id == TestModels.PERFORMANCE
+    assert cast(AgentTurnSettings, carried["turn"]).explicit_model is True
+
+    reset = _base_config()
+    reset["configurable"].update(
+        source="dashboard", model_selection="auto", model_selection_changed=True
+    )
+    with patch("openswe.server.store_thread_settings", new_callable=AsyncMock) as store:
+        await _agent_catalog(reset, thread_settings=snapshot)
+    snapshot = cast(dict[str, object], store.call_args.args[2])
+    after_reset = await _agent_catalog(followup, thread_settings=snapshot)
+    assert cast(AgentTurnSettings, after_reset["turn"]).explicit_model is False
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source", ["dashboard", "slack"])
 async def test_requested_model_survives_auto_followups_but_explicit_selection_wins(

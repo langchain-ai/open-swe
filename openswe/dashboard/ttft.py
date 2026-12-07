@@ -18,8 +18,8 @@ records any mark no report did, such as a run started before its token named the
 A claim per run and mark (``event_claims``) has each recorded once, however often its
 report or the completion is delivered.
 
-Each mark goes to an OTLP latency histogram labelled by client, and each send is counted
-as it arrives (``open_swe_dashboard_thread_sends``), so a monitor can gate on sends
+Each mark goes to an OTLP latency histogram labelled by client and reply model. Each send
+is counted as it arrives (``open_swe_dashboard_thread_sends``), so a monitor can gate on sends
 rather than on runs that finished. The run's completion also spans each stage on the
 send's own LangSmith trace (``DashboardSendTrace``), which the run itself nests in.
 """
@@ -30,6 +30,7 @@ import logging
 import uuid
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from itertools import pairwise
@@ -40,7 +41,13 @@ from langsmith.run_helpers import trace, tracing_context
 from langsmith.run_trees import RunTree
 from langsmith.utils import tracing_is_enabled
 from pydantic import JsonValue
-from runtime_api.loop import FIRST_OUTPUT_AT_KEY, FIRST_TEXT_AT_KEY
+from runtime_api.loop import (
+    FIRST_OUTPUT_AT_KEY,
+    FIRST_TEXT_AT_KEY,
+    MODEL_SELECTION_KEY,
+    REPLY_MODEL_ID_KEY,
+)
+from runtime_api.model_catalog import SUPPORTED_MODEL_IDS
 
 from openswe import event_claims
 from openswe.config import ENV
@@ -441,6 +448,28 @@ class DashboardSendTrace:
             ).post()
 
 
+@dataclass(frozen=True, slots=True)
+class ReplyModel:
+    model: str = "unknown"
+    selection: str = "unknown"
+
+    @classmethod
+    def of(cls, stamps: Mapping[str, object]) -> Self:
+        model = stamps.get(REPLY_MODEL_ID_KEY)
+        selection = stamps.get(MODEL_SELECTION_KEY)
+        return cls(
+            model.partition(":")[2]
+            if isinstance(model, str) and model in SUPPORTED_MODEL_IDS
+            else "unknown",
+            selection
+            if isinstance(selection, str) and selection in {"auto", "explicit"}
+            else "unknown",
+        )
+
+    def attributes(self) -> dict[str, str]:
+        return {"model": self.model, "model_selection": self.selection}
+
+
 class DashboardRunTimeline:
     """One dashboard send's marks, read from the replies of the run it started.
 
@@ -507,6 +536,7 @@ class DashboardRunTimeline:
         self.accepted_at_ms = accepted_at_ms
         self.trace = trace
         self.marks: dict[str, int] = {}
+        self._models: dict[str, ReplyModel] = {}
 
     @staticmethod
     def client_submitted_at(header: str | None, received_at_ms: int) -> int | None:
@@ -602,16 +632,17 @@ class DashboardRunTimeline:
 
     def read(self, messages: Sequence[object]) -> None:
         """Mark the earliest output and text the agent's replies gave since the send."""
-        for name, at in self.output_marks(messages, since_ms=self.received_at_ms).items():
-            self.marks[name] = min(self.marks.get(name, at), at)
+        for name, (at, model) in self.output_marks(messages, since_ms=self.received_at_ms).items():
+            if name not in self.marks or at < self.marks[name]:
+                self.marks[name] = at
+                self._models[name] = model
 
     @classmethod
-    def output_marks(cls, messages: Sequence[object], *, since_ms: int) -> dict[str, int]:
-        """The earliest opening and text the agent's replies stamped at or after ``since_ms``.
-
-        A reply from before it is an earlier run's.
-        """
-        marks: dict[str, int] = {}
+    def output_marks(
+        cls, messages: Sequence[object], *, since_ms: int
+    ) -> dict[str, tuple[int, ReplyModel]]:
+        """The earliest opening and text at or after ``since_ms`` and their models."""
+        marks: dict[str, tuple[int, ReplyModel]] = {}
         for message in messages:
             stamps = (
                 cls.message_field(message, "response_metadata")
@@ -622,8 +653,8 @@ class DashboardRunTimeline:
                 continue
             for name, key in cls._STAMPS.items():
                 at = cls.epoch_ms(stamps.get(key))
-                if at is not None and at >= since_ms:
-                    marks[name] = min(marks.get(name, at), at)
+                if at is not None and at >= since_ms and (name not in marks or at < marks[name][0]):
+                    marks[name] = (at, ReplyModel.of(stamps))
         return marks
 
     @classmethod
@@ -771,25 +802,29 @@ class DashboardRunTimeline:
             for name, value in self.seconds().items()
             if await self.first_report("dashboard", run_id, name)
         }
-        if not seconds:
-            return
-        self._record_histograms(seconds)
-        logger.info(
-            "Dashboard run timing",
-            extra={
-                "agent_thread_id": thread_id,
-                "run_id": run_id,
-                "dashboard_client": self.client.value,
-                **{f"{name}_ms": round(value * 1000) for name, value in seconds.items()},
-            },
-        )
+        by_model: dict[ReplyModel, dict[str, float]] = {}
+        for name, value in seconds.items():
+            by_model.setdefault(self._models.get(name, ReplyModel()), {})[name] = value
+        for model, timings in by_model.items():
+            self._record_histograms(timings, model)
+            logger.info(
+                "Dashboard run timing",
+                extra={
+                    "agent_thread_id": thread_id,
+                    "run_id": run_id,
+                    "dashboard_client": self.client.value,
+                    **model.attributes(),
+                    **{f"{name}_ms": round(value * 1000) for name, value in timings.items()},
+                },
+            )
 
-    def _record_histograms(self, seconds: Mapping[str, float]) -> None:
+    def _record_histograms(self, seconds: Mapping[str, float], model: ReplyModel) -> None:
         OtlpMetrics.record_latencies(
             {self._METRICS[name]: value for name, value in seconds.items()},
             attributes={
                 "source": "dashboard",
                 "client": self.client.value,
+                **model.attributes(),
             },
         )
 

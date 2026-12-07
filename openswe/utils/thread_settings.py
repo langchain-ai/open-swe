@@ -40,6 +40,7 @@ class ThreadSettings(TypedDict, total=False):
     subagent_model_id: str
     subagent_effort: str | None
     model_routing_enabled: bool
+    explicit_model: bool
     model_handoff_complete: bool
     requested_model: str | None
     routing_models: dict[str, ThreadModel]

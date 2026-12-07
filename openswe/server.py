@@ -36,7 +36,7 @@ from runtime_api.catalog import (
 )
 from runtime_api.endpoint import QUICK_CALL_SECONDS
 from runtime_api.gateway_auth import GatewayBearer
-from runtime_api.loop import RunSender, RunStarted
+from runtime_api.loop import MODEL_SELECTION_KEY, RunSender, RunStarted
 
 warnings.filterwarnings("ignore", module="langchain_core._api.deprecation")
 
@@ -1557,6 +1557,13 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
             "work_dir": work_dir,
             "requested_model": requested_model,
             "requested_effort": requested_effort,
+            MODEL_SELECTION_KEY: (
+                "explicit"
+                if cfg.model_selection == "explicit"
+                or decision.requested_model
+                or self._turn.explicit_model
+                else "auto"
+            ),
             "selected_model_id": attribution_model_id,
             "selected_effort": attribution_effort,
             **({"messages": added} if added else {}),
@@ -1835,6 +1842,7 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
 
     if cfg.model_selection == "explicit":
         adaptive_model_routing = False
+        thread_settings["explicit_model"] = True
         thread_settings["requested_model"] = None
         thread_settings["model_handoff_complete"] = True
         settings_changed = True
@@ -1844,6 +1852,7 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
         and (reset_model_selection or not isinstance(stored_model, str))
     ):
         if reset_model_selection:
+            thread_settings["explicit_model"] = False
             thread_settings["requested_model"] = None
             thread_settings["model_handoff_complete"] = True
             settings_changed = True
@@ -2188,6 +2197,16 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
         offers_requested_models=requested_models is not None,
         fable_enabled=fable_enabled,
         saved_requested_model=thread_settings.get("requested_model"),
+        explicit_model=(
+            isinstance(stored_model, str)
+            and thread_settings.get("model_routing_enabled") is False
+            and thread_settings.get(
+                "explicit_model",
+                cfg.model_selection is None
+                and indexed_thread is not None
+                and indexed_thread.metadata.get("model_selection") == "explicit",
+            )
+        ),
         coordinator_thread_id=task_coordination.coordinator_thread_id,
         tool_discovery_failures=list(mcp_tools.failures) if isinstance(mcp_tools, MCPTools) else [],
         connectable_managed_services=(

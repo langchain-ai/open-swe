@@ -112,7 +112,9 @@ from runtime_api.loop import (
     GATEWAY_CREDENTIAL,
     MODEL_FALLBACK_KEY,
     MODEL_RESULT,
+    MODEL_SELECTION_KEY,
     PREPARE,
+    REPLY_MODEL_ID_KEY,
     Done,
     GatewayCredential,
     Inbox,
@@ -1096,20 +1098,24 @@ async def test_a_stalled_model_call_goes_to_the_fallback_model(
         fallback=ModelSpec(model_id="anthropic:claude-sonnet-5-5", kwargs={}),
     )
     backend = _run_backend(invocation_id="invocation-1", catalog=_models(model))
-    _answering(monkeypatch, backend, _preparing(rendered_system_prompt="You are Open SWE."))
+    _answering(monkeypatch, backend, _preparing(**{MODEL_SELECTION_KEY: "explicit"}))
     middleware = cast(
         list[AgentMiddleware],
         [
             BackendRunMiddleware(backend),
             *model_call_guards(timeout_seconds=1.0),
+            ReportRepliesMiddleware(backend),
         ],
     )
     graph = create_agent(model=FakeListChatModel(responses=["unused"]), middleware=middleware)
 
     result = await graph.ainvoke({"messages": [HumanMessage("hi")]})
 
-    assert result["messages"][-1].content == "done"
+    reply = result["messages"][-1]
+    assert reply.content == "done"
     assert fallback.sent
+    assert reply.response_metadata[REPLY_MODEL_ID_KEY] == "anthropic:claude-sonnet-5-5"
+    assert reply.response_metadata[MODEL_SELECTION_KEY] == "explicit"
 
 
 async def test_a_run_whose_login_lapsed_answers_why_even_without_a_fallback(
@@ -1233,6 +1239,9 @@ async def test_turn_model_tracks_the_selected_call_without_relabeling_llm_spans(
     expected = {"primary": primary, "route": routed, "vision": vision, "fallback": fallback}
     root_metadata = _run_metadata(patches[root_id])
     assert root_metadata["model"] == expected[selection].model_id
+    assert (
+        result["messages"][-1].response_metadata[REPLY_MODEL_ID_KEY] == expected[selection].model_id
+    )
     # Only a reply the fallback gave says so, on the reply and the turn's trace.
     reply_fallback = result["messages"][-1].response_metadata.get(MODEL_FALLBACK_KEY)
     if selection == "fallback":

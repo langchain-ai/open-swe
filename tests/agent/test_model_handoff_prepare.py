@@ -10,6 +10,7 @@ from langchain_core.runnables import RunnableConfig, RunnableLambda
 from langchain_core.tracers.langchain import LangChainTracer
 from langsmith import trace, tracing_context
 from langsmith.run_trees import RunTree
+from runtime_api.loop import MODEL_SELECTION_KEY
 
 import openswe.server as server
 from openswe.agent_api.tokens import AgentTurnSettings
@@ -146,6 +147,7 @@ async def test_initial_handoff_persists_before_work_and_attributes_selected_mode
     outputs = decision_span.outputs
     assert outputs is not None
     assert outputs["selected_model_id"] == prepared["selected_model_id"]
+    assert prepared[MODEL_SELECTION_KEY] == ("explicit" if requested else "auto")
     assert outputs["selected_effort"] == prepared["selected_effort"]
     assert outputs["requested_model"] == requested
     assert outputs["pin_persisted"] is bool(requested)
@@ -219,6 +221,7 @@ async def test_explicit_auto_selection_has_the_run_classify_the_route_again(
     # The route kept from before is dropped, so the run's own classifier decides again.
     assert prepared["requested_model"] is None
     assert prepared["model_route"] is None
+    assert prepared[MODEL_SELECTION_KEY] == "auto"
     assert prepared["selected_model_id"] == TestModels.DEFAULT
 
 
@@ -377,6 +380,7 @@ async def test_later_run_traces_saved_choice_without_classification(
     assert decision_span.outputs is not None
     assert decision_span.outputs["outcome"] == "reused_saved_choice"
     assert decision_span.outputs["requested_model"] == model
+    assert prepared[MODEL_SELECTION_KEY] == "explicit"
     assert decision_span.outputs["selected_model_id"] == prepared["selected_model_id"] == model
     assert decision_span.outputs["pin_persisted"] is True
     assert decision_span.outputs["classifier"]["outcome"] == "not_run"

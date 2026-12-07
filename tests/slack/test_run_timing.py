@@ -4,7 +4,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from runtime_api.loop import FIRST_OUTPUT_AT_KEY, FIRST_TEXT_AT_KEY
+from runtime_api.loop import (
+    FIRST_OUTPUT_AT_KEY,
+    FIRST_TEXT_AT_KEY,
+    MODEL_SELECTION_KEY,
+    REPLY_MODEL_ID_KEY,
+)
 
 from openswe.dashboard import ttft
 from openswe.input_messages import RunMessage, human_input, system_input
@@ -17,7 +22,12 @@ POSTED_MS = 1_767_225_600_123
 
 
 def _reply(
-    content: str, *, output_at: int, invocation: str = "inv-1", calls: tuple[str, ...] = ()
+    content: str,
+    *,
+    output_at: int,
+    invocation: str = "inv-1",
+    calls: tuple[str, ...] = (),
+    **model_stamps: str,
 ) -> dict[str, object]:
     """One of the agent's replies, as MDA stamps it, calling ``slack_reply`` once per id."""
     return {
@@ -28,6 +38,7 @@ def _reply(
             FIRST_OUTPUT_AT_KEY: output_at,
             FIRST_TEXT_AT_KEY: output_at,
             "open_swe_invocation_id": invocation,
+            **model_stamps,
         },
     }
 
@@ -149,7 +160,15 @@ async def test_run_completion_times_the_slack_message_it_started(
     recorded = _Recorded(monkeypatch)
     run = _finished_run(
         [
-            _reply("", output_at=POSTED_MS + 3_000, calls=("c1",)),
+            _reply(
+                "",
+                output_at=POSTED_MS + 3_000,
+                calls=("c1",),
+                **{
+                    REPLY_MODEL_ID_KEY: "google_genai:gemini-4-carbon",
+                    MODEL_SELECTION_KEY: "explicit",
+                },
+            ),
             _posted("c1", "1767225605.123456"),
         ]
     )
@@ -159,15 +178,19 @@ async def test_run_completion_times_the_slack_message_it_started(
 
     assert recorded.latencies == [
         (
+            {"open_swe_slack_thread_first_generation": 3.0},
             {
-                "open_swe_slack_thread_first_generation": 3.0,
-                "open_swe_slack_thread_first_reply": 5.0,
+                "source": "slack",
+                "trigger": "person",
+                "model": "gemini-4-carbon",
+                "model_selection": "explicit",
             },
-            {"source": "slack", "trigger": "person"},
-        )
+        ),
+        ({"open_swe_slack_thread_first_reply": 5.0}, {"source": "slack", "trigger": "person"}),
     ]
     (timing,) = [r for r in caplog.records if r.getMessage() == "Slack run timing"]
     assert (timing.first_generation_ms, timing.first_reply_ms) == (3_000, 5_000)  # type: ignore[attr-defined]
+    assert (timing.model, timing.model_selection) == ("gemini-4-carbon", "explicit")  # type: ignore[attr-defined]
 
 
 async def test_a_message_is_timed_as_its_run_replies_and_posts_and_only_once(
@@ -192,7 +215,10 @@ async def test_a_message_is_timed_as_its_run_replies_and_posts_and_only_once(
 
     slack = {"source": "slack", "trigger": "person"}
     assert recorded.latencies == [
-        ({"open_swe_slack_thread_first_generation": 3.0}, slack),
+        (
+            {"open_swe_slack_thread_first_generation": 3.0},
+            {**slack, "model": "unknown", "model_selection": "unknown"},
+        ),
         ({"open_swe_slack_thread_first_reply": 5.0}, slack),
     ]
 
@@ -303,7 +329,15 @@ async def test_a_message_is_labelled_by_what_posted_it(
     )
 
     assert recorded.latencies == [
-        ({"open_swe_slack_thread_first_generation": 3.0}, {"source": "slack", "trigger": trigger})
+        (
+            {"open_swe_slack_thread_first_generation": 3.0},
+            {
+                "source": "slack",
+                "trigger": trigger,
+                "model": "unknown",
+                "model_selection": "unknown",
+            },
+        )
     ]
 
 
@@ -344,8 +378,9 @@ async def test_a_queued_message_is_timed_from_its_own_run_not_the_one_it_waited_
 
     await SlackRunTimeline.settle(run)
 
-    ((seconds, _),) = recorded.latencies
-    assert seconds == {
+    assert {
+        name: value for samples, _ in recorded.latencies for name, value in samples.items()
+    } == {
         "open_swe_slack_thread_first_generation": 45.0,
         "open_swe_slack_thread_first_reply": 50.0,
     }
@@ -368,8 +403,9 @@ async def test_a_run_resumed_after_a_drain_keeps_its_earlier_output(
 
     await SlackRunTimeline.settle(run)
 
-    ((seconds, _),) = recorded.latencies
-    assert seconds == {
+    assert {
+        name: value for samples, _ in recorded.latencies for name, value in samples.items()
+    } == {
         "open_swe_slack_thread_first_generation": 5.0,
         "open_swe_slack_thread_first_reply": 8.0,
     }
@@ -426,8 +462,9 @@ async def test_unreadable_invocation_metadata_is_reported_and_falls_back_to_the_
         r.getMessage() == "Slack run timing found unreadable invocation metadata"
         for r in caplog.records
     )
-    ((seconds, _),) = recorded.latencies
-    assert seconds == {
+    assert {
+        name: value for samples, _ in recorded.latencies for name, value in samples.items()
+    } == {
         "open_swe_slack_thread_first_generation": 45.0,
         "open_swe_slack_thread_first_reply": 50.0,
     }
@@ -451,8 +488,9 @@ async def test_a_slack_run_that_inherited_a_dashboard_sends_metadata_is_timed_as
     assert ttft.DashboardRunTimeline.of_run(run) is None
     await SlackRunTimeline.settle(run)
 
-    ((seconds, _),) = recorded.latencies
-    assert seconds == {
+    assert {
+        name: value for samples, _ in recorded.latencies for name, value in samples.items()
+    } == {
         "open_swe_slack_thread_first_generation": 3.0,
         "open_swe_slack_thread_first_reply": 5.0,
     }

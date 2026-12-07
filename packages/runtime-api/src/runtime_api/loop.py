@@ -46,6 +46,8 @@ class ModelFallback(TypedDict):
 # dashboard send by them.
 FIRST_OUTPUT_AT_KEY: Final = "open_swe_first_output_at_ms"
 FIRST_TEXT_AT_KEY: Final = "open_swe_first_text_at_ms"
+REPLY_MODEL_ID_KEY: Final = "open_swe_reply_model_id"
+MODEL_SELECTION_KEY: Final = "open_swe_model_selection"
 
 
 class RunCall(RunRequest):

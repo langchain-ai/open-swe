@@ -7,7 +7,12 @@ from urllib.parse import quote
 from uuid import UUID, uuid5
 
 import pytest
-from runtime_api.loop import FIRST_OUTPUT_AT_KEY, FIRST_TEXT_AT_KEY
+from runtime_api.loop import (
+    FIRST_OUTPUT_AT_KEY,
+    FIRST_TEXT_AT_KEY,
+    MODEL_SELECTION_KEY,
+    REPLY_MODEL_ID_KEY,
+)
 
 from openswe.dashboard import ttft
 from openswe.trace_metadata import RunOrigin
@@ -15,8 +20,10 @@ from openswe.trace_metadata import RunOrigin
 SENT_AT = 1_767_225_600_000  # 2026-01-01T00:00:00Z
 
 
-def _reply(content: str, *, output_at: int, text_at: int | None = None) -> dict[str, object]:
-    stamps = {FIRST_OUTPUT_AT_KEY: output_at}
+def _reply(
+    content: str, *, output_at: int, text_at: int | None = None, **model_stamps: str
+) -> dict[str, object]:
+    stamps: dict[str, int | str] = {FIRST_OUTPUT_AT_KEY: output_at, **model_stamps}
     if text_at is not None:
         stamps[FIRST_TEXT_AT_KEY] = text_at
     return {"type": "ai", "content": content, "response_metadata": stamps}
@@ -96,7 +103,9 @@ class _Recorded:
         # The marks whose report is claimed, as ``event_claims`` keeps them.
         self.claimed: set[tuple[str, str, str]] = set()
 
-        def record(timeline: ttft.DashboardRunTimeline, seconds: dict[str, float]) -> None:
+        def record(
+            timeline: ttft.DashboardRunTimeline, seconds: dict[str, float], model: ttft.ReplyModel
+        ) -> None:
             self.histograms.append(dict(seconds))
 
         async def metadata(*_: object) -> dict[str, object]:
@@ -273,6 +282,7 @@ async def test_run_completion_times_the_send_from_its_replies_and_closes_its_tra
     (timing,) = [r for r in caplog.records if r.getMessage() == "Dashboard run timing"]
     assert (timing.first_generation_ms, timing.ttft_ms) == (9_000, 30_000)  # type: ignore[attr-defined]
     assert timing.dashboard_client == "web"  # type: ignore[attr-defined]
+    assert timing.model == timing.model_selection == "unknown"  # type: ignore[attr-defined]
 
     trace_id = "0194a9b2-0000-7000-8000-000000000001"
     # ``commands`` is the request's own span, traced as it ran.
@@ -439,7 +449,7 @@ class _Reporter:
         self.counts.append((metric.name, attributes))  # type: ignore[attr-defined]
 
 
-async def test_each_mark_goes_to_its_histogram_labelled_by_client(
+async def test_each_mark_goes_to_its_histogram_labelled_by_client_and_reply_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from langgraph_api import metrics_otlp
@@ -450,14 +460,36 @@ async def test_each_mark_goes_to_its_histogram_labelled_by_client(
     timeline = ttft.DashboardRunTimeline(
         SENT_AT, run_id="run-1", client=ttft.DashboardClient.DESKTOP
     )
-    timeline.read([_reply("Hi", output_at=SENT_AT + 1_500, text_at=SENT_AT + 2_000)])
+    timeline.read(
+        [
+            _reply(
+                "",
+                output_at=SENT_AT + 1_500,
+                **{REPLY_MODEL_ID_KEY: "openai:gpt-6.2-sol", MODEL_SELECTION_KEY: "auto"},
+            ),
+            _reply(
+                "Hi",
+                output_at=SENT_AT + 1_900,
+                text_at=SENT_AT + 2_000,
+                **{REPLY_MODEL_ID_KEY: "anthropic:claude-opus-5-5", MODEL_SELECTION_KEY: "auto"},
+            ),
+        ]
+    )
 
     await timeline.report(thread_id="thread-1")
 
     labels = {"source": "dashboard", "client": "desktop"}
     assert sorted(reporter.latencies) == [
-        ("lg_api_open_swe_dashboard_thread_first_generation", 1.5, labels),
-        ("lg_api_open_swe_dashboard_thread_ttft", 2.0, labels),
+        (
+            "lg_api_open_swe_dashboard_thread_first_generation",
+            1.5,
+            {**labels, "model": "gpt-6.2-sol", "model_selection": "auto"},
+        ),
+        (
+            "lg_api_open_swe_dashboard_thread_ttft",
+            2.0,
+            {**labels, "model": "claude-opus-5-5", "model_selection": "auto"},
+        ),
     ]
 
 

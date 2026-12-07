@@ -74,7 +74,9 @@ from runtime_api.loop import (
     INBOX,
     MODEL_FAILED,
     MODEL_FALLBACK_KEY,
+    MODEL_SELECTION_KEY,
     PREPARE,
+    REPLY_MODEL_ID_KEY,
     RUN_STARTED,
     Inbox,
     InboxRead,
@@ -323,6 +325,7 @@ _ANSWERED: Final = RunLocal(_Answered)
 # Set while the fallback model is attempting a planned call, so the inner reply report
 # can stamp the reply it answers with.
 _ON_FALLBACK: Final[ContextVar[ModelFallback | None]] = ContextVar("on_fallback", default=None)
+_REPLY_MODEL_ID: Final[ContextVar[str | None]] = ContextVar("reply_model_id", default=None)
 
 
 class _PreparedInbox:
@@ -748,7 +751,8 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
                 trace.record_model(own_model_id)
         raw = request.state.get("open_swe_call")
         if not isinstance(raw, Mapping):
-            return await handler(request)
+            with _REPLY_MODEL_ID.set(own_model_id):
+                return await handler(request)
         planned = ModelCall.model_validate(raw)
         model = (
             planned.vision if planned.vision is not None and _has_image(request) else planned.model
@@ -774,7 +778,8 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
 
         async def attempt(attempt_request: ModelRequest) -> ModelResponse:
             answering = fell_back if on_fallback_now else None
-            with _ON_FALLBACK.set(answering):
+            model_id = fallback.model_id if on_fallback_now and fallback else planned_model_id
+            with _ON_FALLBACK.set(answering), _REPLY_MODEL_ID.set(model_id):
                 response = await RUN_GATEWAY.call(
                     attempt_request,
                     handler=handler,
@@ -898,11 +903,16 @@ class ReportRepliesMiddleware(AgentMiddleware):
         # Read per call: a worker learns its invocation only once it adopts its run.
         invocation_id = self._backend.invocation_id
         fell_back = _ON_FALLBACK.get()
+        inside = namespace()
+        model_id = _REPLY_MODEL_ID.get() if not inside else None
+        selection = held.get(MODEL_SELECTION_KEY) if not inside else None
         for message in response.result:
             if isinstance(message, AIMessage):
                 message.response_metadata = {
                     **message.response_metadata,
                     **({MODEL_FALLBACK_KEY: dict(fell_back)} if fell_back else {}),
+                    **({REPLY_MODEL_ID_KEY: model_id} if model_id else {}),
+                    **({MODEL_SELECTION_KEY: selection} if selection is not None else {}),
                     **({"open_swe_model_route": route} if route else {}),
                     **(
                         {
@@ -913,7 +923,6 @@ class ReportRepliesMiddleware(AgentMiddleware):
                         else {}
                     ),
                 }
-        inside = namespace()
         answered = _ANSWERED.get(self._backend.run)
         self._backend.outbox.replied(
             ModelResult(
