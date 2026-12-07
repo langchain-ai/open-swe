@@ -12,16 +12,7 @@ import type { IncomingMessage } from "node:http"
 import type { Plugin } from "vite"
 import { reviewPublicRoutes } from "./src/features/reviews/reviewLocation"
 
-// Backend paths a deployed dashboard fronts: its API, webhook deliveries, and the
-// remote MCP server with the OAuth discovery an MCP client fetches from its origin.
-const DEPLOYED_PREFIXES = [
-  "/dashboard/api",
-  "/webhooks",
-  "/merge-queue",
-  "/robin",
-  "/.well-known/oauth-protected-resource",
-  "/.well-known/oauth-authorization-server",
-]
+import { DEPLOYED_PREFIXES } from "./server/backend-prefixes"
 
 // Served when the backend is the mock harness; a browser navigates to `/fake-gh`
 // mid-login, so dev has to reach them too.
@@ -366,6 +357,13 @@ const config = defineConfig({
       // shadow nitro's assets.
       handlers: IS_PRODUCTION
         ? [
+            // Ahead of every handler; it only answers page loads, and only
+            // when DASHBOARD_REDIRECT_URL is set.
+            {
+              route: "/**",
+              middleware: true,
+              handler: "./server/dashboard-redirect.ts",
+            },
             {
               route: "/desktop-ui.json",
               handler: "./server/backend-proxy.ts",
