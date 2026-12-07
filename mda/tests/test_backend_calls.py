@@ -80,7 +80,12 @@ from rt.git_evidence import TurnGit, turn_git
 from rt.kinds import KINDS
 from rt.loop import RunLoop
 from rt.managed_sandbox import OpenedSandbox
-from rt.middleware import BackendRunMiddleware, RunState, RuntimeToolsMiddleware
+from rt.middleware import (
+    BackendRunMiddleware,
+    ReportRepliesMiddleware,
+    RunState,
+    RuntimeToolsMiddleware,
+)
 from rt.model_calls import MODEL_OUTAGE_MESSAGE, model_call_guards
 from rt.routing import Route, RouteClassifier
 from rt.run_prompt import RunPromptMiddleware, ThreadPromptMiddleware
@@ -105,6 +110,7 @@ from runtime_api.connections import ConnectionRef
 from runtime_api.endpoint import Delivery, Endpoint, call
 from runtime_api.loop import (
     GATEWAY_CREDENTIAL,
+    MODEL_FALLBACK_KEY,
     MODEL_RESULT,
     PREPARE,
     Done,
@@ -706,7 +712,6 @@ async def test_reports_the_backend_never_took_go_out_first_from_the_runs_checkpo
 ) -> None:
     """A run whose reports the backend never took keeps them in its checkpoint: the next
     process on the thread sends them, under the same keys, before its own."""
-    from rt.middleware import ReportRepliesMiddleware
     from rt.outbox import OUTBOX_KEY
 
     monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
@@ -1202,7 +1207,11 @@ async def test_turn_model_tracks_the_selected_call_without_relabeling_llm_spans(
         model=FakeListChatModel(responses=["unused"]),
         middleware=cast(
             list[AgentMiddleware],
-            [BackendRunMiddleware(backend), *model_call_guards(timeout_seconds=1.0)],
+            [
+                BackendRunMiddleware(backend),
+                ReportRepliesMiddleware(backend),
+                *model_call_guards(timeout_seconds=1.0),
+            ],
         ),
     )
     message = (
@@ -1222,7 +1231,19 @@ async def test_turn_model_tracks_the_selected_call_without_relabeling_llm_spans(
     created = {call.kwargs["id"]: call.kwargs for call in client.create_run.call_args_list}
     root_id = next(run_id for run_id, run in created.items() if not run.get("parent_run_id"))
     expected = {"primary": primary, "route": routed, "vision": vision, "fallback": fallback}
-    assert _run_metadata(patches[root_id])["model"] == expected[selection].model_id
+    root_metadata = _run_metadata(patches[root_id])
+    assert root_metadata["model"] == expected[selection].model_id
+    # Only a reply the fallback gave says so, on the reply and the turn's trace.
+    reply_fallback = result["messages"][-1].response_metadata.get(MODEL_FALLBACK_KEY)
+    if selection == "fallback":
+        assert reply_fallback == {"planned": routed.model_id, "answered": fallback.model_id}
+        assert "model_fallback" in cast(list[str], patches[root_id]["tags"])
+        assert root_metadata["model_fallback"] is True
+        assert root_metadata["planned_model"] == routed.model_id
+        assert root_metadata["answered_model"] == fallback.model_id
+    else:
+        assert reply_fallback is None
+        assert "model_fallback" not in root_metadata
     llms = [run_id for run_id, run in created.items() if run["run_type"] == "llm"]
     assert len(llms) == (2 if selection == "fallback" else 1)
     expected_calls = (

@@ -73,6 +73,7 @@ from runtime_api.endpoint import call
 from runtime_api.loop import (
     INBOX,
     MODEL_FAILED,
+    MODEL_FALLBACK_KEY,
     PREPARE,
     RUN_STARTED,
     Inbox,
@@ -80,6 +81,7 @@ from runtime_api.loop import (
     InboxReceipt,
     ModelCall,
     ModelFailed,
+    ModelFallback,
     ModelResult,
     PhaseResult,
     Prepare,
@@ -318,6 +320,9 @@ class _Answered:
 
 
 _ANSWERED: Final = RunLocal(_Answered)
+# Set while the fallback model is attempting a planned call, so the inner reply report
+# can stamp the reply it answers with.
+_ON_FALLBACK: Final[ContextVar[ModelFallback | None]] = ContextVar("on_fallback", default=None)
 
 
 class _PreparedInbox:
@@ -733,12 +738,14 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
     ) -> ModelResponse:
         trace = self._backend.run.trace
         own = self._own_model()
+        own_model_id: str | None = None
         if own is not None:
             # The run's own model, unless the loop names another for this call.
             request = request.override(model=own)
             models = self._backend.run.catalog.models
             if models is not None:
-                trace.record_model(models.model.model_id)
+                own_model_id = models.model.model_id
+                trace.record_model(own_model_id)
         raw = request.state.get("open_swe_call")
         if not isinstance(raw, Mapping):
             return await handler(request)
@@ -750,23 +757,40 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
             request = request.override(model=build_model(model))
             trace.record_model(model.model_id)
         fallback = planned.fallback
+        planned_model_id = model.model_id if model is not None else own_model_id
+        fell_back: ModelFallback | None = (
+            {"planned": planned_model_id, "answered": fallback.model_id}
+            if fallback is not None and planned_model_id is not None
+            else None
+        )
+        on_fallback_now = False
 
         def attempting(on_fallback: bool) -> None:
+            nonlocal on_fallback_now
+            on_fallback_now = on_fallback
             attempted = fallback if on_fallback else model
             if attempted is not None:
                 trace.record_model(attempted.model_id)
+
+        async def attempt(attempt_request: ModelRequest) -> ModelResponse:
+            answering = fell_back if on_fallback_now else None
+            with _ON_FALLBACK.set(answering):
+                response = await RUN_GATEWAY.call(
+                    attempt_request,
+                    handler=handler,
+                    run=self._backend.run,
+                    routed_model=request.model if model is planned.model else None,
+                )
+            if answering is not None:
+                trace.record_fallback(answering["planned"], answering["answered"])
+            return response
 
         # As the in-process graph did: another provider, and this one again, before
         # failing the run. Without a fallback the call is made once, but still through
         # here, which first checks the run may call models as whoever it acts for.
         return await call_with_fallback(
             request,
-            partial(
-                RUN_GATEWAY.call,
-                handler=handler,
-                run=self._backend.run,
-                routed_model=request.model if model is planned.model else None,
-            ),
+            attempt,
             None if fallback is None else lambda: build_model(fallback),
             attempting=attempting,
         )
@@ -874,10 +898,12 @@ class ReportRepliesMiddleware(AgentMiddleware):
         route = route if isinstance(route, str) and route else None
         # Read per call: a worker learns its invocation only once it adopts its run.
         invocation_id = self._backend.invocation_id
+        fell_back = _ON_FALLBACK.get()
         for message in response.result:
             if isinstance(message, AIMessage):
                 message.response_metadata = {
                     **message.response_metadata,
+                    **({MODEL_FALLBACK_KEY: dict(fell_back)} if fell_back else {}),
                     **({"open_swe_model_route": route} if route else {}),
                     **(
                         {

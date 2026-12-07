@@ -14,7 +14,13 @@ import { dashboardApiUrl } from "@/lib/dashboard-fetch"
 
 import type { StructuredEntity } from "./structuredInputMessages"
 import type { PassageReply } from "@/features/agents/utils/passageReply"
-import type { AnyImageChunk, Chunk, Message, ToolExecutionChunk } from "./types"
+import type {
+  AnyImageChunk,
+  Chunk,
+  Message,
+  ModelFallback,
+  ToolExecutionChunk,
+} from "./types"
 
 function senderNote(entity: StructuredEntity | undefined): string | undefined {
   if (entity?.senderType === "bot") return undefined
@@ -100,6 +106,7 @@ type AgentTurn = {
   timestamp: string
   turnKey?: string
   invocationIds: Array<string>
+  modelFallback?: ModelFallback
   startedAt: string
   timestampIsFallback?: boolean
   chunks: Array<Chunk>
@@ -128,6 +135,16 @@ function carriedCreatedAt(raw: BaseMessage): string | undefined {
       return metadataCreatedAt
   }
   return undefined
+}
+
+/** The planned and answering models MDA stamps on a reply its fallback gave. */
+function modelFallbackOf(raw: AIMessage): ModelFallback | undefined {
+  const value: unknown = raw.response_metadata?.open_swe_model_fallback
+  if (!value || typeof value !== "object") return undefined
+  const { planned, answered } = value as Record<string, unknown>
+  return typeof planned === "string" && typeof answered === "string"
+    ? { planned, answered }
+    : undefined
 }
 
 function messageTimestamp(
@@ -470,7 +487,8 @@ export function streamMessagesToUi(
     timestamp: string,
     timestampIsFallback: boolean,
     chunks: Array<Chunk>,
-    invocationId?: string
+    invocationId?: string,
+    modelFallback?: ModelFallback
   ) => {
     if (!agentTurn) {
       agentTurn = {
@@ -479,11 +497,15 @@ export function streamMessagesToUi(
         timestamp,
         turnKey,
         invocationIds: invocationId ? [invocationId] : [],
+        ...(modelFallback ? { modelFallback } : {}),
         startedAt: timestamp,
         timestampIsFallback,
         chunks: [...chunks],
       }
     } else {
+      // Only the turn's last reply decides the note: an earlier fallback was recovered from.
+      if (modelFallback) agentTurn.modelFallback = modelFallback
+      else delete agentTurn.modelFallback
       if (!timestampIsFallback) {
         if (agentTurn.timestampIsFallback) agentTurn.startedAt = timestamp
         agentTurn.timestamp = timestamp
@@ -617,7 +639,8 @@ export function streamMessagesToUi(
           timestamp,
           timestampIsFallback,
           chunks,
-          typeof invocationId === "string" ? invocationId : undefined
+          typeof invocationId === "string" ? invocationId : undefined,
+          modelFallbackOf(raw)
         )
       }
     }

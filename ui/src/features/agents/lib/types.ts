@@ -251,6 +251,12 @@ export const DELIVERY_STATUS = {
 export type DeliveryStatus =
   (typeof DELIVERY_STATUS)[keyof typeof DELIVERY_STATUS]
 
+/** Models a reply's call was planned for and answered by, as catalog ids. */
+export interface ModelFallback {
+  planned: string
+  answered: string
+}
+
 export interface Message {
   id: string
   author: Author
@@ -282,6 +288,8 @@ export interface Message {
   turnKey?: string
   /** Invocations an agent turn's model calls ran under; key their costs in `AgentThread.runCosts`. */
   invocationIds?: Array<string>
+  /** Set when the fallback model, not the planned one, gave the turn's last reply. */
+  modelFallback?: ModelFallback
   /** Timestamp of the first message in an agent turn; used to derive work duration. */
   startedAt?: string
   runStartedAt?: string

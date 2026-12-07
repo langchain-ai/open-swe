@@ -364,6 +364,35 @@ describe("streamMessagesToUi", () => {
     ).toEqual(["user-1", "user-2"])
   })
 
+  it("marks a turn only when its last reply came from the fallback model", () => {
+    const fallback = {
+      planned: "google_genai:gemini-4-neon",
+      answered: "anthropic:claude-opus-5-5",
+    }
+    const messages = streamMessagesToUi([
+      new HumanMessage({ id: "user-1", content: "first" }),
+      new AIMessage({
+        id: "ai-1",
+        content: "working",
+        response_metadata: { open_swe_model_fallback: fallback },
+      }),
+      new AIMessage({ id: "ai-2", content: "one" }),
+      new HumanMessage({ id: "user-2", content: "second" }),
+      new AIMessage({ id: "ai-3", content: "working" }),
+      new AIMessage({
+        id: "ai-4",
+        content: "two",
+        response_metadata: { open_swe_model_fallback: fallback },
+      }),
+    ])
+
+    expect(
+      messages
+        .filter((message) => message.author === "agent")
+        .map((message) => message.modelFallback)
+    ).toEqual([undefined, fallback])
+  })
+
   it("times messages by the server or Slack, or by arrival only while live", () => {
     vi.useFakeTimers({ now: new Date("2026-11-25T16:00:00.000Z") })
     const clock = new MessageClock()

@@ -174,6 +174,17 @@ class TurnTrace:
         if self.root is not None:
             self.root.metadata["model"] = model_id
 
+    def record_fallback(self, planned: str, answered: str) -> None:
+        """Tag the turn as one where ``answered`` replied because ``planned`` failed."""
+        if self.root is None:
+            return
+        tags = self.root.tags or []
+        if "model_fallback" not in tags:
+            self.root.tags = [*tags, "model_fallback"]
+        self.root.metadata.update(
+            model_fallback=True, planned_model=planned, answered_model=answered
+        )
+
     @staticmethod
     def record_output_limit(stop_reason: str) -> None:
         try:

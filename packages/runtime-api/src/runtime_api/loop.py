@@ -17,7 +17,7 @@ how its catalog says to read the inbox; the backend keeps what each thread is ow
 until a run receives it.
 """
 
-from typing import Final, Literal
+from typing import Final, Literal, TypedDict
 from uuid import UUID
 
 from pydantic import AliasChoices, BaseModel, Field, JsonValue
@@ -29,6 +29,17 @@ from runtime_api.operations import RunRequest
 # Held state a call carries once summarization replaced the conversation's start: the
 # index of the first message the model still sees.
 VISIBLE_FROM: Final = "visible_from"
+# Where an agent's reply says its call's planned model failed and the fallback answered.
+MODEL_FALLBACK_KEY: Final = "open_swe_model_fallback"
+
+
+class ModelFallback(TypedDict):
+    """The models a reply's call was planned for and answered by, as their catalog ids."""
+
+    planned: str
+    answered: str
+
+
 # Where an agent's reply says when its model call first streamed, in epoch ms: its
 # opening (the first chunk, sent as the provider opens its message), and its first text.
 # A call that streamed nothing gave both as it returned. The run-complete webhook times a

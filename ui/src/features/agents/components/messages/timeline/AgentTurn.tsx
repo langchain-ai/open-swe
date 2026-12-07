@@ -34,7 +34,11 @@ import { ToolResultBody } from "./ToolResultBody"
 import type { ReactNode } from "react"
 import type { RenderItem, TurnSegment } from "../renderItems"
 import type { ApprovalCallbacks } from "../types"
-import type { Message, ToolExecutionChunk } from "@/features/agents/lib/types"
+import type {
+  Message,
+  ModelFallback,
+  ToolExecutionChunk,
+} from "@/features/agents/lib/types"
 import type { Cost } from "@/features/agents/lib/contextUsage"
 import { CodeBlock } from "@/features/agents/components/chat/CodeBlock"
 import { OutputIframe } from "@/features/agents/components/chat/OutputIframe"
@@ -45,6 +49,8 @@ import {
 import { ManagedToolsConnectionCard } from "@/features/agents/components/chat/ManagedToolsConnectionCard"
 import { SqlResultTable } from "@/features/agents/components/chat/SqlResultTable"
 import { SubagentGroup } from "@/features/agents/components/subagents"
+import { modelFallbackNote } from "@/lib/modelLabel"
+import { useOptions } from "@/lib/profile"
 import { formatElapsed } from "@/lib/utils"
 
 /**
@@ -494,6 +500,9 @@ export function AgentTurn({
               cost={cost}
             />
           )}
+          {message.modelFallback && (
+            <ModelFallbackNote fallback={message.modelFallback} />
+          )}
         </div>
       }
     >
@@ -503,6 +512,19 @@ export function AgentTurn({
           : renderWorkSegment(segment, index)
       )}
     </ChatMessage>
+  )
+}
+
+/** Names the model that gave the turn's last reply in place of the planned one. */
+function ModelFallbackNote({ fallback }: { fallback: ModelFallback }) {
+  const options = useOptions()
+  return (
+    <span
+      data-find-ignore
+      className="cursor-default text-xxs leading-4 text-tertiary select-none"
+    >
+      {modelFallbackNote(options.data?.models ?? [], fallback)}
+    </span>
   )
 }
 
