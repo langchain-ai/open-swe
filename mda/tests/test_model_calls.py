@@ -1333,7 +1333,7 @@ async def test_a_gateway_spend_limit_names_the_blocking_policies(
     assert attempts.models == [_ANTHROPIC]
 
 
-def _robin_budget_block(
+def _gateway_spend_block(
     provider: str,
     *,
     windows: list[str],
@@ -1344,8 +1344,6 @@ def _robin_budget_block(
     metadata = {
         "reason": "spend_limit",
         "blocking_policies": policies,
-        # What the gateway reports for the Robin budget's child policy, which matches
-        # agent_uuid, obo_user_id, and the model_route header.
         "scopes": scopes or ["agent", "user", "custom_header"],
         "limit_source": "policy",
         "limit_windows": windows,
@@ -1367,24 +1365,23 @@ def _robin_budget_block(
 
 @pytest.mark.parametrize("provider", ["openai", "google"])
 @pytest.mark.parametrize(
-    ("windows", "expected"),
+    "scopes",
     [
-        (["monthly"], "You've reached your Robin budget for the monthly window, "),
-        ([], "You've reached your Robin budget, "),
+        ["agent", "user", "custom_header"],
+        ["agent", "agent_environment", "user", "custom_header"],
     ],
 )
-async def test_a_robin_budget_limit_says_so_and_how_to_keep_going(
-    provider: str, windows: list[str], expected: str
+async def test_ambiguous_gateway_spend_cap_does_not_recommend_switching_models(
+    provider: str, scopes: list[str]
 ) -> None:
-    attempts = _Attempts(_robin_budget_block(provider, windows=windows))
+    attempts = _Attempts(_gateway_spend_block(provider, windows=["monthly"], scopes=scopes))
 
     answer = await _fallback_call(attempts)
 
     text = answer.result[0].text
-    assert text.startswith(expected)
-    assert "pick a specific model" in text
-    # The policy is named after the person's user ID, which means nothing to them.
-    assert "user-1" not in text
+    assert "(ID pol-1); monthly window" in text
+    assert "Ask a LangSmith organization admin" in text
+    assert "pick a specific model" not in text
     assert is_model_failure_reply(answer.result[0])
     assert attempts.models == [_ANTHROPIC]
 
@@ -1417,7 +1414,7 @@ async def test_other_caps_on_robin_calls_keep_the_policy_details(
     policies: list[dict[str, str]], scopes: list[str]
 ) -> None:
     attempts = _Attempts(
-        _robin_budget_block("openai", windows=["monthly"], policies=policies, scopes=scopes)
+        _gateway_spend_block("openai", windows=["monthly"], policies=policies, scopes=scopes)
     )
 
     answer = await _fallback_call(attempts)

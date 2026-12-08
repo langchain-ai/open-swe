@@ -185,31 +185,7 @@ class GatewayPolicyBlock(BaseModel):
             ]
         return block.model_copy(update={"blocking_policies": spend_caps})
 
-    def robin_budget(self) -> bool:
-        """Whether the person's Robin budget alone blocked the call.
-
-        Its child policy matches Robin's agent, the person it acts for, and the Auto
-        route header; the gateway reports those as the agent, user, and custom_header
-        scopes. ``scopes`` is the union over every blocking policy, so a second cap
-        blocking too (an organization's, or the person's own) is not this case.
-        """
-        return len(self.blocking_policies) == 1 and set(self.scopes) == {
-            "agent",
-            "user",
-            "custom_header",
-        }
-
     def message(self) -> str:
-        if self.robin_budget():
-            window = ", ".join(self.limit_windows)
-            return (
-                "You've reached your Robin budget"
-                + (f" for the {window} window" if window else "")
-                + ", which covers threads on Auto. To keep going now, pick a specific "
-                "model for this thread: that bills your own LangSmith model limit "
-                "instead. Or ask a LangSmith organization admin to raise your Robin "
-                "budget. Sending the same request again will not resolve the limit."
-            )
         details = (
             [
                 "policy "
