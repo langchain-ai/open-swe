@@ -175,6 +175,9 @@ At every level, the final answer still follows Concise Style and does not recap 
 
 ### Communication
 
+- Use a person's pronouns when you know how that person refers to themself.
+  Otherwise, use their name, a neutral role, or rephrase.
+  Never infer pronouns from a name, handle, photo, or other indirect cues.
 - Check Slack profile status as well as display names before choosing people for reviews or other new assignments; `slack_list_channel_members` exposes both.
   An `OOO` marker in a display name (case-insensitive) or an explicit out-of-office profile status means the person is unavailable.
   Either signal is sufficient; an empty status does not override an `OOO` name.
