@@ -10,148 +10,218 @@
     <style>
       :root {
         color-scheme: light dark;
-        --backdrop: rgb(10 12 18 / 0.45);
         --card: #ffffff;
-        --text: #16191f;
-        --muted: #5a6170;
-        --line: #e1e4ea;
-        --code: #f2f4f7;
-        --accent: #2563eb;
-        --accent-text: #ffffff;
-        --warn: #8a5a00;
-        --warn-bg: #fbf3e2;
+        --text: #0f1115;
+        --muted: #6b7280;
+        --code: #3f4552;
+        --line: #e4e7ec;
+        --hover: #f2f4f7;
+        --primary: #0f1115;
+        --primary-text: #ffffff;
+        --key: rgba(255, 255, 255, 0.16);
+        --warn: #a15c07;
+        --focus: #2563eb;
+        --shadow: 0 8px 24px rgba(15, 17, 21, 0.12);
         font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif;
       }
       @media (prefers-color-scheme: dark) {
         :root {
-          --backdrop: rgb(0 0 0 / 0.55);
-          --card: #1b1f27;
-          --text: #e8eaf0;
-          --muted: #a0a7b5;
-          --line: #2c313c;
-          --code: #12151b;
-          --accent: #3b82f6;
-          --warn: #f0c46a;
-          --warn-bg: #2e2716;
+          --card: #1a1f2b;
+          --text: #eceef3;
+          --muted: #8d95a5;
+          --code: #b9bfcb;
+          --line: #2b3140;
+          --hover: #242a37;
+          --primary: #eceef3;
+          --primary-text: #11151c;
+          --key: rgba(17, 21, 28, 0.12);
+          --warn: #e9b65c;
+          --focus: #60a5fa;
+          --shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
         }
       }
-      html {
+      html,
+      body {
         height: 100%;
-        background: var(--backdrop);
+        margin: 0;
         color: var(--text);
+        background: transparent;
       }
       body {
-        margin: 0;
-        height: 100%;
-        display: grid;
-        grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-        place-items: center;
-        padding: 24px;
-        box-sizing: border-box;
-        overflow: hidden;
+        display: flex;
+        align-items: flex-end;
       }
       .card {
-        width: min(640px, 100%);
+        box-sizing: border-box;
+        width: 100%;
         max-height: 100%;
-        display: grid;
-        grid-template: auto auto 1fr auto / minmax(0, 1fr);
-        gap: 14px;
+        overflow: auto;
+        overscroll-behavior: contain;
         background: var(--card);
         border: 1px solid var(--line);
-        border-radius: 12px;
-        padding: 20px;
-        box-sizing: border-box;
-        box-shadow: 0 20px 60px rgb(0 0 0 / 0.35);
+        border-radius: 16px;
+      }
+      .stack {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 14px 16px 12px;
+      }
+      .kind {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .kind svg {
+        width: 15px;
+        height: 15px;
       }
       h1 {
-        margin: 0;
-        font-size: 16px;
-        font-weight: 600;
-      }
-      .from {
         margin: 2px 0 0;
-        color: var(--muted);
-        overflow-wrap: anywhere;
+        font-size: 14px;
+        font-weight: 500;
       }
       .concern {
-        background: var(--warn-bg);
+        display: flex;
+        gap: 6px;
+        align-items: baseline;
+        margin: 0;
         color: var(--warn);
-        border-radius: 8px;
-        padding: 8px 12px;
+        font-size: 13px;
       }
       pre {
-        margin: 0;
-        min-height: 0;
+        margin: 4px 0 0;
+        max-height: 132px;
         overflow: auto;
-        background: var(--code);
-        border: 1px solid var(--line);
-        border-radius: 8px;
-        padding: 12px;
-        font: 12.5px/1.5 ui-monospace, "SF Mono", Menlo, monospace;
+        color: var(--code);
+        font: 12.5px/1.55 ui-monospace, "SF Mono", Menlo, monospace;
         white-space: pre-wrap;
         overflow-wrap: anywhere;
       }
-      footer {
-        display: grid;
-        gap: 14px;
-      }
-      .grant {
+      .context {
         margin: 0;
+        white-space: pre-wrap;
         color: var(--muted);
-        font-size: 13px;
+        font-size: 12.5px;
         overflow-wrap: anywhere;
       }
-      .actions {
+      footer {
         display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
         align-items: center;
-        justify-content: space-between;
-      }
-      .actions .later {
-        background: none;
-        border: 0;
-        color: var(--muted);
-        padding: 8px 4px;
+        gap: 6px;
+        margin-top: 8px;
       }
       .choices {
         display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
+        gap: 6px;
         margin-left: auto;
-        justify-content: flex-end;
-        min-width: 0;
-      }
-      #grant {
-        white-space: nowrap;
-      }
-      #grant .folder {
-        display: inline-block;
-        max-width: 120px;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        vertical-align: bottom;
       }
       button {
         font: inherit;
-        border-radius: 8px;
-        padding: 8px 14px;
-        border: 1px solid var(--line);
-        background: var(--card);
+        font-size: 13px;
         color: var(--text);
+        background: none;
+        border: 1px solid transparent;
+        border-radius: 999px;
+        height: 30px;
+        padding: 0 12px;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
         cursor: pointer;
+        white-space: nowrap;
       }
-      button.primary {
-        background: var(--accent);
-        border-color: var(--accent);
-        color: var(--accent-text);
+      .close {
+        margin-left: auto;
+        width: 24px;
+        height: 24px;
+        padding: 0;
+        justify-content: center;
+        color: var(--muted);
+      }
+      .close:hover {
+        color: var(--text);
+        background: var(--hover);
+      }
+      .close svg {
+        width: 12px;
+        height: 12px;
+      }
+      button.outline {
+        border-color: var(--line);
+      }
+      button.outline:hover,
+      .menu button:hover {
+        background: var(--hover);
+      }
+      .split {
+        display: inline-flex;
+        background: var(--primary);
+        border-radius: 999px;
+      }
+      .split button {
+        color: var(--primary-text);
+        font-weight: 500;
+      }
+      .split button:hover {
+        background: var(--key);
+      }
+      #toggle {
+        padding: 0 10px 0 6px;
+        border-left: 1px solid var(--key);
+        border-radius: 0 999px 999px 0;
+      }
+      .split.offers #once {
+        border-radius: 999px 0 0 999px;
+        padding-right: 8px;
+      }
+      #toggle svg {
+        width: 12px;
+        height: 12px;
+      }
+      .menu {
+        position: fixed;
+        z-index: 1;
+        width: min(360px, calc(100% - 16px));
+        box-sizing: border-box;
+        padding: 4px;
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        box-shadow: var(--shadow);
+      }
+      .menu button {
+        display: block;
+        width: 100%;
+        height: auto;
+        padding: 8px 10px;
+        border-radius: 8px;
+        text-align: left;
+        white-space: normal;
+      }
+      .menu small {
+        display: block;
+        margin-top: 2px;
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.45;
+      }
+      #grant .folder {
+        overflow-wrap: anywhere;
       }
       .card:focus {
         outline: none;
       }
-      button:focus-visible {
-        outline: 2px solid var(--accent);
+      button:focus-visible,
+      pre:focus-visible {
+        outline: 2px solid var(--focus);
         outline-offset: 2px;
+      }
+      .menu button:focus-visible {
+        outline: none;
+        background: var(--hover);
       }
       [hidden] {
         display: none !important;
@@ -159,85 +229,122 @@
     </style>
   </head>
   <body>
-    <main
-      class="card"
-      id="card"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="title"
-      tabindex="-1"
-    >
-      <header>
-        <h1 id="title">Approve a local action</h1>
-        <p class="from" id="from" hidden></p>
-      </header>
-      <p class="concern" id="concern" hidden></p>
-      <pre id="detail"></pre>
-      <footer>
-        <p class="grant" id="grant-note" hidden></p>
-        <div class="actions">
-          <button class="later" id="later" type="button">Decide later</button>
-          <div class="choices">
-            <button id="cancel" type="button">Cancel</button>
-            <button class="primary" id="once" type="button">Allow once</button>
-            <button class="primary" id="grant" type="button" hidden></button>
-          </div>
+    <main class="card" id="card" role="dialog" aria-labelledby="title" tabindex="-1">
+      <div class="stack" id="stack">
+        <div class="kind">
+          <svg id="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+          <span id="kind">Local action</span>
+          <button class="close" id="later" type="button" aria-label="Decide later (Esc)" title="Decide later (Esc)">
+            <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="m3 3 6 6M9 3 3 9" /></svg>
+          </button>
         </div>
-      </footer>
+        <h1 id="title">Allow this on your Mac?</h1>
+        <p class="concern" id="concern" hidden></p>
+        <pre id="detail" tabindex="0" aria-label="Exact action"></pre>
+        <p class="context" id="context" hidden></p>
+        <footer>
+          <div class="choices">
+            <button class="outline" id="cancel" type="button">Deny</button>
+            <div class="split" id="split">
+              <button id="once" type="button">Allow once</button>
+              <button id="toggle" type="button" aria-label="More ways to allow" aria-haspopup="menu" aria-expanded="false" aria-controls="menu" hidden>
+                <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" /></svg>
+              </button>
+            </div>
+          </div>
+        </footer>
+      </div>
     </main>
+    <div class="menu" id="menu" role="menu" hidden>
+      <button id="grant" type="button" role="menuitem"></button>
+    </div>
     <script>
       // The request arrives in the hash as JSON from the desktop's main process; it is
       // only ever set as text. Choices leave as navigations the main process intercepts.
       const request = JSON.parse(decodeURIComponent(location.hash.slice(1)))
-      const verbs = {
-        read: "read a file",
-        write: "write a file",
-        import: "copy a file into its sandbox",
-        export: "save a file from its sandbox",
-        list: "list a folder",
-        execute: "run a command",
+      const $ = (id) => document.getElementById(id)
+      const kinds = {
+        read: ["File", "Read this file on your Mac?"],
+        write: ["File", "Write this file on your Mac?"],
+        import: ["File", "Copy this file into Robin's sandbox?"],
+        export: ["File", "Save this file from Robin's sandbox onto your Mac?"],
+        list: ["Folder", "List this folder on your Mac?"],
+        execute: ["Terminal", "Run this command on your Mac, outside the sandbox?"],
       }
-      document.getElementById("title").textContent =
-        `Robin wants to ${verbs[request.kind] ?? "act"} on this Mac`
-      const from = document.getElementById("from")
-      if (request.threadTitle) {
-        from.textContent = `From the thread “${request.threadTitle}”`
-        from.hidden = false
+      const icons = {
+        File: '<path d="M4 1.75h5L12.25 5v9.25H4z" /><path d="M9 1.75V5h3.25" />',
+        Folder: '<path d="M1.75 3.75h4.5l1.5 1.5h6.5v7H1.75z" />',
+        Terminal: '<rect x="1.75" y="2.25" width="12.5" height="11.5" rx="2" /><path d="m4.5 6 2 2-2 2M8.5 10.5h3" />',
       }
-      const concern = document.getElementById("concern")
+      const [kind, title] = kinds[request.kind] ?? ["Local action", "Allow this on your Mac?"]
+      $("kind").textContent = kind
+      $("icon").innerHTML = icons[kind] ?? icons.File
+      $("title").textContent = title
+      $("detail").textContent = request.detail
+      if (request.context) {
+        $("context").textContent = request.context
+        $("context").hidden = false
+      }
       if (request.concern) {
-        concern.textContent = `Robin's reviewer wants you to look at this: ${request.concern}.`
-        concern.hidden = false
+        $("concern").textContent = `⚠ Flagged: ${request.concern}.`
+        $("concern").hidden = false
       }
-      document.getElementById("detail").textContent = request.detail
-      const grant = document.getElementById("grant")
+
+      let decided = false
+      const decide = (choice) => {
+        decided = true
+        location.href = `open-swe-approval://decide?id=${encodeURIComponent(request.id)}&choice=${choice}`
+      }
+      const menu = $("menu")
+      const toggle = $("toggle")
+      // The panel is only as tall as the card, plus the menu when it opens above it.
+      const report = () => {
+        if (decided) return
+        let height = $("stack").offsetHeight + 2
+        if (!menu.hidden) height = Math.max(height, innerHeight - menu.getBoundingClientRect().top + 4)
+        location.href = `open-swe-approval://size?id=${encodeURIComponent(request.id)}&height=${Math.ceil(height)}`
+      }
+      new ResizeObserver(report).observe($("stack"))
+
+      const setMenu = (open) => {
+        menu.hidden = !open
+        toggle.setAttribute("aria-expanded", String(open))
+        if (open) {
+          const anchor = $("split").getBoundingClientRect()
+          menu.style.right = `${innerWidth - anchor.right}px`
+          menu.style.bottom = `${innerHeight - anchor.top + 6}px`
+          $("grant").focus()
+        }
+        report()
+      }
       if (request.grantFolder) {
-        // The button names the folder; the note below gives its full path.
+        // The item names the folder; its note gives the full path and what the grant allows.
         const name = request.grantFolder.split("/").findLast(Boolean) ?? request.grantFolder
         const folder = document.createElement("span")
         folder.className = "folder"
         folder.textContent = `“${name}”`
-        grant.replaceChildren("Allow in ", folder, " for this thread")
-        grant.title = request.grantFolder
-        grant.hidden = false
-        // A thread grant is the usual answer when one is offered; Allow once steps back.
-        document.getElementById("once").classList.remove("primary")
-        const note = document.getElementById("grant-note")
-        note.textContent = `Allowing for this thread lets Robin list and read files in ${request.grantFolder} without asking (until you revoke it or quit Robin), and run writes, copies, and commands there that its reviewer finds routine. Commands can still reach the rest of your Mac; credentials and anything flagged ask you again.`
-        note.hidden = false
+        const note = document.createElement("small")
+        note.textContent = `Reads, and writes and commands its reviewer finds routine, run in ${request.grantFolder} without asking until you revoke it or quit Robin. Commands can still reach the rest of your Mac; credentials and flagged actions still ask.`
+        $("grant").replaceChildren("Allow in ", folder, " for this thread", note)
+        toggle.hidden = false
+        $("split").classList.add("offers")
       }
-      const decide = (choice) => {
-        location.href = `open-swe-approval://decide?id=${encodeURIComponent(request.id)}&choice=${choice}`
-      }
-      document.getElementById("cancel").onclick = () => decide("deny")
-      document.getElementById("once").onclick = () => decide("once")
-      grant.onclick = () => decide("grant")
-      document.getElementById("later").onclick = () => decide("later")
+      toggle.onclick = () => setMenu(menu.hidden)
+      $("cancel").onclick = () => decide("deny")
+      $("once").onclick = () => decide("once")
+      $("grant").onclick = () => decide("grant")
+      $("later").onclick = () => decide("later")
+      document.addEventListener("pointerdown", (event) => {
+        if (!menu.hidden && !menu.contains(event.target) && !toggle.contains(event.target)) setMenu(false)
+      })
       document.addEventListener("keydown", (event) => {
-        if (event.key === "Escape") decide("later")
+        if (event.key !== "Escape") return
+        if (menu.hidden) return decide("later")
+        setMenu(false)
+        toggle.focus()
       })
       // Focus the dialog, not a button, so a keystroke meant for the composer chooses nothing.
-      document.getElementById("card").focus()
+      $("card").focus()
     </script>
   </body>
 </html>

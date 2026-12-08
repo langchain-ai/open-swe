@@ -117,6 +117,8 @@ declare global {
           kind: "read" | "write" | "import" | "export" | "list" | "execute"
           concern: string | null
           createdAt: number
+          /** Whether the desktop's approval panel has it on screen now. */
+          shown?: boolean
         }>
       >
       pendingLocalAccessThreads?: () => Promise<string[]>

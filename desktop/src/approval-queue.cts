@@ -10,8 +10,10 @@ interface ApprovalRequest {
   threadTitle: string | null;
   /** Why the runtime's reviewer wants the person to look, when it does. */
   concern: string | null;
-  /** The exact action: path and contents, or working folder and command. */
+  /** The exact action: path and contents, or the command. */
   detail: string;
+  /** Where and how the action runs, shown under it. */
+  context: string | null;
   /** The folder a thread grant would cover, as the person writes it, if one is offered. */
   grantFolder: string | null;
 }

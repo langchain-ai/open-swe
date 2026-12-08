@@ -33,8 +33,10 @@ interface ApprovalRequest {
   threadTitle: string | null;
   /** Why the runtime's reviewer wants the person to look, when it does. */
   concern: string | null;
-  /** The exact action: path and contents, or working folder and command. */
+  /** The exact action: path and contents, or the command. */
   detail: string;
+  /** Where and how the action runs, shown under it. */
+  context: string | null;
   /** The folder a thread grant would cover, when one may be offered. */
   grantFolder: string | null;
 }
@@ -344,6 +346,7 @@ class LocalAccessBridge {
     scope: Scope,
     expiresAt: number,
     bridge: Bridge | null,
+    context: string | null = null,
   ): Promise<void> {
     if (this.closed || !bridge?.running || this.bridge !== bridge)
       throw new Error("Local access is offline");
@@ -355,7 +358,7 @@ class LocalAccessBridge {
       this.grants.covering(scope.threadId, folder)
     ) {
       this.options.log(
-        `Ran inside a thread grant: ${detail.split("\n\n").slice(0, 2).join(" ")}`,
+        `Ran inside a thread grant: ${kind === "execute" ? `a command in ${folder}` : detail.split("\n\n").slice(0, 2).join(" ")}`,
       );
       return;
     }
@@ -383,6 +386,7 @@ class LocalAccessBridge {
           ? null
           : (CONCERNS[scope.concern ?? "unsure"] ?? CONCERNS.unsure),
         detail,
+        context,
         grantFolder,
       },
       AbortSignal.any([
@@ -511,12 +515,13 @@ class LocalAccessBridge {
       throw new Error("Invalid timeout");
     await this.approve(
       "execute",
-      `Run this exact command locally?\n\nWorking directory: ${DialogText.shown(cwd)}\nTimeout: ${timeout}s\n\n${DialogText.shown(command)}\n\nThis command has your full user and machine authority, including your files, credentials and network. The working directory is NOT a security sandbox.`,
+      DialogText.shown(command),
       cwd,
       null,
       this.scope(params),
       expiresAt,
       bridge,
+      `Runs in ${DialogText.shown(this.displayPath(cwd))} with your full permissions, including credentials and network. The folder isn't a sandbox.`,
     );
     if ((await realpath(requestedCwd)) !== cwd)
       throw new Error("Working directory changed; request approval again");

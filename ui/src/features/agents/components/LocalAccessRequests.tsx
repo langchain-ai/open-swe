@@ -81,7 +81,8 @@ export function LocalAccessRequests({
       ),
     [desktop, queryClient, threadId]
   )
-  const pending = requests.data ?? []
+  // The request on screen in the panel needs no second announcement here.
+  const pending = (requests.data ?? []).filter((request) => !request.shown)
   return (
     <div
       ref={region}

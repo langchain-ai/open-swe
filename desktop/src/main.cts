@@ -277,6 +277,7 @@ const approvalPanel = new ApprovalPanel(
   approvalQueue,
   approvalPanelHost,
   (folder) => localAccessBridge?.displayPath(folder) ?? folder,
+  () => sendToTabs("desktop:local-access-requests-changed"),
 );
 type DesktopUpdateState = {
   status: "idle" | "downloading" | "ready" | "installing";
@@ -739,6 +740,7 @@ function configureDesktopIpc() {
         kind,
         concern,
         createdAt,
+        shown: approvalPanel.isShowing(id),
       }));
   });
   ipcMain.handle(
