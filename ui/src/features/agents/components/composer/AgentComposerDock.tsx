@@ -11,8 +11,8 @@ export function AgentComposerDock({
   return (
     <div
       className={cn(
-        "flex shrink-0 flex-col px-space-4 pb-space-4",
-        !scrollable && "max-h-full"
+        "flex shrink-0 flex-col px-space-4",
+        scrollable ? "pb-space-4" : "max-h-full pb-safe-4"
       )}
       style={{ viewTransitionName: "agent-composer" }}
     >

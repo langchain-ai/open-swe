@@ -18,14 +18,16 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* The visible screen: `ViewportSync` narrows it to what an on-screen keyboard
-   leaves, which also covers the home indicator, so the bottom inset drops. */
 @utility h-app {
-    height: var(--app-height, 100svh);
+    height: var(--app-height, 100dvh);
 }
 
 @utility pb-safe {
     padding-bottom: var(--app-safe-bottom, env(safe-area-inset-bottom));
+}
+
+@utility pb-safe-4 {
+    padding-bottom: max(1rem, var(--app-safe-bottom, env(safe-area-inset-bottom)));
 }
 
 @property --scroll-mask-t-from {
@@ -288,5 +290,18 @@ html.dark,
     background-color: var(--bg-surface-level-1);
     color: var(--text-primary);
     padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  }
+}
+
+@layer langchain-ds-base {
+  html:has(.h-app) {
+    height: 100dvh;
+    overflow: hidden;
+  }
+  body:has(.h-app) {
+    height: var(--app-height, 100%);
+    min-height: 0;
+    overflow: hidden;
+    overscroll-behavior: none;
   }
 }

@@ -1524,7 +1524,7 @@ export function AgentsShell({
             />
             <main
               data-desktop-tab-content=""
-              className="relative flex min-w-0 flex-1 overflow-hidden bg-surface-level-1 pb-safe"
+              className="relative flex min-w-0 flex-1 overflow-hidden bg-surface-level-1 pb-safe has-[.pb-safe-4]:pb-0"
             >
               {children}
             </main>
