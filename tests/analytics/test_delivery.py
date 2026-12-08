@@ -670,3 +670,29 @@ class TestSegmentActivity:
         )
         assert "Segment request activity capture failed" in caplog.text
         assert "private error" not in caplog.text
+
+
+async def test_failed_delivery_records_the_database_error_without_the_statement(deployment_db):
+    await initialize_database()
+    async with postgres.transaction() as conn:
+        await conn.execute(
+            text("ALTER TABLE additive_event_projection ADD CONSTRAINT reject_event CHECK (false)")
+        )
+    assert await outbox.enqueue(run_event())
+
+    assert await outbox.deliver_batch() == 0
+
+    async with postgres.transaction() as conn:
+        error = await conn.scalar(text("SELECT last_error FROM outbox"))
+        await conn.execute(
+            text("ALTER TABLE additive_event_projection DROP CONSTRAINT reject_event")
+        )
+    assert error.startswith("IntegrityError: CheckViolationError | sqlstate=23514")
+    assert "constraint=reject_event" in error
+    assert "table=additive_event_projection" in error
+    assert "[SQL" not in error
+    assert "parameters" not in error
+
+
+def test_failed_delivery_keeps_only_the_class_of_other_errors():
+    assert outbox.DeliveryFailure.describe(ValueError("event content")) == "ValueError"

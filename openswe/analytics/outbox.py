@@ -7,6 +7,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 from openswe.analytics.events import EventEnvelope
 from openswe.analytics.ingestion import ingest
@@ -16,6 +17,36 @@ from openswe.database import transaction
 from openswe.database.analytics import record_capture
 
 logger = logging.getLogger(__name__)
+
+_ERROR_LIMIT = 500
+
+
+class DeliveryFailure:
+    """What a failed delivery records in ``last_error``, so a dead letter says why.
+
+    A database error keeps the driver's class, SQLSTATE, constraint or table and first
+    message line, but not SQLAlchemy's rendering of the statement and its parameters.
+    Anything else keeps only its class: its message could carry event content.
+    """
+
+    @classmethod
+    def describe(cls, exc: Exception) -> str:
+        if not isinstance(exc, DBAPIError) or exc.orig is None:
+            return type(exc).__name__
+        # SQLAlchemy's asyncpg adapter wraps the driver's exception as its cause.
+        driver = exc.orig.__cause__ or exc.orig
+        parts = [f"{type(exc).__name__}: {type(driver).__name__}"]
+        for label, attribute in (
+            ("sqlstate", "sqlstate"),
+            ("constraint", "constraint_name"),
+            ("table", "table_name"),
+        ):
+            if value := getattr(driver, attribute, None):
+                parts.append(f"{label}={value}")
+        message = str(driver).strip().splitlines()
+        if message:
+            parts.append(message[0])
+        return " | ".join(parts)[:_ERROR_LIMIT]
 
 
 async def enqueue(event: EventEnvelope) -> bool:
@@ -84,7 +115,7 @@ async def _ack(event_id: UUID) -> None:
 
 async def _fail(event_id: UUID, attempt: int, exc: Exception) -> None:
     exhausted = attempt >= ENV.ANALYTICS_OUTBOX_MAX_ATTEMPTS.get_int(10)
-    message = type(exc).__name__
+    message = DeliveryFailure.describe(exc)
     async with transaction() as conn:
         await conn.execute(
             text(
