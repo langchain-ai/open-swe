@@ -56,6 +56,29 @@ function windowTitle(endsAt: string) {
   return `24h to ${label(endsAt, windowLabel)}`
 }
 
+// At most this many date labels fit under the chart.
+const MAX_LABELS = 7
+
+/** Evenly spaced labels counted back from the latest window, which is always labelled. */
+export function labelledWindows(days: Activity["days"]) {
+  const step = Math.ceil(days.length / MAX_LABELS)
+  return days
+    .filter((_, index) => (days.length - 1 - index) % step === 0)
+    .map((day) => day.ends_at)
+}
+
+/**
+ * Which way a bar's tooltip opens: toward the chart's middle, so one near either edge
+ * stays inside the card instead of being clipped by it.
+ */
+export function tooltipShift(index: number, count: number) {
+  if (count < 3 || index < 0) return "translateX(-50%)"
+  const position = index / (count - 1)
+  if (position < 1 / 3) return "translateX(0)"
+  if (position > 2 / 3) return "translateX(-100%)"
+  return "translateX(-50%)"
+}
+
 function perPerson(cost: number, active: number) {
   return active > 0 ? cost / active : null
 }
@@ -129,7 +152,7 @@ export function UsageActivity({ activity }: { activity: Activity }) {
             ]}
             categoryAxis={{
               formatValue: (day) => label(String(day)),
-              tickCount: 6,
+              tickValues: labelledWindows(activity.days),
             }}
             valueAxes={[
               { id: "usd", formatValue: (value) => axisUsd.format(value) },
@@ -146,7 +169,13 @@ export function UsageActivity({ activity }: { activity: Activity }) {
           {hovered && point && (
             <ChartTooltip
               className="pointer-events-none absolute top-0"
-              style={{ left: hovered.xPosition, transform: "translateX(-50%)" }}
+              style={{
+                left: hovered.xPosition,
+                transform: tooltipShift(
+                  activity.days.indexOf(point),
+                  activity.days.length
+                ),
+              }}
             >
               <ChartTooltipHeader
                 title={windowTitle(point.ends_at)}
