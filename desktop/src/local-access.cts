@@ -25,6 +25,7 @@ import {
 
 /** What the person chose in an approval dialog. */
 type Decision = "deny" | "once" | "grant";
+type LocalAccessMode = "ask" | "auto" | "full";
 
 /** What a local action asks of the person; the approval panel shows it. */
 interface ApprovalRequest {
@@ -39,6 +40,8 @@ interface ApprovalRequest {
   context: string | null;
   /** The folder a thread grant would cover, when one may be offered. */
   grantFolder: string | null;
+  /** Whether the runtime cleared this action and it does not touch credentials. */
+  autoApprovable?: boolean;
 }
 
 interface LocalAccessOptions {
@@ -46,6 +49,8 @@ interface LocalAccessOptions {
   env: () => Record<string, string | undefined>;
   approve: (request: ApprovalRequest, signal: AbortSignal) => Promise<Decision>;
   log: (message: string) => void;
+  /** Current desktop local-access approval mode; defaults to "ask". */
+  mode?: () => LocalAccessMode;
   /** Called when a grant starts or ends. */
   onGrantsChanged?: () => void;
 }
@@ -77,6 +82,7 @@ const CREDENTIAL_PARTS = new Set([
   ".docker",
   ".password-store",
   ".1password",
+  ".open-swe",
   "gcloud",
   "keychains",
   ".netrc",
@@ -164,6 +170,10 @@ class ThreadGrants {
           CREDENTIAL_PARTS.has(part) ||
           part.startsWith(".env") ||
           part.startsWith("credentials") ||
+          (part === "gh" &&
+            (parts[index - 1] === ".config" ||
+              name === "hosts.yml" ||
+              name === "hosts.yaml")) ||
           (part === "node_modules" && parts[index + 1] === ".bin"),
       ) ||
       CREDENTIAL_EXTENSIONS.has(extension ?? "") ||
@@ -351,10 +361,28 @@ class LocalAccessBridge {
     if (this.closed || !bridge?.running || this.bridge !== bridge)
       throw new Error("Local access is offline");
     if (Date.now() / 1000 >= expiresAt) throw new Error("Local action expired");
+    const mode = this.options.mode?.() ?? "ask";
+    if (mode === "full") {
+      this.options.log(
+        `Ran in Full access mode: ${detail.split("\n\n").slice(0, 2).join(" ")}`,
+      );
+      return;
+    }
+    const clearedNonCredential =
+      scope.cleared && !(target && ThreadGrants.holdsCredentials(target));
+    // Read/list skip the runtime classifier and rely on folder grants for scope,
+    // so Approve for me only auto-approves classifier-reviewed actions outside a grant.
+    const autoApprovable =
+      clearedNonCredential && kind !== "read" && kind !== "list";
+    if (mode === "auto" && autoApprovable) {
+      this.options.log(
+        `Ran in Approve for me mode: ${detail.split("\n\n").slice(0, 2).join(" ")}`,
+      );
+      return;
+    }
     if (
       scope.threadId &&
-      scope.cleared &&
-      !(target && ThreadGrants.holdsCredentials(target)) &&
+      clearedNonCredential &&
       this.grants.covering(scope.threadId, folder)
     ) {
       this.options.log(
@@ -369,9 +397,8 @@ class LocalAccessBridge {
     const covers = await this.checkoutOf(folder, home);
     // No grant on flagged/credential actions, or for home, /, ancestors of home, or system dirs.
     const grantFolder =
-      scope.cleared &&
+      clearedNonCredential &&
       scope.threadId &&
-      !(target && ThreadGrants.holdsCredentials(target)) &&
       covers !== "/" &&
       !`${home}/`.startsWith(`${covers}/`) &&
       !ThreadGrants.isSystemPath(covers)
@@ -388,6 +415,7 @@ class LocalAccessBridge {
         detail,
         context,
         grantFolder,
+        autoApprovable,
       },
       AbortSignal.any([
         this.shutdown.signal,

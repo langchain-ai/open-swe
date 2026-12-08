@@ -206,6 +206,8 @@ async def test_a_cloud_threads_local_calls_are_cleared_or_flagged() -> None:
     for name, arguments in [
         ("local_read_file", {"path": "~/.ssh/id_ed25519"}),
         ("local_read_file", {"path": "~/.SSH/id_ed25519"}),
+        ("local_read_file", {"path": "~/.config/gh/hosts.yml"}),
+        ("local_read_file", {"path": "~/.open-swe/config.json"}),
         ("local_read_file", {"path": "~/code/demo/.env.local"}),
         ("local_ls", {"path": "~/.ssh"}),
         ("local_ls", {"path": "/Library"}),

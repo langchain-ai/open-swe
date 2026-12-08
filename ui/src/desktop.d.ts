@@ -36,6 +36,13 @@ export type DesktopUpdateState = {
   version?: string
 }
 
+export type LocalAccessMode = "ask" | "auto" | "full"
+
+export type LocalAccessModeState = {
+  enabled: boolean
+  mode: LocalAccessMode
+}
+
 declare global {
   const __OPEN_SWE_BUNDLE_COMMIT__: string | null
   const __OPEN_SWE_BUNDLE_BUILT_AT__: string
@@ -102,6 +109,13 @@ declare global {
        * names as `local_access_bridge_id`.
        */
       ensureLocalAccessBridge?: () => Promise<string>
+      /** How this desktop app approves local actions on this device. */
+      getLocalAccessMode?: () => Promise<LocalAccessModeState>
+      setLocalAccessModesEnabled?: (enabled: boolean) => Promise<boolean>
+      setLocalAccessMode?: (mode: LocalAccessMode) => Promise<LocalAccessMode>
+      onLocalAccessModeChanged?: (
+        callback: (state: LocalAccessModeState) => void
+      ) => () => void
       /** Whether `~/.claude` and `~/.codex` exist on this machine; nothing in them is read. */
       detectAgentSetups?: () => Promise<{ claude: boolean; codex: boolean }>
       /** Folders (`~/…` under home) this thread may act in without asking, and until when (ms, or null until revoked). */

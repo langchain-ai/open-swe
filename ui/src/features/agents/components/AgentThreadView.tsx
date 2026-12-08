@@ -40,6 +40,7 @@ import {
   LocalAccessGrantBanner,
   useLocalAccessGrants,
 } from "@/features/agents/components/LocalAccessGrantBanner"
+import { useLocalAccessMode } from "@/features/agents/components/composer/LocalAccessModePicker"
 import { LocalAccessRequests } from "@/features/agents/components/LocalAccessRequests"
 import { SIBLING_COLUMN_MIN_WIDTH } from "@/features/agents/components/panel/RightPanelShell"
 import { AgentPromptBar } from "@/features/agents/components/AgentPromptBar"
@@ -148,6 +149,7 @@ export function AgentThreadView({
   const reviewChat = useContext(ReviewChatActionsContext)
   const embedded = useContext(EmbeddedThreadContext)
   const localAccess = useLocalAccessGrants(thread.id)
+  const localAccessMode = useLocalAccessMode()
   const renameThread = useRenameAgentThread()
   const sendMessage = useSubmitAgentMessage(thread.id)
   const source = useThreadSource()
@@ -912,11 +914,13 @@ export function AgentThreadView({
           threadId={thread.id}
           composerWriting={composerWriting}
         />
-        <LocalAccessGrantBanner
-          threadId={thread.id}
-          grants={localAccess.grants}
-          onRevoke={() => localAccess.revoke.mutate()}
-        />
+        {localAccessMode.mode !== "full" && (
+          <LocalAccessGrantBanner
+            threadId={thread.id}
+            grants={localAccess.grants}
+            onRevoke={() => localAccess.revoke.mutate()}
+          />
+        )}
         {thread.status === "error" && !reconnect.label && (
           <div className="mx-auto w-full max-w-3xl shrink-0 px-space-4 pt-space-3 empty:hidden">
             <RunErrorBanner
@@ -1131,6 +1135,9 @@ export function AgentThreadView({
                   session.data ?? undefined
                 )}
                 skills={skills.data}
+                localAccessEnabled={
+                  canPost && thread.visibility === "private" && ownsThread
+                }
                 contextUsage={{
                   usedTokens: contextUsage?.tokens,
                   contextWindow: usageModel?.context_window,

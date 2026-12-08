@@ -1129,4 +1129,60 @@ describe("ChatComposer skill autocomplete", () => {
       "Please /model  this"
     )
   })
+
+  it("shows the local access mode picker only on Robin Desktop when opted in", async () => {
+    const previous = window.openSweDesktop
+    try {
+      delete window.openSweDesktop
+      renderComposer(false, { localAccessEnabled: true })
+      expect(
+        screen.queryByRole("button", { name: /Local access mode/ })
+      ).toBeNull()
+      cleanup()
+
+      const setLocalAccessMode = vi.fn(
+        async (next: "ask" | "auto" | "full") => next
+      )
+      window.openSweDesktop = {
+        ...previous,
+        isDesktop: true,
+        getLocalAccessMode: async () => ({ enabled: false, mode: "ask" }),
+        setLocalAccessModesEnabled: async (enabled: boolean) => enabled,
+        setLocalAccessMode,
+        onLocalAccessModeChanged: () => () => undefined,
+      } as Window["openSweDesktop"]
+
+      renderComposer(false, { localAccessEnabled: true })
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("button", { name: /Local access mode/ })
+        ).toBeNull()
+      )
+      cleanup()
+
+      window.openSweDesktop = {
+        ...window.openSweDesktop,
+        getLocalAccessMode: async () => ({ enabled: true, mode: "ask" }),
+      } as Window["openSweDesktop"]
+
+      renderComposer(false, { localAccessEnabled: true })
+      const trigger = (await screen.findByRole("button", {
+        name: "Local access mode: Ask for approval",
+      })) as HTMLButtonElement
+      await waitFor(() => expect(trigger.disabled).toBe(false))
+      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false })
+      const fullOption = await screen.findByRole("menuitemradio", {
+        name: /Full access/,
+      })
+      fireEvent.click(fullOption)
+      await waitFor(() =>
+        expect(setLocalAccessMode).toHaveBeenCalledWith("full")
+      )
+      await screen.findByRole("button", {
+        name: "Local access mode: Full access",
+      })
+    } finally {
+      window.openSweDesktop = previous
+    }
+  })
 })

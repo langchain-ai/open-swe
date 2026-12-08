@@ -90,6 +90,7 @@ _SECRET_PARTS: Final = frozenset(
         ".docker",
         ".password-store",
         ".1password",
+        ".open-swe",
         "gcloud",
         "keychains",
         ".netrc",
@@ -223,6 +224,13 @@ class Action:
                 part in _SECRET_PARTS
                 or part == ".git"
                 or part.startswith((".env", "credentials"))
+                or (
+                    part == "gh"
+                    and (
+                        (index > 0 and parts[index - 1] == ".config")
+                        or name in {"hosts.yml", "hosts.yaml"}
+                    )
+                )
                 or (
                     part == "node_modules" and index + 1 < len(parts) and parts[index + 1] == ".bin"
                 )

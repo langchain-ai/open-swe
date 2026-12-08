@@ -470,6 +470,9 @@ export function AgentsHome({
                 }
                 onCreateProject={setCreatingProject}
                 skills={skills.data}
+                localAccessEnabled={
+                  !preferences.isPending && composerVisibility === "private"
+                }
               />
             </AgentComposerDock>
           </div>

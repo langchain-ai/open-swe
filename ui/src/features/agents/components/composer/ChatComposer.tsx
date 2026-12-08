@@ -49,6 +49,7 @@ import type { ImageChunk } from "@/features/agents/lib/types"
 import type { PassageReply } from "@/features/agents/utils/passageReply"
 import type { ModelSelection } from "@/features/agents/lib/provider/useModelOptions"
 import { ModelPicker } from "@/features/agents/components/ModelPicker"
+import { LocalAccessModePicker } from "./LocalAccessModePicker"
 import { RepoSelector } from "@/features/settings/components/RepoSelector"
 import { GitHubLinkRepoSelector } from "./GitHubLinkRepoSelector"
 import { api } from "@/lib/api"
@@ -311,6 +312,8 @@ export interface ChatComposerProps {
   routed?: { route?: string; modelId?: string | null } | null
   /** Told whether the person is writing: focus is in the composer and its editor holds text. */
   onWritingChange?: (writing: boolean) => void
+  /** Whether local actions apply to this composer (private threads on Robin Desktop). */
+  localAccessEnabled?: boolean
 }
 
 function attachmentMimeType(file: File): string {
@@ -484,6 +487,7 @@ export const ChatComposer = memo(function ChatComposer({
   contextUsage,
   routed,
   onWritingChange,
+  localAccessEnabled = false,
 }: ChatComposerProps) {
   const [value, setValue] = useState(
     () => composerDrafts.read(draftKey)?.text ?? ""
@@ -1376,6 +1380,7 @@ export const ChatComposer = memo(function ChatComposer({
               if (!disabled && files.length) void addFiles(files)
             }}
           />
+          {localAccessEnabled && <LocalAccessModePicker disabled={disabled} />}
         </ChatComposerToolbar>
       </MacawChatComposer>
 

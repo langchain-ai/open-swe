@@ -8,8 +8,20 @@ const desktopCommandIds = new Set([
   "rename-thread",
 ]);
 
+const localAccessModes = new Set(["ask", "auto", "full"]);
+
 function isDesktopCommandId(value) {
   return typeof value === "string" && desktopCommandIds.has(value);
+}
+
+function isLocalAccessModeState(value) {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof value.enabled === "boolean" &&
+    typeof value.mode === "string" &&
+    localAccessModes.has(value.mode)
+  );
 }
 
 contextBridge.exposeInMainWorld("openSweDesktop", {
@@ -81,6 +93,19 @@ contextBridge.exposeInMainWorld("openSweDesktop", {
   openExternal: (url) => ipcRenderer.invoke("desktop:open-external", url),
   ensureLocalAccessBridge: () =>
     ipcRenderer.invoke("desktop:ensure-local-access-bridge"),
+  getLocalAccessMode: () => ipcRenderer.invoke("desktop:get-local-access-mode"),
+  setLocalAccessModesEnabled: (enabled: boolean) =>
+    ipcRenderer.invoke("desktop:set-local-access-modes-enabled", enabled),
+  setLocalAccessMode: (mode) =>
+    ipcRenderer.invoke("desktop:set-local-access-mode", mode),
+  onLocalAccessModeChanged: (callback) => {
+    const listener = (_event, state) => {
+      if (isLocalAccessModeState(state)) callback(state);
+    };
+    ipcRenderer.on("desktop:local-access-mode-changed", listener);
+    return () =>
+      ipcRenderer.removeListener("desktop:local-access-mode-changed", listener);
+  },
   detectAgentSetups: () => ipcRenderer.invoke("desktop:detect-agent-setups"),
   localAccessGrants: (threadId) =>
     ipcRenderer.invoke("desktop:local-access-grants", threadId),

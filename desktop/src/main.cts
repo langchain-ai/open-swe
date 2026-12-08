@@ -29,6 +29,7 @@ const {
   normalizeConsoleMessage,
 } = require("./diagnostics.cjs");
 const { LocalAccessBridge } = require("./local-access.cjs");
+const { LocalAccessModePreference } = require("./local-access-mode.cjs");
 const { ApprovalQueue } = require("./approval-queue.cjs");
 const { ApprovalPanel } = require("./approval-panel.cjs");
 const { DesktopTabsPreference } = require("./desktop-tabs-preference.cjs");
@@ -171,6 +172,9 @@ const desktopUi = {
 };
 const desktopTabs = new DesktopTabsPreference(
   path.join(app.getPath("userData"), "desktop-tabs.json"),
+);
+const localAccessMode = new LocalAccessModePreference(
+  path.join(app.getPath("userData"), "local-access-mode.json"),
 );
 const keyboardShortcuts = new KeyboardShortcuts(
   path.join(app.getPath("userData"), "keyboard-shortcuts.json"),
@@ -708,11 +712,47 @@ function configureDesktopIpc() {
       send: sendBridgeRequest,
       env: getUserShellEnv,
       log: (message) => console.warn(message),
+      mode: () => localAccessMode.current,
       onGrantsChanged: () => sendToTabs("desktop:local-access-grants-changed"),
       approve: (request, signal) => approvalQueue.request(request, signal),
     });
     return localAccessBridge.ensure();
   });
+  ipcMain.handle("desktop:get-local-access-mode", (event) => {
+    appTabIpc.requireTab(event);
+    return localAccessMode.state;
+  });
+  ipcMain.handle(
+    "desktop:set-local-access-modes-enabled",
+    (event, enabled: unknown) => {
+      appTabIpc.requireTab(event, true);
+      const next = localAccessMode.setEnabled(enabled);
+      sendToTabs("desktop:local-access-mode-changed", localAccessMode.state);
+      return next;
+    },
+  );
+  ipcMain.handle(
+    "desktop:set-local-access-mode",
+    async (event, next: unknown) => {
+      appTabIpc.requireTab(event, true);
+      const previous = localAccessMode.current;
+      const updated = await localAccessMode.choose(
+        next,
+        mainWindow,
+        dialog,
+        appRuntime.name,
+      );
+      if (updated !== previous) {
+        if (updated === "full") approvalQueue.approveMatching(() => true);
+        else if (updated === "auto")
+          approvalQueue.approveMatching((request) =>
+            Boolean(request.autoApprovable),
+          );
+        sendToTabs("desktop:local-access-mode-changed", localAccessMode.state);
+      }
+      return updated;
+    },
+  );
   // Only whether each folder exists: the import itself reads it through
   // approved local actions.
   ipcMain.handle("desktop:detect-agent-setups", async (event) => {

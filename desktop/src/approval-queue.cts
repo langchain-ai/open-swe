@@ -16,6 +16,8 @@ interface ApprovalRequest {
   context: string | null;
   /** The folder a thread grant would cover, as the person writes it, if one is offered. */
   grantFolder: string | null;
+  /** Whether the runtime cleared this action and it does not touch credentials. */
+  autoApprovable?: boolean;
 }
 
 interface PendingApproval extends ApprovalRequest {
@@ -85,6 +87,14 @@ class ApprovalQueue {
         this.list().flatMap(({ threadId }) => (threadId ? [threadId] : [])),
       ),
     ];
+  }
+
+  /** Approves waiting requests matching `predicate`, as when local access widens. */
+  approveMatching(predicate: (request: PendingApproval) => boolean): void {
+    // oxlint-disable-next-line unicorn/no-useless-spread -- settling removes each entry
+    for (const { request, settle } of [...this.pending.values()]) {
+      if (predicate(request)) settle("once");
+    }
   }
 
   /** Denies every request, as when local access closes. */
