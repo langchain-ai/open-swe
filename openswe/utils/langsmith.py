@@ -10,13 +10,18 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from urllib.parse import quote, unquote, urlsplit
 
+from langsmith import AgentAddress, NotFoundError, RateLimitError
 from langsmith import AsyncClient as AsyncLangSmithClient
 from langsmith import Client as LangSmithClient
-from langsmith import RateLimitError
-from langsmith.utils import LangSmithNotFoundError, LangSmithRateLimitError, get_host_url
+from langsmith.address import resolve_destination
+from langsmith.utils import (
+    LangSmithNotFoundError,
+    LangSmithRateLimitError,
+    LangSmithUserError,
+    get_host_url,
+)
 
 from openswe.config import ENV
-from openswe.utils.tracing import tracing_project
 
 logger = logging.getLogger(__name__)
 
@@ -186,6 +191,57 @@ async def _project_lookup_start(project_id: str) -> datetime:
     return start
 
 
+async def default_trace_project_id() -> str | None:
+    """The project to read a run from when nothing on the run names where it traced.
+
+    A run ``ROBIN_TRACE_PROJECT_GROUPS`` routes records its project on the run; any
+    other run traces where the MDA deployment sends runs by default: its own project,
+    ``MDA_LANGSMITH_PROJECT``. Unset, the deployments are taken to share this backend's
+    LangSmith settings, so the SDK's own rule decides: an agent address from
+    ``LANGSMITH_AGENT_ID`` and ``LANGSMITH_AGENT_ENVIRONMENT``, else ``LANGSMITH_PROJECT``.
+    """
+    if project := ENV.MDA_LANGSMITH_PROJECT.optional():
+        return await resolve_project_id_by_name(project)
+    try:
+        project, address = resolve_destination()
+    except LangSmithUserError:
+        logger.warning("LangSmith's settings name no single default destination", exc_info=True)
+        return None
+    if address is None:
+        return await resolve_project_id_by_name(project or ENV.LANGSMITH_PROJECT.get())
+    return await _resolve_address_project_id(address)
+
+
+async def _resolve_address_project_id(address: AgentAddress) -> str | None:
+    """The id of the project an agent address names, caching definitive results."""
+    cache_key = (_workspace_key(), f"address:{address['id']}:{address['environment']}")
+    if cache_key in _PROJECT_ID_CACHE:
+        return _PROJECT_ID_CACHE[cache_key] or None
+    api_key = ENV.LANGSMITH_API_KEY.optional()
+    if not api_key:
+        return None
+    client = sync_langsmith_client(api_key, ENV.LANGSMITH_ENDPOINT.get())
+    try:
+        # Checking the LangSmith version this needs reads it once, blocking.
+        sessions = await asyncio.to_thread(lambda: client.sessions)
+        resolved = await sessions.resolve(**address)
+    except NotFoundError:
+        _PROJECT_ID_CACHE[cache_key] = ""
+        return None
+    except Exception:  # noqa: BLE001
+        logger.debug("Could not resolve LangSmith's agent address", exc_info=True)
+        return None
+    _PROJECT_ID_CACHE[cache_key] = resolved.session_id
+    return resolved.session_id or None
+
+
+async def trace_project_id(project_name: str | None) -> str | None:
+    """The id of ``project_name``, or of the default project when a run names none."""
+    if project_name:
+        return await resolve_project_id_by_name(project_name)
+    return await default_trace_project_id()
+
+
 async def _compose_langsmith_project_url(project_name: str | None = None) -> str | None:
     """URL base of a LangSmith project, or None when tracing isn't configured.
 
@@ -196,7 +252,7 @@ async def _compose_langsmith_project_url(project_name: str | None = None) -> str
     tenant_id = await resolve_tenant_id()
     if not tenant_id:
         return None
-    project_id = await resolve_project_id_by_name(project_name or tracing_project())
+    project_id = await trace_project_id(project_name)
     if not project_id:
         return None
     agent_id = await _resolve_project_agent_id(project_id)
@@ -243,22 +299,33 @@ async def _resolve_project_agent_id(project_id: str) -> str | None:
 async def get_langsmith_trace_url(thread_id: str, project_name: str | None = None) -> str | None:
     """Build the LangSmith thread URL for a given thread ID, or None if tracing
     isn't configured. This is a best-effort convenience link, not an error path."""
-    project_url = await _compose_langsmith_project_url(project_name)
+    from openswe.threads.store import THREADS
+
+    project_url = await _compose_langsmith_project_url(
+        project_name or await THREADS.trace_project(thread_id)
+    )
     return f"{project_url}/t/{thread_id}" if project_url else None
 
 
 async def get_langsmith_error_url(
-    thread_id: str, invocation_id: str | None, terminal_error: str | None = None
+    thread_id: str,
+    invocation_id: str | None,
+    terminal_error: str | None = None,
+    *,
+    project_name: str | None = None,
 ) -> LangSmithErrorLink | None:
     """Follow the terminal error's unique parent chain, otherwise link to its root."""
-    thread_url = await get_langsmith_trace_url(thread_id)
+    from openswe.threads.store import THREADS
+
+    project_name = project_name or await THREADS.trace_project(thread_id)
+    thread_url = await get_langsmith_trace_url(thread_id, project_name)
     fallback = LangSmithErrorLink(thread_url, is_fallback=True) if thread_url else None
     client = _build_langsmith_client()
     if not thread_url or not invocation_id or client is None:
         return fallback
     try:
         async with asyncio.timeout(5):
-            project_id = await resolve_project_id_by_name(tracing_project())
+            project_id = await trace_project_id(project_name)
             if not project_id:
                 return fallback
             lookup_start = await _project_lookup_start(project_id)
@@ -388,7 +455,7 @@ async def get_open_swe_thread_id_from_langsmith(locator: str) -> str | None:
     client = _build_langsmith_client()
     if client is None:
         return None
-    project_id = parsed.project_id or await resolve_project_id_by_name(tracing_project())
+    project_id = parsed.project_id or await default_trace_project_id()
     if not project_id:
         return None
     try:
@@ -439,12 +506,15 @@ async def get_langsmith_thread_cost(
     *,
     run_only: bool = False,
     lookup_start: datetime | str | None = None,
+    project_name: str | None = None,
 ) -> LangSmithThreadCost | None:
     """Return fresh trace cost correlated to one completed invocation."""
     client = _build_langsmith_client()
     if client is None:
         raise LangSmithCostUnavailable("LangSmith credentials are not configured")
-    project_id = await resolve_project_id_by_name(tracing_project())
+    from openswe.threads.store import THREADS
+
+    project_id = await trace_project_id(project_name or await THREADS.trace_project(thread_id))
     if not project_id:
         raise LangSmithCostUnavailable("LangSmith tracing project is unavailable")
     try:
@@ -558,7 +628,7 @@ async def read_langsmith_live_calls(
     client = _build_langsmith_client()
     if client is None:
         return None
-    project_id = await resolve_project_id_by_name(tracing_project())
+    project_id = await default_trace_project_id()
     if not project_id:
         return None
     escaped_thread = thread_id.replace("\\", "\\\\").replace('"', '\\"')
@@ -662,7 +732,9 @@ async def create_langsmith_thread_feedback(
     if client is None:
         logger.warning("No LangSmith API key configured, skipping thread feedback")
         return False
-    project_id = await resolve_project_id_by_name(tracing_project())
+    from openswe.threads.store import THREADS
+
+    project_id = await trace_project_id(await THREADS.trace_project(thread_id))
     if not project_id:
         logger.warning("LangSmith tracing project is unavailable, skipping thread feedback")
         return False

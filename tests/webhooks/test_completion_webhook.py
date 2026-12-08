@@ -578,12 +578,12 @@ async def test_later_failed_run_posts_even_if_prior_run_replied(
             "run_id": "run-2",
             "status": status,
             "error": {"error": error_type, "message": error_message},
-            "metadata": {"invocation_id": "invocation-2"},
+            "metadata": {"invocation_id": "invocation-2", "robin_trace_project": "restricted"},
         }
     )
 
     assert result["status"] == "ok"
-    trace.assert_awaited_once_with("t1", "invocation-2", error_message)
+    trace.assert_awaited_once_with("t1", "invocation-2", error_message, project_name="restricted")
     reply.assert_awaited_once()
     assert reply.await_args is not None
     assert reply.await_args.args[:2] == ("C1", "123.45")

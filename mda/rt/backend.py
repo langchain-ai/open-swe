@@ -513,9 +513,7 @@ class RunContext(BaseModel):
     origin: str | None = None
     owner_ls_user_id: str | None = None
     visibility: str | None = None
-    owner_group_stamps: dict[str, JsonValue] = Field(
-        default_factory=dict, alias="__owner_group_stamps"
-    )
+    trace_project: str | None = Field(default=None, alias="__trace_project")
     # JSON, not Catalog: the gRPC runtime serializes only the context's top level.
     catalog: dict[str, JsonValue] | None = Field(default=None, alias="__catalog")
     # The trace a run nests in. Named so the backend's empty values reach configurable:

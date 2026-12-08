@@ -40,8 +40,14 @@ from itertools import pairwise
 from typing import ClassVar, Final, Self
 
 from runtime_api.provenance import Provenance
-from runtime_api.slack import SEND_DOTTED_ORDER_KEY, SEND_PROJECT_KEY, SEND_TRACE_ID_KEY
+from runtime_api.slack import (
+    SEND_DOTTED_ORDER_KEY,
+    SEND_PROJECT_KEY,
+    SEND_TRACE_ID_KEY,
+    SlackMessageFactsRequest,
+)
 
+from openswe.config import ENV
 from openswe.dashboard.ttft import DashboardRunTimeline, DashboardSendTrace, ReplyModel
 from openswe.input_messages import RunInput
 from openswe.invocation import resolve_invocation_id
@@ -92,10 +98,39 @@ class SlackSendTrace(DashboardSendTrace):
     _CLOSE_KEYS: ClassVar[frozenset[str]] = frozenset()
 
     @classmethod
-    def project_of(cls, metadata: Mapping[str, object]) -> str:
+    def project_of(cls, metadata: Mapping[str, object]) -> str | None:
         """The project MDA's deployment opened the trace in, which its own runs trace to."""
         project = metadata.get(SEND_PROJECT_KEY)
         return project if isinstance(project, str) and project else super().project_of(metadata)
+
+    @classmethod
+    async def project_for(cls, message: SlackMessageFactsRequest) -> str:
+        """The project the message's run will trace into, for its send trace to open in:
+        ``""`` for MDA's own, which is also where it goes when that can't be worked out.
+
+        A thread's runs trace where its owner's groups route them. A message that starts a
+        thread starts it for its sender, so their groups decide.
+        """
+        if not ENV.ROBIN_TRACE_PROJECT_GROUPS.is_set():
+            return ""
+        from openswe.threads.runtimes import MdaRuntime
+        from openswe.threads.store import THREADS
+        from openswe.users import User
+
+        thread_id = str(message.thread_id)
+        try:
+            if await THREADS.get(thread_id) is not None:
+                _access, project = await MdaRuntime.trace_access(thread_id)
+                return project or ""
+            sender = await User.for_identity("slack", message.user_id) if message.user_id else None
+            return "" if sender is None else await MdaRuntime.user_routed_project(sender) or ""
+        except Exception:
+            logger.warning(
+                "Could not work out a Slack message's trace project; tracing it by default",
+                extra={"thread_id": thread_id},
+                exc_info=True,
+            )
+            return ""
 
 
 class SlackRunTimeline:

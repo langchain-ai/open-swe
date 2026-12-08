@@ -6,6 +6,9 @@ from unittest.mock import AsyncMock
 import pytest
 from langsmith.utils import LangSmithError
 
+from openswe.threads import store
+from openswe.threads.store import THREADS
+from openswe.trace_metadata import TRACE_PROJECT_KEY
 from openswe.utils import langsmith as ls_utils
 
 _REAL_DISCOVER_TENANT_ID = ls_utils._discover_tenant_id
@@ -279,3 +282,23 @@ async def test_agent_lookup_caches_only_definitive_client_errors(
     assert await ls_utils._resolve_project_agent_id("pid") is None
     assert await ls_utils._resolve_project_agent_id("pid") is None
     assert len(calls) == (1 if cached else 2)
+
+
+async def test_trace_link_uses_the_recorded_project_even_after_configuration_is_removed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("ROBIN_TRACE_PROJECT_GROUPS", raising=False)
+    monkeypatch.setenv("LANGSMITH_TENANT_ID", "workspace")
+    # The thread's latest run was routed before the configuration was removed.
+    monkeypatch.setattr(THREADS, "get", AsyncMock(return_value=SimpleNamespace(runtime="mda")))
+    latest = AsyncMock(return_value=SimpleNamespace(metadata={TRACE_PROJECT_KEY: "restricted"}))
+    monkeypatch.setattr(
+        store.RUNTIMES, "runs_on", lambda _runtime: SimpleNamespace(latest_run=latest)
+    )
+    monkeypatch.setattr(
+        ls_utils, "resolve_project_id_by_name", _resolver({"restricted": "project-id"})
+    )
+    monkeypatch.setattr(ls_utils, "_resolve_project_agent_id", AsyncMock(return_value=None))
+    assert (await ls_utils.get_langsmith_trace_url("thread-1") or "").endswith(
+        "/o/workspace/projects/p/project-id/t/thread-1"
+    )

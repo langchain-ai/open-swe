@@ -122,7 +122,23 @@ Every call is authenticated with the run token.
   Nothing built belongs to one run: each run reads its catalog as it starts, and its tools and middleware read the run in progress per call (`rt.backend.current_run`): the operations offered, the model a call is routed to, the skills, the loop rules, and the sandbox, which MDA resolves per call from the run's catalog (`rt/managed_sandbox.py`).
 
 The run's context carries the signed run token and the run's catalog; the token carries the settings the run started with (`RunSettings`: source, draft preference, model, and the digest of its tools).
-The backend's thread router also sets the run's LangSmith tracing project to the backend's, so every graph's traces stay in one project whichever runtime runs them.
+Runs normally trace into the MDA deployment's default LangSmith project.
+Set the backend's `ROBIN_TRACE_PROJECT_GROUPS` to comma-separated `project-name:LangSmith-user-group-id` pairs to trace matching thread owners' runs only in the named project.
+The first matching group wins.
+Verified nonmembers and system-owned threads use the default project.
+Routing never prevents a run from starting: a run whose owner or project can't be verified traces into the default project.
+Keep it that way: a tracing problem must never stop someone's work.
+
+MDA routes the run when its graph is built: `_inputs` sets the run's project in the LangSmith tracing context, so the tracer LangChain starts the run's root with sends the root and every child span there.
+Pre-create each destination in the tracing workspace and verify its project permissions.
+Enable the mapping only after the backend and all MDA replicas route runs this way.
+Unset the mapping before rolling back.
+Existing traces are not moved.
+With routing enabled, dashboard and Slack send traces open in the project of the run they start: the thread owner's, or for a message that starts a thread, the sender's.
+A send whose project can't be worked out traces to the default destination, as its run does.
+A follow-up steers into the live run as it does unrouted: an owner's groups are taken not to change while a run is live.
+An independent worker traces where its coordinator does: its launch carries the coordinator's project, and its later runs start through the backend, which routes them by their owner.
+Use Robin automations instead of native Agent Server crons, which do not resolve current owner membership on each fire.
 The backend reads the thread and run configuration from the token, never from the request body.
 This deployment holds no GitHub, Slack or database credentials.
 

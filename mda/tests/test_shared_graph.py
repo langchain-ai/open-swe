@@ -21,7 +21,7 @@ from deepagents.backends.protocol import ExecuteResponse, SandboxBackendProtocol
 from deepagents.middleware.summarization import DEEPAGENTS_DEFAULT_SUMMARY_PROMPT
 from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.types import ModelRequest, ModelResponse
-from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
+from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, BaseCallbackHandler
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import (
     AIMessage,
@@ -373,6 +373,7 @@ async def _run(
     messages: list[tuple[str, str]] | None = None,
     *,
     async_subagent: str | None = None,
+    callbacks: list[BaseCallbackHandler] | None = None,
 ) -> CompiledStateGraph:
     graph = await compile_managed_agent_async(
         agent.agent,
@@ -386,6 +387,8 @@ async def _run(
     )
     config = _thread(thread_id)
     config["configurable"] = {**config.get("configurable", {}), **context}
+    if callbacks is not None:
+        config["callbacks"] = callbacks
     await graph.ainvoke(
         {"messages": messages or [("user", "Review it")]},
         config,
@@ -474,7 +477,6 @@ async def test_cached_graph_starts_each_native_root_with_ordinary_owner_metadata
         worker = _context("agent", "worker-grant", _catalog("lookup", "grant"))
         worker["__worker_grant"] = worker.pop("__run_token")
         worker["owner_ls_user_id"] = "alice"
-        worker["__owner_group_stamps"] = {"owner_ls_group_eng": True}
         await _run(store, "worker", worker, async_subagent="general-purpose")
     assert graphs[0].nodes["model"] is graphs[1].nodes["model"]
     roots = [run for run in created if not run.get("parent_run_id")]
@@ -488,9 +490,37 @@ async def test_cached_graph_starts_each_native_root_with_ordinary_owner_metadata
         origins.append(extra["metadata"].get("origin"))
     assert owners == ["alice", "bob", None, "alice"]
     assert origins == ["github", "dashboard", "schedule", "automation"]
-    worker_extra = roots[-1]["extra"]
-    assert isinstance(worker_extra, dict)
-    assert worker_extra["metadata"]["owner_ls_group_eng"] is True
+
+
+async def test_a_routed_run_traces_only_to_its_project_and_the_next_run_does_not(
+    monkeypatch: pytest.MonkeyPatch, backend_calls: BackendCalls
+) -> None:
+    from langsmith import Client, tracing_context
+
+    monkeypatch.setattr(
+        agent,
+        "_DEFAULT_MODEL",
+        GenericFakeChatModel(messages=iter([AIMessage(content="done")] * 2)),
+    )
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    monkeypatch.setenv("LANGSMITH_API_KEY", "test")
+    created: list[tuple[str, object]] = []
+
+    def capture(self: Client, **payload: object) -> None:
+        metadata = cast(dict[str, dict[str, object]], payload["extra"])["metadata"]
+        created.append((str(metadata.get("thread_id")), payload.get("session_name")))
+
+    monkeypatch.setattr(Client, "create_run", capture)
+    monkeypatch.setattr(Client, "update_run", lambda *args, **kwargs: None)
+    store = InMemoryStore()
+    routed = _context("agent", "routed", _catalog("lookup", "grant"))
+    routed["__trace_project"] = "restricted"
+    with tracing_context(enabled=True):
+        await _run(store, "routed", routed)
+        await _run(store, "plain", _context("agent", "plain", _catalog("lookup", "grant")))
+    assert {project for thread, project in created if thread == "routed"} == {"restricted"}
+    plain = {project for thread, project in created if thread == "plain"}
+    assert plain and "restricted" not in plain
 
 
 async def test_each_run_on_the_shared_graph_works_in_its_own_threads_sandbox(

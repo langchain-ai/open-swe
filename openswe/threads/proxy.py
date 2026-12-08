@@ -294,6 +294,7 @@ class ThreadSend:
                 if self.relayed_from
                 else RunOrigin.DASHBOARD
             ),
+            sender_login=None if self.principal.machine or self.relayed_from else self.login,
         )
         built = await self._build(message, send_trace, metadata, creating=creating)
         try:

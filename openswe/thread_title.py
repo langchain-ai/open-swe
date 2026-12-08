@@ -21,6 +21,7 @@ from openswe.slack.http import SlackRequestError
 from openswe.source_context import SourceContext
 from openswe.users import User
 from openswe.utils.dashboard_links import dashboard_thread_url
+from openswe.utils.tracing import traced_where_called
 
 logger = logging.getLogger(__name__)
 
@@ -237,6 +238,8 @@ def schedule_thread_title_generation(
     # stream writer, and this call's structured-output chunks would then be
     # emitted into the run's message stream — rendering as a bogus assistant
     # message and derailing the client's assembly of every later chunk.
-    task = asyncio.get_running_loop().create_task(run(), context=contextvars.Context())
+    task = asyncio.get_running_loop().create_task(
+        traced_where_called(run()), context=contextvars.Context()
+    )
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)

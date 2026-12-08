@@ -303,6 +303,7 @@ async def start_turn(
             text=text,
             received_at=received_at,
             facts=(facts_began, facts_ended),
+            project=facts.send_trace_project,
         )
         try:
             if kind != "turn":

@@ -2,6 +2,7 @@ import asyncio
 import json
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -16,6 +17,8 @@ from starlette.types import Message, Receive, Scope, Send
 from openswe.agent_api.connections import ACTING_USER_KEY, SENDER_USER_KEY
 from openswe.agent_api.runs import run_config
 from openswe.agent_api.tokens import RemoteRun, sign_runtime_token, verify_runtime_token
+from openswe.dashboard.langsmith_login import LangSmithLogin
+from openswe.tasks.schemas import ThreadMetadata
 from openswe.threads import index, proxy, router, runtimes, store
 from openswe.threads.index import Runtime, ThreadStatus
 from openswe.threads.local_writes import LocalAgentServerWriteError
@@ -371,6 +374,48 @@ async def test_a_run_goes_to_mda_and_marks_the_thread_busy(
     assert path == f"/threads/{THREAD}/runs" and sent["assistant_id"] == "open-swe"
     # The index has the thread, so MDA makes its copy if it swept or never got one.
     assert sent["if_not_exists"] == "create"
+
+
+@pytest.mark.parametrize("available", [True, False])
+async def test_trace_project_uses_the_stored_owner_and_falls_back_without_the_project(
+    monkeypatch: pytest.MonkeyPatch, secret: None, available: bool
+) -> None:
+    harness = _Harness(monkeypatch)
+    await index.create(
+        THREAD, runtime="mda", metadata={"owner_type": "user", "owner_user_id": USER_ID}
+    )
+    monkeypatch.setenv("ROBIN_TRACE_PROJECT_GROUPS", "restricted:group-1,other:group-2")
+    owner = SimpleNamespace(
+        identities=[SimpleNamespace(provider="langsmith", external_id="ls-ada")]
+    )
+    monkeypatch.setattr(ThreadMetadata, "owner", AsyncMock(return_value=owner))
+    groups = AsyncMock(return_value={"group-1", "group-2"})
+    monkeypatch.setattr(LangSmithLogin, "user_group_ids", groups)
+    monkeypatch.setattr(
+        runtimes,
+        "resolve_project_id_by_name",
+        AsyncMock(return_value="project-id" if available else None),
+    )
+    status, _ = await harness.request(
+        "POST",
+        f"/threads/{THREAD}/runs",
+        {
+            "assistant_id": "agent",
+            "metadata": {"robin_trace_project": "forged", "owner_ls_group_old": True},
+            "langsmith_tracer": {"project_name": "forged"},
+        },
+    )
+    groups.assert_awaited_once_with(owner, "ls-ada")
+    # A project LangSmith doesn't have never stops the run: it traces by default.
+    assert status == 200
+    [(_, sent)] = harness.forwarded
+    assert "langsmith_tracer" not in sent
+    assert isinstance(context := sent["context"], dict)
+    assert context["__trace_project"] == ("restricted" if available else None)
+    assert isinstance(metadata := sent["metadata"], dict)
+    assert metadata["owner_ls_user_id"] == "ls-ada"
+    assert metadata.get("robin_trace_project") == ("restricted" if available else None)
+    assert "owner_ls_group_old" not in metadata
 
 
 @pytest.mark.parametrize("backend", [False, True], ids=["rest", "backend"])

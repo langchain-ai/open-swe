@@ -135,17 +135,14 @@ class Registry:
 
 ENV = Registry()
 
-TRACE_TEAM_GROUPS_VAR = ENV.var(
-    "ROBIN_TRACE_TEAM_GROUPS",
-    "Comma-separated name:group-ID pairs. Names may contain up to 49 ASCII letters or underscores.",
+ENV.var(
+    "ROBIN_TRACE_PROJECT_GROUPS",
+    "Comma-separated project-name:LangSmith-user-group-id pairs; first matching group wins. "
+    "Use pre-created, access-restricted projects in Robin's tracing workspace, and deploy "
+    "an MDA runtime that routes its runs' traces before enabling this.",
     validate=lambda var: all(
-        re.fullmatch(r"[a-z_]{1,49}\s*:\s*[^:\s]+", pair, re.IGNORECASE | re.ASCII) is not None
-        for pair in var.get_list()
+        re.fullmatch(r"[^\s,]+:[^:\s,]+", pair) is not None for pair in var.get_list()
     ),
-)
-TRACE_TEAM_GROUPS = tuple(
-    (f"owner_ls_group_{name.strip().lower()}", group_id.strip())
-    for name, group_id in (pair.split(":", 1) for pair in TRACE_TEAM_GROUPS_VAR.get_list())
 )
 
 # --- LangSmith and LangGraph -------------------------------------------------------

@@ -18,11 +18,11 @@ import logging
 import re
 import time
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
-from typing import Final, Literal, Self, cast
+from typing import TYPE_CHECKING, Final, Literal, Self, cast
 from urllib.request import getproxies, proxy_bypass
 
 import httpx2
@@ -51,7 +51,7 @@ from openswe.agent_api.client import (
     remote_run_context,
 )
 from openswe.agent_api.connections import ACTING_USER_KEY, SENDER_USER_KEY, TENANT_RUN_KEY
-from openswe.config import ENV, TRACE_TEAM_GROUPS
+from openswe.config import ENV
 from openswe.source_context import SourceContext
 from openswe.threads import index
 from openswe.threads.index import (
@@ -65,13 +65,18 @@ from openswe.threads.start_request import RunRefused, StartRequest
 from openswe.trace_metadata import (
     BILLING_FIELDS,
     BILLING_USER_FIELDS,
+    TRACE_PROJECT_KEY,
     RunOrigin,
     TraceVisibility,
 )
 from openswe.utils.http_pool import KEEPALIVE_SECONDS, pooled_transport
-from openswe.utils.langsmith import resolve_tenant_id
+from openswe.utils.langsmith import resolve_project_id_by_name, resolve_tenant_id
 from openswe.utils.startup_trace import apm_span
 from openswe.utils.timing import phase
+from openswe.utils.tracing import default_trace_project
+
+if TYPE_CHECKING:
+    from openswe.users import User
 
 logger = logging.getLogger(__name__)
 
@@ -357,6 +362,29 @@ class _SdkThreads:
 
 class MdaRuntime:
     """The MDA deployment, reached for the runs of threads the index marks ``mda``."""
+
+    @staticmethod
+    def routed_project(groups: Iterable[str]) -> str | None:
+        """The separate project ``ROBIN_TRACE_PROJECT_GROUPS`` routes a member of ``groups``
+        to: the first rule naming one of them, or ``None`` for the default project."""
+        members = set(groups)
+        for rule in ENV.ROBIN_TRACE_PROJECT_GROUPS.get_list():
+            project, group_id = rule.rsplit(":", 1)
+            if group_id in members:
+                return project
+        return None
+
+    @staticmethod
+    async def user_routed_project(user: User) -> str | None:
+        """The separate project ``user``'s runs trace into, from their current groups as
+        their stored LangSmith login reads them, or ``None`` for the default project."""
+        from openswe.dashboard.langsmith_login import LangSmithLogin
+
+        identities = [item for item in user.identities if item.provider == "langsmith"]
+        if len(identities) != 1:
+            raise ValueError("Missing a unique linked LangSmith identity")
+        groups = await LangSmithLogin().user_group_ids(user, identities[0].external_id)
+        return MdaRuntime.routed_project(groups)
 
     def __init__(self, url: str) -> None:
         self.url = url
@@ -828,48 +856,53 @@ class MdaRuntime:
         return any(run.metadata.get(marked) is True for run in runs)
 
     @staticmethod
-    async def trace_access(thread_id: str) -> dict[str, JsonValue]:
-        """The stored thread's owner, visibility and matching groups for trace access policies.
-
-        Set before the root exists, since policies read root metadata only as ingested. A
-        thread that can't be read is traced as private, so a policy hiding private traces
-        hides it too.
-        """
+    async def trace_access(thread_id: str) -> tuple[dict[str, JsonValue], str | None]:
+        """Resolve root trace metadata and an exclusive project from the stored owner."""
         from openswe.tasks.schemas import ThreadMetadata
         from openswe.threads.store import THREADS
 
+        rules = ENV.ROBIN_TRACE_PROJECT_GROUPS.get_list()
         owner_ls_user_id: str | None = None
         visibility = TraceVisibility.PRIVATE
-        teams: dict[str, JsonValue] = {}
+        project: str | None = None
         try:
             thread = await THREADS.get(thread_id)
+            if thread is None and rules:
+                raise ValueError("Missing stored thread")
             if thread is not None:
                 visibility = TraceVisibility.of(thread.metadata)
-                if thread.metadata.get("owner_type") == "user":
-                    metadata = ThreadMetadata.model_validate(thread.metadata)
-                    if metadata.owner_user_id is not None:
-                        owner = await metadata.owner()
-                        identities = [
-                            item for item in owner.identities if item.provider == "langsmith"
-                        ]
-                        if len(identities) == 1:
-                            owner_ls_user_id = identities[0].external_id
-                            if TRACE_TEAM_GROUPS:
-                                from openswe.dashboard.langsmith_login import LangSmithLogin
-
-                                groups = await LangSmithLogin().user_group_ids(
-                                    owner, owner_ls_user_id
-                                )
-                                for key, group_id in TRACE_TEAM_GROUPS:
-                                    if group_id in groups:
-                                        teams[key] = True
+                owner_type = thread.metadata.get("owner_type")
+                metadata = ThreadMetadata.model_validate(thread.metadata)
+                # Only a pinned owner id: a login handle can be reassigned to someone else.
+                if owner_type == "user" and metadata.owner_user_id is None:
+                    if rules:
+                        raise ValueError("Thread owner is not pinned by id")
+                elif owner_type == "user":
+                    owner = await metadata.owner()
+                    identities = [item for item in owner.identities if item.provider == "langsmith"]
+                    if len(identities) == 1:
+                        owner_ls_user_id = identities[0].external_id
+                    if rules:
+                        if not owner_ls_user_id:
+                            raise ValueError("Missing a unique linked LangSmith identity")
+                        project = await MdaRuntime.user_routed_project(owner)
+                elif rules and owner_type != "system":
+                    raise ValueError("Unverified thread owner type")
         except Exception:
             logger.warning(
                 "Could not resolve a run's trace access",
                 extra={"thread_id": thread_id},
                 exc_info=True,
             )
-        return {"owner_ls_user_id": owner_ls_user_id, "visibility": visibility.value, **teams}
+            project = None
+        return {"owner_ls_user_id": owner_ls_user_id, "visibility": visibility.value}, project
+
+    @staticmethod
+    async def _available_trace_project(project: str) -> str | None:
+        """``project`` when LangSmith has it, else ``None``: the run traces by default."""
+        if project != default_trace_project() and await resolve_project_id_by_name(project):
+            return project
+        return None
 
     async def run_payload(
         self,
@@ -970,11 +1003,15 @@ class MdaRuntime:
         if sender is not None and (sender != billed or actor not in (None, sender)):
             run_metadata.pop(SENDER_USER_KEY)
         with apm_span("start_run.trace_access", {}):
-            trace_access = await self.trace_access(thread_id)
+            trace_access, trace_project = await self.trace_access(thread_id)
+            if trace_project is not None:
+                trace_project = await self._available_trace_project(trace_project)
         for key in list(run_metadata):
-            if key.startswith("owner_ls_group_"):
+            if key == TRACE_PROJECT_KEY or key.startswith("owner_ls_group_"):
                 del run_metadata[key]
         run_metadata.update(trace_access)
+        if trace_project is not None:
+            run_metadata[TRACE_PROJECT_KEY] = trace_project
         raw_config_metadata = config.get("metadata")
         if isinstance(raw_config_metadata, dict):
             config["metadata"] = {
@@ -982,7 +1019,7 @@ class MdaRuntime:
                     key: value
                     for key, value in raw_config_metadata.items()
                     if key not in _ATTRIBUTION_KEYS
-                    and key != "billed_user_id"
+                    and key not in {"billed_user_id", TRACE_PROJECT_KEY}
                     and not key.startswith("owner_ls_group_")
                 },
                 **{key: run_metadata[key] for key in _ATTRIBUTION_KEYS if key in run_metadata},
@@ -992,7 +1029,16 @@ class MdaRuntime:
         context = dict(
             await remote_run_context(
                 configurable,
-                metadata={k: run_metadata[k] for k in _TOKEN_METADATA_KEYS if k in run_metadata},
+                metadata={
+                    **{k: run_metadata[k] for k in _TOKEN_METADATA_KEYS if k in run_metadata},
+                    # Where the run traces, for the backend's own calls for it to trace there
+                    # too: empty for the default project, absent when routing is off.
+                    **(
+                        {TRACE_PROJECT_KEY: trace_project or ""}
+                        if ENV.ROBIN_TRACE_PROJECT_GROUPS.is_set()
+                        else {}
+                    ),
+                },
                 thread_id=thread_id,
                 assistant_id=assistant_id,
             )
@@ -1001,9 +1047,9 @@ class MdaRuntime:
             if key.startswith("owner_ls_group_"):
                 del context[key]
         context.update(trace_access)
-        context["__owner_group_stamps"] = {
-            key: value for key, value in trace_access.items() if key.startswith("owner_ls_group_")
-        }
+        context.pop("__owner_group_stamps", None)
+        context.pop(TRACE_PROJECT_KEY, None)
+        context["__trace_project"] = trace_project
         # No trace to nest in, unless the run's start sends its own trace headers (a
         # dashboard send): otherwise the run nests in the send trace its thread kept,
         # where the cost lookup, which matches a run by its own root, never finds it.
@@ -1019,6 +1065,8 @@ class MdaRuntime:
             "context": context,
             "metadata": run_metadata,
         }
+        # A tracer the caller names would copy the run to its project too; MDA picks it.
+        rewritten.pop("langsmith_tracer", None)
         if config:
             rewritten["config"] = config
         else:

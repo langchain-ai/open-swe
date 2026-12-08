@@ -322,6 +322,7 @@ from openswe.utils.thread_settings import (
     normalize_thread_settings,
     store_thread_settings,
 )
+from openswe.utils.tracing import run_tracing
 
 client = get_client()
 
@@ -1292,7 +1293,10 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
             decision.outcome = "reused_saved_choice"
             decision.reason = "saved_opening_request"
             decision.pin_persisted = True
-        async with model_selection_trace() as span:
+        async with (
+            run_tracing(self._config.get("metadata") or {}),
+            model_selection_trace() as span,
+        ):
             prepared: dict[str, object] = {}
             try:
                 prepared = await self._prepare_with_decision(state, runtime, decision)

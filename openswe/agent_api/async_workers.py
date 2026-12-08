@@ -48,6 +48,7 @@ from openswe.dispatch import prepare_durable_run
 from openswe.middleware.task_coordination import TaskCoordinationMiddleware
 from openswe.prompts import prompt
 from openswe.tasks import service, store
+from openswe.trace_metadata import TRACE_PROJECT_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -201,9 +202,17 @@ async def adopt(grant: WorkerGrant, body: Adopt) -> Adopted:
         None,
         source="task",
     )
+    # The run MDA launched traces where its coordinator's does, so the backend's calls for
+    # it do too.
+    trace_project = grant.coordinator.metadata.get(TRACE_PROJECT_KEY)
     started = await start_remote_run(
         _json_object.validate_python(prepared["configurable"]),
-        metadata=_json_object.validate_python(prepared["metadata"]),
+        metadata=_json_object.validate_python(
+            {
+                **prepared["metadata"],
+                **({TRACE_PROJECT_KEY: trace_project} if trace_project is not None else {}),
+            }
+        ),
         thread_id=body.thread_id,
         assistant_id=grant.coordinator.assistant_id,
     )

@@ -3165,6 +3165,7 @@ async def _launch_worker(
     launch_args: Mapping[str, str] | None = None,
     offered: list[object] | None = None,
     resolves_models: bool = True,
+    trace_project: str | None = None,
 ) -> tuple[list[ToolMessage], list[tuple[str, dict[str, object]]], Mapping[str, object]]:
     """Run a coordinator that launches a worker through deepagents' ``start_async_task``;
     registering it answers with ``task_context``. Unless the backend predates picks
@@ -3256,7 +3257,7 @@ async def _launch_worker(
             "origin": "github",
             "owner_ls_user_id": "original-owner",
             "visibility": "private",
-            "__owner_group_stamps": {"owner_ls_group_eng": True, "owner_ls_group_other": "true"},
+            "__trace_project": trace_project,
         },
     )
     # Open SWE's task messages report the worker; deepagents does not poll it too.
@@ -3265,6 +3266,21 @@ async def _launch_worker(
     if offered is not None:
         offered.extend(model.offered)
     return messages, calls, held
+
+
+@pytest.mark.parametrize("trace_project", ["restricted", None])
+async def test_a_worker_traces_where_its_coordinator_does(
+    monkeypatch: pytest.MonkeyPatch, trace_project: str | None
+) -> None:
+    client = MagicMock()
+    client.threads.create = AsyncMock(return_value={"thread_id": "worker-thread"})
+    client.runs.create = AsyncMock(return_value={"run_id": "worker-run"})
+
+    await _launch_worker(monkeypatch, client, trace_project=trace_project)
+
+    assert client.runs.create.await_args is not None
+    context = client.runs.create.await_args.kwargs["context"]
+    assert context.get("__trace_project") == trace_project
 
 
 @pytest.mark.parametrize("planned_sandbox_id", [None, "coordinator-sandbox"])
@@ -3312,7 +3328,6 @@ async def test_a_launched_worker_carries_a_grant_never_its_coordinators_run_toke
         "origin": "github",
         "owner_ls_user_id": "original-owner",
         "visibility": "private",
-        "__owner_group_stamps": {"owner_ls_group_eng": True},
     }
     worker = Run(RunContext.model_validate(launch["context"]))
     with pytest.raises(BackendCallError, match="This run has no sandbox"):

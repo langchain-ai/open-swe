@@ -13,6 +13,7 @@ from langchain_core.callbacks import AsyncCallbackManager, CallbackManager
 from langchain_core.runnables.config import ensure_config
 from langchain_core.tracers.langchain import LangChainTracer
 from langsmith import get_tracing_context, tracing_context
+from langsmith.run_helpers import _set_tracing_context  # noqa: PLC2701 - outlives the factory
 from langsmith.run_trees import RunTree
 from pydantic import JsonValue
 
@@ -46,6 +47,25 @@ def _ended(task: asyncio.Task[None]) -> None:
 
 
 MIDDLEWARE_TRACE_POLICY = TracePolicy(process_inputs=omit_payload)
+
+
+def trace_run_in(project: str | None) -> None:
+    """Send the run about to start to ``project`` alone, or to the default project.
+
+    Called from the run's graph factory: the Agent Server streams a run in the task that
+    built its graph, and LangChain starts the run's root with a tracer whose project it
+    takes from the LangSmith tracing context. The root also takes its replicas from that
+    context, and a run with replicas is sent only to them, so naming ``project`` as the
+    only replica keeps the root's input out of any other project a tracer would send it
+    to. Its child runs inherit those replicas.
+    """
+    _set_tracing_context(
+        {
+            "project_name": project,
+            "replicas": None if project is None else [{"project_name": project}],
+        }
+    )
+
 
 _HARNESS: Final[dict[str, JsonValue]] = {"ls_harness_name": "robin", "ls_agent_runtime": "robin"}
 _ROOT_AGENT: Final[dict[str, JsonValue]] = {**_HARNESS, "ls_agent_type": "root"}

@@ -489,6 +489,9 @@ class ThreadRouter:
         except SandboxDeletedError:
             await send_json(send, 410, {"detail": SANDBOX_DELETED})
             return
+        except RunRefused as refused:
+            await send_json(send, refused.status_code, {"detail": refused.detail})
+            return
         async with mda.http as client:
             await forward(
                 client, scope, recorder, json.dumps(rewritten).encode(), headers=write.headers

@@ -59,9 +59,11 @@ class SlackSendTrace:
         text: str,
         received_at: datetime,
         facts: tuple[datetime, datetime] | None = None,
+        project: str = "",
     ) -> SlackSendTrace:
         """Start the trace of a message that starts a turn, which the handler received at
-        ``received_at`` and asked the backend about during ``facts``."""
+        ``received_at`` and asked the backend about during ``facts``, in ``project`` when
+        one is named: the one the turn's run traces into."""
         posted = cls.posted_at(message_ts)
         if posted is None or not tracing_is_enabled():
             return cls()
@@ -76,6 +78,7 @@ class SlackSendTrace:
                 run_type="chain",
                 start_time=started,
                 inputs={"text": text},
+                **({"project_name": project} if project else {}),
                 extra={
                     "metadata": {
                         "thread_id": thread_id,
@@ -126,8 +129,7 @@ class SlackSendTrace:
                 **{
                     key: value
                     for key, value in run.metadata.items()
-                    if (key in _TRACE_ACCESS_KEYS and isinstance(value, str))
-                    or (key.startswith("owner_ls_group_") and value is True)
+                    if key in _TRACE_ACCESS_KEYS and isinstance(value, str)
                 },
             }
         )

@@ -15,6 +15,7 @@ from openswe.dashboard.options import ModelOption
 from openswe.input_messages import input_message_text, input_message_timestamps
 from openswe.prompts import prompt
 from openswe.utils.jev import JEV, JevDecision
+from openswe.utils.tracing import traced_where_called
 
 MAX_MODEL_REQUEST_CHARS = 8_000
 
@@ -109,18 +110,20 @@ async def infer_requested_model(
         unavailable=prompt("model-request/effort-unavailable"),
     )
     choices = await asyncio.create_task(
-        JEV.choose(
-            task[:MAX_MODEL_REQUEST_CHARS],
-            questions={
-                "runtime_model": Choice(
-                    instructions=prompt("model-request/instructions"), criteria=criteria
-                ),
-                "runtime_effort": Choice(
-                    instructions=prompt("model-request/effort-instructions"),
-                    criteria=effort_criteria,
-                ),
-            },
-            decisions={"runtime_model": decision, "runtime_effort": effort_decision},
+        traced_where_called(
+            JEV.choose(
+                task[:MAX_MODEL_REQUEST_CHARS],
+                questions={
+                    "runtime_model": Choice(
+                        instructions=prompt("model-request/instructions"), criteria=criteria
+                    ),
+                    "runtime_effort": Choice(
+                        instructions=prompt("model-request/effort-instructions"),
+                        criteria=effort_criteria,
+                    ),
+                },
+                decisions={"runtime_model": decision, "runtime_effort": effort_decision},
+            )
         ),
         context=contextvars.Context(),
     )

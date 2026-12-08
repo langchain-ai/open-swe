@@ -43,6 +43,7 @@ from openswe.threads.runtimes import (
     now_ms,
 )
 from openswe.threads.start_request import RunRefused, StartRequest
+from openswe.trace_metadata import TRACE_PROJECT_KEY
 from openswe.utils.startup_trace import apm_span
 from openswe.utils.thread_pr_state import agent_thread_pr_state_lock
 from openswe.utils.timing import phase
@@ -511,6 +512,24 @@ class ThreadStore:
         if thread.status != "busy" and thread.latest_run_live:
             return await self.with_latest_run(thread)
         return thread
+
+    async def trace_project(self, thread_id: str) -> str:
+        """The project the thread's latest run traced into, as its start recorded it, so
+        links follow a routed thread even after its owner's groups or the routing change."""
+        from openswe.utils.tracing import default_trace_project
+
+        try:
+            thread = await self.get(thread_id)
+            run = (
+                await RUNTIMES.runs_on(thread.runtime).latest_run(thread_id)
+                if thread is not None
+                else None
+            )
+        except Exception:  # noqa: BLE001
+            logger.debug("Could not read the latest trace project", exc_info=True)
+            run = None
+        project = run.metadata.get(TRACE_PROJECT_KEY) if run is not None else None
+        return project if isinstance(project, str) and project else default_trace_project()
 
     async def with_latest_run(self, thread: IndexedThread) -> IndexedThread:
         """The thread with its latest run's id and status in its metadata, as its runtime reports them.

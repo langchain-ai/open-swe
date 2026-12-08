@@ -16,7 +16,10 @@ from runtime_api.loop import (
 )
 
 from openswe.dashboard import ttft
-from openswe.trace_metadata import RunOrigin
+from openswe.dashboard.langsmith_login import LangSmithLogin
+from openswe.threads.identity import ThreadIdentity
+from openswe.threads.store import THREADS
+from openswe.trace_metadata import TRACE_PROJECT_KEY, RunOrigin
 
 SENT_AT = 1_767_225_600_000  # 2026-01-01T00:00:00Z
 
@@ -157,9 +160,64 @@ def langsmith(monkeypatch: pytest.MonkeyPatch) -> _RecordingClient:
     monkeypatch.setattr(
         ttft.MdaRuntime,
         "trace_access",
-        AsyncMock(return_value={"owner_ls_user_id": "ls-user-1", "visibility": "private"}),
+        AsyncMock(return_value=({"owner_ls_user_id": "ls-user-1", "visibility": "private"}, None)),
     )
     return client
+
+
+@pytest.mark.parametrize(
+    ("owner", "stored", "expected"),
+    [
+        ("restricted", True, "restricted"),
+        (None, True, "default"),
+        # One whose project can't be worked out traces by default.
+        (RuntimeError("unverified"), True, "default"),
+        # One that starts a thread traces where its sender routes their runs.
+        (None, False, "restricted"),
+    ],
+    ids=["routed-owner", "unrouted-owner", "unverified-owner", "new-thread"],
+)
+async def test_a_routed_send_traces_only_into_its_runs_project(
+    monkeypatch: pytest.MonkeyPatch,
+    langsmith: _RecordingClient,
+    owner: str | Exception | None,
+    stored: bool,
+    expected: str,
+) -> None:
+    monkeypatch.setenv("ROBIN_TRACE_PROJECT_GROUPS", "restricted:group-1")
+    monkeypatch.setenv("LANGSMITH_PROJECT", "default")
+    monkeypatch.delenv("MDA_LANGSMITH_PROJECT", raising=False)
+    access = {"owner_ls_user_id": "ls-user-1", "visibility": "private"}
+    monkeypatch.setattr(
+        ttft.MdaRuntime,
+        "trace_access",
+        AsyncMock(side_effect=owner)
+        if isinstance(owner, Exception)
+        else AsyncMock(return_value=(access, owner)),
+    )
+    monkeypatch.setattr(
+        THREADS, "get", AsyncMock(return_value=SimpleNamespace() if stored else None)
+    )
+    # The sender of a thread's first message is its owner, whose stored login reads their groups.
+    sender = SimpleNamespace(identities=[SimpleNamespace(provider="langsmith", external_id="ls-1")])
+    monkeypatch.setattr(ThreadIdentity, "user", AsyncMock(return_value=sender))
+    monkeypatch.setattr(LangSmithLogin, "user_group_ids", AsyncMock(return_value={"group-1"}))
+    trace = await ttft.DashboardSendTrace.open(
+        thread_id="thread-1",
+        client=ttft.DashboardClient.DESKTOP,
+        started_at_ms=SENT_AT - 300,
+        received_at_ms=SENT_AT,
+        inputs={"messages": [{"type": "human", "content": "Fix login"}]},
+        origin=RunOrigin.DASHBOARD,
+        sender_login="ada",
+    )
+    assert trace is not None
+    await trace.adopt(thread_id="thread-1", invocation_id="invocation-1")
+    assert langsmith.runs
+    assert {run.get("session_name") for run in langsmith.runs} == {expected}
+    # The run nests in the send trace, in the same project.
+    assert f"langsmith-project={expected}" in trace.headers()["baggage"]
+    assert ttft.DashboardSendTrace.project_of({TRACE_PROJECT_KEY: expected}) == expected
 
 
 @pytest.mark.parametrize(
@@ -323,7 +381,6 @@ async def test_run_completion_times_the_send_from_its_replies_and_closes_its_tra
             "billed_user_email": "ada@example.com",
             "user_email": "ada@example.com",
             "kind": "agent",
-            "owner_ls_group_eng": True,
         }
     }
 

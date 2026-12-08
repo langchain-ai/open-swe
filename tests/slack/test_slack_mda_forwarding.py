@@ -537,10 +537,59 @@ async def test_facts_of_a_mention_in_a_plain_channel(
         "bot_name": "",
         "solo_followup": False,
         "conversation": "new",
+        "send_trace_project": "",
     }
     # A mention counts toward who talks in the thread, for later untagged replies.
     assert facts["track"].call_args.kwargs["message_ts"] == "1.2"
     facts["solo"].assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("thread", "groups", "expected"),
+    [
+        # A thread's message traces where the thread's owner routes its runs.
+        ("restricted", None, "restricted"),
+        ("", None, ""),
+        # One it can't work out traces by default.
+        (RuntimeError("LangSmith is down"), None, ""),
+        # A message that starts a thread traces where its sender routes it.
+        (None, ["g-eng"], "restricted"),
+        (None, ["g-other"], ""),
+        (None, RuntimeError("LangSmith is down"), ""),
+    ],
+)
+async def test_a_routed_message_traces_where_its_run_does(
+    monkeypatch: pytest.MonkeyPatch,
+    facts: dict[str, AsyncMock | Mock],
+    thread: str | Exception | None,
+    groups: list[str] | Exception | None,
+    expected: str,
+) -> None:
+    from openswe.dashboard.langsmith_login import LangSmithLogin
+    from openswe.threads.store import THREADS
+
+    monkeypatch.setenv("ROBIN_TRACE_PROJECT_GROUPS", "restricted:g-eng")
+    monkeypatch.setattr(THREADS, "get", AsyncMock(return_value=None if thread is None else Mock()))
+    access = AsyncMock(
+        side_effect=thread if isinstance(thread, Exception) else None,
+        return_value=({}, thread or None),
+    )
+    monkeypatch.setattr(MdaRuntime, "trace_access", access)
+    sender = Mock(identities=[Mock(provider="langsmith", external_id="ls-ada")])
+    monkeypatch.setattr(User, "for_identity", AsyncMock(return_value=sender))
+    monkeypatch.setattr(
+        LangSmithLogin,
+        "user_group_ids",
+        AsyncMock(
+            side_effect=groups if isinstance(groups, Exception) else None, return_value=groups
+        ),
+    )
+
+    answered = await _facts(_api(monkeypatch))
+
+    assert answered.status_code == 200, answered.text
+    body = answered.json()
+    assert body["send_trace_project"] == expected
 
 
 async def test_an_untagged_reply_the_agent_answers_is_a_solo_followup(

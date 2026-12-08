@@ -1,5 +1,7 @@
 """Runs are read from the project the MDA deployment traces them into."""
 
+import asyncio
+import contextvars
 import sys
 import threading
 from types import ModuleType, SimpleNamespace
@@ -8,21 +10,67 @@ import pytest
 from langsmith.run_trees import RunTree
 
 from openswe.utils.datadog_spans import DatadogSpans
-from openswe.utils.tracing import tracing_project
+from openswe.utils.tracing import default_trace_project, run_tracing, traced_where_called
 
 
 def test_the_mda_deployments_project_wins(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LANGSMITH_PROJECT", "backend")
     monkeypatch.setenv("MDA_LANGSMITH_PROJECT", "open-swe-mda")
 
-    assert tracing_project() == "open-swe-mda"
+    assert default_trace_project() == "open-swe-mda"
 
 
 def test_unset_it_is_this_backends_project(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LANGSMITH_PROJECT", "backend")
     monkeypatch.delenv("MDA_LANGSMITH_PROJECT", raising=False)
 
-    assert tracing_project() == "backend"
+    assert default_trace_project() == "backend"
+
+
+@pytest.mark.parametrize(
+    ("routing", "stored", "expected"),
+    [
+        (False, "restricted", {"backend"}),
+        (True, "restricted", {"restricted"}),
+        (True, "", {"backend"}),
+        (True, None, {"backend"}),
+    ],
+    ids=["routing-off", "routed", "not-routed", "unverified"],
+)
+async def test_a_runs_backend_calls_trace_only_where_it_does(
+    monkeypatch: pytest.MonkeyPatch, routing: bool, stored: object, expected: set[str]
+) -> None:
+    from langchain_core.runnables import RunnableLambda
+    from langchain_core.tracers.langchain import LangChainTracer
+    from langsmith import Client, tracing_context
+
+    monkeypatch.setenv("LANGSMITH_PROJECT", "backend")
+    monkeypatch.delenv("MDA_LANGSMITH_PROJECT", raising=False)
+    if routing:
+        monkeypatch.setenv("ROBIN_TRACE_PROJECT_GROUPS", "restricted:group-1")
+    else:
+        monkeypatch.delenv("ROBIN_TRACE_PROJECT_GROUPS", raising=False)
+
+    created: set[str] = set()
+    monkeypatch.setattr(
+        Client, "create_run", lambda self, **run: created.add(str(run.get("session_name")))
+    )
+    monkeypatch.setattr(Client, "update_run", lambda *args, **kwargs: None)
+    # A tracer already pointed at the backend's project, as a model call's would be.
+    tracer = LangChainTracer(project_name="backend", client=Client(api_key="test"))
+
+    call = RunnableLambda(lambda text: text)
+    with tracing_context(enabled=True):
+        async with run_tracing({} if stored is None else {"robin_trace_project": stored}):
+            await call.ainvoke("the person's message", {"callbacks": [tracer]})
+            # Work kept out of the run's context, as titling and choosing a model are.
+            await asyncio.create_task(
+                traced_where_called(call.ainvoke("the person's message", {"callbacks": [tracer]})),
+                context=contextvars.Context(),
+            )
+    tracer.wait_for_futures()
+
+    assert created == expected
 
 
 class _DatadogSpan:

@@ -48,7 +48,7 @@ def langsmith(monkeypatch: pytest.MonkeyPatch) -> _LangSmith:
     return client
 
 
-def _opened() -> SlackSendTrace:
+def _opened(project: str = "") -> SlackSendTrace:
     received = POSTED + timedelta(seconds=2)
     return SlackSendTrace.open(
         thread_id="thread-1",
@@ -57,6 +57,7 @@ def _opened() -> SlackSendTrace:
         text="<@UBOT> fix login",
         received_at=received,
         facts=(received, received + timedelta(milliseconds=80)),
+        project=project,
     )
 
 
@@ -73,8 +74,10 @@ def _run() -> SlackTurnRun:
     )
 
 
+# The backend names the project the turn's run traces into when routing sends it elsewhere.
+@pytest.mark.parametrize("project", ["", "restricted"])
 async def test_a_turn_traces_each_step_and_hands_the_trace_to_its_run(
-    monkeypatch: pytest.MonkeyPatch, langsmith: _LangSmith
+    monkeypatch: pytest.MonkeyPatch, langsmith: _LangSmith, project: str
 ) -> None:
     monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.example")
     asked: list[dict[str, str]] = []
@@ -84,9 +87,11 @@ async def test_a_turn_traces_each_step_and_hands_the_trace_to_its_run(
         return SlackTurnStarted().model_dump(mode="json")
 
     monkeypatch.setattr(EndpointClient, "_post", answered)
-    trace = _opened()
+    trace = _opened(project)
     root = trace.root
     assert root is not None
+    if project:
+        assert root.session_name == project
     # As the deployment traces: langsmith caches the environment it read first.
     with tracing_context(enabled=True), trace.step("start_slack_turn"):
         await ask_backend(START_SLACK_TURN, START_SLACK_TURN.request.model_construct(), msg_id="m1")
@@ -114,6 +119,7 @@ async def test_a_turn_traces_each_step_and_hands_the_trace_to_its_run(
     # The backend may trace into another project: it closes the trace in this one.
     assert run.metadata[SEND_PROJECT_KEY] == root.session_name
     posted_root = langsmith.named("slack.send")
+    assert posted_root["session_name"] == root.session_name
     assert posted_root["start_time"] == POSTED
     assert posted_root.get("end_time") is None
     assert cast(dict[str, dict[str, object]], posted_root["extra"])["metadata"] == {
@@ -123,7 +129,6 @@ async def test_a_turn_traces_each_step_and_hands_the_trace_to_its_run(
         "origin": "slack",
         "invocation_id": "inv-1",
         "owner_ls_user_id": "ls-1",
-        "owner_ls_group_eng": True,
         "visibility": "private",
     }
     assert str(root.id) not in {str(update["id"]) for update in langsmith.patched}

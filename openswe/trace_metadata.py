@@ -72,3 +72,4 @@ MODEL_KEY_FIELD: Final = "model_key"
 ROBIN_MODEL_KEY: Final = "robin"
 BILLING_FIELDS: Final = BILLING_USER_FIELDS | {"billing_bucket", MODEL_KEY_FIELD}
 ATTRIBUTION_FIELD: Final = "ls_attribution_identifier"
+TRACE_PROJECT_KEY: Final = "robin_trace_project"

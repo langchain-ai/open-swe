@@ -55,6 +55,7 @@ class AgentCostRefresh(TypedDict, closed=True):
     invocation_id: str
     prepare_run_id: str
     invocation_started_at: NotRequired[str]
+    trace_project: NotRequired[str]
     run_id: str
     attempt: int
 
@@ -86,6 +87,8 @@ def _payload(state: Mapping[str, Any], attempt: int) -> AgentCostRefresh | None:
     }
     if started_at := _value(state, "invocation_started_at"):
         payload["invocation_started_at"] = started_at
+    if project := _value(state, "trace_project"):
+        payload["trace_project"] = project
     return payload
 
 
@@ -149,6 +152,8 @@ async def run_agent_cost_refresh(
         cost_kwargs: dict[str, Any] = {"run_only": True}
         if started_at := payload.get("invocation_started_at"):
             cost_kwargs["lookup_start"] = started_at
+        if project := payload.get("trace_project"):
+            cost_kwargs["project_name"] = project
         snapshot = await get_langsmith_thread_cost(
             payload["thread_id"], payload["invocation_id"], **cost_kwargs
         )
@@ -205,6 +210,7 @@ async def finalize_agent_invocation_usage(
     invocation_id: str,
     thread_id: str,
     invocation_started_at: str | None = None,
+    trace_project: str | None = None,
     state: dict[str, Any] | None,
     status: str = "success",
     failure_code: str | None = None,
@@ -226,6 +232,7 @@ async def finalize_agent_invocation_usage(
             {
                 "thread_id": thread_id,
                 "invocation_id": invocation_id,
+                **({"trace_project": trace_project} if trace_project else {}),
                 **(
                     {"invocation_started_at": invocation_started_at}
                     if invocation_started_at

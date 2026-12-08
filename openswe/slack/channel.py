@@ -167,7 +167,10 @@ async def slack_message_facts(
         )
     ):
         listening = solo_followup = False
+    from openswe.slack.run_timing import SlackSendTrace
+
     return SlackMessageFacts(
+        send_trace_project=await SlackSendTrace.project_for(message),
         bot_trigger_mode=bot_trigger_mode,
         dm=dm,
         automation_channel=not dm

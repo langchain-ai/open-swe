@@ -53,7 +53,7 @@ from runtime_api.model_catalog import SUPPORTED_MODEL_IDS
 from openswe import event_claims
 from openswe.config import ENV
 from openswe.threads.runtimes import MdaRuntime
-from openswe.trace_metadata import BILLING_FIELDS, RunOrigin
+from openswe.trace_metadata import BILLING_FIELDS, TRACE_PROJECT_KEY, RunOrigin
 from openswe.utils.datadog_spans import DatadogSpans
 from openswe.utils.langsmith import (
     async_langsmith_client,
@@ -61,7 +61,7 @@ from openswe.utils.langsmith import (
     sync_langsmith_client,
 )
 from openswe.utils.otlp_metrics import OtlpMetrics
-from openswe.utils.tracing import tracing_project
+from openswe.utils.tracing import default_trace_project
 
 if TYPE_CHECKING:
     from langsmith import AsyncClient as AsyncLangSmithClient
@@ -110,6 +110,8 @@ class DashboardSendTrace:
 
     # The baggage metadata key Managed Deep Agents adopts trace headers on.
     _NEST_UNDER_PARENT: Final = "ls_nest_under_parent"
+    # The baggage naming where the trace goes, which the run follows into it.
+    _DESTINATION_BAGGAGE: Final = frozenset({"langsmith-project", "langsmith-address"})
     # The trace's root span.
     NAME: ClassVar[str] = "dashboard.send"
     # The span from a message to the first reply its sender sees, the stages it spans in one.
@@ -168,20 +170,50 @@ class DashboardSendTrace:
         received_at_ms: int,
         inputs: Mapping[str, object],
         origin: RunOrigin = RunOrigin.DASHBOARD,
+        sender_login: str | None = None,
     ) -> DashboardSendTrace | None:
         """Start the trace as the send arrives, before its run is built, or ``None`` when
         this backend does not trace or cannot. :meth:`adopt` names the run's invocation
-        and owner once the run is built."""
+        and owner once the run is built.
+
+        The trace opens where the run will trace, since the run nests in it: a separate
+        project when ``ROBIN_TRACE_PROJECT_GROUPS`` routes the thread's owner there, else
+        wherever the SDK's own settings send it, as does a send whose project can't be
+        worked out. A send that starts a thread starts it for ``sender_login``, whose
+        groups then decide."""
         api_key = ENV.LANGSMITH_API_KEY.optional()
         if not api_key or not tracing_is_enabled():
             return None
+        project = await cls._project(thread_id, sender_login)
         try:
             return cls._started(
-                api_key, thread_id, client, started_at_ms, received_at_ms, inputs, origin
+                api_key, thread_id, client, started_at_ms, received_at_ms, inputs, origin, project
             )
         except Exception:
             logger.warning("Could not open a dashboard send's trace", exc_info=True)
             return None
+
+    @staticmethod
+    async def _project(thread_id: str, sender_login: str | None) -> str:
+        """The separate project the thread's next run traces into, or ``""`` when none
+        routes it or that can't be worked out."""
+        if not ENV.ROBIN_TRACE_PROJECT_GROUPS.is_set():
+            return ""
+        from openswe.threads.identity import ThreadIdentity
+        from openswe.threads.store import THREADS
+
+        try:
+            if await THREADS.get(thread_id) is not None:
+                _access, project = await MdaRuntime.trace_access(thread_id)
+                return project or ""
+            # A thread this send creates belongs to its sender.
+            if sender_login is not None:
+                sender = await ThreadIdentity(sender_login).user()
+                if sender is not None:
+                    return await MdaRuntime.user_routed_project(sender) or ""
+        except Exception:
+            logger.warning("Could not work out a dashboard send's trace project", exc_info=True)
+        return ""
 
     @classmethod
     def _started(
@@ -193,6 +225,7 @@ class DashboardSendTrace:
         received_at_ms: int,
         inputs: Mapping[str, object],
         origin: RunOrigin,
+        project: str,
     ) -> DashboardSendTrace:
         trace_id = uuid.uuid7()
         root = RunTree(
@@ -201,7 +234,8 @@ class DashboardSendTrace:
             trace_id=trace_id,
             run_type="chain",
             start_time=cls.at(started_at_ms),
-            project_name=tracing_project(),
+            # Unrouted, the MDA deployment's own project, where its runs trace.
+            project_name=project or default_trace_project(),
             ls_client=sync_langsmith_client(api_key, ENV.LANGSMITH_ENDPOINT.get()),
             inputs=dict(inputs),
             extra={
@@ -229,7 +263,7 @@ class DashboardSendTrace:
         """Post the root, naming the built run's invocation, owner and visibility, which the
         thread view, cost lookups and trace access policies read; it stays open."""
         try:
-            access = await MdaRuntime.trace_access(thread_id)
+            access, _ = await MdaRuntime.trace_access(thread_id)
             self.root.add_metadata(
                 {
                     **({"invocation_id": invocation_id} if invocation_id else {}),
@@ -298,9 +332,11 @@ class DashboardSendTrace:
         return {self.TRACE_ID_KEY: self.trace_id, self.DOTTED_ORDER_KEY: self.root.dotted_order}
 
     @classmethod
-    def project_of(cls, metadata: Mapping[str, object]) -> str:
-        """The project a run's trace is in: this backend opened it in the runs' own."""
-        return tracing_project()
+    def project_of(cls, metadata: Mapping[str, object]) -> str | None:
+        """The separate project a run's trace is in, the one its start routed it to, or
+        ``None`` where the SDK's own settings placed it."""
+        project = metadata.get(TRACE_PROJECT_KEY)
+        return project if isinstance(project, str) and project else None
 
     @classmethod
     def of_run(
@@ -378,8 +414,7 @@ class DashboardSendTrace:
                     **(metadata if isinstance(metadata, Mapping) else {}),
                     **self.root_metadata,
                 }.items()
-                if (key in self._CLOSE_KEYS and isinstance(value, str))
-                or (key.startswith("owner_ls_group_") and value is True)
+                if key in self._CLOSE_KEYS and isinstance(value, str)
             }
             # The sync client redacts outputs as configured and sends on its background batch.
             sync_langsmith_client(api_key, ENV.LANGSMITH_ENDPOINT.get()).update_run(
@@ -402,13 +437,18 @@ class DashboardSendTrace:
     def headers(self) -> dict[str, str]:
         """What the run's start carries so the run nests under this trace.
 
-        Only the position, the project and the nesting mark travel; the root's metadata
-        stays out, since a receiver would copy it onto the run.
+        Only the position, the destination (a project or an agent address) and the nesting
+        mark travel; the root's metadata stays out, since a receiver would copy it onto
+        the run.
         """
+        headers = self.root.to_headers()
         baggage = [f"langsmith-metadata={quote(json.dumps({self._NEST_UNDER_PARENT: True}))}"]
-        if self.root.session_name:
-            baggage.append(f"langsmith-project={quote(self.root.session_name)}")
-        return {"langsmith-trace": self.root.dotted_order, "baggage": ",".join(baggage)}
+        baggage += [
+            item
+            for item in headers.get("baggage", "").split(",")
+            if item.partition("=")[0] in self._DESTINATION_BAGGAGE
+        ]
+        return {"langsmith-trace": headers["langsmith-trace"], "baggage": ",".join(baggage)}
 
     def fail(self, error: str) -> None:
         """Close the trace of a send whose run did not start."""

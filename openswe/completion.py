@@ -51,6 +51,7 @@ from openswe.slack.thinking import refresh_slack_background_status
 from openswe.source_context import SourceContext
 from openswe.tasks.messages import TASK_MESSAGE_KIND, TaskMessage
 from openswe.threads.status import refresh_thread_status
+from openswe.trace_metadata import TRACE_PROJECT_KEY
 from openswe.ui_invalidations import Topic
 from openswe.utils.langsmith import LangSmithErrorLink, get_langsmith_error_url
 from openswe.utils.thread_ops import langgraph_client
@@ -184,6 +185,7 @@ async def _post_failure_reply(
     *,
     invocation_id: str | None = None,
     terminal_error: str | None = None,
+    trace_project: str | None = None,
 ) -> bool:
     """Post a failure reply to the run's originating channel. Best-effort."""
     source = metadata.get("source")
@@ -192,7 +194,9 @@ async def _post_failure_reply(
     if source == "slack" or ctx.slack_thread is not None:
         location = ctx.slack_location
         if location is not None:
-            trace_link = await get_langsmith_error_url(thread_id, invocation_id, terminal_error)
+            trace_link = await get_langsmith_error_url(
+                thread_id, invocation_id, terminal_error, project_name=trace_project
+            )
             from openswe.slack.retry import SlackRetry
 
             slack_text = _failure_text(status, trace_link, reason_code)
@@ -311,14 +315,20 @@ async def _finalize_agent_usage_telemetry(
             state["messages"] = convert_to_messages(state["messages"])
         except _MESSAGE_CONVERSION_ERRORS:
             state = None
+
+    metadata = payload.get("metadata")
+    trace_project = metadata.get(TRACE_PROJECT_KEY) if isinstance(metadata, dict) else None
+    invocation_started_at = (
+        metadata.get("invocation_started_at") if isinstance(metadata, dict) else None
+    )
+
     await finalize_agent_invocation_usage(
+        trace_project=trace_project if isinstance(trace_project, str) else None,
         invocation_id=invocation_id,
         thread_id=thread_id,
-        invocation_started_at=(
-            payload.get("metadata", {}).get("invocation_started_at")
-            if isinstance(payload.get("metadata"), dict)
-            else None
-        ),
+        invocation_started_at=invocation_started_at
+        if isinstance(invocation_started_at, str)
+        else None,
         state=state,
         status=str(status),
     )
@@ -539,6 +549,9 @@ async def handle_run_completion(payload: dict[str, Any]) -> dict[str, str]:
     ):
         return {"status": "ignored", "reason": "failure reply already posted for run"}
     error_message = error.get("message") if isinstance(error, dict) else error
+    project = (
+        payload_metadata.get(TRACE_PROJECT_KEY) if isinstance(payload_metadata, dict) else None
+    )
     try:
         posted = await _post_failure_reply(
             thread_id,
@@ -547,6 +560,7 @@ async def handle_run_completion(payload: dict[str, Any]) -> dict[str, str]:
             reason_code,
             invocation_id=_invocation_id(payload),
             terminal_error=error_message if isinstance(error_message, str) else None,
+            trace_project=project if isinstance(project, str) else None,
         )
     except BaseException:
         if claim_key is not None:
