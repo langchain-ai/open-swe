@@ -173,6 +173,7 @@ const statusNames = [
   "Pending",
   "Status unavailable",
   "Changes Requested",
+  "Blocked",
   "Approved",
   "Reviewable",
 ] as const
@@ -1308,8 +1309,8 @@ describe("My PRs", () => {
     mount()
     await screen.findByText("Change 4")
     expect(cards().map(statuses)).toEqual([
-      ["Pending"],
-      ["Pending", "Approved"],
+      ["Pending", "Blocked"],
+      ["Pending", "Blocked", "Approved"],
       ["Draft", "Pending"],
       ["Conflicted", "Pending"],
     ])
@@ -1611,7 +1612,7 @@ describe("My PRs", () => {
     })
     mount()
     const card = (await screen.findByText("Change 1")).closest("li")!
-    expect(within(card).getByText("Review required")).toBeTruthy()
+    expect(within(card).getByText("Approval required")).toBeTruthy()
     expect(within(card).queryByText("Approved")).toBeNull()
     expect(within(card).queryByRole("button", { name: MERGE })).toBeNull()
   })
@@ -1652,7 +1653,7 @@ describe("My PRs", () => {
       ],
     })
     mount()
-    expect(await screen.findByText("Review required")).toBeTruthy()
+    expect(await screen.findByText("Approval required")).toBeTruthy()
     expect(screen.queryByText("Approved")).toBeNull()
     expect(screen.queryByText("Failing")).toBeNull()
     expect(screen.queryByRole("button", { name: "Fix up" })).toBeNull()
@@ -1913,7 +1914,7 @@ describe("My PRs", () => {
     openFilter("Filter by status")
     fireEvent.click(await screen.findByRole("option", { name: "Conflicted" }))
     expect(titles()).toEqual(["Change 2"])
-    fireEvent.click(screen.getByRole("option", { name: "Reviewable" }))
+    fireEvent.click(screen.getByRole("option", { name: "Blocked" }))
     expect(titles()).toEqual(["Change 2", "Change 1"])
     // Picking an option refocuses the filter on the next frame.
     await act(() => new Promise(requestAnimationFrame))
@@ -2035,7 +2036,7 @@ describe("My PRs", () => {
         pull(3, { ci: "failing", reviewDecision: "approved" }),
         pull(4, { reviewDecision: "changes_requested" }),
         pull(5, { reviewDecision: "approved" }),
-        pull(6),
+        pull(6, { mergeState: "clean" }),
       ],
     })
     mount()
@@ -2043,9 +2044,9 @@ describe("My PRs", () => {
     expect(cards().map(statuses)).toEqual([
       ["Draft", "Conflicted", "Failing"],
       ["Conflicted", "Failing"],
-      ["Failing", "Approved"],
+      ["Failing", "Blocked", "Approved"],
       ["Changes Requested"],
-      ["Approved"],
+      ["Blocked", "Approved"],
       ["Reviewable"],
     ])
   })

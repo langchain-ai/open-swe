@@ -99,7 +99,7 @@ export function RequestHumanReview({ pr }: { pr: OpenPullRequest }) {
             : null
   const requesting = requestReview.isPending && !active
   const label = active
-    ? "Review requested"
+    ? "Slack review open"
     : requesting
       ? "Requesting…"
       : requestReview.isError

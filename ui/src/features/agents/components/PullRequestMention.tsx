@@ -5,7 +5,6 @@ import { Link } from "@tanstack/react-router"
 import type { ComponentProps, ReactNode } from "react"
 
 import {
-  PR_STATE_STYLES,
   pullRequestState,
   pullRequestTone,
 } from "@/features/agents/components/ThreadPullRequests"
@@ -13,6 +12,10 @@ import type {
   AgentPullRequest,
   AgentPullRequestHealth,
 } from "@/features/agents/lib/types"
+import {
+  PULL_REQUEST_STATES,
+  PullRequestStatusBadges,
+} from "@/features/reviews/components/PullRequestStateBadge"
 import { cn } from "@/lib/utils"
 
 /** A pull request mentioned in chat: where it lives on GitHub and what the thread knows about it. */
@@ -90,6 +93,7 @@ export function PullRequestCard({
   const tone = pullRequest
     ? pullRequestTone(pullRequest, health)
     : "text-secondary"
+  const StateIcon = state ? PULL_REQUEST_STATES[state].icon : GitPullRequestIcon
   const title =
     pullRequest?.title ||
     (label && label !== href
@@ -107,7 +111,7 @@ export function PullRequestCard({
         aria-label={`Review ${repoFullName} pull request #${number} in Robin`}
         className="flex min-w-0 flex-1 items-center gap-space-3 rounded-lg px-space-2 py-space-1 transition-colors hover:bg-surface-level-1-hover"
       >
-        <GitPullRequestIcon
+        <StateIcon
           size={18}
           weight="regular"
           className={cn("shrink-0", tone)}
@@ -136,14 +140,13 @@ export function PullRequestCard({
           </span>
         </span>
         {state && (
-          <span
-            className={cn(
-              "shrink-0 rounded-full px-space-2 py-0.5 font-medium capitalize",
-              PR_STATE_STYLES[state]
-            )}
-          >
-            {state}
-          </span>
+          <PullRequestStatusBadges
+            repo={repoFullName}
+            number={number}
+            state={state}
+            queued={health?.inMergeQueue === true}
+            size="xs"
+          />
         )}
       </ReviewLink>
       <IconButton

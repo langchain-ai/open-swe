@@ -6,33 +6,91 @@ export function pullRequestKey(pr: { repo: string; number: number }) {
   return `${pr.repo}#${pr.number}`
 }
 
+/** How far a condition holds the PR back from merging. */
+export type ConditionTone = "ready" | "blocked" | "waiting" | "unknown"
+
+/** Everything a status pill, the status dot and the status sentence can say about an open PR, most urgent first. */
+const conditions = {
+  draft: { label: "Draft", color: "secondary", tone: "waiting" },
+  queued: { label: "Queued", color: "warning", tone: "waiting" },
+  conflicted: { label: "Conflicted", color: "error", tone: "blocked" },
+  failing: { label: "Failing", color: "error", tone: "blocked" },
+  changesRequested: {
+    label: "Changes Requested",
+    color: "error",
+    tone: "blocked",
+  },
+  checksMissing: { label: "Blocked", color: "error", tone: "blocked" },
+  approvalRequired: {
+    label: "Approval required",
+    color: "warning",
+    tone: "waiting",
+  },
+  pending: { label: "Pending", color: "warning", tone: "waiting" },
+  behind: { label: "Behind", color: "warning", tone: "waiting" },
+  blocked: { label: "Blocked", color: "error", tone: "blocked" },
+  unavailable: {
+    label: "Status unavailable",
+    color: "warning",
+    tone: "unknown",
+  },
+  approved: { label: "Approved", color: "success", tone: "ready" },
+} as const satisfies Record<
+  string,
+  { label: string; color: BadgeProps["color"]; tone: ConditionTone }
+>
+
+export type Condition = keyof typeof conditions
+
+/** The conditions an open PR is in, in the order the status sentence weighs them. */
+export function pullRequestConditions(pr: OpenPullRequest): Condition[] {
+  const holds: Record<Condition, boolean> = {
+    draft: pr.draft === true,
+    queued: pr.inMergeQueue === true,
+    conflicted: isConflicted(pr),
+    failing: hasFailingChecks(pr),
+    changesRequested: pr.reviewDecision === "changes_requested",
+    checksMissing: pr.missingChecks.length > 0,
+    approvalRequired: pr.reviewRequired && !pr.draft,
+    pending: pr.ci === "pending",
+    behind: pr.mergeState === "behind",
+    blocked: false,
+    // Nothing known to be wrong is not the same as known to be fine.
+    unavailable:
+      !pr.statusAvailable ||
+      (pr.ci === "unknown" && pr.reviewDecision === null),
+    approved: pr.reviewDecision === "approved" && !pr.reviewRequired,
+  }
+  // Optional checks can fail or run without being why GitHub refuses the merge.
+  const checksExplain = pr.requiredChecksPassing !== true
+  const explained = (Object.keys(holds) as Condition[]).some(
+    (condition) =>
+      holds[condition] &&
+      !["unavailable", "approved"].includes(condition) &&
+      (checksExplain || (condition !== "failing" && condition !== "pending"))
+  )
+  // GitHub blocks the merge for a reason nothing else names, such as a ruleset.
+  holds.blocked = pr.mergeState === "blocked" && !explained
+  return (Object.keys(conditions) as Condition[]).filter(
+    (condition) => holds[condition]
+  )
+}
+
 /** One pill per condition the PR is in; Reviewable only when none applies. */
 export function statusLabels(pr: OpenPullRequest): string[] {
   if (pr.detailsLoading) return ["Loading…"]
   if (pr.detailsError) return ["Could not load status"]
   const labels = [
-    ...(pr.draft ? ["Draft"] : []),
-    ...(pr.mergeable === false || pr.mergeState === "dirty"
-      ? ["Conflicted"]
-      : []),
-    ...(pr.ci === "failing"
-      ? ["Failing"]
-      : pr.ci === "pending"
-        ? ["Pending"]
-        : []),
-    // Nothing known to be wrong is not the same as known to be fine.
-    ...(!pr.statusAvailable ||
-    (pr.ci === "unknown" && pr.reviewDecision === null)
-      ? ["Status unavailable"]
-      : []),
-    ...(pr.reviewDecision === "changes_requested"
-      ? ["Changes Requested"]
-      : pr.reviewDecision === "approved" && !pr.reviewRequired
-        ? ["Approved"]
-        : []),
-    ...(pr.reviewRequired && !pr.draft ? ["Review required"] : []),
+    ...new Set(
+      pullRequestConditions(pr).map((condition) => conditions[condition].label)
+    ),
   ]
   return labels.length ? labels : ["Reviewable"]
+}
+
+/** The tone of a condition, for the status dot. */
+export function conditionTone(condition: Condition): ConditionTone {
+  return conditions[condition].tone
 }
 
 /** What a compact row adds under its pills: the specifics no pill names. */
@@ -50,13 +108,9 @@ export function statusDetail(pr: OpenPullRequest): string | null {
 }
 
 export const statusColors: Record<string, BadgeProps["color"]> = {
-  Conflicted: "error",
-  Failing: "error",
-  "Changes Requested": "error",
-  Approved: "success",
-  Pending: "warning",
-  "Review required": "warning",
-  "Status unavailable": "warning",
+  ...Object.fromEntries(
+    Object.values(conditions).map(({ label, color }) => [label, color])
+  ),
   Reviewable: "primary",
 }
 

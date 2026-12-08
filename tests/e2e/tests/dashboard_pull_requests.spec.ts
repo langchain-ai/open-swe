@@ -99,7 +99,7 @@ test.describe("thread pull requests", () => {
       await expect(card).toBeVisible({ timeout: 8000 });
     }).toPass({ timeout: 60_000 });
     await expect(card).toContainText("Add greet() helper");
-    await expect(card).toContainText("draft");
+    await expect(card).toContainText("Draft");
     const github = "Open fakeorg/demo#1 on GitHub";
     await expect(card.getByRole("link", { name: github })).toHaveAttribute(
       "href",
@@ -172,7 +172,7 @@ test.describe("thread pull requests", () => {
       "data-pr-tone",
       "text-success-secondary",
     );
-    await expect(summary).toContainText("draft");
+    await expect(summary).toContainText("Draft");
     await expect(fixButton).toHaveCount(0);
 
     await setPullRequestHealth(page, {
@@ -190,7 +190,7 @@ test.describe("thread pull requests", () => {
       "data-pr-tone",
       "text-success-secondary",
     );
-    await expect(summary).toContainText("open");
+    await expect(summary).toContainText("Reviewable");
     await expect(fixButton).toHaveCount(0);
     await page.waitForTimeout(1_000);
 

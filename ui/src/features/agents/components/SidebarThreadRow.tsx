@@ -28,8 +28,6 @@ import zIndices from "@langchain/macaw-components/utils/zIndices"
 import { CheckCircleIcon } from "@phosphor-icons/react/dist/ssr/CheckCircle"
 import { DotsThreeIcon } from "@phosphor-icons/react/dist/ssr/DotsThree"
 import { FolderIcon } from "@phosphor-icons/react/dist/ssr/Folder"
-import { GitMergeIcon } from "@phosphor-icons/react/dist/ssr/GitMerge"
-import { GitPullRequestIcon } from "@phosphor-icons/react/dist/ssr/GitPullRequest"
 import { RobotIcon } from "@phosphor-icons/react/dist/ssr/Robot"
 import { WarningCircleIcon } from "@phosphor-icons/react/dist/ssr/WarningCircle"
 import { Link, useMatch, useNavigate, useSearch } from "@tanstack/react-router"
@@ -65,6 +63,7 @@ import {
   useRenameAgentThread,
   useSetAgentThreadViewed,
 } from "@/features/agents/lib/queries"
+import { PULL_REQUEST_STATES } from "@/features/reviews/components/PullRequestStateBadge"
 import { reviewPageRoute } from "@/features/reviews/lib/reviewEntry"
 import { useQueryClient } from "@tanstack/react-query"
 import { cn } from "@/lib/utils"
@@ -80,24 +79,24 @@ const PR_STATE_META: Record<
   { icon: IconComponent; label: string; className: string }
 > = {
   draft: {
-    icon: GitPullRequestIcon,
+    icon: PULL_REQUEST_STATES.draft.icon,
     label: "Draft pull request",
-    className: "text-tertiary",
+    className: PULL_REQUEST_STATES.draft.text,
   },
   open: {
-    icon: GitPullRequestIcon,
+    icon: PULL_REQUEST_STATES.open.icon,
     label: "Open pull request",
-    className: "text-success-secondary",
+    className: PULL_REQUEST_STATES.open.text,
   },
   merged: {
-    icon: GitMergeIcon,
+    icon: PULL_REQUEST_STATES.merged.icon,
     label: "Merged pull request",
-    className: "text-purple",
+    className: PULL_REQUEST_STATES.merged.text,
   },
   closed: {
-    icon: GitPullRequestIcon,
+    icon: PULL_REQUEST_STATES.closed.icon,
     label: "Closed pull request",
-    className: "text-error-secondary",
+    className: PULL_REQUEST_STATES.closed.text,
   },
 }
 

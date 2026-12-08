@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock("@tanstack/react-query", () => ({
+  queryOptions: (options: unknown) => options,
   useQuery: () => ({
     data: {
       status: mocks.status,

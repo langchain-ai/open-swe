@@ -422,7 +422,7 @@ test.describe("Human review in Slack", () => {
       `/agents/reviews/${REPO.owner}/${REPO.repo}/${seeded.number}`,
     );
     const reviewRequested = page.getByRole("link", {
-      name: "Review requested",
+      name: "Slack review open",
       exact: true,
     });
     await expect(reviewRequested).toBeVisible();
@@ -683,7 +683,7 @@ test.describe("Human review in Slack", () => {
     ).toBeEnabled();
     await row.getByRole("button", { name: "Request review in Slack" }).click();
     await expect(
-      row.getByRole("link", { name: "Review requested" }),
+      row.getByRole("link", { name: "Slack review open" }),
     ).toBeVisible();
     const posted = await latestRequest(request);
     expect(posted.pr_number).toBe(seeded.number);
@@ -716,7 +716,7 @@ test.describe("Human review in Slack", () => {
     ).toBeEnabled();
     await row.getByRole("button", { name: "Request review in Slack" }).click();
     await expect(
-      row.getByRole("link", { name: "Review requested" }),
+      row.getByRole("link", { name: "Slack review open" }),
     ).toBeVisible();
     await expect
       .poll(async () => (await latestRequest(request)).pr_number)

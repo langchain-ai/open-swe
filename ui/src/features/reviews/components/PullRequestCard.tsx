@@ -41,7 +41,7 @@ const assignmentLabels: Partial<
     "May be assigned",
     "Robin may assign you this review if nobody claims it in time",
   ],
-  requested: ["Requested", "GitHub asks you to review this"],
+  requested: ["Needs your review", "GitHub asks you to review this"],
   mentioned: ["Mentioned", "Linked in a Slack thread that mentions you"],
   draft: ["Your draft", "Review it, then mark it ready"],
   speculative: ["Speculative", "Robin reviewed this; nobody asked you yet"],

@@ -1,7 +1,6 @@
 import { Link as MacawLink } from "@langchain/macaw-components/Link"
 import { CircularProgress } from "@langchain/macaw-components/CircularProgress"
 import { ArrowUpIcon, XIcon } from "@langchain/macaw-components/icons"
-import { Badge, type BadgeProps } from "@langchain/macaw-components/Badge"
 import { Button } from "@langchain/macaw-components/Button"
 import {
   DropdownMenu,
@@ -14,8 +13,6 @@ import { Skeleton } from "@/components/Skeleton"
 import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/ssr/ArrowSquareOut"
 import { CopyIcon } from "@phosphor-icons/react/dist/ssr/Copy"
 import { DotsThreeIcon } from "@phosphor-icons/react/dist/ssr/DotsThree"
-import { GitMergeIcon } from "@phosphor-icons/react/dist/ssr/GitMerge"
-import { GitPullRequestIcon } from "@phosphor-icons/react/dist/ssr/GitPullRequest"
 import { GithubLogoIcon } from "@phosphor-icons/react/dist/ssr/GithubLogo"
 import { KeyboardIcon } from "@phosphor-icons/react/dist/ssr/Keyboard"
 import { LinkIcon } from "@phosphor-icons/react/dist/ssr/Link"
@@ -29,6 +26,10 @@ import { cn, INHERITED_LINK } from "@/lib/utils"
 import { reportError } from "@/lib/errorReporting"
 import { useAppCommandControls } from "@/lib/appCommands"
 import { StatusPill } from "@/features/reviews/components/StatusPill"
+import {
+  PullRequestStateBadge,
+  type PullRequestState,
+} from "@/features/reviews/components/PullRequestStateBadge"
 import { ClosePullRequest } from "@/features/reviews/components/ClosePullRequest"
 import { ReviewButton } from "@/features/reviews/components/ReviewButton"
 import { copyPageLink, copyText } from "@/lib/copyText"
@@ -47,21 +48,15 @@ import { ReviewQueueControls, useReviewQueue } from "./ReviewQueue"
 import { NextStepAction, StandingDot, usePullRequestStanding } from "./Standing"
 import { INLINE_NAVIGATOR_QUERY, useReviewPage } from "./store"
 
-type PillState = ReviewDetail["pr"]["state"]
-
-const pillColor: Record<PillState, BadgeProps["color"]> = {
-  open: "success",
-  draft: "secondary",
-  merged: "primary",
-  closed: "error",
-}
-
 // The status is fresher than the detail once someone marks the PR ready.
 function pillState(
   detail: ReviewDetail,
   draft: boolean | null | undefined
-): PillState {
-  if (!isLive(detail)) return detail.pr.state
+): PullRequestState {
+  if (!isLive(detail))
+    return detail.pr.merged_at || detail.pr.state === "merged"
+      ? "merged"
+      : "closed"
   return (draft ?? detail.pr.state === "draft") ? "draft" : "open"
 }
 
@@ -146,16 +141,7 @@ export function Header({
           ) : live && status === undefined ? (
             <Skeleton className="h-5 w-16 shrink-0 rounded-full" />
           ) : state ? (
-            <Badge
-              size="xs"
-              color={pillColor[state]}
-              leftDecorator={
-                state === "merged" ? GitMergeIcon : GitPullRequestIcon
-              }
-              className="shrink-0 capitalize"
-            >
-              {state}
-            </Badge>
+            <PullRequestStateBadge state={state} size="xs" />
           ) : (
             !detailQuery.isError && (
               <Skeleton className="h-5 w-14 shrink-0 rounded-full" />

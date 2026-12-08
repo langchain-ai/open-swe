@@ -30,6 +30,10 @@ import type {
   ThreadFixScope,
 } from "@/features/agents/lib/types"
 import { SplitButton } from "@/components/SplitButton"
+import {
+  PULL_REQUEST_STATES,
+  PullRequestStatusBadges,
+} from "@/features/reviews/components/PullRequestStateBadge"
 import { cn } from "@/lib/utils"
 
 /** Surface for {@link PullRequestHoverCard}; the card sets its own width. */
@@ -39,13 +43,6 @@ export type ThreadFix = (
   pullRequest: AgentPullRequest,
   scope: ThreadFixScope
 ) => Promise<void> | void
-
-export const PR_STATE_STYLES: Record<AgentPullRequest["state"], string> = {
-  draft: "bg-surface-level-2 text-secondary",
-  open: "bg-success text-success-secondary",
-  merged: "bg-purple text-purple",
-  closed: "bg-error text-error-secondary",
-}
 
 function relativeAge(value: string | null): string {
   if (!value) return ""
@@ -95,10 +92,10 @@ export function pullRequestTone(
   health: AgentPullRequestHealth | undefined
 ): string {
   const state = pullRequestState(pullRequest, health)
-  if (state === "merged") return "text-brand-primary"
-  if (state === "closed") return "text-error-secondary"
+  if (state === "merged" || state === "closed")
+    return PULL_REQUEST_STATES[state].text
   if (hasActionableIssues(pullRequest, health)) return "text-warning-secondary"
-  if (state === "draft") return "text-secondary"
+  if (state === "draft") return PULL_REQUEST_STATES.draft.text
   if (
     !health?.statusAvailable ||
     !health.checksAvailable ||
@@ -352,8 +349,7 @@ export function PullRequestHoverCard({
 }) {
   const age = relativeAge(pullRequest.createdAt)
   const state = pullRequestState(pullRequest, health)
-  const queued =
-    state === "open" && (health?.inMergeQueue ?? inMergeQueue) === true
+  const queued = (health?.inMergeQueue ?? inMergeQueue) === true
 
   return (
     <div
@@ -361,31 +357,12 @@ export function PullRequestHoverCard({
       className="w-96 max-w-[calc(100vw-2rem)] space-y-space-3 p-space-1"
     >
       <div className="flex items-center gap-space-2 text-sm">
-        <span
-          className={cn(
-            "shrink-0 rounded-full px-space-2 py-space-1 text-xs font-medium",
-            queued
-              ? "inline-flex items-center gap-space-1 bg-warning text-warning-secondary"
-              : cn("capitalize", PR_STATE_STYLES[state])
-          )}
-        >
-          {queued ? (
-            <>
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 16 16"
-                width="16"
-                height="16"
-                fill="currentColor"
-              >
-                <path d="M3.75 4.5a1.25 1.25 0 1 0 0-2.5 1.25 1.25 0 0 0 0 2.5ZM3 7.75a.75.75 0 0 1 1.5 0v2.878a2.251 2.251 0 1 1-1.5 0Zm.75 5.75a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5Zm5-7.75a1.25 1.25 0 1 1-2.5 0 1.25 1.25 0 0 1 2.5 0Zm5.75 2.5a2.25 2.25 0 1 1-4.5 0 2.25 2.25 0 0 1 4.5 0Zm-1.5 0a.75.75 0 1 0-1.5 0 .75.75 0 0 0 1.5 0Z" />
-              </svg>
-              Queued
-            </>
-          ) : (
-            state
-          )}
-        </span>
+        <PullRequestStatusBadges
+          repo={pullRequest.repoFullName}
+          number={pullRequest.number}
+          state={state}
+          queued={queued}
+        />
         <span className="min-w-0 truncate text-secondary">
           {pullRequest.repoFullName} #{pullRequest.number}
         </span>
@@ -439,13 +416,15 @@ export function PullRequestHoverCard({
 export function PullRequestNumber({
   number,
   tone = "text-secondary",
+  icon: Icon = GitPullRequestIcon,
 }: {
   number: number
   tone?: string
+  icon?: typeof GitPullRequestIcon
 }) {
   return (
     <>
-      <GitPullRequestIcon
+      <Icon
         aria-hidden
         size={14}
         weight="regular"
@@ -505,7 +484,11 @@ function PullRequestLink({
             data-pr-tone={tone}
             className="flex min-w-0 flex-1 items-center gap-space-2 overflow-hidden rounded-lg px-space-2 py-space-1 transition-colors hover:bg-surface-level-1-hover"
           >
-            <PullRequestNumber number={pullRequest.number} tone={tone} />
+            <PullRequestNumber
+              number={pullRequest.number}
+              tone={tone}
+              icon={PULL_REQUEST_STATES[state].icon}
+            />
             <span className="min-w-0 flex-1 truncate">{pullRequest.title}</span>
             <span className="flex shrink-0 items-center gap-space-2 @xl:gap-space-3">
               <HealthSummary health={health} />
@@ -517,14 +500,14 @@ function PullRequestLink({
                   -{pullRequest.diffStats.deletions}
                 </span>
               </span>
-              <span
-                className={cn(
-                  "rounded-full px-space-2 py-0.5 font-medium capitalize",
-                  PR_STATE_STYLES[state]
-                )}
-              >
-                {state}
-              </span>
+              <PullRequestStatusBadges
+                repo={pullRequest.repoFullName}
+                number={pullRequest.number}
+                state={state}
+                queued={health?.inMergeQueue === true}
+                size="xs"
+                compact
+              />
             </span>
           </Link>
         </HoverCardTrigger>

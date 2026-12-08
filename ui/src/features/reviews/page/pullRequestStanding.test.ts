@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { OpenPullRequest, ReviewDetail } from "@/lib/api"
+import { statusLabels } from "@/features/reviews/lib/status"
 import { pullRequestStanding } from "./pullRequestStanding"
 
 const detail = {
@@ -23,6 +24,7 @@ const status = (mergeState: string) =>
     missingChecks: [],
     reviewRequired: false,
     reviewDecision: "approved",
+    statusAvailable: true,
     unresolvedThreads: 0,
   }) as unknown as OpenPullRequest
 
@@ -46,6 +48,23 @@ describe("pullRequestStanding", () => {
       pullRequestStanding(detail, { ...queued, ci: "pending" }, "a", null)
         .headline
     ).toBe("In merge queue.")
+  })
+
+  it("takes its tone from the first status pill", () => {
+    const pending = {
+      ...status("blocked"),
+      ci: "pending",
+      reviewRequired: true,
+      reviewDecision: "none",
+    } as OpenPullRequest
+    expect(statusLabels(pending)[0]).toBe("Approval required")
+    const standing = pullRequestStanding(detail, pending, "a", null)
+    expect(standing.tone).toBe("waiting")
+    expect(standing.headline).toBe("Waiting on an approval.")
+    const unreadable = { ...status("clean"), statusAvailable: false }
+    expect(pullRequestStanding(detail, unreadable, "a", null).tone).toBe(
+      "unknown"
+    )
   })
 
   it("does not claim readiness while GitHub blocks the merge", () => {

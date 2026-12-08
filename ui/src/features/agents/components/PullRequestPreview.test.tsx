@@ -34,7 +34,7 @@ it.each([
     state: "open",
     draft: false,
     queued: null,
-    expectedState: "open",
+    expectedState: "Open",
   },
   {
     withProvider: true,
@@ -48,14 +48,14 @@ it.each([
     state: "closed",
     draft: true,
     queued: true,
-    expectedState: "closed",
+    expectedState: "Closed",
   },
   {
     withProvider: false,
     state: "open",
     draft: true,
     queued: true,
-    expectedState: "draft",
+    expectedState: "Draft",
   },
 ])(
   "loads metadata-only previews: $state, draft=$draft, queued=$queued",
@@ -112,14 +112,10 @@ it.each([
     await waitFor(() =>
       expect(screen.getByText("Linked pull request")).toBeTruthy()
     )
-    const badge = screen.getByText(expectedState)
-    const shouldShowQueue = expectedState === "Queued"
+    expect(screen.getByText(expectedState)).toBeTruthy()
     expect(screen.queryAllByText("Queued")).toHaveLength(
-      shouldShowQueue ? 1 : 0
+      expectedState === "Queued" ? 1 : 0
     )
-    expect(
-      badge.querySelectorAll('svg[aria-hidden="true"][width="16"][height="16"]')
-    ).toHaveLength(shouldShowQueue ? 1 : 0)
     expect(screen.getByText("feature")).toBeTruthy()
     expect(screen.queryByText("Loading PR health…")).toBeNull()
     expect(screen.queryByText(/GitHub health.*unavailable/)).toBeNull()

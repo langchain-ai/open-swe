@@ -1,7 +1,7 @@
 import { expect, it } from "vitest"
 
 import type { OpenPullRequest } from "@/lib/api"
-import { canAttemptMerge, mergesLater } from "./status"
+import { canAttemptMerge, mergesLater, statusLabels } from "./status"
 
 const pr = (fields: Partial<OpenPullRequest>) =>
   ({
@@ -10,9 +10,39 @@ const pr = (fields: Partial<OpenPullRequest>) =>
     mergeState: "clean",
     ci: "passing",
     reviewRequired: false,
+    reviewDecision: "none",
     requiredChecksPassing: true,
+    missingChecks: [],
+    statusAvailable: true,
     ...fields,
   }) as OpenPullRequest
+
+it.each([
+  [
+    { inMergeQueue: true, reviewDecision: "approved" as const },
+    ["Queued", "Approved"],
+  ],
+  [{ mergeState: "behind" }, ["Behind"]],
+  [{ mergeState: "blocked" }, ["Blocked"]],
+  [
+    { mergeState: "blocked", reviewDecision: "approved" as const },
+    ["Blocked", "Approved"],
+  ],
+  [{ mergeState: "blocked", reviewRequired: true }, ["Approval required"]],
+  [{ missingChecks: ["E2E"] }, ["Blocked"]],
+  [{ mergeState: "blocked", ci: "pending" as const }, ["Pending", "Blocked"]],
+  [
+    {
+      mergeState: "blocked",
+      ci: "pending" as const,
+      requiredChecksPassing: false,
+    },
+    ["Pending"],
+  ],
+  [{ mergeState: "clean" }, ["Reviewable"]],
+])("labels %o as %o", (fields, labels) => {
+  expect(statusLabels(pr(fields))).toEqual(labels)
+})
 
 it.each([
   [{}, false],

@@ -3,9 +3,12 @@ import { parseScrollAnchor } from "./lib/scrollAnchor"
 export type ReviewSort = "updatedAt" | "createdAt"
 export const reviewStatuses = [
   "Draft",
+  "Queued",
   "Conflicted",
   "Failing",
+  "Blocked",
   "Pending",
+  "Behind",
   "Reviewable",
   "Approved",
   "Changes Requested",

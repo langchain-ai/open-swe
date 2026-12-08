@@ -129,7 +129,7 @@ it.each([
     expect(request).toHaveBeenCalledTimes(1)
     expect(request).toHaveBeenCalledWith(pr, "C0123456789")
     expect(
-      screen.queryByRole("button", { name: "Review requested" })
+      screen.queryByRole("button", { name: "Slack review open" })
     ).toBeNull()
     await act(async () => {
       client.setQueryData(["human-review-availability", pr.repo, pr.number], {
@@ -140,7 +140,7 @@ it.each([
       })
     })
     const requested = await screen.findByRole(permalink ? "link" : "button", {
-      name: "Review requested",
+      name: "Slack review open",
     })
     expect(requested.getAttribute("aria-busy")).toBe("false")
     expectOpensInSlack(requested, permalink)
@@ -158,7 +158,7 @@ it.each([
     )
     expectOpensInSlack(
       await screen.findByRole(permalink ? "link" : "button", {
-        name: "Review requested",
+        name: "Slack review open",
       }),
       permalink
     )
@@ -219,7 +219,7 @@ it.each([
     )
     const role = permalink ? "link" : "button"
     expectOpensInSlack(
-      await screen.findByRole(role, { name: "Review requested" }),
+      await screen.findByRole(role, { name: "Slack review open" }),
       permalink
     )
     expect(screen.queryByRole("button", { name: "Choose channel" })).toBeNull()
@@ -230,11 +230,11 @@ it.each([
       focusManager.setFocused(true)
     })
     expectOpensInSlack(
-      screen.getByRole(role, { name: "Review requested" }),
+      screen.getByRole(role, { name: "Slack review open" }),
       permalink
     )
     expect(
-      screen.getByRole(role, { name: "Review requested" }).closest("[title]")
+      screen.getByRole(role, { name: "Slack review open" }).closest("[title]")
     ).toBeNull()
     if (awaiting_ready) {
       fireEvent.click(
@@ -361,7 +361,7 @@ it.each([
         </QueryClientProvider>
       )
       await screen.findByRole(permalink ? "link" : "button", {
-        name: "Review requested",
+        name: "Slack review open",
       })
       expect(
         screen.queryByRole("button", { name: "Retry review status" })
@@ -389,7 +389,7 @@ it.each([
         await screen.findByRole("button", { name: "Request review in Slack" })
       )
       // The replacement request returns a card link, so the control opens Slack.
-      await screen.findByRole("link", { name: "Review requested" })
+      await screen.findByRole("link", { name: "Slack review open" })
       expect(request).toHaveBeenCalledWith(pr, "")
       expect(errorToast).not.toHaveBeenCalled()
     } finally {
@@ -473,7 +473,7 @@ it("recovers channel selection when availability is invalidated", async () => {
   fireEvent.click(
     screen.getByRole("button", { name: "Request review in Slack" })
   )
-  await screen.findByRole("button", { name: "Review requested" })
+  await screen.findByRole("button", { name: "Slack review open" })
   await act(() =>
     client.invalidateQueries({
       queryKey: ["human-review-availability", pr.repo, pr.number],

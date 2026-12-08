@@ -3,19 +3,14 @@ import { sameLogin } from "@/features/reviews/lib/logins"
 import {
   canAttemptMerge,
   canUpdateBranch,
-  hasFailingChecks,
-  isConflicted,
+  conditionTone,
+  pullRequestConditions,
+  type ConditionTone,
 } from "@/features/reviews/lib/status"
 import { openFindingCounts } from "./findings"
 import { plural } from "./text"
 
-export type StandingTone =
-  | "ready"
-  | "blocked"
-  | "waiting"
-  | "merged"
-  | "closed"
-  | "unknown"
+export type StandingTone = ConditionTone | "merged" | "closed"
 
 export type NextStep =
   | { kind: "merge" }
@@ -97,103 +92,113 @@ export function pullRequestStanding(
       opens: "conversations",
     })
 
-  if (status.draft)
-    return {
-      tone: "waiting",
-      headline: "Still a draft.",
-      details,
-      next: { kind: "mark-ready" },
-    }
-  if (status.inMergeQueue)
-    return {
-      tone: "waiting",
-      headline: "In merge queue.",
-      details,
-      next: canAttemptMerge(status) ? { kind: "merge" } : null,
-    }
-  if (isConflicted(status))
-    return {
-      tone: "blocked",
-      headline: `Conflicts with ${detail.pr.base_ref}.`,
-      details,
-      next: { kind: "agent" },
-    }
-  if (hasFailingChecks(status))
-    return {
-      tone: "blocked",
-      headline: `${plural(status.failingChecks.length || 1, "check")} failing.`,
-      details,
-      next: { kind: "agent" },
-    }
-  if (status.reviewDecision === "changes_requested")
-    return {
-      tone: "blocked",
-      headline: "Changes requested.",
-      details,
-      next: isAuthor && conversations.current > 0 ? { kind: "agent" } : null,
-    }
-  if (status.missingChecks.length)
-    return {
-      tone: "blocked",
-      headline: `${plural(status.missingChecks.length, "required check")} never reported.`,
-      details,
-      next: null,
-    }
-  if (status.reviewRequired) {
-    const askedOfViewer = detail.pr.requested_reviewers.some((reviewer) =>
-      sameLogin(reviewer.login, viewer)
-    )
-    return {
-      tone: "waiting",
-      headline: askedOfViewer
-        ? "Waiting on your review."
-        : "Waiting on a review.",
-      details,
-      next: isAuthor ? { kind: "request-review" } : null,
-    }
-  }
-  if (status.ci === "pending")
-    return {
-      tone: "waiting",
-      headline: "Checks are running.",
-      details,
-      next: canAttemptMerge(status) ? { kind: "merge" } : null,
-    }
-  if (status.mergeState === "behind")
-    return {
-      tone: "waiting",
-      headline: `Behind ${detail.pr.base_ref}.`,
-      details,
-      next: canUpdateBranch(status) ? { kind: "update-branch" } : null,
-    }
-  if (canAttemptMerge(status)) {
-    // GitHub would merge it, but someone still has something to say about it.
-    const outstanding =
-      bugs > 0
-        ? plural(bugs, "bug")
-        : flags > 0
-          ? plural(flags, "flag")
-          : conversations.current > 0
-            ? plural(conversations.current, "open conversation")
-            : null
-    const approved = status.reviewDecision === "approved"
-    if (status.mergeState === "blocked")
+  const [first] = pullRequestConditions(status)
+  const tone = first ? conditionTone(first) : "ready"
+  switch (first) {
+    case "draft":
       return {
-        tone: "blocked",
-        headline: `${approved ? "Approved, but" : "Open, but"} GitHub is blocking the merge.`,
+        tone,
+        headline: "Still a draft.",
         details,
-        next: { kind: "merge" },
+        next: { kind: "mark-ready" },
       }
-    return {
-      tone: outstanding ? "waiting" : "ready",
-      headline: outstanding
-        ? `${approved ? "Approved" : "Mergeable"}, with ${outstanding} still open.`
-        : approved
-          ? "Approved and ready to merge."
-          : "Ready to merge.",
-      details,
-      next: { kind: "merge" },
+    case "queued":
+      return {
+        tone,
+        headline: "In merge queue.",
+        details,
+        next: canAttemptMerge(status) ? { kind: "merge" } : null,
+      }
+    case "conflicted":
+      return {
+        tone,
+        headline: `Conflicts with ${detail.pr.base_ref}.`,
+        details,
+        next: { kind: "agent" },
+      }
+    case "failing":
+      return {
+        tone,
+        headline: `${plural(status.failingChecks.length || 1, "check")} failing.`,
+        details,
+        next: { kind: "agent" },
+      }
+    case "changesRequested":
+      return {
+        tone,
+        headline: "Changes requested.",
+        details,
+        next: isAuthor && conversations.current > 0 ? { kind: "agent" } : null,
+      }
+    case "checksMissing":
+      return {
+        tone,
+        headline: `${plural(status.missingChecks.length, "required check")} never reported.`,
+        details,
+        next: null,
+      }
+    case "approvalRequired": {
+      const askedOfViewer = detail.pr.requested_reviewers.some((reviewer) =>
+        sameLogin(reviewer.login, viewer)
+      )
+      return {
+        tone,
+        headline: askedOfViewer
+          ? "Waiting on your review."
+          : "Waiting on an approval.",
+        details,
+        next: isAuthor ? { kind: "request-review" } : null,
+      }
     }
+    case "pending":
+      return {
+        tone,
+        headline: "Checks are running.",
+        details,
+        next: canAttemptMerge(status) ? { kind: "merge" } : null,
+      }
+    case "behind":
+      return {
+        tone,
+        headline: `Behind ${detail.pr.base_ref}.`,
+        details,
+        next: canUpdateBranch(status) ? { kind: "update-branch" } : null,
+      }
+    case "blocked":
+      return {
+        tone,
+        headline: `${status.reviewDecision === "approved" ? "Approved, but" : "Open, but"} GitHub is blocking the merge.`,
+        details,
+        next: canAttemptMerge(status) ? { kind: "merge" } : null,
+      }
+    case "unavailable":
+      return {
+        tone,
+        headline: "Open. Some of its status couldn't be read from GitHub.",
+        details,
+        next: canAttemptMerge(status) ? { kind: "merge" } : null,
+      }
   }
-  return { tone: "unknown", headline: "Open.", details, next: null }
+  if (!canAttemptMerge(status))
+    return { tone: "unknown", headline: "Open.", details, next: null }
+  // GitHub would merge it, but someone still has something to say about it.
+  const outstanding =
+    bugs > 0
+      ? plural(bugs, "bug")
+      : flags > 0
+        ? plural(flags, "flag")
+        : conversations.current > 0
+          ? plural(conversations.current, "open conversation")
+          : null
+  const approved = first === "approved"
+  return {
+    tone: outstanding ? "waiting" : "ready",
+    headline: outstanding
+      ? `${approved ? "Approved" : "Mergeable"}, with ${outstanding} still open.`
+      : approved
+        ? "Approved and ready to merge."
+        : "Ready to merge.",
+    details,
+    next: { kind: "merge" },
+  }
 }
