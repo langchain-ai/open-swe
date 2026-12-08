@@ -6,6 +6,7 @@ from uuid import uuid7
 
 import httpx2
 import pytest
+from runtime_api.slack import SlackNotice
 
 from openswe import baby_sit
 from openswe.github import app as github_app
@@ -331,7 +332,7 @@ async def test_an_in_flight_failure_dispatch_holds_off_every_other_watch_writer(
     assert await baby_sit.WATCHES.get("acme/repo#7") is None
 
 
-@pytest.mark.parametrize("card_state", ["none", "ready", "draft", "other_thread"])
+@pytest.mark.parametrize("card_state", ["none", "ready", "draft", "other_thread", "posted"])
 async def test_green_webhook_keeps_watching_without_waking_for_draft_card(
     registry_db: None, monkeypatch: pytest.MonkeyPatch, card_state: str
 ) -> None:
@@ -340,8 +341,8 @@ async def test_green_webhook_keeps_watching_without_waking_for_draft_card(
         HumanReviewRequest(
             pull_request_id=uuid7(),
             head_sha="head-1",
-            kind="expedited",
-            thread_id="other-thread" if card_state == "other_thread" else "thread-1",
+            kind="posted" if card_state == "posted" else "expedited",
+            thread_id={"posted": "", "other_thread": "other-thread"}.get(card_state, "thread-1"),
             awaiting_ready=card_state in {"draft", "other_thread"},
         )
         if card_state != "none"
@@ -551,6 +552,10 @@ async def test_record_retry_caps_attempts_and_deduplicates_flake_alert(
             evidence="runner timeout",
         )
     assert notify.await_count == 1
+    assert notify.await_args is not None
+    notice = notify.await_args.kwargs["notice"]
+    assert isinstance(notice, SlackNotice)
+    assert notice.kind == "baby_sit_flaky"
 
 
 async def test_new_head_resets_retry_budget(

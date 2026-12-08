@@ -11,6 +11,7 @@ from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
+from runtime_api.slack import SlackNotice
 from sqlalchemy import Row, Select, func, literal, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 
@@ -477,7 +478,9 @@ async def stop_watch(key: str, *, thread_id: str) -> bool:
         return True
 
 
-async def _notify_watch(watch: BabySitWatch, message: str) -> bool:
+async def _notify_watch(
+    watch: BabySitWatch, message: str, *, notice: SlackNotice | None = None
+) -> bool:
     """Post ``message`` where the watch was started, unless an expedited card owns that thread.
 
     An expedited review's thread only ever carries its card; returning ``False``
@@ -492,7 +495,9 @@ async def _notify_watch(watch: BabySitWatch, message: str) -> bool:
     try:
         destination = context.slack_location
         if destination is not None:
-            return await post_slack_thread_reply(destination[0], destination[1], message)
+            return await post_slack_thread_reply(
+                destination[0], destination[1], message, notice=notice
+            )
         issue_number = context.github_issue.number if context.github_issue else None
         if issue_number is None:
             configured_number = watch.run_config.get("pr_number")
@@ -553,7 +558,11 @@ async def _review_card(watch: BabySitWatch) -> HumanReviewRequest | None:
         logger.warning("Expedited review lookup failed for %s", watch.key, exc_info=True)
         return None
     return (
-        approval if approval is not None and approval.thread_id in {"", watch.thread_id} else None
+        approval
+        if approval is not None
+        and approval.kind == "expedited"
+        and approval.thread_id in {"", watch.thread_id}
+        else None
     )
 
 
@@ -895,5 +904,6 @@ async def record_retry(
                 f"• Evidence: {_escape_slack(clean_evidence)}\n"
                 f"• Rerun: {retries}/{MAX_RETRIES_PER_HEAD}\n"
                 f"• {check_text}",
+                notice=SlackNotice(kind="baby_sit_flaky", key=alert_key),
             )
         return {"success": True, "retry_count": retries, "alerted": first_alert}
