@@ -558,6 +558,7 @@ async def _thread_summary(
     owner_ids: Mapping[str, str] | None = None,
     include_automation_capability: bool = True,
     stored_diff_stats: bool = True,
+    trace_project: str | None = None,
 ) -> dict[str, Any]:
     """The thread's dashboard summary; ``stored_diff_stats=False`` leaves stored PR line counts to the caller."""
     metadata = thread_metadata(thread)
@@ -601,7 +602,11 @@ async def _thread_summary(
         metadata, saved, viewer_login, _thread_run_id(metadata, latest_run_id)
     )
     viewed_at = read_position.viewed_at
-    trace_url = await get_langsmith_trace_url(thread_id) if isinstance(thread_id, str) else None
+    trace_url = (
+        await get_langsmith_trace_url(thread_id, trace_project)
+        if isinstance(thread_id, str)
+        else None
+    )
 
     browser = ThreadBrowser.of(metadata)
     raw_sandbox_id = metadata.get("sandbox_id")

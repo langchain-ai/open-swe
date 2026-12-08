@@ -39,6 +39,7 @@ from openswe.threads.runtimes import (
     RUNTIMES,
     ChannelThreadError,
     ChannelWrite,
+    MdaRun,
     MdaRuntime,
     now_ms,
 )
@@ -516,8 +517,6 @@ class ThreadStore:
     async def trace_project(self, thread_id: str) -> str:
         """The project the thread's latest run traced into, as its start recorded it, so
         links follow a routed thread even after its owner's groups or the routing change."""
-        from openswe.utils.tracing import default_trace_project
-
         try:
             thread = await self.get(thread_id)
             run = (
@@ -528,15 +527,21 @@ class ThreadStore:
         except Exception:  # noqa: BLE001
             logger.debug("Could not read the latest trace project", exc_info=True)
             run = None
+        return self.trace_project_of(run)
+
+    @staticmethod
+    def trace_project_of(run: MdaRun | None) -> str:
+        from openswe.utils.tracing import default_trace_project
+
         project = run.metadata.get(TRACE_PROJECT_KEY) if run is not None else None
         return project if isinstance(project, str) and project else default_trace_project()
 
     async def with_latest_run(self, thread: IndexedThread) -> IndexedThread:
-        """The thread with its latest run's id and status in its metadata, as its runtime reports them.
+        refreshed, _ = await self.read_latest_run(thread)
+        return refreshed
 
-        A changed run is recorded in the index too. When the runtime can't be read, the
-        thread comes back as the index has it.
-        """
+    async def read_latest_run(self, thread: IndexedThread) -> tuple[IndexedThread, MdaRun | None]:
+        """Read the latest run and record its id and status in the thread index."""
         try:
             run = await RUNTIMES.runs_on(thread.runtime).latest_run(thread.thread_id)
         except Exception:
@@ -545,15 +550,15 @@ class ThreadStore:
                 extra={"thread_id": thread.thread_id},
                 exc_info=True,
             )
-            return thread
+            return thread, None
         if run is None:
-            return thread
+            return thread, None
         latest: dict[str, JsonValue] = {
             "latest_run_id": run.run_id,
             "latest_run_status": run.status,
         }
         if all(thread.metadata.get(key) == value for key, value in latest.items()):
-            return thread
+            return thread, run
         try:
             await self.update(thread.thread_id, latest)
         except Exception:
@@ -563,7 +568,7 @@ class ThreadStore:
                 extra={"thread_id": thread.thread_id},
                 exc_info=True,
             )
-        return thread.model_copy(update={"metadata": {**thread.metadata, **latest}})
+        return thread.model_copy(update={"metadata": {**thread.metadata, **latest}}), run
 
     async def command(self, thread_id: str, body: bytes) -> CommandReply:
         """Answer one of protocol v2's other commands as the thread's runtime does: neither

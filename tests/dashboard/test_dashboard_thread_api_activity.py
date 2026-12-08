@@ -13,7 +13,9 @@ from openswe.threads import handlers as thread_api
 from openswe.threads import listing, routes, store
 from openswe.threads.principals import Principal, require_principal
 from openswe.threads.runtimes import MdaRun
+from openswe.trace_metadata import TRACE_PROJECT_KEY
 from openswe.users.models import User, UserIdentity
+from openswe.utils import langsmith as langsmith_utils
 from tests.conftest import ThreadStoreOverClient, patch_thread_module
 
 pytestmark = pytest.mark.usefixtures("registry_db")
@@ -117,9 +119,28 @@ async def test_detail_records_a_run_that_finished_since_the_index_saw_it(monkeyp
     )
     client.serve(monkeypatch)
 
+    latest = AsyncMock(
+        return_value=MdaRun.model_validate(
+            {
+                "run_id": "run-1",
+                "status": "success",
+                "created_at": "2026-11-01T00:00:00Z",
+                "metadata": {TRACE_PROJECT_KEY: "routed"},
+            }
+        )
+    )
+    monkeypatch.setattr(client.runs, "latest_run", latest)
+
+    async def project_url(project: str | None) -> str:
+        return f"https://smith.langchain.com/projects/{project}"
+
+    monkeypatch.setattr(langsmith_utils, "_compose_langsmith_project_url", project_url)
+
     result = await thread_api.get_dashboard_thread("tid", "octocat")
 
     assert result["status"] == "finished"
+    assert result["traceUrl"] == "https://smith.langchain.com/projects/routed/t/tid"
+    latest.assert_awaited_once_with("tid")
     # What the sidebar and the commands proxy read until the next refresh.
     assert client.threads.updates == [{"latest_run_id": "run-1", "latest_run_status": "success"}]
 

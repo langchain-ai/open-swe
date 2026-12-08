@@ -146,9 +146,11 @@ async def get_dashboard_thread(
     # `GET …/state` → `stream.messages`), so the detail endpoint returns
     # metadata only — no server-side message conversion.
     with phase(record, "runs_list"):
-        thread = await THREADS.with_latest_run(indexed)
+        thread, run = await THREADS.read_latest_run(indexed)
     with phase(record, "summary"):
-        summary = await _thread_summary(thread.as_langgraph(), viewer_login=login)
+        summary = await _thread_summary(
+            thread.as_langgraph(), viewer_login=login, trace_project=THREADS.trace_project_of(run)
+        )
     with phase(record, "subagents"):
         await attach_task_workers(client, [summary], login, email)
     return summary
