@@ -60,6 +60,19 @@ describe("RepositoryLabels search", () => {
       ["go/go-client", "tools/go-client-example"],
     ],
     ["acme/c", ["acme/tools", "acme/client"], ["acme/client"]],
+    [
+      "deep",
+      [
+        "acme/deep-agents-subagent-evals",
+        "acme/deepagents-example",
+        "acme/deepagents",
+      ],
+      [
+        "acme/deepagents",
+        "acme/deepagents-example",
+        "acme/deep-agents-subagent-evals",
+      ],
+    ],
   ])("ranks %s by repository name", (query, repos, expected) => {
     expect(
       new RepositoryLabels(repos).rank(repos, query, (name) => name)

@@ -283,7 +283,9 @@ const openFilter = (name: string) =>
 const repoListOptions = () =>
   within(screen.getByRole("listbox", { name: /Filter by repository/ }))
     .getAllByRole("option")
-    .map((option) => option.textContent)
+    .map((option) =>
+      option.querySelector("[aria-label]")?.getAttribute("aria-label")
+    )
 const repoOptions = async () => {
   openFilter("Filter by repository")
   await screen.findByRole("listbox", { name: /Filter by repository/ })

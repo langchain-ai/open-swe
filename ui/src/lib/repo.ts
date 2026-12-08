@@ -14,14 +14,17 @@ export class RepositoryLabels {
     return this.score(fullName, query) > 0
   }
 
-  /** Keeps matching items, best first: the repository name, then the owner, then typos. */
+  /** Keeps matching items, best first: the repository name, then the owner, then typos; shorter names win ties. */
   rank<T>(
     items: ReadonlyArray<T>,
     query: string,
     fullName: (item: T) => string
   ): Array<T> {
-    return FuzzySearch.rankBy(items, (item) =>
-      this.score(fullName(item), query)
+    return FuzzySearch.rankBy(
+      items,
+      (item) => this.score(fullName(item), query),
+      (left, right) =>
+        this.nameOf(fullName(left)).length - this.nameOf(fullName(right)).length
     )
   }
 
@@ -48,8 +51,18 @@ export class RepositoryLabels {
   }
 
   label(fullName: string): string {
+    const owner = this.ownerOf(fullName)
+    return owner ? fullName : this.nameOf(fullName)
+  }
+
+  /** The owner to show beside the name, or null when every repository shares it. */
+  ownerOf(fullName: string): string | null {
     const [owner, name] = fullName.split("/")
-    return name && owner?.toLowerCase() === this.owner ? name : fullName
+    return name && owner && owner.toLowerCase() !== this.owner ? owner : null
+  }
+
+  nameOf(fullName: string): string {
+    return fullName.split("/")[1] || fullName
   }
 }
 

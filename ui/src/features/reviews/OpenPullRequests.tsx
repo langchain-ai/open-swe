@@ -315,7 +315,7 @@ export function OpenPullRequests({
           value={search}
           onChange={(next) => onFiltersChange({ q: next || undefined }, true)}
         />
-        <div className={cn("shrink-0", railed ? "min-w-0 flex-1" : "w-48")}>
+        <div className={cn("shrink-0", railed ? "min-w-0 flex-1" : "w-72")}>
           <Typeahead
             multiple
             disableCloseOnSelect
@@ -336,11 +336,7 @@ export function OpenPullRequests({
             options={repoNames}
             getOptionLabel={(name) => repoLabels.label(name)}
             renderOption={(name, { selected: isSelected }) => {
-              const label = repoLabels.label(name)
-              const middle = Math.max(
-                Math.ceil(label.length / 2),
-                label.length - 16
-              )
+              const owner = repoLabels.ownerOf(name)
               return (
                 <>
                   <Icon
@@ -352,18 +348,29 @@ export function OpenPullRequests({
                       isSelected ? "opacity-100" : "opacity-0"
                     )}
                   />
-                  <Text
-                    as="span"
-                    variant="sm"
-                    className="flex min-w-0 flex-1 overflow-hidden leading-4 tracking-normal whitespace-nowrap"
+                  <span
+                    className="flex min-w-0 flex-1 items-baseline gap-space-2 whitespace-nowrap"
                     title={name}
-                    aria-label={label}
+                    aria-label={repoLabels.label(name)}
                   >
-                    <span className="min-w-0 truncate">
-                      {label.slice(0, middle)}
-                    </span>
-                    <span className="shrink-0">{label.slice(middle)}</span>
-                  </Text>
+                    <Text
+                      as="span"
+                      variant="sm"
+                      className="min-w-0 truncate leading-4 tracking-normal"
+                    >
+                      {repoLabels.nameOf(name)}
+                    </Text>
+                    {owner && (
+                      <Text
+                        as="span"
+                        variant="xs"
+                        color="tertiary"
+                        className="ml-auto min-w-0 shrink-[100] truncate"
+                      >
+                        {owner}
+                      </Text>
+                    )}
+                  </span>
                 </>
               )
             }}
