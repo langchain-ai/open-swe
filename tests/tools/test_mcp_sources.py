@@ -250,6 +250,7 @@ async def test_deferred_discovery_is_resolved_and_called_under_the_same_run_gran
     discovery = asyncio.create_task(
         server.AgentMcpCatalog.discover(
             "thread",
+            {},
             RunConfig.parse({}),
             server._credential_scope({}),
             listing_wait=1,

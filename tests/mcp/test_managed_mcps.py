@@ -1364,7 +1364,7 @@ async def test_alert_only_bot_tools_load_only_in_a_named_bots_own_thread(monkeyp
         )
 
     tools = runtime.MCPTools(
-        [tool("homebase_bot_data_planes_recover"), tool("homebase_bot_crons_list")]
+        [tool("homebase_dev_data_planes_recover"), tool("homebase_dev_crons_list")]
     )
     alerts = RunConfig(source="slack", slack_thread={"channel_id": "CALERTS", "thread_ts": "1.0"})
     elsewhere = RunConfig(source="slack", slack_thread={"channel_id": "COTHER", "thread_ts": "1.0"})
@@ -1376,14 +1376,166 @@ async def test_alert_only_bot_tools_load_only_in_a_named_bots_own_thread(monkeyp
         return [t.name for t in await managed.BotTools.for_run(tools, cfg)]
 
     # Nothing names the alert channel, so no run gets them.
-    assert await names(alerts) == ["mcp_lmt_homebase_bot_crons_list"]
+    assert await names(alerts) == ["mcp_lmt_homebase_dev_crons_list"]
 
     monkeypatch.setenv("LMT_BOT_ALERT_TRIGGERS", "CALERTS:BDATADOG")
     assert await names(alerts) == [
-        "mcp_lmt_homebase_bot_data_planes_recover",
-        "mcp_lmt_homebase_bot_crons_list",
+        "mcp_lmt_homebase_dev_data_planes_recover",
+        "mcp_lmt_homebase_dev_crons_list",
     ]
-    assert await names(elsewhere) == ["mcp_lmt_homebase_bot_crons_list"]
+    assert await names(elsewhere) == ["mcp_lmt_homebase_dev_crons_list"]
     # A person's run in the alert thread is no bot's own run.
     authorized.return_value = None
-    assert await names(alerts) == ["mcp_lmt_homebase_bot_crons_list"]
+    assert await names(alerts) == ["mcp_lmt_homebase_dev_crons_list"]
+
+
+def alert_thread(monkeypatch, *, person: str | None, run_channel: str = "CALERTS") -> dict:
+    """A public thread Datadog's bot opened in #alerts, and a run on it, by ``person`` or
+    by the bot itself."""
+    metadata = {
+        "visibility": "public",
+        "owner_type": "system",
+        "trigger_kind": "slack_bot",
+        "triggering_bot": "T1:BDATADOG",
+        "source_context": {
+            "slack_thread": {"channel_id": "CALERTS", "thread_ts": "1.0", "team_id": "T1"}
+        },
+    }
+    serve_threads_from(monkeypatch, AsyncMock(side_effect=lambda _: {"metadata": metadata}))
+    configurable = {
+        "thread_id": "t",
+        "source": "slack",
+        "slack_thread": {"channel_id": run_channel, "thread_ts": "1.0", "team_id": "T1"},
+        **({"github_login": person} if person else {}),
+    }
+    config = {"configurable": configurable}
+    monkeypatch.setattr("openswe.run_config.get_config", lambda: config)
+    monkeypatch.setenv("LMT_BOT_ALERT_TRIGGERS", "CALERTS:BDATADOG")
+    return config
+
+
+async def test_a_person_in_an_alert_thread_gets_their_own_data_plane_tools(monkeypatch):
+    """Robin's own data plane tools stay with the alert's bot, so a person who asks in its
+    thread gets the people's kit copies under their own sign-in, and Homebase decides."""
+    from openswe.run_config import RunConfig
+
+    config = alert_thread(monkeypatch, person="alice")
+
+    requester = await managed.AlertRequesterTools.for_run(config)
+
+    assert requester is not None and requester.login == "alice"
+    assert requester.connected_only and not requester.personal_servers
+    assert await managed.BotTools.alert_thread(RunConfig.from_config(config))
+    await requester._authorize()
+
+
+@pytest.mark.parametrize(
+    ("person", "run_channel", "triggers"),
+    [
+        (None, "CALERTS", "CALERTS:BDATADOG"),
+        ("alice", "COTHER", "CALERTS:BDATADOG"),
+        ("alice", "CALERTS", "CALERTS:BOTHER"),
+        ("alice", "CALERTS", ""),
+    ],
+)
+async def test_no_requester_tools_outside_a_persons_run_in_an_alert_thread(
+    monkeypatch, person, run_channel, triggers
+):
+    config = alert_thread(monkeypatch, person=person, run_channel=run_channel)
+    monkeypatch.setenv("LMT_BOT_ALERT_TRIGGERS", triggers)
+
+    assert await managed.AlertRequesterTools.for_run(config) is None
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"background_requester_id": "019936df-c320-7000-8000-000000000009"}, {"source": "schedule"}],
+)
+async def test_no_requester_tools_in_a_background_or_scheduled_run(monkeypatch, extra):
+    """A follow-up or an automation carries no fresh request from the person."""
+    config = alert_thread(monkeypatch, person="alice")
+    config["configurable"].update(extra)
+
+    assert await managed.AlertRequesterTools.for_run(config) is None
+
+
+async def test_requester_tools_refuse_a_call_from_someone_else(monkeypatch):
+    alert_thread(monkeypatch, person="bob")
+
+    with pytest.raises(RuntimeError, match="person who asked"):
+        await managed.AlertRequesterTools("alice")._authorize()
+
+
+def test_requester_tools_keep_only_the_capacity_tool_and_config_read():
+    from langchain_core.tools import StructuredTool
+
+    async def answer() -> str:
+        return "ok"
+
+    def tool(name: str) -> StructuredTool:
+        return StructuredTool.from_function(
+            coroutine=answer,
+            name=f"mcp_lmt_{name}",
+            description=name,
+            metadata={"mcp_tool_name": name},
+        )
+
+    tools = runtime.MCPTools(
+        [
+            tool("homebase_dev_oauth_data_planes_bump_capacity"),
+            tool("homebase_dev_oauth_data_planes_get_config"),
+            tool("homebase_dev_oauth_data_planes_patch_config"),
+            tool("homebase_dev_oauth_data_planes_recover"),
+            tool("linear_list_issues"),
+        ]
+    )
+
+    assert [t.name for t in tools.where(managed.AlertRequesterTools.allows)] == [
+        "mcp_lmt_homebase_dev_oauth_data_planes_bump_capacity",
+        "mcp_lmt_homebase_dev_oauth_data_planes_get_config",
+    ]
+
+
+async def test_requester_tools_join_the_runs_catalog_only_in_an_alert_thread(monkeypatch):
+    """The run's catalog and its calls share these tools, so the model sees what it may call."""
+    from langchain_core.tools import StructuredTool
+
+    async def answer() -> str:
+        return "ok"
+
+    def tool(name: str) -> StructuredTool:
+        return StructuredTool.from_function(
+            coroutine=answer,
+            name=f"mcp_lmt_{name}",
+            description=name,
+            metadata={"mcp_tool_name": name},
+        )
+
+    own = runtime.MCPTools(
+        [
+            tool("homebase_dev_oauth_data_planes_bump_capacity"),
+            tool("homebase_dev_oauth_crons_list"),
+        ]
+    )
+    own.loading = ["homebase"]
+    own.connectable = ["Notion"]
+    loaded = AsyncMock(return_value=own)
+    monkeypatch.setattr(managed, "load_mcp_tools", loaded)
+    bot = runtime.MCPTools([tool("homebase_dev_crons_list")])
+    bot.failures = ["datadog"]
+
+    in_alert = await managed.AlertRequesterTools.add_to(
+        bot, alert_thread(monkeypatch, person="alice")
+    )
+    elsewhere = await managed.AlertRequesterTools.add_to(
+        bot, alert_thread(monkeypatch, person="alice", run_channel="COTHER")
+    )
+
+    assert [t.name for t in in_alert] == [
+        "mcp_lmt_homebase_dev_crons_list",
+        "mcp_lmt_homebase_dev_oauth_data_planes_bump_capacity",
+    ]
+    assert in_alert.failures == ["datadog"]
+    assert in_alert.loading == ["homebase"]
+    assert in_alert.connectable == []
+    assert elsewhere is bot

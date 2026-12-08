@@ -91,6 +91,15 @@ class MCPTools(list[BaseTool]):
         """These tools less every one named ``tool_name`` on its server."""
         return self.where(lambda t: (t.metadata or {}).get("mcp_tool_name") != tool_name)
 
+    def plus(self, more: MCPTools) -> MCPTools:
+        """These tools and ``more``, with both listings' failures and loading connections;
+        only this listing's services to connect, so ``more`` never offers one."""
+        combined = self.where(lambda _tool: True)
+        combined.extend(more)
+        combined.failures = list(dict.fromkeys([*self.failures, *more.failures]))
+        combined.loading = list(dict.fromkeys([*self.loading, *more.loading]))
+        return combined
+
     def where(self, keep: Callable[[BaseTool], bool]) -> MCPTools:
         """These tools less every one ``keep`` rejects."""
         kept = MCPTools(t for t in self if keep(t))

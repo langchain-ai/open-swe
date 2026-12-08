@@ -32,9 +32,9 @@ import logging
 import re
 from abc import ABC, abstractmethod
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import timedelta
-from typing import TYPE_CHECKING, Literal
+from typing import Literal, Self
 from urllib.parse import quote
 
 import httpx2
@@ -53,13 +53,20 @@ from openswe.dashboard.langsmith_oauth import (
 )
 from openswe.encryption import EncryptionKeyMissingError
 from openswe.mcp.models import MCPConnection, MCPScope
-from openswe.mcp.runtime import MCPSource, MCPTools, refresh_mcp_catalog
+from openswe.mcp.runtime import (
+    MCPSource,
+    MCPTools,
+    load_mcp_tools,
+    refresh_mcp_catalog,
+)
 from openswe.mcp.sealed import SealedListing
 from openswe.mcp.transport import MCPCredentialMissing, MCPDiscoveryError, mcp_http_client
+from openswe.run_auth import RunAuth
+from openswe.run_config import RunConfig
 from openswe.slack.allowed_bots import authorized_slack_bot_run
-
-if TYPE_CHECKING:
-    from openswe.run_config import RunConfig
+from openswe.source_context import SourceContext
+from openswe.threads.store import THREADS
+from openswe.threads.summary import SLACK_BOT_TRIGGER_KIND, TRIGGERING_BOT_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +81,13 @@ CONSENT_SESSIONS_PATH = "/v1/agent-auth/oauth-authorization-sessions"
 # Slack access is the workspace server slack_user. LMT names a built-in's kit tools
 # langsmith_<key>_<tool>, and lists the built-in itself under its key.
 PERSONAL_HIDDEN_BUILTINS = ("slack",)
+# The people's kit tools a person who asks Robin in an alert thread may use, which
+# dev Homebase authorizes per person: the capacity change and the config it reads. Dev
+# Homebase drives the same data plane admin API as prod and holds Robin's own changes,
+# so both share one cooldown history.
+REQUESTER_TOOLS = frozenset(
+    {"homebase_dev_oauth_data_planes_bump_capacity", "homebase_dev_oauth_data_planes_get_config"}
+)
 _TIMEOUT_SECONDS = 30
 _MAX_PAGES = 5
 # A caller's LangSmith listings are answered from a cached copy, kept up to a day and read
@@ -894,12 +908,95 @@ class BotTools(ManagedTools):
         bot = await authorized_slack_bot_run(cfg)
         return bot is not None and f"{cfg.slack_thread.channel_id}:{bot.bot_id}" in triggers
 
+    @staticmethod
+    async def alert_thread(cfg: RunConfig) -> bool:
+        """Whether the run is on the public thread an allowed bot opened in a channel
+        ``LMT_BOT_ALERT_TRIGGERS`` pairs it with, whoever is in the run."""
+        triggers = ENV.LMT_BOT_ALERT_TRIGGERS.get_list()
+        slack = cfg.slack_thread
+        if not triggers or cfg.source != "slack" or not cfg.thread_id or slack is None:
+            return False
+        thread = await THREADS.get(cfg.thread_id)
+        if thread is None:
+            return False
+        metadata = thread.metadata
+        opening = SourceContext.from_metadata(metadata).slack_thread
+        bot = metadata.get(TRIGGERING_BOT_KEY)
+        if (
+            metadata.get("owner_type") != "system"
+            or metadata.get("visibility") != "public"
+            or metadata.get("trigger_kind") != SLACK_BOT_TRIGGER_KIND
+            or not isinstance(bot, str)
+            or opening is None
+            or opening.location is None
+            or opening.location != slack.location
+        ):
+            return False
+        return f"{opening.channel_id}:{bot.rpartition(':')[2]}" in triggers
+
     @classmethod
     async def for_run(cls, tools: MCPTools, cfg: RunConfig) -> MCPTools:
         """``tools`` less the alert-only ones, unless the run is an alert run."""
         if not any(cls.alert_only(tool) for tool in tools) or await cls.alert_run(cfg):
             return tools
         return tools.where(lambda tool: not cls.alert_only(tool))
+
+
+class AlertRequesterTools(PersonalTools):
+    """The person who mentions Robin in an alert thread ``LMT_BOT_ALERT_TRIGGERS`` names,
+    with their own LangSmith sign-in: only the people's kit's ``REQUESTER_TOOLS``, of services
+    they already connected, so each service decides what they may do and
+    the public thread never offers to connect one.
+    """
+
+    connected_only = True
+    personal_servers = False
+
+    def __init__(self, login: str) -> None:
+        super().__init__(login)
+        self.namespace = ("managed_tools", "alert-requester", self.login)
+
+    @classmethod
+    async def for_run(cls, config: Mapping[str, object]) -> Self | None:
+        """The run's person, when their own message started the run in an alert thread;
+        never a background follow-up or an automation, which carry no fresh request."""
+        cfg = RunConfig.from_config(config)
+        login = RunAuth.from_config(config).person.subject
+        if (
+            login is None
+            or cfg.background_requester_id is not None
+            or cfg.unattended
+            or not managed_tools_configured()
+            or not await BotTools.alert_thread(cfg)
+        ):
+            return None
+        return cls(login)
+
+    @classmethod
+    async def add_to(
+        cls,
+        tools: MCPTools,
+        config: Mapping[str, object],
+        *,
+        listing_wait: float | None = None,
+    ) -> MCPTools:
+        """``tools`` and, in a person's run in an alert thread, that person's own Homebase
+        data plane tools, for both the run's catalog and its calls."""
+        requester = await cls.for_run(config)
+        if requester is None:
+            return tools
+        own = await load_mcp_tools(requester.source(), listing_wait=listing_wait)
+        return tools.plus(own.where(cls.allows))
+
+    @staticmethod
+    def allows(tool: BaseTool) -> bool:
+        name = (tool.metadata or {}).get("mcp_tool_name")
+        return name in REQUESTER_TOOLS
+
+    async def _authorize(self) -> None:
+        requester = await type(self).for_run(RunConfig.runtime_config())
+        if requester is None or requester.login != self.login:
+            raise RuntimeError("These tools require the person who asked in the alert thread")
 
 
 class BotKitViewer(PersonalTools):
