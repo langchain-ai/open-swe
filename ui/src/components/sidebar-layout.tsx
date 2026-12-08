@@ -355,7 +355,6 @@ interface SidebarFrameProps {
   className?: string
   historyControls?: boolean
   hidden?: boolean
-  renderHeader?: (controls: React.ReactNode) => React.ReactNode
   children: React.ReactNode
 }
 
@@ -369,7 +368,6 @@ export function SidebarFrame({
   className,
   historyControls = true,
   hidden = false,
-  renderHeader,
   children,
 }: SidebarFrameProps) {
   const isDesktop =
@@ -394,18 +392,17 @@ export function SidebarFrame({
     // oxlint-disable-next-line react/set-state-in-effect
     setControlsHost(document.querySelector("[data-desktop-window-controls]"))
   }, [isDesktop])
-  const inlineControls = Boolean(renderHeader && !hidden && !collapsed)
-  const controls = isDesktop && (
-    <WindowControls
-      collapsed={collapsed}
-      toggle={hidden ? undefined : toggle}
-      historyControls={historyControls}
-      raised={overlaid}
-      inline={inlineControls}
-    />
-  )
   const windowControls =
-    !inlineControls && controlsHost && createPortal(controls, controlsHost)
+    controlsHost &&
+    createPortal(
+      <WindowControls
+        collapsed={collapsed}
+        toggle={hidden ? undefined : toggle}
+        historyControls={historyControls}
+        raised={overlaid}
+      />,
+      controlsHost
+    )
 
   if (hidden) return windowControls
 
@@ -479,7 +476,6 @@ export function SidebarFrame({
         className
       )}
     >
-      {renderHeader?.(inlineControls ? controls : null)}
       {children}
       {!overlaid && (
         <div className="max-md:hidden">
@@ -501,12 +497,10 @@ function WindowControls({
   toggle,
   historyControls,
   raised = false,
-  inline,
 }: {
   collapsed: boolean
   toggle?: () => void
   historyControls: boolean
-  inline: boolean
   /** Above a peek; an open sidebar over a narrow window raises them too. */
   raised?: boolean
 }) {
@@ -586,15 +580,8 @@ function WindowControls({
     <div
       data-no-drag=""
       className={cn(
-        "flex shrink-0 items-center gap-0.5",
-        !inline &&
-          "fixed top-2 left-[90px] [.desktop-fullscreen_&]:left-[12px]",
-        !inline &&
-          (raised
-            ? "z-pane"
-            : collapsed
-              ? "z-sidebar"
-              : "z-sidebar max-md:z-pane")
+        "fixed top-2 left-[90px] flex items-center gap-0.5 [.desktop-fullscreen_&]:left-[12px]",
+        raised ? "z-pane" : collapsed ? "z-sidebar" : "z-sidebar max-md:z-pane"
       )}
     >
       {toggle && (
