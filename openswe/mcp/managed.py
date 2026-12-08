@@ -1042,16 +1042,22 @@ class BotKitViewer(PersonalTools):
 
     async def _load_kit_servers(self) -> list[str]:
         """The servers the bot kit links, from the kit's record, which the admin may read
-        with ``mcp-servers:read`` alone; its connections would need them to invoke tools."""
+        with ``mcp-servers:read`` alone; its connections would need them to invoke tools.
+        A kit links a server through one of its tools or as a whole (``servers``)."""
         kit = self.kit()
         if kit is None:
             return []
         body = (await self._request("GET", f"{KITS_PATH}/{quote(kit, safe='')}")).json()
-        links = body.get("tools") if isinstance(body, dict) else None
+        links = [
+            link
+            for field in ("tools", "servers")
+            if isinstance(body, dict) and isinstance(listed := body.get(field), list)
+            for link in listed
+        ]
         return sorted(
             {
                 source
-                for link in (links if isinstance(links, list) else [])
+                for link in links
                 if isinstance(link, dict)
                 and isinstance(
                     source := link.get("server_id") or link.get("builtin_server_key"), str

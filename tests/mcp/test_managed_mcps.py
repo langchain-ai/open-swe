@@ -66,6 +66,7 @@ def lmt(monkeypatch):
             ],
         },
         bot_kit_links=[],
+        bot_kit_servers=[],
         people_kit_links=[],
         listed_as=[],
         bot_listing_status=None,
@@ -94,7 +95,10 @@ def lmt(monkeypatch):
         # An admin reads the bot kit's record.
         if (method, path) == ("GET", f"{managed.KITS_PATH}/{BOT_KIT_ID}"):
             state.kit_headers.append(await self.headers())
-            return httpx.Response(200, json={"id": BOT_KIT_ID, "tools": state.bot_kit_links})
+            record = {"id": BOT_KIT_ID, "tools": state.bot_kit_links}
+            if state.bot_kit_servers:
+                record["servers"] = state.bot_kit_servers
+            return httpx.Response(200, json=record)
         if (method, path) == ("POST", managed.SERVERS_PATH):
             kind = body["connection"]["type"]
             added = server(f"own-{len(state.registered)}", body["name"], connected=kind == "none")
@@ -1047,6 +1051,22 @@ async def test_admins_read_the_bot_kit_as_themselves_and_its_state_as_the_bot(lm
     # An admin who has not signed in with LangSmith is asked to, not shown an error.
     signed_out = await routes.api_bot_managed_tools({"sub": "bob"})
     assert (signed_out.configured, signed_out.langsmith_connected) == (True, False)
+
+
+async def test_the_bot_kit_view_shows_servers_the_kit_links_whole(lmt):
+    """A kit can link a server as a whole, with no tool of it named in ``tools``."""
+    lmt.servers["bot"] = [
+        server("incident", "incident-io-bot", connected=True, kind="secret"),
+        server("linear", "linear-bot", connected=True),
+        server("other", "Other", connected=True),
+    ]
+    lmt.bot_kit_links = [{"server_id": "incident", "tool_name": "incident_list"}]
+    lmt.bot_kit_servers = [
+        {"server_id": "linear", "exclude_tools": ["share_document"], "mcp_name_prefix": "linear"}
+    ]
+
+    view = await routes.api_bot_managed_tools({"sub": "alice"})
+    assert [server.name for server in view.servers] == ["incident-io-bot", "linear-bot"]
 
 
 async def test_the_bot_kit_view_is_off_without_a_bot_profile(monkeypatch):
