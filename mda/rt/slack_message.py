@@ -168,7 +168,7 @@ class Breakout:
             or not parts[0].startswith(("#", "<#"))
         ):
             return cls(instruction=message.argument)
-        channel = _CHANNEL_MENTION.fullmatch(parts[0])
+        channel = _CHANNEL_MENTION.fullmatch(parts[0].removesuffix(","))
         return cls(
             instruction=parts[1] if len(parts) > 1 else "",
             channel=parts[0],

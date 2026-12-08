@@ -704,9 +704,14 @@ def test_a_concierge_dms_turn_runs_on_the_dms_one_thread(monkeypatch: pytest.Mon
             "by_the_way",
             "",
         ),
-        ("<@UBOT> /breakout fix the tests", SlackMessageFacts(conversation="mda"), "breakout", ""),
+        (
+            "<@UBOT> /breakout <#C2|ops>, fix the tests",
+            SlackMessageFacts(conversation="mda"),
+            "breakout",
+            "",
+        ),
         ("<@UBOT> /breakout:web explain it", SlackMessageFacts(), "web", ""),
-        ("<@UBOT> /breakout <#C2|ops>", SlackMessageFacts(conversation="mda"), "move", "C2"),
+        ("<@UBOT> /breakout <#C2|ops>,", SlackMessageFacts(conversation="mda"), "move", "C2"),
     ],
     ids=["btw", "breakout", "web", "move"],
 )

@@ -72,7 +72,7 @@ class BreakoutCommand:
             or not parts[0].startswith(("#", "<#"))
         ):
             return command
-        channel = _CHANNEL_MENTION_RE.fullmatch(parts[0])
+        channel = _CHANNEL_MENTION_RE.fullmatch(parts[0].removesuffix(","))
         return replace(
             command,
             instruction=parts[1] if len(parts) > 1 else "",
