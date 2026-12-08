@@ -112,6 +112,8 @@ _ENVIRONMENTS: Final = {
     "open-swe-mda-prod": "production",
     "open-swe-mda-staging": "staging",
     "open-swe-mda-preview": "preview",
+    "robin-mda-dev": "preview",
+    "robin-mda-staging": "staging",
 }
 
 
