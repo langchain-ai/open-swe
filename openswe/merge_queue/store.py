@@ -116,6 +116,8 @@ class ValidationWork:
 
 
 NATIVE_MAIN_ADVANCE_GRACE = timedelta(seconds=45)
+# GitHub can take a couple of minutes after a landing to build the entries behind it.
+NATIVE_BUILD_GRACE = timedelta(minutes=3)
 SPENT_BATCH_RECOVERY_GRACE = timedelta(minutes=15)
 # Split this long before an attempt or batch deadline, whose expiry cancels live checks.
 SPENT_BATCH_DEADLINE_MARGIN = timedelta(minutes=5)
@@ -578,7 +580,7 @@ class MergeQueue(Record):
         advanced = await session.scalar(
             select(func.max(Batch.finished_at)).where(Batch.queue_id == queue_id)
         )
-        return advanced is not None and now < advanced + NATIVE_MAIN_ADVANCE_GRACE
+        return advanced is not None and now < advanced + NATIVE_BUILD_GRACE
 
     async def _awaiting_native_main_advance(
         self,

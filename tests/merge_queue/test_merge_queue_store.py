@@ -1482,6 +1482,7 @@ def native_snapshot(
     main: str = "a" * 40,
     age: int = 90,
     built: int | None = None,
+    stale: int | None = None,
 ) -> NativeQueueSnapshot:
     from tests.merge_queue.test_queue_controller import native_response
 
@@ -1490,6 +1491,9 @@ def native_snapshot(
         entry["enqueuedAt"] = (datetime.now(UTC) - timedelta(seconds=age)).isoformat()
         if built is not None and position >= built:
             entry["state"], entry["headCommit"] = "QUEUED", None
+        elif stale is not None and position == stale:
+            entry["baseCommit"] = {"oid": "c" * 40}
+            entry["headCommit"]["parents"]["nodes"][0] = {"oid": "c" * 40}
     return NativeQueueSnapshot.model_validate(response)
 
 
@@ -1549,11 +1553,13 @@ async def test_native_batch_waits_for_github_to_build_entries_after_a_landing(qu
         session.add(landed)
     building = native_snapshot((1, 2, 3), built=2)
     assert await queue.prepare_native_validation(building, 600, lease, **kwargs) is None
+    on_old_chain = native_snapshot((1, 2, 3), stale=2)
+    assert await queue.prepare_native_validation(on_old_chain, 600, lease, **kwargs) is None
     async with postgres.session() as session:
         await session.execute(
             update(Batch)
             .where(Batch.id == landed.id)
-            .values(finished_at=func.clock_timestamp() - timedelta(minutes=1))
+            .values(finished_at=func.clock_timestamp() - timedelta(minutes=4))
         )
     work = await queue.prepare_native_validation(building, 600, lease, **kwargs)
     assert work is not None

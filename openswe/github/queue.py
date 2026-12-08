@@ -232,13 +232,17 @@ class NativeQueueSnapshot(Snapshot):
         )
 
     def building_after(self, count: int) -> bool:
-        """Whether the entry after the first `count` still awaits GitHub's build or its squash proof."""
+        """Whether the entry after the first `count` still awaits GitHub's build on them or its squash proof."""
+        entries = self.buildable
+        previous = entries[count - 1].head_sha if count else self.main_sha
         return any(
             entry.head_sha is None
+            # GitHub keeps an entry's old merge-group commit until it rebuilds it on the new chain.
+            or entry.base_sha != previous
             or entry.parent_count == 1
             and not entry.squash_proven
             and not entry.squash_disproven
-            for entry in self.buildable[count : count + 1]
+            for entry in entries[count : count + 1]
         )
 
     @property
