@@ -3,6 +3,7 @@
 import asyncio
 import time
 from datetime import UTC, datetime
+from functools import partial
 from unittest.mock import AsyncMock, Mock, patch
 
 import httpx2
@@ -17,6 +18,7 @@ from openswe.github.http import (
     _Retry,
     github_request,
 )
+from openswe.github.metering import REVALIDATED, MeteredTransport
 from openswe.github.revalidation import RevalidatingTransport
 
 
@@ -309,6 +311,105 @@ async def test_repeated_reads_revalidate_and_never_cross_tokens() -> None:
 
     assert answers == [(200, {"for": "Bearer a"})] * 2 + [(200, {"for": "Bearer b"})]
     assert sent == [("Bearer a", None), ("Bearer a", '"Bearer a"'), ("Bearer b", None)]
+
+
+class _EtagServer:
+    """A GitHub stand-in whose ETag is the body's version, whoever asks."""
+
+    def __init__(self, body: str = "kept") -> None:
+        self.body = body
+        self.sent: list[tuple[str, str | None]] = []
+
+    async def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        token = request.headers["Authorization"]
+        self.sent.append((token, request.headers.get("If-None-Match")))
+        if request.headers.get("If-None-Match") == '"v1"':
+            return httpx2.Response(304, headers={"ETag": '"v1"'})
+        return httpx2.Response(200, json={"body": self.body}, headers={"ETag": '"v1"'})
+
+
+async def _read_as(
+    transport: RevalidatingTransport, token: str, installation: int | None = None
+) -> httpx2.Response:
+    hooks = (
+        {"request": [partial(MeteredTransport.tag_installation, installation)]}
+        if installation is not None
+        else {}
+    )
+    async with httpx2.AsyncClient(
+        transport=transport, headers={"Authorization": token}, event_hooks=hooks
+    ) as http:
+        response = await http.get("https://api.github.com/repos/acme/app/pulls/1")
+        await response.aread()
+    await transport.drain()
+    return response
+
+
+@pytest.mark.asyncio
+async def test_another_replica_revalidates_what_one_installation_token_fetched() -> None:
+    server = _EtagServer()
+    first = await _read_as(RevalidatingTransport(httpx2.MockTransport(server)), "Bearer ghs_a", 7)
+    # A fresh transport is another replica, holding its own token for the same installation.
+    second = await _read_as(RevalidatingTransport(httpx2.MockTransport(server)), "Bearer ghs_b", 7)
+
+    assert first.json() == second.json() == {"body": "kept"}
+    assert not first.extensions.get(REVALIDATED)
+    assert second.extensions.get(REVALIDATED)
+    assert server.sent == [("Bearer ghs_a", None), ("Bearer ghs_b", '"v1"')]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("token", "installation"),
+    [("Bearer ghs_b", 8), ("Bearer gho_person", 7), ("Bearer ghs_b", None)],
+    ids=["other-installation", "user-token", "untagged-installation-token"],
+)
+async def test_shared_answers_stay_with_their_credential(
+    token: str, installation: int | None
+) -> None:
+    server = _EtagServer()
+    await _read_as(RevalidatingTransport(httpx2.MockTransport(server)), "Bearer ghs_a", 7)
+    await _read_as(RevalidatingTransport(httpx2.MockTransport(server)), token, installation)
+
+    assert server.sent == [("Bearer ghs_a", None), (token, None)]
+
+
+@pytest.mark.asyncio
+async def test_large_answers_stay_in_process() -> None:
+    server = _EtagServer(body="x" * 64)
+    local = RevalidatingTransport(httpx2.MockTransport(server), max_shared_entry_bytes=16)
+    await _read_as(local, "Bearer ghs_a", 7)
+    await _read_as(local, "Bearer ghs_a", 7)
+    other = RevalidatingTransport(httpx2.MockTransport(server), max_shared_entry_bytes=16)
+    await _read_as(other, "Bearer ghs_a", 7)
+
+    assert [match for _, match in server.sent] == [None, '"v1"', None]
+
+
+async def _hang(*_args: object) -> None:
+    await asyncio.Event().wait()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "broken",
+    [AsyncMock(side_effect=ConnectionError("cache down")), _hang],
+    ids=["unreachable", "hanging"],
+)
+async def test_an_unavailable_shared_cache_falls_back_to_the_process(broken: object) -> None:
+    server = _EtagServer()
+    transport = RevalidatingTransport(httpx2.MockTransport(server))
+    with (
+        patch("langgraph_api.cache.cache_get", broken),
+        patch("langgraph_api.cache.cache_set", broken),
+        patch("openswe.github.revalidation._SHARED_WRITE_TIMEOUT", 0.05),
+    ):
+        first = await _read_as(transport, "Bearer ghs_a", 7)
+        second = await _read_as(transport, "Bearer ghs_a", 7)
+
+    assert first.json() == second.json() == {"body": "kept"}
+    assert second.extensions.get(REVALIDATED)
+    assert [match for _, match in server.sent] == [None, '"v1"']
 
 
 @pytest.mark.asyncio
