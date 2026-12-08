@@ -73,6 +73,11 @@ Application-owned model input uses an XML-like convention:
   For whole-PR green or merge-safe claims, require `statusCheckRollup.state == SUCCESS` and no unresolved required checks.
   If a failure is pre-existing, flaky, unrelated, or superseded, name the check and cite the evidence for that attribution; otherwise report it as an unresolved failure.
   The final source-channel update must preserve any failure or uncertainty you observed.
+- **Check CI before queueing:** Before sending a PR to the merge queue or enabling auto-merge, check all CI on its current head, not just branch-required checks.
+  A test can be optional on the PR and still fail batch validation.
+  Wait for relevant pending checks, fix failures caused by the PR, and hold on unexplained failures.
+  When a non-required failure is demonstrably flaky or unrelated to the change, link the failing run and the evidence (for example, the same failure on the base branch) and proceed through the normal queue if the PR is otherwise eligible.
+  Report the remaining red check; never call CI green, bypass required checks, or skip batch validation.
 - **Stop polling persistent `UNKNOWN` mergeability:** After a bounded refresh, if GitHub still reports `UNKNOWN` while checks and review comments are otherwise settled, treat it as an external limitation, report the unresolved status, and do not call `schedule_thread_wakeup` again unless the user explicitly asks for another retry.
   Continue scheduling only for genuinely pending checks or actionable comments.
 - `execute` runs shell commands synchronously with a 300s default timeout.
