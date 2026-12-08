@@ -80,7 +80,12 @@ from rt.run_tools import (
 from rt.skills import HubSkillRoute, RunSkillRepos, RunSkillsMiddleware
 from rt.slack_move import SlackMoveMiddleware
 from rt.task_errors import TaskErrorMiddleware
-from rt.tracing import MIDDLEWARE_TRACE_POLICY, RootAgentTraceMiddleware, trace_run_in
+from rt.tracing import (
+    MIDDLEWARE_TRACE_POLICY,
+    RootAgentTraceMiddleware,
+    keep_span_bookkeeping_on_the_loop,
+    trace_run_in,
+)
 from runtime_api.catalog import Catalog, ModelSpec
 from runtime_api.models import DEFAULT_ANTHROPIC_MODEL
 
@@ -90,6 +95,7 @@ if TYPE_CHECKING:
 # Middleware that sets no trace policy of its own, such as the SDK's channel middleware,
 # would otherwise trace every model request's full payload on each wrapper span.
 configure_trace_policy(MIDDLEWARE_TRACE_POLICY)
+keep_span_bookkeeping_on_the_loop()
 
 # What a graph built for no run's models, such as a read's, is declared with.
 _DEFAULT_MODEL: Final = DEFAULT_ANTHROPIC_MODEL

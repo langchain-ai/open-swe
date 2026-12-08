@@ -5,6 +5,7 @@ import logging
 import os
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from contextvars import Context
 from typing import Final
 
 from langchain.agents.middleware import AgentMiddleware, TracePolicy, omit_payload
@@ -12,7 +13,7 @@ from langchain.agents.middleware.types import ModelRequest, ModelResponse
 from langchain_core.callbacks import AsyncCallbackManager, CallbackManager
 from langchain_core.runnables.config import ensure_config
 from langchain_core.tracers.langchain import LangChainTracer
-from langsmith import get_tracing_context, tracing_context
+from langsmith import get_tracing_context, run_helpers, set_runtime_overrides, tracing_context
 from langsmith.run_helpers import _set_tracing_context  # noqa: PLC2701 - outlives the factory
 from langsmith.run_trees import RunTree
 from pydantic import JsonValue
@@ -47,6 +48,43 @@ def _ended(task: asyncio.Task[None]) -> None:
 
 
 MIDDLEWARE_TRACE_POLICY = TracePolicy(process_inputs=omit_payload)
+
+
+# What LangSmith hands to the default executor to open and close a traced span.
+_SPAN_BOOKKEEPING: Final = frozenset(
+    {"_setup_run", "_handle_container_end", "trace._setup", "trace._teardown"}
+)
+
+
+async def _span_bookkeeping_on_the_loop(
+    default: Callable[..., Awaitable[object]],
+    context: Context,
+    func: Callable[..., object],
+    /,
+    *args: object,
+    **kwargs: object,
+) -> object:
+    target = getattr(func, "func", func)
+    if (
+        getattr(target, "__module__", None) == run_helpers.__name__
+        and getattr(target, "__qualname__", None) in _SPAN_BOOKKEEPING
+    ):
+        return context.run(func, *args, **kwargs)
+    return await default(context, func, *args, **kwargs)
+
+
+def keep_span_bookkeeping_on_the_loop() -> None:
+    """Open and close traced spans on the event loop, not in the default executor.
+
+    Every middleware hook is a span, and by default LangSmith hands each span's opening
+    and closing to the default executor, dozens of hand-offs per model call. On a busy
+    runtime each one waits for a free worker and then for the loop, several milliseconds
+    a hook. Tracing here batches, so opening or closing a span serializes and queues it
+    for the tracer's own thread to send: about 0.1ms for a hook returning a 24KB reply,
+    compressed, far less than the hand-off. Anything else LangSmith hands off, such as
+    its blocking HTTP calls, still goes to the executor.
+    """
+    set_runtime_overrides(aio_to_thread=_span_bookkeeping_on_the_loop)
 
 
 def trace_run_in(project: str | None) -> None:

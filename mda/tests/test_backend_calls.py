@@ -91,7 +91,7 @@ from rt.model_calls import MODEL_OUTAGE_MESSAGE, model_call_guards
 from rt.routing import Route, RouteClassifier
 from rt.run_prompt import RunPromptMiddleware, ThreadPromptMiddleware
 from rt.tools import STATE_KEY, called, operation_tool
-from rt.tracing import RootAgentTraceMiddleware, TurnTrace
+from rt.tracing import RootAgentTraceMiddleware, TurnTrace, keep_span_bookkeeping_on_the_loop
 from runtime_api.catalog import (
     JOINED_TASK_CONTEXT,
     Catalog,
@@ -3923,14 +3923,37 @@ async def test_a_lasting_provider_outage_ends_the_run_with_a_message(
     assert reported == []
 
 
+@pytest.mark.parametrize("on_the_loop", [False, True])
 @pytest.mark.parametrize("managed", [False, True])
 async def test_backend_calls_carry_the_running_spans_trace_without_its_metadata(
     monkeypatch: pytest.MonkeyPatch,
     managed: bool,
+    on_the_loop: bool,
 ) -> None:
-    """Backend hooks retain their trace position without copying payloads or metadata."""
+    """Backend hooks retain their trace position without copying payloads or metadata,
+    whether their spans are opened on the loop or in the default executor."""
+    from langsmith._internal import _aiter
+    from langsmith._runtime_overrides import RuntimeOverrides
     from managed_deepagents._managed_middleware import wrap_middleware_with_managed_runtime
     from rt.run_tools import RunModelCallLimit
+
+    handed_off: list[object] = []
+    default_hand_off = _aiter._default_aio_to_thread
+
+    async def hand_off(
+        context: contextvars.Context,
+        func: Callable[..., object],
+        /,
+        *args: object,
+        **kwargs: object,
+    ) -> object:
+        handed_off.append(func)
+        return await default_hand_off(context, func, *args, **kwargs)
+
+    monkeypatch.setattr(_aiter, "_default_aio_to_thread", hand_off)
+    monkeypatch.setattr("langsmith._runtime_overrides._runtime_overrides", RuntimeOverrides())
+    if on_the_loop:
+        keep_span_bookkeeping_on_the_loop()
 
     monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
     monkeypatch.setattr("rt.middleware.run_id", lambda: "run-1")
@@ -4022,6 +4045,13 @@ async def test_backend_calls_carry_the_running_spans_trace_without_its_metadata(
     ]
     assert any(run["name"] == "RootAgentTraceMiddleware.awrap_model_call" for run in hooks)
     assert all(run["inputs"] == {} for run in hooks)
+    # Each hook's span still nests in the turn's tree.
+    opened = {run["id"] for run in created}
+    assert all(run["parent_run_id"] in opened for run in hooks)
+    assert bool(handed_off) is not on_the_loop
+    # LangSmith's other hand-offs, such as its blocking HTTP calls, still leave the loop.
+    await _aiter.aio_to_thread(contextvars.copy_context(), str)
+    assert handed_off[-1] is str
     models = [run for run in created if run["run_type"] == "llm"]
     tools = [run for run in created if run["run_type"] == "tool" and run["name"] == "look"]
     assert models and tools
