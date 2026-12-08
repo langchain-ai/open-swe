@@ -10,7 +10,9 @@ E2E="$ROOT/tests/e2e"
 BUILD="$E2E/.mda-build"
 PORT="${E2E_MDA_PORT:-2025}"
 
-make -C "$ROOT" --no-print-directory mda-cli
+if [[ "${E2E_MDA_CLI_PREBUILT:-0}" != 1 ]]; then
+  make -C "$ROOT" --no-print-directory mda-cli
+fi
 # mda/README.md, "Agent Server version".
 MDA_LANGGRAPH_API_VERSION="$(cat "$ROOT/mda/langgraph-api-version" 2>/dev/null || true)"
 export MDA_LANGGRAPH_API_VERSION
