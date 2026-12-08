@@ -46,7 +46,12 @@ _ENTRY_POINTS = {
 
 
 def entry_point(source: str | None) -> EntryPoint:
-    return _ENTRY_POINTS.get(str(source or "").lower(), EntryPoint.UNKNOWN)
+    key = str(source or "").lower()
+    # A PR event's run (``github_push``, ``github_review_reply``, ...) started on GitHub,
+    # as RunOrigin.resolve already reads it.
+    if key.startswith("github_"):
+        return EntryPoint.GITHUB
+    return _ENTRY_POINTS.get(key, EntryPoint.UNKNOWN)
 
 
 async def enqueue_event(

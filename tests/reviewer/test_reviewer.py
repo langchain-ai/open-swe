@@ -10,6 +10,9 @@ from langgraph.runtime import Runtime
 from openswe import reviewer
 from openswe.agent_api.reviewer import ReviewerKind
 from openswe.agent_api.tokens import RunSettings
+from openswe.analytics import emitter
+from openswe.analytics.events import EntryPoint
+from openswe.dispatch import prepare_run_config
 from openswe.review.diff import MaterializedReviewDiff
 
 
@@ -566,3 +569,27 @@ async def test_re_review_validates_anchors_against_pr_diff_not_incremental_diff(
     assert pinned_diff.await_args.kwargs == {"merge_base": True}
     assert prepared["diff_text"] == pr_diff
     assert set(prepared["diff_line_set"]) == {"kept.py"}
+
+
+@pytest.mark.parametrize("source", ["github_push", "github_review_reply", "github_preview"])
+async def test_pr_event_review_runs_count_as_github_usage(
+    monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    usage = AsyncMock()
+    monkeypatch.setattr(reviewer, "record_agent_invocation_usage", usage)
+    monkeypatch.setattr(reviewer.THREADS, "update", AsyncMock())
+    # Dispatch keeps the PR event only as the run's origin, not its source.
+    config = prepare_run_config(
+        {"configurable": {"thread_id": "review-thread", "invocation_id": "invocation-1"}},
+        None,
+        source=source,
+    )
+    middleware = reviewer.PrepareReviewerRunMiddleware(
+        thread_id="review-thread",
+        config=config,
+        model=reviewer.ReviewerModelChoice("anthropic:claude-opus-5-5", {}, "medium"),
+    )
+
+    await middleware._record_run()
+
+    assert emitter.entry_point(usage.await_args.kwargs["source"]) == EntryPoint.GITHUB

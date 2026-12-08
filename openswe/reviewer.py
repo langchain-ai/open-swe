@@ -637,7 +637,9 @@ class PrepareReviewerRunMiddleware(BasePrepareRunMiddleware):
                         user_email=cfg.user_email,
                         model_id=self._model.model_id,
                         effort=self._model.effort,
-                        source=cfg.source,
+                        # A re-review on push or a finding reply carries its event only as
+                        # the run's origin; without it the run would count as unknown.
+                        source=cfg.source or cfg.origin,
                         repository=cfg.repo_full_name or None,
                     )
         except Exception:
