@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import Iterator
 from datetime import UTC, datetime, tzinfo
+from types import SimpleNamespace
 from typing import Self
 
 import pytest
@@ -96,14 +97,22 @@ class _Client:
         self.offsets: list[int] = []
         self.fail_at_offset = 0
         self.gate: asyncio.Event | None = None
+        self.gate_from_offset = 0
+        self.in_flight = 0
+        self.max_in_flight = 0
 
     async def _arequest_with_retries(
         self, _method: str, _url: str, *, params: dict[str, int], stop_after_attempt: int
     ) -> _Response:
         offset = params["offset"]
         self.offsets.append(offset)
-        if self.gate is not None:
-            await self.gate.wait()
+        self.in_flight += 1
+        self.max_in_flight = max(self.max_in_flight, self.in_flight)
+        try:
+            if self.gate is not None and offset >= self.gate_from_offset:
+                await self.gate.wait()
+        finally:
+            self.in_flight -= 1
         if self.error is not None and offset >= self.fail_at_offset:
             raise self.error
         if not isinstance(self.body, list):
@@ -118,10 +127,18 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Client]:
     monkeypatch.setenv("LANGSMITH_ENDPOINT", "https://api.smith.langchain.com")
     monkeypatch.setattr(model_prices, "async_langsmith_client", lambda *_: fake)
     monkeypatch.setattr(ModelPrices, "_entries", [])
+    monkeypatch.setattr(ModelPrices, "_loaded", False)
+    monkeypatch.setattr(ModelPrices, "_refresh_task", None)
     monkeypatch.setattr(ModelPrices, "_resolved", {})
     monkeypatch.setattr(ModelPrices, "_refresh_after", 0)
     monkeypatch.setattr(ModelPrices, "_next_start", None)
     yield fake
+
+
+async def _refreshed() -> None:
+    """Let a background refresh finish."""
+    if (task := ModelPrices._refresh_task) is not None:  # noqa: SLF001
+        await task
 
 
 async def test_a_model_is_priced_by_the_entry_langsmith_bills_it_with(client: _Client) -> None:
@@ -191,7 +208,7 @@ async def test_a_price_is_looked_up_once_an_hour(
     client: _Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     now = 1_000.0
-    monkeypatch.setattr(model_prices.time, "monotonic", lambda: now)
+    monkeypatch.setattr(model_prices, "time", SimpleNamespace(monotonic=lambda: now))
 
     first = await ModelPrices.get("claude-opus-5-5", "anthropic")
     now += 3_599
@@ -200,6 +217,7 @@ async def test_a_price_is_looked_up_once_an_hour(
 
     now += 2
     await ModelPrices.get("claude-opus-5-5", "anthropic")
+    await _refreshed()
     assert len(client.offsets) == 2
 
 
@@ -226,7 +244,7 @@ async def test_a_partial_refresh_keeps_the_last_good_map_and_retries(
 ) -> None:
     monkeypatch.setattr(model_prices, "_PAGE_SIZE", len(OPUS_ENTRIES))
     now = 1_000.0
-    monkeypatch.setattr(model_prices.time, "monotonic", lambda: now)
+    monkeypatch.setattr(model_prices, "time", SimpleNamespace(monotonic=lambda: now))
     client.body = [*OPUS_ENTRIES, KIMI_ENTRY]
     opus = await ModelPrices.get("claude-opus-5-5", "anthropic")
     assert opus is not None
@@ -236,13 +254,79 @@ async def test_a_partial_refresh_keeps_the_last_good_map_and_retries(
     client.error = RuntimeError("LangSmith is down")
     client.fail_at_offset = len(OPUS_ENTRIES)
     assert await ModelPrices.get("claude-opus-5-5", "anthropic") == opus
+    await _refreshed()
     kimi = await ModelPrices.get(KIMI_MODEL, "fireworks")
     assert kimi is not None and kimi.prompt == 2e-6
 
-    now += 300
+    now += 299
     client.error = None
+    await ModelPrices.get("claude-opus-5-5", "anthropic")
+    assert ModelPrices._refresh_task is None  # noqa: SLF001
+
+    now += 1
+    assert await ModelPrices.get("claude-opus-5-5", "anthropic") == opus
+    await _refreshed()
     updated = await ModelPrices.get("claude-opus-5-5", "anthropic")
     assert updated is not None and updated.prompt == 1.0
+
+
+async def test_pages_after_the_first_are_fetched_together(
+    client: _Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(model_prices, "_PAGE_SIZE", 1)
+    client.body = [*OPUS_ENTRIES, KIMI_ENTRY]
+    client.gate = asyncio.Event()
+    client.gate_from_offset = 1
+    pricing = asyncio.create_task(ModelPrices.get(KIMI_MODEL, "fireworks"))
+    async with asyncio.timeout(1):
+        while len(client.offsets) < len(client.body):
+            await asyncio.sleep(0)
+    client.gate.set()
+
+    kimi = await pricing
+
+    assert kimi is not None and kimi.prompt == 2e-6
+    assert sorted(client.offsets) == list(range(len(client.body)))
+    assert client.max_in_flight == len(client.body) - 1
+
+
+async def test_a_pod_without_a_map_retries_a_stalled_refresh_in_30_seconds(
+    client: _Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page that hangs times out on its own instead of stalling every reply."""
+    monkeypatch.setattr(model_prices, "_PAGE_TIMEOUT_SECONDS", 0.01)
+    now = 1_000.0
+    monkeypatch.setattr(model_prices, "time", SimpleNamespace(monotonic=lambda: now))
+    client.gate = asyncio.Event()
+
+    assert await ModelPrices.get("claude-opus-5-5", "anthropic") is None
+    now += 29
+    assert await ModelPrices.get("claude-opus-5-5", "anthropic") is None
+    assert client.offsets == [0]
+
+    now += 1
+    client.gate.set()
+    price = await ModelPrices.get("claude-opus-5-5", "anthropic")
+    assert price is not None and price.prompt == 4e-6
+
+
+async def test_a_pod_with_a_map_prices_replies_while_it_refreshes(
+    client: _Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = 1_000.0
+    monkeypatch.setattr(model_prices, "time", SimpleNamespace(monotonic=lambda: now))
+    opus = await ModelPrices.get("claude-opus-5-5", "anthropic")
+
+    now += 3_600
+    client.body = [{**row, "prompt_cost": 1.0} for row in OPUS_ENTRIES]
+    client.gate = asyncio.Event()
+    during = await asyncio.wait_for(ModelPrices.get("claude-opus-5-5", "anthropic"), 1)
+    assert during == opus
+
+    client.gate.set()
+    await _refreshed()
+    after = await ModelPrices.get("claude-opus-5-5", "anthropic")
+    assert after is not None and after.prompt == 1.0
 
 
 async def test_a_scheduled_rate_applies_once_it_takes_effect(
