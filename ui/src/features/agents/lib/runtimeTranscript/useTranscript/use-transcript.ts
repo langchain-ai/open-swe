@@ -25,13 +25,13 @@ import {
   type Action,
   type TranscriptStatus,
 } from "./reducer"
-import type { TranscriptEvent, Turn } from "./types"
+import type { InputItem, TranscriptEvent, Turn } from "./types"
 import { apiUrlOf, readPage, toError, type TranscriptError } from "./requests"
 
 export interface UseTranscriptOptions {
   /** An existing thread. Creating it is the app's job. */
   threadId: string
-  /** Sent as `assistant_id` by `submit` and `respond`. Reading works without it. */
+  /** Sent as `assistant_id` by the writes. Reading works without it. */
   assistantId?: string
   /**
    * The SDK's `ClientConfig`, used for every request. Only an `apiUrl` change
@@ -64,6 +64,12 @@ export interface SubmitOptions {
   metadata?: Metadata
   /** Defaults to `"enqueue"`: a new message queues behind a running turn. */
   multitaskStrategy?: RunsInvokePayload["multitaskStrategy"]
+}
+
+export interface EditOptions {
+  config?: Config
+  /** `replaces_turn` is always the hook's. */
+  metadata?: Metadata
 }
 
 /** The page before the oldest turn held, and loading it. */
@@ -107,6 +113,17 @@ export type UseTranscriptResult = TranscriptStatus & {
    * change arrives on the stream.
    */
   cancel(turnId?: string): Promise<void>
+  /**
+   * Replace a turn and every later one with a run of `input` from the turn's
+   * `edit_from`, stopping a live run. Rejects if the turn has no `edit_from`.
+   */
+  edit(
+    turnId: string,
+    input: unknown,
+    options?: EditOptions
+  ): Promise<{ runId: string }>
+  /** `edit` with the turn's own inputs. Rejects if one was truncated. */
+  regenerate(turnId: string, options?: EditOptions): Promise<{ runId: string }>
 }
 
 /** A turn whose newest run hasn't finished. A paused turn's run ended at its interrupt. */
@@ -120,6 +137,30 @@ function stopTarget(turns: Turn[]) {
     turns.find((t) => t.status === "running") ??
     turns.find((t) => t.status === "queued")
   )
+}
+
+type RunInput = NonNullable<RunsInvokePayload["input"]>
+
+/** Without ids: the server would put messages under their old ids back in the replaced turn. */
+function resentInputs(turn: Turn): {
+  messages: Pick<InputItem, "role" | "content">[]
+} {
+  const truncated = turn.inputs.some((input) =>
+    input.content.some(
+      (block) => "truncated" in block && block.truncated === true
+    )
+  )
+  if (truncated) {
+    throw new Error(
+      `useTranscript: turn ${turn.id} has an input too long to re-send.`
+    )
+  }
+  return {
+    messages: turn.inputs.map((input) => ({
+      role: input.role,
+      content: input.content,
+    })),
+  }
 }
 
 /** What a run must stream for the transcript to show it. */
@@ -221,14 +262,18 @@ export function useTranscript({
 
   /** Start a run as the transcript needs it: with its stream modes, resumable. */
   async function startRun(
-    verb: string,
     payload: Pick<
       RunsInvokePayload,
-      "input" | "command" | "config" | "metadata" | "multitaskStrategy"
+      | "input"
+      | "command"
+      | "config"
+      | "metadata"
+      | "multitaskStrategy"
+      | "checkpointId"
     >
   ) {
     if (!assistantId)
-      throw new Error(`useTranscript: pass \`assistantId\` to ${verb}.`)
+      throw new Error("useTranscript: pass `assistantId` to start a run.")
     const run = await client().runs.create(threadId, assistantId, {
       ...payload,
       streamMode: [...RUN_STREAM_MODES],
@@ -238,7 +283,7 @@ export function useTranscript({
   }
 
   function submit(input: unknown, options: SubmitOptions = {}) {
-    return startRun("submit", {
+    return startRun({
       input: input as RunsInvokePayload["input"],
       config: options.config,
       metadata: options.metadata,
@@ -250,7 +295,7 @@ export function useTranscript({
     value: unknown,
     { interruptId }: { interruptId?: string } = {}
   ) {
-    return startRun("respond", {
+    return startRun({
       command: {
         resume: interruptId === undefined ? value : { [interruptId]: value },
       },
@@ -269,6 +314,44 @@ export function useTranscript({
     if (runId) await client().runs.cancel(threadId, runId)
   }
 
+  function replaceable(turnId: string) {
+    const turn = state.turns.find((t) => t.id === turnId)
+    if (!turn) throw new Error(`useTranscript: no turn ${turnId}.`)
+    if (turn.edit_from === undefined) {
+      throw new Error(`useTranscript: turn ${turnId} has no \`edit_from\`.`)
+    }
+    return { turn, checkpointId: turn.edit_from }
+  }
+
+  function replace(
+    turn: Turn,
+    checkpointId: string,
+    input: RunInput,
+    options: EditOptions
+  ) {
+    return startRun({
+      input,
+      config: options.config,
+      metadata: { ...options.metadata, replaces_turn: turn.id },
+      checkpointId,
+      multitaskStrategy: "interrupt",
+    })
+  }
+
+  async function edit(
+    turnId: string,
+    input: unknown,
+    options: EditOptions = {}
+  ) {
+    const { turn, checkpointId } = replaceable(turnId)
+    return replace(turn, checkpointId, input as RunInput, options)
+  }
+
+  async function regenerate(turnId: string, options: EditOptions = {}) {
+    const { turn, checkpointId } = replaceable(turnId)
+    return replace(turn, checkpointId, resentInputs(turn), options)
+  }
+
   const status: TranscriptStatus =
     state.status === "error"
       ? { status: "error", error: state.error }
@@ -284,5 +367,7 @@ export function useTranscript({
     submit,
     respond,
     cancel,
+    edit,
+    regenerate,
   }
 }

@@ -4,7 +4,8 @@
  * The records are copied from langchainplus `claude/transcript-api-m0-stream`
  * at 0d78124, `langgraph-api/api/langgraph_api/transcript/records.py`. The
  * page and the stream events come from `builder.py`, `reader.py` and
- * `projection.py` at the same commit. Check them against those files for drift.
+ * `projection.py` at the same commit. Check them against those files for drift;
+ * README.md's Sources lists the rechecks since.
  *
  * A thread's conversation is a list of turns, and each turn a list of items:
  * messages, tool calls and interrupts. Both endpoints build the same ids, so a
@@ -22,8 +23,9 @@ export type Role = "user" | "assistant" | "tool" | "system"
 
 /**
  * A message being streamed is in progress until its stored message completes
- * it; one a retried model call replaced is discarded, and one a failed run cut
- * off is incomplete.
+ * it; one a retried model call replaced is discarded. One a failed or cancelled
+ * run cut off is incomplete until the run's end, then discarded unless the
+ * run's stored turn has it.
  */
 export type MessageStatus =
   | "in_progress"
@@ -34,6 +36,10 @@ export type MessageStatus =
 /**
  * A tool call is in progress while its arguments stream, then running until its
  * result arrives. A human-in-the-loop interrupt holds it at awaiting_approval.
+ * One its turn ended without a result, such as a running call a cancel cut off
+ * or one a new message left unapproved, is incomplete, on the page too. One cut
+ * off while its arguments streamed is incomplete until the run's end, then
+ * discarded, as a message is.
  */
 export type ToolCallStatus =
   | "in_progress"
@@ -44,7 +50,11 @@ export type ToolCallStatus =
   | "incomplete"
   | "discarded"
 
-export type InterruptStatus = "pending" | "resolved"
+/**
+ * A pending interrupt a new turn left unanswered is discarded. Only the stream
+ * sends that, as the page leaves the interrupt out, and a client drops it.
+ */
+export type InterruptStatus = "pending" | "resolved" | "discarded"
 
 export type SubagentStatus = "pending" | "completed" | "error"
 
@@ -76,6 +86,8 @@ export const TURN_STATUS = {
   completed: "completed",
   error: "error",
   cancelled: "cancelled",
+  /** Stream only: the turn left the transcript, as a taken steer's does. A client drops it. */
+  discarded: "discarded",
 } as const
 
 export type TurnStatus = (typeof TURN_STATUS)[keyof typeof TURN_STATUS]
@@ -149,7 +161,11 @@ export interface ToolCallItem {
   type: "tool_call"
   id: string | null
   name: string | null
-  /** `null` while the model is still writing the call. */
+  /**
+   * The JSON text so far while the model is still writing the call (`null`
+   * before langchainplus#70006), then the parsed arguments. The hook doesn't
+   * apply `args` deltas, so it holds the text as of the call's last item event.
+   */
   args: unknown
   status: ToolCallStatus
   output: ContentBlock[] | null
@@ -177,6 +193,8 @@ export interface Turn {
   inputs: InputItem[]
   /** Oldest first. */
   items: Item[]
+  /** Where `edit` and `regenerate` start from. Absent when the turn can't be replaced. */
+  edit_from?: string
 }
 
 /** `GET /threads/{id}/transcript?format=items` (`builder.py`). */

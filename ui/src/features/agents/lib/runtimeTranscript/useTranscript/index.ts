@@ -1,5 +1,6 @@
 export { useTranscript } from "./use-transcript"
 export type {
+  EditOptions,
   PreviousPage,
   UseTranscriptOptions,
   UseTranscriptResult,

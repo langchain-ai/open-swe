@@ -234,9 +234,17 @@ function withTurns(state: State, turns: Turn[]) {
   return turns === state.turns ? state : { ...state, turns }
 }
 
-/** Update a turn's fields and keep its items: turn events carry none. A new turn goes at the newest end. */
+/**
+ * Update a turn's fields and keep its items: turn events carry none. A new turn
+ * goes at the newest end. A turn the stream marks `discarded` is removed with
+ * its items instead, as `/transcript` never holds one, and one the hook doesn't
+ * hold isn't added.
+ */
 function upsertTurn(turns: Turn[], record: Omit<Turn, "items">): Turn[] {
   const found = findTurn(turns, record.id)
+  if (record.status === "discarded") {
+    return found ? turns.filter((_, i) => i !== found.index) : turns
+  }
   if (!found) return [...turns, { ...record, items: [] }]
   const { index, turn } = found
   return replaceAt(turns, index, { ...turn, ...record, items: turn.items })
@@ -244,13 +252,15 @@ function upsertTurn(turns: Turn[], record: Omit<Turn, "items">): Turn[] {
 
 /**
  * Replace an item by id, or add it at the end of its turn. An item the stream
- * marks `discarded` or `incomplete` is removed instead: `/transcript` never
- * holds items with those statuses (see README.md, "Server mismatches").
+ * marks `discarded` is removed instead, as `/transcript` never holds one, and
+ * one the hook doesn't hold isn't added. An `incomplete` item stays until the
+ * stream discards it, which it does at the run's end if the stored turn lacks
+ * it (README.md, "Rules the hook chose").
  */
 function upsertItem(turns: Turn[], turnId: string, item: Item): Turn[] {
   const found = findTurn(turns, turnId)
   if (!found) {
-    if (isAbandoned(item)) return turns
+    if (item.status === "discarded") return turns
     // The server sends a re-sent or history turn's items just before its
     // record. Hold them in the turn now; the record fills in its fields.
     return [
@@ -261,7 +271,7 @@ function upsertItem(turns: Turn[], turnId: string, item: Item): Turn[] {
   const { index, turn } = found
   const at =
     item.id === null ? -1 : turn.items.findIndex((i) => i.id === item.id)
-  if (isAbandoned(item)) {
+  if (item.status === "discarded") {
     if (at === -1) return turns
     return replaceAt(turns, index, {
       ...turn,
@@ -300,10 +310,6 @@ function applyDelta(turns: Turn[], delta: Delta): Turn[] {
   const content = replaceAt(item.content, delta.index, { ...block, text })
   const items = replaceAt(turn.items, at, { ...item, content })
   return replaceAt(turns, index, { ...turn, items })
-}
-
-function isAbandoned(item: Item) {
-  return item.status === "discarded" || item.status === "incomplete"
 }
 
 /** A turn and its index. Searches from the newest end, where events mostly land. */
