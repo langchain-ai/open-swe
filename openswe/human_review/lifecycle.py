@@ -45,6 +45,7 @@ from openswe.human_review.requests import (
     HumanReviewRequest,
     RequestState,
 )
+from openswe.human_review.settling import CloseTarget
 from openswe.input_messages import InputMessageContext, SystemIdentity
 from openswe.prompts import prompt
 from openswe.run_config import RunConfig
@@ -1191,12 +1192,13 @@ class ReviewPicks:
         return dropped
 
 
-async def close_for_pull_request(owner: str, repo: str, number: int) -> None:
+async def close_for_pull_request(owner: str, repo: str, number: int, *, retries: int = 0) -> None:
     """Settle a PR's open card once the PR is closed on GitHub, whoever closed it.
 
     Reads the PR's current state, so a late webhook cannot close a card for a reopened
     PR. Only the card and the merged reaction change: nothing new is posted and the
-    agent is not woken.
+    agent is not woken. A failed read is retried with backoff, since nothing else
+    revisits a closed PR.
     """
     request = await HumanReviewRequest.active_for(owner, repo, number)
     if request is None:
@@ -1209,8 +1211,9 @@ async def close_for_pull_request(owner: str, repo: str, number: int) -> None:
     if payload is None:
         logger.warning(
             "Could not read a closed pull request to settle its review card",
-            extra={"request_id": str(request.id), "kind": request.kind},
+            extra={"request_id": str(request.id), "kind": request.kind, "retries": retries},
         )
+        await CloseTarget(owner, repo, number, retries).retry()
         return
     current = PullRequestPayload.model_validate(payload)
     if current.merged:

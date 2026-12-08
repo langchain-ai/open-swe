@@ -44,8 +44,10 @@ from openswe.github.sandbox_budget import PURGE_SCHEDULE as SANDBOX_GITHUB_CALL_
 from openswe.github.sandbox_budget import SandboxGitHubCalls
 from openswe.github.webhook import PreviewReady
 from openswe.human_review.deadlines import SCHEDULER_TASK as HUMAN_REVIEW_DEADLINE
+from openswe.human_review.lifecycle import close_for_pull_request
+from openswe.human_review.settling import CLOSE_JOB as HUMAN_REVIEW_CLOSE
 from openswe.human_review.settling import SETTLE_JOB as HUMAN_REVIEW_SETTLE
-from openswe.human_review.settling import SettleTarget
+from openswe.human_review.settling import CloseTarget, SettleTarget
 from openswe.human_review.standard import run_deadline, settle_pull_request, settle_repository
 from openswe.jobs import queue
 from openswe.jobs.cron_import import import_agent_server_crons
@@ -284,6 +286,15 @@ async def _human_review_settle(job: Job) -> None:
         await settle_repository(target.owner, target.repo)
     else:
         await settle_pull_request(target.owner, target.repo, target.number, retries=target.retries)
+
+
+@WORKER.register(HUMAN_REVIEW_CLOSE)
+async def _human_review_close(job: Job) -> None:
+    target = CloseTarget.from_job(job)
+    if target is not None:
+        await close_for_pull_request(
+            target.owner, target.repo, target.number, retries=target.retries
+        )
 
 
 @_sandbox_work(RECONCILE)

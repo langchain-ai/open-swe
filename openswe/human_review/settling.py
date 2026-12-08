@@ -87,3 +87,55 @@ class SettleTarget:
     def key(self) -> str:
         target = f"{self.owner}/{self.repo}".lower()
         return f"{SETTLE_JOB}:{target}" + (f"#{self.number}" if self.number is not None else "")
+
+
+CLOSE_JOB: Final = "human_review_close"
+# GitHub outages have run for hours, so the backoff spans most of a day (about 17h in all).
+_MAX_CLOSE_RETRIES: Final = 10
+
+
+@dataclass(frozen=True, slots=True)
+class CloseTarget:
+    """A closed pull request whose review card could not read GitHub to settle.
+
+    Its ``closed`` webhook is the only event that names it, so a failed read would
+    otherwise leave the card open for good.
+    """
+
+    owner: str
+    repo: str
+    number: int
+    retries: int = 0
+
+    @classmethod
+    def from_job(cls, job: Job) -> Self | None:
+        owner, repo, number, retries = (
+            job.payload.get(name) for name in ("owner", "repo", "number", "retries")
+        )
+        if not isinstance(owner, str) or not isinstance(repo, str) or not isinstance(number, int):
+            return None
+        return cls(owner, repo, number, retries if isinstance(retries, int) else 0)
+
+    async def retry(self) -> None:
+        """Try again later, backing off and giving up after ``_MAX_CLOSE_RETRIES``."""
+        if self.retries >= _MAX_CLOSE_RETRIES:
+            logger.warning(
+                "Gave up settling the review card of a closed pull request",
+                extra={
+                    "repository": f"{self.owner}/{self.repo}",
+                    "pr_number": self.number,
+                    "retries": self.retries,
+                },
+            )
+            return
+        await queue.coalesce(
+            CLOSE_JOB,
+            {
+                "owner": self.owner,
+                "repo": self.repo,
+                "number": self.number,
+                "retries": self.retries + 1,
+            },
+            key=f"{CLOSE_JOB}:{self.owner}/{self.repo}#{self.number}".lower(),
+            due_at=datetime.now(UTC) + _RETRY_DELAY * 2**self.retries,
+        )
