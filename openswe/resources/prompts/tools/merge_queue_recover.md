@@ -9,7 +9,7 @@ Keep reason to a short causal issue, evidence to a short observed failure, and s
 For multiple deferrals, attribute each issue and fix to its PR; all removals must be confirmed before survivor validation.
 The notifier supplies PR and run links; omit repeated URLs, batch IDs, SHAs, and investigation narration from these fields.
 For defer/escalate/except_tests, suggested_fix must describe a concrete next step.
-A deferral proposal is pending until GitHub confirms removal; do not announce it before merge_queue_notify lists its confirmed outcome.
+A deferral proposal is pending until GitHub confirms removal; the Slack decision update may say you will request removal, but report removal only from the confirmed merge_queue_notify outcome.
 Escalation alone does not globally pause.
 When allow_test_exceptions is enabled and investigation has not established a specific culprit PR to dequeue, use except_tests even for setup/infrastructure failures or an unresolved cause.
 Under that enabled policy, keeping the queue moving takes priority over complete passing validation; explicitly disclose uncertainty and any tests that never ran.

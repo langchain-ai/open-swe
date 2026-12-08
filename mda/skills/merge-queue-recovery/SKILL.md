@@ -145,15 +145,21 @@ Keep watchdog progress, wait and cancel decisions out of Slack and end the turn 
 
 ## Report
 
+Before submitting a recovery action in the Slack-bound thread, post the decision with `slack_reply` (`response_type="progress"`) and wait for the reply call to return.
+Briefly state the diagnosis, key evidence and what you will request, not what succeeded.
+This is a heads-up, not an approval request.
+Post once per materially new decision, not again on retries of the same proposal or in private watchdog turns.
+
 Fetch status after every action; a proposed deferral is not a confirmed removal, and an approved retry has not necessarily started.
 
 - Deliver pending notification IDs with `merge_queue_notify`, including approved retries.
+  This is the separate outcome update.
   On an uncertain response, repeat the same ID; never copy its text manually.
 - Removal notices tag the verified author, or the configured operator when mapping is missing.
 - Fill `reason` with the causal issue, `evidence` with the failing test, assertion or observation, and `suggested_fix` with the actual fix, one short sentence each.
   For grouped removals, attribute each issue and fix to its PR.
 - The notifier adds PR and run links; leave out links, batch IDs, commit hashes, investigation history, unrelated failures and routine requeue instructions.
-- After a substantive investigation, post one concise diagnosis and next step with `slack_reply` in this bound thread unless a controller notice already covers it.
+- Use `slack_reply` in the same thread for a confirmed outcome without a controller notice, a rejected action's blocker, or a substantive diagnosis that needs no recovery action.
   Keep Slack updates to one line followed by `Issue:`, `Evidence:` and `Suggested fix:`.
 - Keep routine progress and unchanged diagnoses quiet, and do not add a final reply repeating delivered notices.
 - Only this agent posts follow-ups; keep the same thread for replacement attempts and outcomes.
