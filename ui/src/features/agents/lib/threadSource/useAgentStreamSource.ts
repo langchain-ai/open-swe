@@ -8,7 +8,7 @@ import {
 import { latestContextUsage } from "@/features/agents/lib/contextUsage"
 import { MessageClock } from "@/features/agents/lib/messageTimestamps"
 import { queueEntryToTurn } from "@/features/agents/lib/queuedMessages"
-import { streamMessagesToUi } from "@/features/agents/lib/streamMessagesToUi"
+import { StreamTranscript } from "@/features/agents/lib/streamMessagesToUi"
 import { promptMessage } from "@/features/agents/lib/stream/promptMessage"
 import { useAgentThreadStream } from "@/features/agents/lib/stream/useAgentThreadStream"
 import {
@@ -91,10 +91,11 @@ export function useAgentStreamSource(threadId: string): StreamThreadSource {
   )
 
   const [clock] = useState(() => new MessageClock())
+  const [transcript] = useState(() => new StreamTranscript())
   const live = stream.isLoading
   const messages = useMemo(() => {
     const started = perfNow()
-    const built = streamMessagesToUi(
+    const built = transcript.build(
       stream.messages,
       stream.toolCalls,
       (messageId, sentAt) => clock.timeOf(messageId, sentAt, live),
@@ -104,12 +105,15 @@ export function useAgentStreamSource(threadId: string): StreamThreadSource {
     threadTranscriptBuilt(threadId, elapsed)
     runTranscriptBuilt(threadId, elapsed)
     return built
-  }, [clock, live, stream.messages, stream.toolCalls, threadId])
+  }, [clock, live, stream.messages, stream.toolCalls, threadId, transcript])
   // A follow-up the live run took into its conversation (MDA's steering) shows
   // there, where it was sent. Its run, cancelled as taken, stays in the
   // queue's store until the next run starts.
-  const shown = new Set(messages.map((message) => message.id))
-  const waiting = queued.filter((turn) => !shown.has(turn.message.id))
+  let waiting = queued
+  if (queued.length > 0) {
+    const shown = new Set(messages.map((message) => message.id))
+    waiting = queued.filter((turn) => !shown.has(turn.message.id))
+  }
 
   const startRun = useCallback(
     async ({
@@ -183,27 +187,34 @@ export function useAgentStreamSource(threadId: string): StreamThreadSource {
   // thread's start), so it grows as turns arrive instead of sliding away from
   // the reader.
   const [firstRow, setFirstRow] = useState<string | null>()
-  // A turn is the prompts since the last answer, then the answer.
-  const turnStarts = messages.flatMap((message, index) =>
-    index === 0 ||
-    (message.author !== "agent" && messages[index - 1]?.author === "agent")
-      ? [index]
-      : []
-  )
   // A window counts rows, not turns. Back-to-back quiet turns (a wake-up and a
   // run that said nothing) fold into one row, so a stretch of them counts
   // once. Otherwise a monitor's wake-ups could fill the window and the thread
-  // would open on one fold.
+  // would open on one fold. Walk backwards from `before` so streaming flushes
+  // and initial opens never scan turns outside the window.
   const newestTurnsStart = (count: number, before: number) => {
     let rows = 0
     let end = before
     let newerQuiet = false
-    for (const start of turnStarts
-      .filter((index) => index < before)
-      .reverse()) {
-      const quiet = messages
-        .slice(start, end)
-        .every((message) => isWake(message) || isSilentRun(message))
+    while (end > 0) {
+      let start = end - 1
+      while (
+        start > 0 &&
+        !(
+          messages[start]?.author !== "agent" &&
+          messages[start - 1]?.author === "agent"
+        )
+      ) {
+        start--
+      }
+      let quiet = true
+      for (let index = start; index < end; index++) {
+        const message = messages[index]
+        if (message && !isWake(message) && !isSilentRun(message)) {
+          quiet = false
+          break
+        }
+      }
       if (!(quiet && newerQuiet)) {
         if (rows === count) return end
         rows++

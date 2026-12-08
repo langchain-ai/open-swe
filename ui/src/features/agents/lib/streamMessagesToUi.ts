@@ -433,107 +433,210 @@ function toolOutputText(
   return text || undefined
 }
 
+type RawEntry =
+  | { kind: "skip"; referencedSender?: string }
+  | { kind: "entity"; id: string; entity: StructuredEntity }
+  | { kind: "tool"; toolCallId: string }
+  | {
+      kind: "human"
+      uiMessage: Message
+      turnKey: string | undefined
+      referencedSender: string | undefined
+    }
+  | {
+      kind: "ai"
+      msgId: string
+      timestamp: string
+      timestampIsFallback: boolean
+      chunks: Array<Chunk>
+      invocationId: string | undefined
+      modelFallback: ModelFallback | undefined
+      toolCallIds: Array<string>
+    }
+
+type BuiltTurn =
+  | {
+      kind: "human"
+      startIndex: number
+      endIndex: number
+      uiMessage: Message
+      turnKeyAfter: string | undefined
+    }
+  | {
+      kind: "agent"
+      startIndex: number
+      endIndex: number
+      uiMessage: AgentTurn
+      turnKeyAfter: string | undefined
+    }
+
 /**
- * Convert the SDK's live projections into the dashboard chunk model so the
- * transcript streams (and hydrates) directly from the SDK instead of a
- * hand-rolled, server-mirrored adapter.
- *
- * - `messages` ({@link BaseMessage}[]) drives ordering, text, and reasoning.
- * - `toolCalls` ({@link AssembledToolCall}[], i.e. `stream.toolCalls`) drives
- *   each tool call's status and output — no `pendingTools` bookkeeping.
- * - `toolKind` / `title` stay a pure mapping of name+args (known at call time,
- *   already persisted) so the in-progress card renders instantly.
- * - `diffData` is derived from the call's own args, which is all that is
- *   available before an edit is applied (what a pending approval renders). What
- *   a turn actually changed comes from its persisted run diff.
+ * Incrementally projects SDK messages and assembled tool calls into dashboard
+ * UI turns, reusing unchanged finalized turns and earlier AI message chunks by
+ * reference across streaming updates.
  */
-export function streamMessagesToUi(
-  messages: Array<BaseMessage>,
-  toolCalls: ReadonlyArray<AssembledToolCall> = [],
-  timeOf?: MessageTimeOf,
-  /** The thread the messages are on, which serves the images MDA offloaded from them. */
-  threadId?: string
-): Array<Message> {
-  const toolCallsById = new Map<string, AssembledToolCall>()
-  for (const toolCall of toolCalls) {
-    const id = toolCall.id || toolCall.callId
-    if (id) toolCallsById.set(id, toolCall)
-  }
+export class StreamTranscript {
+  private threadId: string | undefined
+  private hasTimeOf: boolean | undefined
+  private prevMessages: Array<BaseMessage> = []
+  private prevToolCalls: Array<AssembledToolCall> = []
+  private prevUiMessages: Array<Message> = []
+  private toolCallsById = new Map<string, AssembledToolCall>()
+  private toolMessagesById = new Map<string, ToolMessage>()
+  private entities = new Map<string, StructuredEntity>()
+  private rawEntries: Array<RawEntry> = []
+  private turns: Array<BuiltTurn> = []
+  private toolCallOwners = new Map<string, Set<number>>()
+  private senderOwners = new Map<string, Set<number>>()
 
-  const toolMessagesById = new Map<string, ToolMessage>()
-  for (const raw of messages) {
-    if (ToolMessage.isInstance(raw) && typeof raw.tool_call_id === "string") {
-      toolMessagesById.set(raw.tool_call_id, raw)
+  static buildOnce(
+    messages: ReadonlyArray<BaseMessage>,
+    toolCalls: ReadonlyArray<AssembledToolCall> = [],
+    timeOf?: MessageTimeOf,
+    threadId?: string
+  ): Array<Message> {
+    const toolCallsById = new Map<string, AssembledToolCall>()
+    for (const toolCall of toolCalls) {
+      const id = toolCall.id || toolCall.callId
+      if (id) toolCallsById.set(id, toolCall)
     }
+
+    const toolMessagesById = new Map<string, ToolMessage>()
+    for (const raw of messages) {
+      if (ToolMessage.isInstance(raw) && typeof raw.tool_call_id === "string") {
+        toolMessagesById.set(raw.tool_call_id, raw)
+      }
+    }
+
+    const entities = collectStructuredEntities(
+      messages
+        .filter((message) => HumanMessage.isInstance(message))
+        .map((message) => message.text)
+    )
+
+    const uiMessages: Array<Message> = []
+    let agentTurn: AgentTurn | null = null
+    let turnKey: string | undefined
+
+    for (let index = 0; index < messages.length; index++) {
+      const entry = StreamTranscript.buildRawEntry(
+        messages[index]!,
+        index,
+        entities,
+        toolCallsById,
+        toolMessagesById,
+        timeOf,
+        threadId
+      )
+      if (entry.kind === "human") {
+        if (agentTurn) {
+          uiMessages.push(agentTurn)
+          agentTurn = null
+        }
+        turnKey = entry.turnKey
+        uiMessages.push(entry.uiMessage)
+      } else if (entry.kind === "ai") {
+        agentTurn = StreamTranscript.appendAgentEntry(agentTurn, entry, turnKey)
+      }
+    }
+
+    if (agentTurn) uiMessages.push(agentTurn)
+    return uiMessages
   }
 
-  const structuredEntities = collectStructuredEntities(
-    messages
-      .filter((message) => HumanMessage.isInstance(message))
-      .map((message) => message.text)
-  )
-  const uiMessages: Array<Message> = []
-  let agentTurn: AgentTurn | null = null
-  let turnKey: string | undefined
-
-  const flushAgentTurn = () => {
-    if (!agentTurn) return
-    uiMessages.push(agentTurn)
-    agentTurn = null
+  private static sameEntity(
+    a: StructuredEntity | undefined,
+    b: StructuredEntity | undefined
+  ): boolean {
+    if (a === b) return true
+    if (!a || !b) return false
+    return (
+      a.kind === b.kind &&
+      a.displayName === b.displayName &&
+      a.handle === b.handle &&
+      a.senderType === b.senderType &&
+      a.openSweAccount === b.openSweAccount
+    )
   }
 
-  const appendAgentChunks = (
-    msgId: string,
-    timestamp: string,
-    timestampIsFallback: boolean,
-    chunks: Array<Chunk>,
-    invocationId?: string,
-    modelFallback?: ModelFallback
-  ) => {
+  private static appendAgentEntry(
+    agentTurn: AgentTurn | null,
+    entry: Extract<RawEntry, { kind: "ai" }>,
+    turnKey: string | undefined
+  ): AgentTurn {
     if (!agentTurn) {
-      agentTurn = {
-        id: msgId,
+      return {
+        id: entry.msgId,
         author: "agent",
-        timestamp,
+        timestamp: entry.timestamp,
         turnKey,
-        invocationIds: invocationId ? [invocationId] : [],
-        ...(modelFallback ? { modelFallback } : {}),
-        startedAt: timestamp,
-        timestampIsFallback,
-        chunks: [...chunks],
+        invocationIds: entry.invocationId ? [entry.invocationId] : [],
+        ...(entry.modelFallback ? { modelFallback: entry.modelFallback } : {}),
+        startedAt: entry.timestamp,
+        timestampIsFallback: entry.timestampIsFallback,
+        chunks: [...entry.chunks],
       }
-    } else {
-      // Only the turn's last reply decides the note: an earlier fallback was recovered from.
-      if (modelFallback) agentTurn.modelFallback = modelFallback
-      else delete agentTurn.modelFallback
-      if (!timestampIsFallback) {
-        if (agentTurn.timestampIsFallback) agentTurn.startedAt = timestamp
-        agentTurn.timestamp = timestamp
-        agentTurn.timestampIsFallback = false
-      }
-      if (invocationId && !agentTurn.invocationIds.includes(invocationId))
-        agentTurn.invocationIds.push(invocationId)
-      agentTurn.chunks.push(...chunks)
     }
+    // Only the turn's last reply decides the note: an earlier fallback was recovered from.
+    if (entry.modelFallback) agentTurn.modelFallback = entry.modelFallback
+    else delete agentTurn.modelFallback
+    if (!entry.timestampIsFallback) {
+      if (agentTurn.timestampIsFallback) agentTurn.startedAt = entry.timestamp
+      agentTurn.timestamp = entry.timestamp
+      agentTurn.timestampIsFallback = false
+    }
+    if (
+      entry.invocationId &&
+      !agentTurn.invocationIds.includes(entry.invocationId)
+    ) {
+      agentTurn.invocationIds.push(entry.invocationId)
+    }
+    agentTurn.chunks.push(...entry.chunks)
+    return agentTurn
   }
 
-  messages.forEach((raw, index) => {
+  private static buildRawEntry(
+    raw: BaseMessage,
+    index: number,
+    structuredEntities: ReadonlyMap<string, StructuredEntity>,
+    toolCallsById: ReadonlyMap<string, AssembledToolCall>,
+    toolMessagesById: ReadonlyMap<string, ToolMessage>,
+    timeOf: MessageTimeOf | undefined,
+    threadId: string | undefined
+  ): RawEntry {
     const msgId = typeof raw.id === "string" && raw.id ? raw.id : `msg-${index}`
 
     if (HumanMessage.isInstance(raw)) {
-      if (raw.additional_kwargs.lc_source === "summarization") return
+      if (raw.additional_kwargs.lc_source === "summarization")
+        return { kind: "skip" }
       const content = (raw as unknown as { content?: unknown }).content
       const chunks: Array<Chunk> = attachmentChunks(content, threadId)
       const parsed = parseStructuredInput(raw.text, structuredEntities)
-      if (parsed.type === "entity") return
-      if (parsed.type === "message" && isSilentSender(parsed.sender)) return
+      if (parsed.type === "entity") {
+        return {
+          kind: "entity",
+          id: parsed.id,
+          entity: {
+            kind: parsed.kind,
+            displayName: parsed.displayName,
+            handle: parsed.handle,
+            senderType: parsed.senderType,
+            openSweAccount: parsed.openSweAccount,
+          },
+        }
+      }
+      if (parsed.type === "message" && isSilentSender(parsed.sender))
+        return { kind: "skip" }
+      const referencedSender =
+        parsed.type === "message" ? parsed.sender : undefined
       const entity =
-        parsed.type === "message"
-          ? structuredEntities.get(parsed.sender)
+        referencedSender !== undefined
+          ? structuredEntities.get(referencedSender)
           : undefined
       // Our own replies reach the transcript twice: once forwarded as thread
       // context, once as the `slack_reply` call that sent them.
-      if (entity?.senderType === "self") return
+      if (entity?.senderType === "self")
+        return { kind: "skip", referencedSender }
       const taskEvent = parsed.type === "message" ? parsed.taskEvent : undefined
       const text = taskEvent?.content ?? parsed.content
       // The copy this tab sent has no envelope yet; its replies ride beside its text.
@@ -545,7 +648,8 @@ export function streamMessagesToUi(
             ? (sentReplies as Array<PassageReply>)
             : undefined
       if (text.trim()) chunks.push({ kind: "text", text })
-      if (!chunks.length && !taskEvent && !replies) return
+      if (!chunks.length && !taskEvent && !replies)
+        return { kind: "skip", referencedSender }
       const { value: timestamp, isFallback: timestampIsFallback } =
         messageTimestamp(
           raw,
@@ -555,41 +659,45 @@ export function streamMessagesToUi(
             ? new Date(parsed.slackOccurredAt * 1000).toISOString()
             : undefined
         )
-      flushAgentTurn()
-      turnKey = typeof raw.id === "string" ? raw.id : undefined
-      uiMessages.push({
-        id: msgId,
-        ...(taskEvent ? { taskEvent } : {}),
-        author:
-          parsed.type === "message" && parsed.senderKind === "system"
-            ? "system"
-            : "user",
-        timestamp,
-        timestampIsFallback,
-        chunks,
-        ...(replies ? { replies } : {}),
-        ...(parsed.type === "message"
-          ? {
-              structuredSenderId: parsed.sender,
-              structuredSenderKind: parsed.senderKind,
-              structuredSurface: parsed.surface,
-              ...(parsed.slackMessageUrl
-                ? { slackMessageUrl: parsed.slackMessageUrl }
-                : {}),
-              structuredSenderName:
-                entity?.displayName ??
-                (entity?.handle ? `@${entity.handle}` : undefined),
-              structuredSenderNote: senderNote(entity),
-              structuredSenderIsBot: entity?.senderType === "bot",
-            }
-          : {}),
-      })
-      return
+      return {
+        kind: "human",
+        turnKey: typeof raw.id === "string" ? raw.id : undefined,
+        referencedSender,
+        uiMessage: {
+          id: msgId,
+          ...(taskEvent ? { taskEvent } : {}),
+          author:
+            parsed.type === "message" && parsed.senderKind === "system"
+              ? "system"
+              : "user",
+          timestamp,
+          timestampIsFallback,
+          chunks,
+          ...(replies ? { replies } : {}),
+          ...(parsed.type === "message"
+            ? {
+                structuredSenderId: parsed.sender,
+                structuredSenderKind: parsed.senderKind,
+                structuredSurface: parsed.surface,
+                ...(parsed.slackMessageUrl
+                  ? { slackMessageUrl: parsed.slackMessageUrl }
+                  : {}),
+                structuredSenderName:
+                  entity?.displayName ??
+                  (entity?.handle ? `@${entity.handle}` : undefined),
+                structuredSenderNote: senderNote(entity),
+                structuredSenderIsBot: entity?.senderType === "bot",
+              }
+            : {}),
+        },
+      }
     }
 
     if (AIMessage.isInstance(raw)) {
-      if (raw.response_metadata?.open_swe_superseded === true) return
-      if (raw.additional_kwargs.lc_source === "summarization") return
+      if (raw.response_metadata?.open_swe_superseded === true)
+        return { kind: "skip" }
+      if (raw.additional_kwargs.lc_source === "summarization")
+        return { kind: "skip" }
       const { value: timestamp, isFallback: timestampIsFallback } =
         messageTimestamp(raw, msgId, timeOf)
       const chunks: Array<Chunk> = []
@@ -604,10 +712,12 @@ export function streamMessagesToUi(
         })
       }
 
+      const toolCallIds: Array<string> = []
       for (const toolCall of raw.tool_calls ?? []) {
         const name = toolCall.name || "tool"
         if (INTERNAL_TOOLS.has(name)) continue
         const toolCallId = toolCall.id || `tool-${index}-${chunks.length}`
+        toolCallIds.push(toolCallId)
         const args = parseToolArgs(toolCall.args)
         const assembled = toolCallsById.get(toolCallId)
         const toolMessage = toolMessagesById.get(toolCallId)
@@ -632,23 +742,428 @@ export function streamMessagesToUi(
         chunks.push(chunk)
       }
 
-      if (chunks.length) {
-        const invocationId = raw.response_metadata?.open_swe_invocation_id
-        appendAgentChunks(
-          msgId,
-          timestamp,
-          timestampIsFallback,
-          chunks,
+      if (!chunks.length) return { kind: "skip" }
+      const invocationId = raw.response_metadata?.open_swe_invocation_id
+      return {
+        kind: "ai",
+        msgId,
+        timestamp,
+        timestampIsFallback,
+        chunks,
+        invocationId:
           typeof invocationId === "string" ? invocationId : undefined,
-          modelFallbackOf(raw)
-        )
+        modelFallback: modelFallbackOf(raw),
+        toolCallIds,
       }
     }
 
-    // `ToolMessage`s no longer produce their own chunk — their status/output is
-    // attached to the originating tool-call chunk above via `stream.toolCalls`.
-  })
+    if (ToolMessage.isInstance(raw) && typeof raw.tool_call_id === "string") {
+      return { kind: "tool", toolCallId: raw.tool_call_id }
+    }
 
-  flushAgentTurn()
-  return uiMessages
+    return { kind: "skip" }
+  }
+
+  private reset(threadId: string | undefined, hasTimeOf: boolean): void {
+    this.threadId = threadId
+    this.hasTimeOf = hasTimeOf
+    this.prevMessages = []
+    this.prevToolCalls = []
+    this.prevUiMessages = []
+    this.toolCallsById.clear()
+    this.toolMessagesById.clear()
+    this.entities.clear()
+    this.rawEntries = []
+    this.turns = []
+    this.toolCallOwners.clear()
+    this.senderOwners.clear()
+  }
+
+  private indexRawEntry(index: number, entry: RawEntry): void {
+    if (entry.kind === "ai") {
+      for (const toolCallId of entry.toolCallIds) {
+        let owners = this.toolCallOwners.get(toolCallId)
+        if (!owners) {
+          owners = new Set()
+          this.toolCallOwners.set(toolCallId, owners)
+        }
+        owners.add(index)
+      }
+      return
+    }
+    if (
+      (entry.kind === "human" || entry.kind === "skip") &&
+      entry.referencedSender !== undefined
+    ) {
+      let owners = this.senderOwners.get(entry.referencedSender)
+      if (!owners) {
+        owners = new Set()
+        this.senderOwners.set(entry.referencedSender, owners)
+      }
+      owners.add(index)
+    }
+  }
+
+  private unindexRawEntry(index: number, entry: RawEntry): void {
+    if (entry.kind === "ai") {
+      for (const toolCallId of entry.toolCallIds) {
+        const owners = this.toolCallOwners.get(toolCallId)
+        if (!owners) continue
+        owners.delete(index)
+        if (owners.size === 0) this.toolCallOwners.delete(toolCallId)
+      }
+      return
+    }
+    if (
+      (entry.kind === "human" || entry.kind === "skip") &&
+      entry.referencedSender !== undefined
+    ) {
+      const owners = this.senderOwners.get(entry.referencedSender)
+      if (!owners) return
+      owners.delete(index)
+      if (owners.size === 0) this.senderOwners.delete(entry.referencedSender)
+    }
+  }
+
+  private syncToolCalls(
+    toolCalls: ReadonlyArray<AssembledToolCall>,
+    changedToolCallIds: Set<string>
+  ): void {
+    const minLen = Math.min(this.prevToolCalls.length, toolCalls.length)
+    let prefix = 0
+    while (
+      prefix < minLen &&
+      this.prevToolCalls[prefix] === toolCalls[prefix]
+    ) {
+      prefix++
+    }
+    if (prefix === this.prevToolCalls.length && prefix === toolCalls.length) {
+      return
+    }
+
+    if (prefix === this.prevToolCalls.length) {
+      for (let i = prefix; i < toolCalls.length; i++) {
+        const next = toolCalls[i]!
+        const id = next.id || next.callId
+        if (!id) continue
+        if (this.toolCallsById.get(id) !== next) {
+          this.toolCallsById.set(id, next)
+          changedToolCallIds.add(id)
+        }
+      }
+      this.prevToolCalls = toolCalls.slice()
+      return
+    }
+
+    const tailById = new Map<string, AssembledToolCall>()
+    for (let i = prefix; i < toolCalls.length; i++) {
+      const next = toolCalls[i]!
+      const id = next.id || next.callId
+      if (id) tailById.set(id, next)
+    }
+
+    let removedId = false
+    for (let i = prefix; i < this.prevToolCalls.length; i++) {
+      const prev = this.prevToolCalls[i]!
+      const id = prev.id || prev.callId
+      if (!id) continue
+      if (!tailById.has(id)) {
+        removedId = true
+        changedToolCallIds.add(id)
+      } else if (tailById.get(id) !== prev) {
+        changedToolCallIds.add(id)
+      }
+    }
+
+    if (!removedId) {
+      for (const [id, next] of tailById) {
+        if (this.toolCallsById.get(id) !== next) {
+          this.toolCallsById.set(id, next)
+          changedToolCallIds.add(id)
+        }
+      }
+    } else {
+      const rebuilt = new Map<string, AssembledToolCall>()
+      for (let i = 0; i < toolCalls.length; i++) {
+        const tc = toolCalls[i]!
+        const id = tc.id || tc.callId
+        if (id) rebuilt.set(id, tc)
+      }
+      for (const [id, next] of tailById) {
+        if (this.toolCallsById.get(id) !== next) changedToolCallIds.add(id)
+      }
+      this.toolCallsById = rebuilt
+    }
+
+    this.prevToolCalls = toolCalls.slice()
+  }
+
+  build(
+    messages: ReadonlyArray<BaseMessage>,
+    toolCalls: ReadonlyArray<AssembledToolCall> = [],
+    timeOf?: MessageTimeOf,
+    threadId?: string
+  ): Array<Message> {
+    const hasTimeOf = timeOf !== undefined
+    if (this.threadId !== threadId || this.hasTimeOf !== hasTimeOf) {
+      this.reset(threadId, hasTimeOf)
+    }
+    if (messages.length === 0) {
+      if (this.prevMessages.length > 0 || this.prevToolCalls.length > 0) {
+        this.reset(threadId, hasTimeOf)
+      }
+      return this.prevUiMessages
+    }
+
+    const minRaw = Math.min(this.prevMessages.length, messages.length)
+    let rawPrefix = 0
+    while (
+      rawPrefix < minRaw &&
+      this.prevMessages[rawPrefix] === messages[rawPrefix]
+    ) {
+      rawPrefix++
+    }
+
+    const changedToolCallIds = new Set<string>()
+    this.syncToolCalls(toolCalls, changedToolCallIds)
+
+    if (
+      rawPrefix === this.prevMessages.length &&
+      rawPrefix === messages.length &&
+      changedToolCallIds.size === 0
+    ) {
+      return this.prevUiMessages
+    }
+
+    let entityTailRemoved = false
+    const removedToolMessageIds = new Set<string>()
+    for (let i = rawPrefix; i < this.rawEntries.length; i++) {
+      const entry = this.rawEntries[i]!
+      if (entry.kind === "entity") entityTailRemoved = true
+      else if (entry.kind === "tool")
+        removedToolMessageIds.add(entry.toolCallId)
+      this.unindexRawEntry(i, entry)
+    }
+    this.rawEntries.length = rawPrefix
+
+    for (const id of removedToolMessageIds) {
+      let replacement: ToolMessage | undefined
+      for (let i = rawPrefix - 1; i >= 0; i--) {
+        const candidate = messages[i]!
+        if (
+          ToolMessage.isInstance(candidate) &&
+          candidate.tool_call_id === id
+        ) {
+          replacement = candidate
+          break
+        }
+      }
+      if (replacement) this.toolMessagesById.set(id, replacement)
+      else this.toolMessagesById.delete(id)
+      changedToolCallIds.add(id)
+    }
+
+    const tailEntities = new Map<string, StructuredEntity>()
+    for (let i = rawPrefix; i < messages.length; i++) {
+      const raw = messages[i]!
+      if (ToolMessage.isInstance(raw) && typeof raw.tool_call_id === "string") {
+        this.toolMessagesById.set(raw.tool_call_id, raw)
+        changedToolCallIds.add(raw.tool_call_id)
+      } else if (
+        HumanMessage.isInstance(raw) &&
+        raw.text.trimStart().startsWith("<dynamic-context")
+      ) {
+        const parsed = parseStructuredInput(raw.text)
+        if (parsed.type === "entity") {
+          tailEntities.set(parsed.id, {
+            kind: parsed.kind,
+            displayName: parsed.displayName,
+            handle: parsed.handle,
+            senderType: parsed.senderType,
+            openSweAccount: parsed.openSweAccount,
+          })
+        }
+      }
+    }
+
+    const dirtyPrefixIndices = new Set<number>()
+    if (entityTailRemoved || tailEntities.size > 0) {
+      const prevEntities = this.entities
+      const nextEntities = entityTailRemoved
+        ? new Map<string, StructuredEntity>()
+        : new Map(prevEntities)
+      if (entityTailRemoved) {
+        for (let i = 0; i < rawPrefix; i++) {
+          const entry = this.rawEntries[i]!
+          if (entry.kind === "entity") nextEntities.set(entry.id, entry.entity)
+        }
+      }
+      for (const [id, entity] of tailEntities) nextEntities.set(id, entity)
+
+      for (const [id, prev] of prevEntities) {
+        if (!StreamTranscript.sameEntity(prev, nextEntities.get(id))) {
+          const owners = this.senderOwners.get(id)
+          if (owners) {
+            for (const owner of owners) {
+              if (owner < rawPrefix) dirtyPrefixIndices.add(owner)
+            }
+          }
+        }
+      }
+      for (const [id, next] of nextEntities) {
+        if (!StreamTranscript.sameEntity(prevEntities.get(id), next)) {
+          const owners = this.senderOwners.get(id)
+          if (owners) {
+            for (const owner of owners) {
+              if (owner < rawPrefix) dirtyPrefixIndices.add(owner)
+            }
+          }
+        }
+      }
+      this.entities = nextEntities
+    }
+
+    for (const tcId of changedToolCallIds) {
+      const owners = this.toolCallOwners.get(tcId)
+      if (!owners) continue
+      for (const owner of owners) {
+        if (owner < rawPrefix) dirtyPrefixIndices.add(owner)
+      }
+    }
+
+    let earliestDirtyIndex = rawPrefix
+    for (const index of dirtyPrefixIndices) {
+      if (index < earliestDirtyIndex) earliestDirtyIndex = index
+    }
+
+    for (const index of dirtyPrefixIndices) {
+      this.unindexRawEntry(index, this.rawEntries[index]!)
+      const rebuilt = StreamTranscript.buildRawEntry(
+        messages[index]!,
+        index,
+        this.entities,
+        this.toolCallsById,
+        this.toolMessagesById,
+        timeOf,
+        threadId
+      )
+      this.rawEntries[index] = rebuilt
+      this.indexRawEntry(index, rebuilt)
+    }
+
+    for (let index = rawPrefix; index < messages.length; index++) {
+      const built = StreamTranscript.buildRawEntry(
+        messages[index]!,
+        index,
+        this.entities,
+        this.toolCallsById,
+        this.toolMessagesById,
+        timeOf,
+        threadId
+      )
+      this.rawEntries.push(built)
+      this.indexRawEntry(index, built)
+    }
+
+    let keptTurnCount = this.turns.length
+    while (
+      keptTurnCount > 0 &&
+      this.turns[keptTurnCount - 1]!.endIndex > earliestDirtyIndex
+    ) {
+      keptTurnCount--
+    }
+    this.turns.length = keptTurnCount
+
+    const lastKept = keptTurnCount > 0 ? this.turns[keptTurnCount - 1] : null
+    const rebuildFrom = lastKept ? lastKept.endIndex : 0
+    let turnKey = lastKept ? lastKept.turnKeyAfter : undefined
+    let openAgentTurn: AgentTurn | null = null
+    let openAgentStart = rebuildFrom
+    let openAgentEnd = rebuildFrom
+    let pendingClosedAgentTurn: Extract<BuiltTurn, { kind: "agent" }> | null =
+      lastKept?.kind === "agent" ? lastKept : null
+
+    for (let index = rebuildFrom; index < this.rawEntries.length; index++) {
+      const entry = this.rawEntries[index]!
+      if (entry.kind === "human") {
+        if (openAgentTurn) {
+          this.turns.push({
+            kind: "agent",
+            startIndex: openAgentStart,
+            endIndex: openAgentEnd,
+            uiMessage: openAgentTurn,
+            turnKeyAfter: turnKey,
+          })
+          openAgentTurn = null
+        }
+        pendingClosedAgentTurn = null
+        turnKey = entry.turnKey
+        this.turns.push({
+          kind: "human",
+          startIndex: index,
+          endIndex: index + 1,
+          uiMessage: entry.uiMessage,
+          turnKeyAfter: turnKey,
+        })
+      } else if (entry.kind === "ai") {
+        if (!openAgentTurn && pendingClosedAgentTurn) {
+          this.turns.pop()
+          const prev = pendingClosedAgentTurn.uiMessage
+          openAgentTurn = {
+            ...prev,
+            invocationIds: [...prev.invocationIds],
+            chunks: [...prev.chunks],
+          }
+          openAgentStart = pendingClosedAgentTurn.startIndex
+          pendingClosedAgentTurn = null
+        } else if (!openAgentTurn) {
+          openAgentStart = index
+        }
+        openAgentTurn = StreamTranscript.appendAgentEntry(
+          openAgentTurn,
+          entry,
+          turnKey
+        )
+        openAgentEnd = index + 1
+      }
+    }
+
+    if (openAgentTurn) {
+      this.turns.push({
+        kind: "agent",
+        startIndex: openAgentStart,
+        endIndex: openAgentEnd,
+        uiMessage: openAgentTurn,
+        turnKeyAfter: turnKey,
+      })
+    }
+
+    this.prevMessages = messages.slice()
+    this.prevUiMessages = this.turns.map((turn) => turn.uiMessage)
+    return this.prevUiMessages
+  }
+}
+
+/**
+ * Convert the SDK's live projections into the dashboard chunk model so the
+ * transcript streams (and hydrates) directly from the SDK instead of a
+ * hand-rolled, server-mirrored adapter.
+ *
+ * - `messages` ({@link BaseMessage}[]) drives ordering, text, and reasoning.
+ * - `toolCalls` ({@link AssembledToolCall}[], i.e. `stream.toolCalls`) drives
+ *   each tool call's status and output — no `pendingTools` bookkeeping.
+ * - `toolKind` / `title` stay a pure mapping of name+args (known at call time,
+ *   already persisted) so the in-progress card renders instantly.
+ * - `diffData` is derived from the call's own args, which is all that is
+ *   available before an edit is applied (what a pending approval renders). What
+ *   a turn actually changed comes from its persisted run diff.
+ */
+export function streamMessagesToUi(
+  messages: Array<BaseMessage>,
+  toolCalls: ReadonlyArray<AssembledToolCall> = [],
+  timeOf?: MessageTimeOf,
+  /** The thread the messages are on, which serves the images MDA offloaded from them. */
+  threadId?: string
+): Array<Message> {
+  return StreamTranscript.buildOnce(messages, toolCalls, timeOf, threadId)
 }

@@ -8,7 +8,9 @@ import { describe, expect, it, vi } from "vitest"
 import type { BaseMessage } from "@langchain/core/messages"
 
 import { MessageClock } from "./messageTimestamps"
-import { streamMessagesToUi } from "./streamMessagesToUi"
+import { StreamTranscript, streamMessagesToUi } from "./streamMessagesToUi"
+import type { Message } from "./types"
+import type { AssembledToolCall } from "@langchain/react"
 import { dashboardApiUrl } from "@/lib/dashboard-fetch"
 import { groupQuietRuns } from "@/features/agents/components/messages/quietRuns"
 
@@ -771,5 +773,354 @@ describe("streamMessagesToUi", () => {
     expect(
       tool?.kind === "tool-execution" ? tool.display : undefined
     ).toBeUndefined()
+  })
+})
+
+describe("StreamTranscript", () => {
+  const normalizeFallbackTimestamps = (messages: ReadonlyArray<Message>) =>
+    messages.map((message) =>
+      message.timestampIsFallback
+        ? {
+            ...message,
+            timestamp: "<fallback>",
+            ...(message.startedAt !== undefined
+              ? { startedAt: "<fallback>" }
+              : {}),
+          }
+        : message
+    )
+
+  const assembledCall = (
+    id: string,
+    name: string,
+    status: AssembledToolCall["status"],
+    output: unknown = null
+  ): AssembledToolCall => ({
+    id,
+    callId: id,
+    name,
+    namespace: [`tools:${id}`],
+    input: {},
+    args: {},
+    output,
+    status,
+    error: status === "error" ? "boom" : undefined,
+  })
+
+  it("reuses finalized turns and earlier active-turn chunks by reference while streaming", () => {
+    const transcript = new StreamTranscript()
+    const entity = new HumanMessage({
+      id: "entity-alice",
+      content:
+        '<dynamic-context kind="person" id="github:alice">\ndisplay_name: Alice\n</dynamic-context>',
+    })
+    const u1 = new HumanMessage({
+      id: "u-1",
+      content:
+        '<input-message sender="github:alice" surface="web" kind="human">\nFirst\n</input-message>',
+    })
+    const a1 = new AIMessage({
+      id: "a-1",
+      content: "",
+      tool_calls: [
+        {
+          id: "call-1",
+          name: "edit_file",
+          args: {
+            file_path: "src/app.ts",
+            old_string: "const a = 1",
+            new_string: "const a = 2",
+          },
+          type: "tool_call",
+        },
+      ],
+    })
+    const t1 = new ToolMessage({ tool_call_id: "call-1", content: "ok" })
+    const u2 = new HumanMessage({
+      id: "u-2",
+      content:
+        '<input-message sender="github:alice" surface="web" kind="human">\nSecond\n</input-message>',
+    })
+    const a2Step1 = new AIMessage({
+      id: "a-2-1",
+      content: "",
+      tool_calls: [
+        {
+          id: "call-2",
+          name: "edit_file",
+          args: {
+            file_path: "src/util.ts",
+            old_string: "foo",
+            new_string: "bar",
+          },
+          type: "tool_call",
+        },
+      ],
+    })
+    const t2Step1 = new ToolMessage({ tool_call_id: "call-2", content: "ok" })
+
+    const tc1 = assembledCall("call-1", "edit_file", "finished", "ok")
+    const tc2 = assembledCall("call-2", "edit_file", "finished", "ok")
+    const toolCalls = [tc1, tc2]
+
+    const chunk1 = new AIMessageChunk({ id: "a-2-2", content: "Working" })
+    const base = [entity, u1, a1, t1, u2, a2Step1, t2Step1]
+    const first = transcript.build(
+      [...base, chunk1],
+      toolCalls,
+      undefined,
+      "t-1"
+    )
+
+    const chunk2 = chunk1.concat(
+      new AIMessageChunk({ id: "a-2-2", content: " on it." })
+    )
+    const second = transcript.build(
+      [...base, chunk2],
+      toolCalls,
+      undefined,
+      "t-1"
+    )
+
+    expect(normalizeFallbackTimestamps(second)).toEqual(
+      normalizeFallbackTimestamps(
+        streamMessagesToUi([...base, chunk2], toolCalls, undefined, "t-1")
+      )
+    )
+    expect(second[0]).toBe(first[0])
+    expect(second[1]).toBe(first[1])
+    expect(second[2]).toBe(first[2])
+    expect(second[3]?.chunks[0]).toBe(first[3]?.chunks[0])
+    expect(second[3]?.chunks[1]).toMatchObject({
+      kind: "text",
+      text: "Working on it.",
+    })
+  })
+
+  it("updates earlier and active turns when late tool results or assembled statuses arrive or are removed", () => {
+    const transcript = new StreamTranscript()
+    const u0 = new HumanMessage({ id: "u-0", content: "Zero" })
+    const a0 = new AIMessage({ id: "a-0", content: "Done zero" })
+    const u1 = new HumanMessage({ id: "u-1", content: "Run tool" })
+    const a1 = new AIMessage({
+      id: "a-1",
+      content: "",
+      tool_calls: [
+        { id: "call-early", name: "execute", args: { command: "ls" } },
+      ],
+    })
+    const u2 = new HumanMessage({ id: "u-2", content: "Also check" })
+    const a2 = new AIMessage({ id: "a-2", content: "Checking" })
+
+    const running = [assembledCall("call-early", "execute", "running")]
+    const step1 = transcript.build(
+      [u0, a0, u1, a1, u2, a2],
+      running,
+      undefined,
+      "t-1"
+    )
+    expect(step1[3]?.chunks[0]).toMatchObject({ status: "in_progress" })
+
+    // Late ToolMessage + finished assembled status arrives for Turn 1
+    const lateTool = new ToolMessage({
+      tool_call_id: "call-early",
+      content: "README.md",
+    })
+    const finished = [
+      assembledCall("call-early", "execute", "finished", "README.md"),
+    ]
+    const step2 = transcript.build(
+      [u0, a0, u1, a1, u2, a2, lateTool],
+      finished,
+      undefined,
+      "t-1"
+    )
+    expect(normalizeFallbackTimestamps(step2)).toEqual(
+      normalizeFallbackTimestamps(
+        streamMessagesToUi(
+          [u0, a0, u1, a1, u2, a2, lateTool],
+          finished,
+          undefined,
+          "t-1"
+        )
+      )
+    )
+    // Turn 0 before the dirty tool call keeps exact references
+    expect(step2[0]).toBe(step1[0])
+    expect(step2[1]).toBe(step1[1])
+    expect(step2[3]?.chunks[0]).toMatchObject({
+      status: "completed",
+      output: "README.md",
+    })
+
+    // Removing the ToolMessage and flipping assembled status back to incomplete matches fresh build
+    const incomplete = [assembledCall("call-early", "execute", "incomplete")]
+    const step3 = transcript.build(
+      [u0, a0, u1, a1, u2, a2],
+      incomplete,
+      undefined,
+      "t-1"
+    )
+    expect(normalizeFallbackTimestamps(step3)).toEqual(
+      normalizeFallbackTimestamps(
+        streamMessagesToUi(
+          [u0, a0, u1, a1, u2, a2],
+          incomplete,
+          undefined,
+          "t-1"
+        )
+      )
+    )
+    expect(step3[3]?.chunks[0]).toMatchObject({ status: "stopped" })
+  })
+
+  it("preserves structured entities incrementally and handles retroactive entity updates and removals", () => {
+    const transcript = new StreamTranscript()
+    const aliceV1 = new HumanMessage({
+      id: "e-alice-1",
+      content:
+        '<dynamic-context kind="person" id="github:alice">\ndisplay_name: Alice\n</dynamic-context>',
+    })
+    const m1 = new HumanMessage({
+      id: "msg-1",
+      content:
+        '<input-message sender="github:alice" surface="web" kind="human">\nHello\n</input-message>',
+    })
+    const a1 = new AIMessage({ id: "a-1", content: "Hi" })
+    const m2 = new HumanMessage({
+      id: "msg-2",
+      content:
+        '<input-message sender="github:alice" surface="web" kind="human">\nAgain\n</input-message>',
+    })
+
+    const first = transcript.build([aliceV1, m1, a1], [], undefined, "t-1")
+    expect(first[0]?.structuredSenderName).toBe("Alice")
+
+    // Later turn resolves earlier entity without rebuilding Turn 0
+    const second = transcript.build([aliceV1, m1, a1, m2], [], undefined, "t-1")
+    expect(second[0]).toBe(first[0])
+    expect(second[1]).toBe(first[1])
+    expect(second[2]?.structuredSenderName).toBe("Alice")
+
+    // Updated entity block retroactively updates earlier sender names
+    const aliceV2 = new HumanMessage({
+      id: "e-alice-2",
+      content:
+        '<dynamic-context kind="person" id="github:alice">\ndisplay_name: Alice Renamed\n</dynamic-context>',
+    })
+    const third = transcript.build(
+      [aliceV1, m1, a1, m2, aliceV2],
+      [],
+      undefined,
+      "t-1"
+    )
+    expect(normalizeFallbackTimestamps(third)).toEqual(
+      normalizeFallbackTimestamps(
+        streamMessagesToUi([aliceV1, m1, a1, m2, aliceV2], [], undefined, "t-1")
+      )
+    )
+    expect(third[0]?.structuredSenderName).toBe("Alice Renamed")
+    expect(third[2]?.structuredSenderName).toBe("Alice Renamed")
+
+    // Removing the updated entity reverts cleanly
+    const fourth = transcript.build([aliceV1, m1, a1, m2], [], undefined, "t-1")
+    expect(normalizeFallbackTimestamps(fourth)).toEqual(
+      normalizeFallbackTimestamps(
+        streamMessagesToUi([aliceV1, m1, a1, m2], [], undefined, "t-1")
+      )
+    )
+    expect(fourth[0]?.structuredSenderName).toBe("Alice")
+  })
+
+  it("handles thread switches, MessageClock timestamps, and non-append edits", () => {
+    vi.useFakeTimers({ now: new Date("2026-11-25T16:00:00.000Z") })
+    try {
+      const transcript = new StreamTranscript()
+      const digest = "c".repeat(64)
+      const imgMsg = new HumanMessage({
+        id: "h-img",
+        content: [
+          { type: "image", mime_type: "image/png", deepagents_blob: digest },
+        ],
+      })
+
+      const t1 = transcript.build([imgMsg], [], undefined, "thread-1")
+      const t2 = transcript.build([imgMsg], [], undefined, "thread-2")
+      expect(t1[0]?.chunks[0]).toMatchObject({
+        url: dashboardApiUrl(`/threads/thread-1/blobs/${digest}`),
+      })
+      expect(t2[0]?.chunks[0]).toMatchObject({
+        url: dashboardApiUrl(`/threads/thread-2/blobs/${digest}`),
+      })
+
+      // MessageClock parity across history -> live replacement -> append -> truncate
+      const clockA = new MessageClock()
+      const clockB = new MessageClock()
+      const clockTranscript = new StreamTranscript()
+      const h1 = new HumanMessage({ id: "h-1", content: "hi" })
+      const aiTimed = new AIMessage({
+        id: "ai-1",
+        content: "timed",
+        response_metadata: { created_at: "2026-11-25T15:21:00.000Z" },
+      })
+      const hist = [h1, aiTimed]
+      expect(
+        normalizeFallbackTimestamps(
+          clockTranscript.build(
+            hist,
+            [],
+            (id, sentAt) => clockA.timeOf(id, sentAt, false),
+            "thread-3"
+          )
+        )
+      ).toEqual(
+        normalizeFallbackTimestamps(
+          streamMessagesToUi(
+            hist,
+            [],
+            (id, sentAt) => clockB.timeOf(id, sentAt, false),
+            "thread-3"
+          )
+        )
+      )
+
+      vi.setSystemTime(new Date("2026-11-25T16:05:00.000Z"))
+      const replaced = [
+        h1,
+        new AIMessage({ id: "ai-1", content: "timed" }),
+        new HumanMessage({ id: "h-2", content: "follow-up" }),
+      ]
+      expect(
+        normalizeFallbackTimestamps(
+          clockTranscript.build(
+            replaced,
+            [],
+            (id, sentAt) => clockA.timeOf(id, sentAt, true),
+            "thread-3"
+          )
+        )
+      ).toEqual(
+        normalizeFallbackTimestamps(
+          streamMessagesToUi(
+            replaced,
+            [],
+            (id, sentAt) => clockB.timeOf(id, sentAt, true),
+            "thread-3"
+          )
+        )
+      )
+
+      // Shrink to empty
+      expect(
+        clockTranscript.build(
+          [],
+          [],
+          (id, sentAt) => clockA.timeOf(id, sentAt, false),
+          "thread-3"
+        )
+      ).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

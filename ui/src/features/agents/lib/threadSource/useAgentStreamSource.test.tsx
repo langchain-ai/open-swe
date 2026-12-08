@@ -316,3 +316,37 @@ it("shows every turn at once when asked, as find does", () => {
   act(() => result.current.loadAllOlder?.())
   expect(shown()).toEqual(["a-ask-0", "a-answer-89", false])
 })
+
+it("reuses finalized earlier turns by reference while streaming tail tokens and resets on thread switch", () => {
+  const initial = turns(30)
+  stream.messages = initial
+  const { result, rerender } = renderHook(
+    ({ id }: { id: string }) => useAgentStreamSource(id),
+    { initialProps: { id: "thread-1" } }
+  )
+  const firstMessages = result.current.messages
+  expect(firstMessages).toHaveLength(60)
+
+  stream.messages = [
+    ...initial.slice(0, -1),
+    new AIMessage({ id: "a-answer-29", content: "Answer 29 streamed" }),
+  ]
+  rerender({ id: "thread-1" })
+  const streamedMessages = result.current.messages
+  expect(streamedMessages).toHaveLength(60)
+  for (let i = 0; i < 59; i++) {
+    expect(streamedMessages[i]).toBe(firstMessages[i])
+  }
+  expect(streamedMessages[59]?.chunks).toEqual([
+    expect.objectContaining({ kind: "text", text: "Answer 29 streamed" }),
+  ])
+
+  stream.messages = turns(2, "b")
+  rerender({ id: "thread-2" })
+  expect(result.current.messages.map((message) => message.id)).toEqual([
+    "b-ask-0",
+    "b-answer-0",
+    "b-ask-1",
+    "b-answer-1",
+  ])
+})
