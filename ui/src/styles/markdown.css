@@ -102,6 +102,7 @@
 
 /* GitHub-style task lists: the checkbox replaces the list marker. */
 .chat-markdown li.task-list-item {
+  position: relative;
   list-style-type: none;
 }
 
@@ -109,6 +110,14 @@
   margin: 0 0.35em 0.15em calc(-1 * var(--list-gutter, 1.25rem));
   vertical-align: middle;
   accent-color: var(--bg-brand);
+}
+
+/* A checklist's Macaw checkbox stays out of the item's flow, so a loose item's
+   paragraph keeps its own layout. */
+.chat-markdown li.task-list-item > .task-list-checkbox {
+  position: absolute;
+  top: calc((1lh - 1rem) / 2);
+  left: calc(-1 * var(--list-gutter, 1.25rem));
 }
 
 /* Markdown assumes inline images; the Tailwind preflight's block-level img

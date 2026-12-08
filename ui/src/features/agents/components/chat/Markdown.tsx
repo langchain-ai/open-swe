@@ -8,6 +8,7 @@ import {
   createElement,
   memo,
   use,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -15,7 +16,10 @@ import {
 import { ChatCenteredTextIcon } from "@phosphor-icons/react/dist/ssr/ChatCenteredText"
 import { LightbulbIcon } from "@phosphor-icons/react/dist/ssr/Lightbulb"
 import { WarningOctagonIcon } from "@phosphor-icons/react/dist/ssr/WarningOctagon"
+import { Button } from "@langchain/macaw-components/Button"
+import { Checkbox } from "@langchain/macaw-components/Checkbox"
 import { Dialog, DialogContent } from "@langchain/macaw-components/Dialog"
+import { toast } from "sonner"
 import {
   Streamdown,
   defaultRemarkPlugins,
@@ -64,6 +68,8 @@ interface MarkdownProps {
   enlargeImages?: boolean
   /** Render a single newline as a line break, as GitHub does for PR descriptions and comments. */
   breaks?: boolean
+  /** Lets the reader tick and untick task-list boxes, and sends what they changed as their reply. */
+  onReply?: (answer: string) => Promise<void>
   className?: string
 }
 
@@ -300,6 +306,163 @@ function MarkdownTable({ children, ...props }: ComponentProps<"table">) {
   )
 }
 
+/** A GitHub task-list item: where it starts in the message, whether the agent ticked its box, and its text. */
+class TaskItem {
+  private constructor(
+    readonly offset: number,
+    readonly checked: boolean,
+    readonly text: string
+  ) {}
+
+  static from(node: HastElement | undefined): TaskItem | undefined {
+    const first = node?.children.find((child) => child.type === "element")
+    // A loose list puts the box inside the item's first paragraph.
+    const holder =
+      first?.type === "element" && first.tagName === "p" ? first : node
+    const box = holder?.children.find(
+      (child) => child.type === "element" && child.tagName === "input"
+    )
+    const offset = node?.position?.start.offset
+    if (!node || offset === undefined || box?.type !== "element")
+      return undefined
+    return new TaskItem(
+      offset,
+      box.properties.checked === true,
+      TaskItem.textOf(node).replace(/\s+/g, " ").trim()
+    )
+  }
+
+  /** The number the item starts with, as in "4. Sessions". */
+  get number(): string | undefined {
+    return /^(\d+)[.):](?:\s|$)/.exec(this.text)?.[1]
+  }
+
+  private static textOf(node: HastElement): string {
+    return node.children
+      .map((child) => {
+        if (child.type === "text") return child.value
+        if (
+          child.type !== "element" ||
+          child.tagName === "ul" ||
+          child.tagName === "ol"
+        )
+          return ""
+        return TaskItem.textOf(child)
+      })
+      .join("")
+  }
+}
+
+/** The message's task-list items, the boxes the reader changed, and the reply that tells the agent. */
+class ChecklistChanges {
+  constructor(
+    private readonly content: string,
+    private readonly items: ReadonlyMap<number, TaskItem> = new Map(),
+    private readonly changed: ReadonlySet<number> = new Set()
+  ) {}
+
+  /** These changes while the message reads the same, else none, since its offsets now point at other items. */
+  on(content: string): ChecklistChanges {
+    return content === this.content ? this : new ChecklistChanges(content)
+  }
+
+  /** Records an item as it renders, so a reply knows whether another item shares its number. */
+  with(item: TaskItem): ChecklistChanges {
+    if (this.items.has(item.offset)) return this
+    return new ChecklistChanges(
+      this.content,
+      new Map(this.items).set(item.offset, item),
+      this.changed
+    )
+  }
+
+  checked(item: TaskItem): boolean {
+    return this.changed.has(item.offset) !== item.checked
+  }
+
+  toggled(item: TaskItem): ChecklistChanges {
+    const changed = new Set(this.changed)
+    if (!changed.delete(item.offset)) changed.add(item.offset)
+    return new ChecklistChanges(this.content, this.with(item).items, changed)
+  }
+
+  cleared(): ChecklistChanges {
+    return new ChecklistChanges(this.content, this.items)
+  }
+
+  /** Such as "Untick 4 and 6, tick "Add tests".", or undefined while every box is as the agent left it. */
+  get reply(): string | undefined {
+    const list = new Intl.ListFormat("en")
+    const all = [...this.items.values()].sort((a, b) => a.offset - b.offset)
+    const name = (item: TaskItem) =>
+      item.number &&
+      all.filter((other) => other.number === item.number).length === 1
+        ? item.number
+        : `"${item.text}"`
+    const names = (checked: boolean) =>
+      all
+        .filter(
+          (item) => this.changed.has(item.offset) && item.checked === checked
+        )
+        .map(name)
+    const phrases = [
+      ["untick", names(true)],
+      ["tick", names(false)],
+    ] as const
+    const reply = phrases
+      .filter(([, items]) => items.length > 0)
+      .map(([verb, items]) => `${verb} ${list.format(items)}`)
+      .join(", ")
+    return reply
+      ? `${reply.charAt(0).toUpperCase()}${reply.slice(1)}.`
+      : undefined
+  }
+}
+
+/** Set while the reader can change the task-list boxes and reply with what they changed. */
+const Checklist = createContext<
+  | {
+      changes: ChecklistChanges
+      add: (item: TaskItem) => void
+      toggle: (item: TaskItem) => void
+    }
+  | undefined
+>(undefined)
+
+function ListItem({
+  node,
+  children,
+  ...props
+}: ExtraProps & ComponentProps<"li">) {
+  const checklist = use(Checklist)
+  const item = checklist ? TaskItem.from(node) : undefined
+  const add = checklist?.add
+  useEffect(() => {
+    if (item) add?.(item)
+  }, [add, item])
+  return (
+    <li {...props}>
+      {checklist && item && (
+        <Checkbox
+          aria-label={item.text}
+          checked={checklist.changes.checked(item)}
+          onCheckedChange={() => checklist.toggle(item)}
+          containerClassName="task-list-checkbox"
+        />
+      )}
+      {children}
+    </li>
+  )
+}
+
+/** The static box GitHub draws, which a checklist's own checkbox replaces. */
+function TaskBox({
+  node: _node,
+  ...props
+}: ExtraProps & ComponentProps<"input">) {
+  return use(Checklist) ? null : <input {...props} />
+}
+
 const COMPONENTS: Components = {
   h1: passthrough("h1"),
   h2: passthrough("h2"),
@@ -339,7 +502,8 @@ const COMPONENTS: Components = {
     return paragraph
   },
   ul: passthrough("ul"),
-  li: passthrough("li"),
+  li: ListItem,
+  input: TaskBox,
   hr: passthrough("hr"),
   strong: passthrough("strong"),
   em: passthrough("em"),
@@ -471,9 +635,21 @@ export const Markdown = memo(function Markdown({
   onOpenFile,
   enlargeImages = false,
   breaks = false,
+  onReply,
   className,
 }: MarkdownProps) {
   const [image, setImage] = useState<{ src: string; alt: string } | null>(null)
+  const [checklist, setChecklist] = useState(
+    () => new ChecklistChanges(content)
+  )
+  const changes = checklist.on(content)
+  const change = (update: (changes: ChecklistChanges) => ChecklistChanges) =>
+    setChecklist((current) => update(current.on(content)))
+  const [sending, setSending] = useState(false)
+  const reply = changes.reply
+  // Streaming mode parses each block on its own, so only a static render
+  // gives every task-list item an offset of its own.
+  const send = isLive ? undefined : onReply
   const components = useMemo(
     () => ({
       ...COMPONENTS,
@@ -551,34 +727,62 @@ export const Markdown = memo(function Markdown({
     >
       <MarkdownErrorBoundary content={content}>
         <MediaUrlTransform value={transformMediaUrl}>
-          <Streamdown
-            mode={isLive ? "streaming" : "static"}
-            parseIncompleteMarkdown={isLive}
-            isAnimating={isLive}
-            shikiTheme={SHIKI_THEME}
-            className="streamdown-agent max-w-full min-w-0 space-y-0"
-            components={components}
-            remarkPlugins={
-              workspacePath !== undefined
-                ? [
-                    ...remarkPlugins,
-                    [
-                      remarkResolveRelativeUrls,
-                      {
-                        images: `${DOCUMENT_FOLDER}document`,
-                        links: `${WORKSPACE_LINK}${workspacePath}`,
-                      },
-                    ],
-                  ]
-                : remarkPlugins
+          <Checklist
+            value={
+              send && {
+                changes,
+                add: (item) => change((current) => current.with(item)),
+                toggle: (item) => change((current) => current.toggled(item)),
+              }
             }
-            allowedTags={ALLOWED_TAGS}
-            urlTransform={urlTransform}
           >
-            {content}
-          </Streamdown>
+            <Streamdown
+              mode={isLive ? "streaming" : "static"}
+              parseIncompleteMarkdown={isLive}
+              isAnimating={isLive}
+              shikiTheme={SHIKI_THEME}
+              className="streamdown-agent max-w-full min-w-0 space-y-0"
+              components={components}
+              remarkPlugins={
+                workspacePath !== undefined
+                  ? [
+                      ...remarkPlugins,
+                      [
+                        remarkResolveRelativeUrls,
+                        {
+                          images: `${DOCUMENT_FOLDER}document`,
+                          links: `${WORKSPACE_LINK}${workspacePath}`,
+                        },
+                      ],
+                    ]
+                  : remarkPlugins
+              }
+              allowedTags={ALLOWED_TAGS}
+              urlTransform={urlTransform}
+            >
+              {content}
+            </Streamdown>
+          </Checklist>
         </MediaUrlTransform>
       </MarkdownErrorBoundary>
+      {send && reply && (
+        <div className="mt-space-3 flex flex-wrap items-center gap-space-2">
+          <span className="text-secondary">{reply}</span>
+          <Button
+            loading={sending}
+            disabled={sending}
+            onClick={() => {
+              setSending(true)
+              send(reply)
+                .then(() => change((current) => current.cleared()))
+                .catch(() => toast.error("Could not send your answer"))
+                .finally(() => setSending(false))
+            }}
+          >
+            Send
+          </Button>
+        </div>
+      )}
       <Dialog
         open={image !== null}
         onOpenChange={(open) => {

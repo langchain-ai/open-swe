@@ -87,7 +87,8 @@ While scanning, work out what each item becomes (section 3) and check skills, co
 
 ## 2. One checklist, one approval
 
-Send one message: a numbered checklist grouped like this, every item ticked unless noted, then ask the person to reply "go", or "go" with what to change (for example "skip 4 and 9", "all sessions", "linear: oauth").
+Send one message: a checklist grouped like this, each item a task-list line starting with its number, counting on across the groups (`- [x] 4. ...`), every item ticked unless noted.
+Then ask the person to change the boxes and press Send, or to reply "go", or "go" with what to change (for example "skip 4 and 9", "all sessions", "linear: oauth").
 
 1. **Sessions:** counts per agent and project; sessions from the last 30 days are ticked, older ones are offered as one unticked line with their count.
    Importing sessions needs a linked GitHub account: if their `person` block has no `github_login`, list the sessions under **Left behind** instead, saying they can import them after linking GitHub, and leave out unpushed work.
@@ -97,9 +98,10 @@ Send one message: a numbered checklist grouped like this, every item ticked unle
 1. **MCP servers that can be added:** transport `http` with an `https://` URL, by name and URL, each asking how it signs them in: through a browser (`oauth`), with a key in one of its listed headers (`secret`, naming the header), or not at all (`none`).
    One whose sign-in they don't answer is skipped.
 1. **Unpushed work**, unticked: each checkout with local work, offered to be pushed to a new branch so its imported thread can continue from it.
-1. **Left behind**, not selectable, each with its reason: MCP servers started with a local command, legacy `sse` servers, plain `http://` URLs and URLs that carried a secret (offer a managed equivalent from `discover_managed_tools` for a well-known service); hooks and settings; files that are binary, too large or held credentials; items already in Robin.
+1. **Left behind**, as plain bullets with no box, each with its reason: MCP servers started with a local command, legacy `sse` servers, plain `http://` URLs and URLs that carried a secret (offer a managed equivalent from `discover_managed_tools` for a well-known service); hooks and settings; files that are binary, too large or held credentials; items already in Robin.
 
 Change nothing until the person replies.
+Send replies with only the boxes they changed, such as "Untick 4 and 9, tick 12.", which is "go" with those changes.
 If the reply is unclear, ask about only the unclear part.
 
 ## 3. Apply what they approved

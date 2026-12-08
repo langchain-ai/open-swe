@@ -211,6 +211,7 @@ export function AgentTurn({
   repoPath,
   activityLabel,
   cost,
+  onReply,
   ...callbacks
 }: {
   message: Message
@@ -219,11 +220,16 @@ export function AgentTurn({
   repoPath?: string
   activityLabel?: string
   cost?: Cost
+  /** Set on the thread's latest message once it has finished, for its last text to take the reader's checklist reply. */
+  onReply?: (answer: string) => Promise<void>
 } & ApprovalCallbacks) {
   const renderItems = useMemo(
     () => buildRenderItems(message.chunks, message.id),
     [message.chunks, message.id]
   )
+  const lastTextKey = renderItems.findLast(
+    (item) => item.type === "text-chunk" && item.chunk.kind === "text"
+  )?.key
 
   const [measuredWork, setMeasuredWork] = useState<{
     start: number
@@ -452,6 +458,7 @@ export function AgentTurn({
               chunk={item.chunk}
               repoPath={repoPath}
               isMarkdownLive={isMarkdownLive}
+              onReply={item.key === lastTextKey ? onReply : undefined}
               {...callbacks}
             />
           </div>

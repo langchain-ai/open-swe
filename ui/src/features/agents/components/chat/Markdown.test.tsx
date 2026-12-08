@@ -153,3 +153,82 @@ it("renders single newlines as line breaks only when asked, as GitHub does", () 
   expect(paragraph?.querySelectorAll("br")).toHaveLength(1)
   expect(broken.querySelector("pre br")).toBeNull()
 })
+
+it("replies with the task-list boxes the reader changed, by each item's number", async () => {
+  const onReply = vi.fn(() => Promise.resolve())
+  render(
+    <Markdown
+      content={[
+        "**Sessions**",
+        "- [x] 1. langchain-ai/langchainplus: 29 sessions",
+        "- [x] 2. langchain-ai/langgraph-api: 4 sessions",
+        "",
+        "**Preferences**",
+        "- [x] **3.** Ask before pushing",
+        "",
+        "- [ ] 4. Older sessions: 12",
+      ].join("\n")}
+      onReply={onReply}
+    />,
+    { wrapper: TooltipProvider }
+  )
+  expect(screen.queryByRole("button", { name: "Send" })).toBeNull()
+
+  fireEvent.click(
+    screen.getByRole("checkbox", {
+      name: "2. langchain-ai/langgraph-api: 4 sessions",
+    })
+  )
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: "4. Older sessions: 12" })
+  )
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: "3. Ask before pushing" })
+  )
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: "3. Ask before pushing" })
+  )
+  expect(screen.getByText("Untick 2, tick 4.")).not.toBeNull()
+
+  fireEvent.click(screen.getByRole("button", { name: "Send" }))
+  expect(onReply).toHaveBeenCalledWith("Untick 2, tick 4.")
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull()
+  )
+})
+
+it("changes only the clicked box, and names a number two items share by the item's text", () => {
+  render(
+    <Markdown
+      content={[
+        "**Backend**",
+        "- [x] 1. Add API tests",
+        "",
+        "**Frontend**",
+        "- [ ] 1. Add browser tests",
+        "- [ ] 2. Update the docs",
+      ].join("\n")}
+      onReply={vi.fn(() => Promise.resolve())}
+    />,
+    { wrapper: TooltipProvider }
+  )
+
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: "1. Add browser tests" })
+  )
+  fireEvent.click(screen.getByRole("checkbox", { name: "2. Update the docs" }))
+
+  screen.getByRole("checkbox", { name: "1. Add API tests", checked: true })
+  expect(screen.getByText('Tick "1. Add browser tests" and 2.')).not.toBeNull()
+})
+
+it("keeps task-list boxes static while the message streams", () => {
+  render(
+    <Markdown content="- [x] 1. Add API tests" isLive onReply={vi.fn()} />,
+    {
+      wrapper: TooltipProvider,
+    }
+  )
+
+  expect(screen.getByRole("checkbox").hasAttribute("disabled")).toBe(true)
+})

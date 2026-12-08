@@ -9,17 +9,23 @@ export function ChunkRenderer({
   chunk,
   repoPath,
   isMarkdownLive,
+  onReply,
   ...callbacks
 }: {
   chunk: Chunk
   repoPath?: string
   isMarkdownLive?: boolean
+  onReply?: (answer: string) => Promise<void>
 } & ApprovalCallbacks) {
   switch (chunk.kind) {
     case "text":
       return (
         <div className="text-primary">
-          <Markdown content={chunk.text} isLive={isMarkdownLive} />
+          <Markdown
+            content={chunk.text}
+            isLive={isMarkdownLive}
+            onReply={onReply}
+          />
         </div>
       )
     case "code":

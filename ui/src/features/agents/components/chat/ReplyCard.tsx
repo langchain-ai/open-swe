@@ -86,7 +86,7 @@ type SlackBlock = {
 }
 type SlackButton = { label: string; answer?: string }
 
-/** Sends a reply option as the user's next message, as a Slack click does. */
+/** Sends what the user picks in the transcript, a Slack reply option or their checklist changes, as their next message. */
 export const ReplyOptionContext = createContext<
   ((answer: string) => Promise<void>) | undefined
 >(undefined)

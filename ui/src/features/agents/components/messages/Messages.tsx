@@ -31,6 +31,7 @@ import { usePacedActivityLabel } from "./timeline/LiveActivityStatus"
 import { ThinkingSpinner } from "./ThinkingSpinner"
 import { SentReply, UserMessage } from "./UserMessage"
 import { EmbeddedThreadContext } from "@/features/agents/lib/embeddedThread"
+import { ReplyOptionContext } from "@/features/agents/components/chat/ReplyCard"
 import type { Message } from "@/features/agents/lib/types"
 import { useTranscriptScroll } from "./useTranscriptScroll"
 import { turnCosts } from "@/features/agents/lib/contextUsage"
@@ -231,6 +232,7 @@ export const Messages = memo(function MessagesComponent({
   onOpenFile,
 }: MessagesProps) {
   const embedded = useContext(EmbeddedThreadContext)
+  const sendReply = useContext(ReplyOptionContext)
   const {
     scrollRef,
     contentRef,
@@ -388,6 +390,7 @@ export const Messages = memo(function MessagesComponent({
         repoPath={repoPath}
         activityLabel={messageIsStreaming ? activityLabel : undefined}
         cost={costsByTurn.get(message.id)}
+        onReply={isLastMessage && !messageIsStreaming ? sendReply : undefined}
         onApprove={onApprove}
         onReject={onReject}
         onAutoApprove={onAutoApprove}
