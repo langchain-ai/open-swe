@@ -690,34 +690,34 @@ async def test_squash_proofs_are_reused_only_by_the_same_credential() -> None:
 
 
 @pytest.mark.parametrize("warmup_fails", [False, True])
-async def test_reconcile_proves_squashes_before_claiming_the_queue(
-    monkeypatch, warmup_fails: bool
+async def test_only_lease_holder_warms_proofs_and_reconciles_a_fresh_snapshot(
+    monkeypatch: pytest.MonkeyPatch, warmup_fails: bool
 ) -> None:
     response = squash_response((622 if warmup_fails else 621,))
     entry = response["mergeQueue"]["entries"]["nodes"][0]
-    held = False
     queue = Mock(spec=MergeQueue, id=uuid7(), mode="native", target_branch="main")
-
-    async def claim(*args, **kwargs):
-        nonlocal held
-        held = True
-        entry["pullRequest"]["mergeable"] = "MERGEABLE"
-        return Mock()
-
-    queue.claim.side_effect = claim
+    queue.claim.side_effect = [Mock(), None]
     monkeypatch.setattr(MergeQueue, "load", AsyncMock(return_value=queue))
+    snapshot_reads = 0
+    proof_reads = 0
+    payload = QueueJob(queue_id=queue.id, routing_id=uuid7())
 
-    def respond(request: httpx2.Request) -> httpx2.Response:
+    async def respond(request: httpx2.Request) -> httpx2.Response:
+        nonlocal snapshot_reads, proof_reads
         if request.url.path == "/graphql":
             data = json.loads(request.content)
             if "mergeQueue" in data["query"]:
-                if warmup_fails and not held:
-                    return httpx2.Response(200, json={"errors": [{"message": "unavailable"}]})
-                return httpx2.Response(200, json={"data": {"repository": response}})
-            assert held is warmup_fails
+                snapshot_reads += 1
+                snapshot = httpx2.Response(200, json={"data": {"repository": response}})
+                if snapshot_reads == 1:
+                    await contender.reconcile(payload)
+                    entry["pullRequest"]["mergeable"] = "MERGEABLE"
+                    if warmup_fails:
+                        return httpx2.Response(200, json={"errors": [{"message": "unavailable"}]})
+                return snapshot
             trees = {f"t{k[1:]}": None for k in data["variables"] if k.startswith("e")}
             return httpx2.Response(200, json={"data": {"repository": trees}})
-        assert held is warmup_fails
+        proof_reads += 1
         return httpx2.Response(200, json={"merge_base_commit": {"sha": "f" * 40}, "files": []})
 
     @asynccontextmanager
@@ -726,7 +726,12 @@ async def test_reconcile_proves_squashes_before_claiming_the_queue(
             yield GitHubClient(http).repo("acme", "widgets")
 
     runtime = NativeQueueRuntime(queue.id, 42, open_repo)
-    await runtime.reconcile(QueueJob(queue_id=queue.id, routing_id=uuid7()))
+    contender = NativeQueueRuntime(queue.id, 42, open_repo)
+    await runtime.reconcile(payload)
+
+    assert snapshot_reads == 2
+    assert proof_reads == 1
+    queue.record_native_snapshot.assert_awaited_once()
     snapshot = queue.record_native_snapshot.await_args.args[0]
     assert len(snapshot.candidates) == 1
     assert snapshot.buildable[0].pull.mergeable == "MERGEABLE"

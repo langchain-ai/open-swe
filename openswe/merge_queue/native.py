@@ -37,6 +37,8 @@ from openswe.merge_queue.validation import (
 from openswe.merge_queue.validation_contract import WORKFLOW
 
 logger = logging.getLogger(__name__)
+_SQUASH_WARMUP_SECONDS = 60
+_RECONCILE_LEASE = timedelta(seconds=60)
 
 
 class NativeRules(BaseModel):
@@ -726,14 +728,12 @@ class NativeQueueRuntime:
         if queue is None or queue.mode != "native":
             return
         async with self.open_repo(queue) as repo:
-            if payload.conflict is None:
-                await self._warm_squash_proofs(repo, queue)
             await self._reconcile(queue, repo, payload)
 
     async def _warm_squash_proofs(self, repo: RepoClient, queue: MergeQueue) -> None:
-        """Fill the immutable proof cache before claiming the queue lease."""
+        """Fill the immutable proof cache before the bounded reconciliation read."""
         try:
-            async with asyncio.timeout(60):
+            async with asyncio.timeout(_SQUASH_WARMUP_SECONDS):
                 await repo.native_queue(queue.target_branch)
         except Exception:
             logger.warning(
@@ -743,7 +743,9 @@ class NativeQueueRuntime:
             )
 
     async def _reconcile(self, queue: MergeQueue, repo: RepoClient, payload: QueueJob) -> None:
-        lease = await queue.claim(uuid7(), timedelta(seconds=60), config=self.config)
+        warmup = payload.conflict is None
+        ttl = timedelta(seconds=_SQUASH_WARMUP_SECONDS + 15) if warmup else _RECONCILE_LEASE
+        lease = await queue.claim(uuid7(), ttl, config=self.config)
         if lease is None:
             if payload.conflict is not None:
                 raise LeaseLost("Conflict removal is waiting for the queue lease")
@@ -751,6 +753,11 @@ class NativeQueueRuntime:
         result: ConflictRemovalResult | None = None
         recovery = None
         try:
+            if warmup:
+                await self._warm_squash_proofs(repo, queue)
+                await queue.renew(
+                    lease, _RECONCILE_LEASE, check_configuration=self.config is not None
+                )
             async with asyncio.timeout(45):
                 current = await MergeQueue.load(queue.id, queue.bound_routing_id)
                 if current is None or current.mode != "native":

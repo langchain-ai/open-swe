@@ -1354,10 +1354,12 @@ class MergeQueue(Record):
             queue.updated_by = None
             return Lease(owner=owner, fence=queue.fence, configuration_generation=generation)
 
-    async def renew(self, lease: Lease, ttl: timedelta) -> None:
+    async def renew(
+        self, lease: Lease, ttl: timedelta, *, check_configuration: bool = True
+    ) -> None:
         if ttl <= timedelta(0):
             raise ValueError("Lease duration must be positive")
-        async with self._locked(lease) as (_, queue, now):
+        async with self._locked(lease, check_configuration=check_configuration) as (_, queue, now):
             queue.lease_until = now + ttl
             queue.updated_by = None
 
