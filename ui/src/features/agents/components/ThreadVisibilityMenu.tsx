@@ -44,6 +44,7 @@ export function ThreadVisibilityMenu({
   busy = false,
   open,
   onOpenChange,
+  showPrivateLabel = false,
 }: {
   value: ThreadVisibility
   onChange: (next: ThreadVisibility) => void
@@ -52,8 +53,10 @@ export function ThreadVisibilityMenu({
   busy?: boolean
   open?: boolean
   onOpenChange?: (open: boolean) => void
+  showPrivateLabel?: boolean
 }) {
-  const trigger = value === "private" ? UNSHARED_TRIGGER : OPTIONS[value]
+  const trigger =
+    value === "private" && !showPrivateLabel ? UNSHARED_TRIGGER : OPTIONS[value]
   const descriptionId = useId()
   return (
     <DropdownMenu open={open} onOpenChange={onOpenChange}>

@@ -17,6 +17,7 @@ import { api } from "@/lib/api"
 import { replaceTextRange } from "./composerTrigger"
 import type { ChatComposerProps } from "./ChatComposer"
 import { AgentThreadStreamBoundary } from "@/features/agents/lib/provider/useIsInAgentThreadStream"
+import { ThreadPaneContext } from "@/features/agents/lib/threadPane"
 import { ThreadSourceProvider } from "@/features/agents/lib/threadSource/ThreadSourceProvider"
 
 const stream = {
@@ -151,6 +152,39 @@ describe("ChatComposer focus", () => {
 
     expect(document.activeElement).toBe(close)
   })
+})
+
+it("only stops the focused composer’s run when Escape is pressed", async () => {
+  const client = new QueryClient()
+  const stops = { first: vi.fn(), second: vi.fn() }
+  const layout = (focusedId: keyof typeof stops) => (
+    <QueryClientProvider client={client}>
+      {Object.entries(stops).map(([id, stop]) => (
+        <ThreadPaneContext.Provider
+          key={id}
+          value={{ focused: id === focusedId, split: true }}
+        >
+          <ChatComposer
+            activeRun={{ threadId: id, running: true }}
+            onStop={stop}
+          />
+        </ThreadPaneContext.Provider>
+      ))}
+    </QueryClientProvider>
+  )
+  const view = render(layout("second"), { wrapper: TooltipProvider })
+  await act(async () => {
+    fireEvent.keyDown(document.body, { key: "Escape" })
+  })
+  expect(stops.second).toHaveBeenCalledOnce()
+  expect(stops.first).not.toHaveBeenCalled()
+
+  view.rerender(layout("first"))
+  await act(async () => {
+    fireEvent.keyDown(document.body, { key: "Escape" })
+  })
+  expect(stops.first).toHaveBeenCalledOnce()
+  expect(stops.second).toHaveBeenCalledOnce()
 })
 
 describe("ChatComposer file drops", () => {

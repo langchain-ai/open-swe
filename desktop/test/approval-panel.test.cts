@@ -223,6 +223,32 @@ test("cached dashboards retain route-local approvals until scope registration", 
   harness.queue.clear();
 });
 
+test("a split route only shows the focused thread's bounded approval", () => {
+  const harness = new PanelHarness();
+  harness.window.url = "robin://app/agents/one?panes=one%2Ctwo";
+  const focused = harness.request("one");
+  harness.request("two");
+  assert.equal(harness.window.views.size, 0);
+  harness.panel.setThread("two", harness.bounds);
+  assert.equal(harness.window.views.size, 0);
+  harness.panel.setThread("one", harness.bounds);
+  assert.equal(harness.window.current().webContents.shown?.id, focused.id);
+  assert.deepEqual(
+    { ...harness.window.current().bounds },
+    { x: 266, y: 484, width: 718, height: 200 },
+  );
+  harness.window.zoom = 0.8;
+  harness.panel.setThread("one", { x: 20, y: 50, width: 500, height: 650 });
+  assert.equal(harness.panel.review(focused.id), false);
+  assert.equal(harness.window.views.size, 0);
+  harness.panel.setThread("one", { x: 20, y: 50, width: 620, height: 650 });
+  assert.equal(harness.panel.review(focused.id), true);
+  assert.equal(harness.window.current().webContents.shown?.id, focused.id);
+  harness.window.url += "&draft=true&draftFocused=true";
+  assert.equal(harness.panel.review(focused.id), false);
+  harness.queue.clear();
+});
+
 test("tiny or cropped scopes hide the trusted panel and cannot decide", () => {
   const harness = new PanelHarness();
   const request = harness.request("one");

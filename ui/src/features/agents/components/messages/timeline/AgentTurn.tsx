@@ -206,6 +206,7 @@ function ToolWorkEntry({
 
 export function AgentTurn({
   message,
+  threadId,
   isStreaming,
   isMarkdownLive,
   repoPath,
@@ -215,6 +216,7 @@ export function AgentTurn({
   ...callbacks
 }: {
   message: Message
+  threadId?: string
   isStreaming?: boolean
   isMarkdownLive?: boolean
   repoPath?: string
@@ -408,6 +410,7 @@ export function AgentTurn({
         return (
           <ManagedToolsConnectionCard
             key={item.key}
+            threadId={threadId}
             cardId={item.chunk.toolCallId}
             offer={item.offer}
           />

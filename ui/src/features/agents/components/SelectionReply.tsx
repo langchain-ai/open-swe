@@ -4,9 +4,17 @@ import { Button } from "@langchain/macaw-components/Button"
 import { ArrowBendUpLeftIcon } from "@phosphor-icons/react/dist/ssr/ArrowBendUpLeft"
 import { CopySimpleIcon } from "@phosphor-icons/react/dist/ssr/CopySimple"
 import { toast } from "sonner"
-import { useEffect, useEffectEvent, useReducer, useRef, useState } from "react"
+import {
+  useContext,
+  useEffect,
+  useEffectEvent,
+  useReducer,
+  useRef,
+  useState,
+} from "react"
 import type { RefObject } from "react"
 
+import { ThreadPaneContext } from "@/features/agents/lib/threadPane"
 import {
   readDiffSelection,
   selectedRangeFromDiff,
@@ -259,9 +267,15 @@ export function SelectionReply({
   readPassage?: (container: HTMLElement) => Passage | null
   onReply: (reply: PassageReply) => void
 }) {
+  const focused = useContext(ThreadPaneContext)?.focused ?? true
   const [offer, setOffer] = useState<Offer | null>(null)
   const [editing, setEditing] = useState(false)
   const [comment, setComment] = useState("")
+  if (!focused && offer) {
+    setEditing(false)
+    setComment("")
+    setOffer(null)
+  }
   const inputRef = useRef<HTMLInputElement>(null)
   // Placement reads the live layout, so a scroll or resize only needs a re-render.
   const [, follow] = useReducer((frame: number) => frame + 1, 0)
@@ -280,6 +294,7 @@ export function SelectionReply({
   })
 
   useEffect(() => {
+    if (!focused) return
     // Wait for the drag to finish so the button doesn't chase the pointer.
     let selecting = false
     const ownsEvent = (event: Event) =>
@@ -334,13 +349,13 @@ export function SelectionReply({
       window.removeEventListener("scroll", onLayout, { capture: true })
       window.removeEventListener("resize", onLayout)
     }
-  }, [])
+  }, [focused])
 
   useEffect(() => {
     if (editing) inputRef.current?.focus()
   }, [editing])
 
-  if (!offer) return null
+  if (!focused || !offer) return null
   const position = placement(offer, editing ? POPOVER : TOOLBAR)
   if (!position) return null
 

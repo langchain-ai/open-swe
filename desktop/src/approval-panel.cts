@@ -110,12 +110,13 @@ class ApprovalPanel {
   }
 
   /** Opens the panel on `id`, as a thread's Review button asks. */
-  review(id: string): void {
+  review(id: string): boolean {
     const request = this.queue.get(id);
-    if (!request || !this.matches(request)) return;
+    if (!request || !this.matches(request)) return false;
     this.later.delete(id);
     this.chosen = id;
     this.sync();
+    return true;
   }
 
   /** Shows the request to decide now, or hides the panel when none is waiting. */
@@ -209,9 +210,19 @@ class ApprovalPanel {
     const window = this.currentWindow();
     if (!window || window.isDestroyed()) return false;
     try {
-      const match = new URL(window.webContents.getURL()).pathname.match(
-        /^\/agents\/([^/]+)\/?$/,
-      );
+      const route = new URL(window.webContents.getURL());
+      if (
+        route.searchParams.get("draftFocused") === "true" ||
+        route.searchParams.get("subagent")
+      )
+        return false;
+      if (
+        (route.searchParams.has("panes") ||
+          route.searchParams.get("draft") === "true") &&
+        !this.scope
+      )
+        return false;
+      const match = route.pathname.match(/^\/agents\/([^/]+)\/?$/);
       return Boolean(
         match && decodeURIComponent(match[1]) === request.threadId,
       );

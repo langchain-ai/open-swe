@@ -1,6 +1,6 @@
 import { Input } from "@langchain/macaw-components/Input"
 import { Button } from "@langchain/macaw-components/Button"
-import { useEffect, useEffectEvent, useRef, useState } from "react"
+import { useContext, useEffect, useEffectEvent, useRef, useState } from "react"
 import {
   ContextMenu,
   ContextMenuContent,
@@ -14,6 +14,7 @@ import {
 import { IconButton } from "@langchain/macaw-components/IconButton"
 import { Skeleton } from "@/components/Skeleton"
 import { DotsThreeIcon } from "@phosphor-icons/react/dist/ssr/DotsThree"
+import { ThreadPaneContext } from "@/features/agents/lib/threadPane"
 
 import { useSidebarCollapsed } from "@/components/sidebar-layout"
 import { DeleteThreadDialog } from "@/features/agents/components/DeleteThreadDialog"
@@ -72,6 +73,9 @@ export function AgentThreadHeader({
 }) {
   const shownThread = thread ?? startingThread
   const title = shownThread?.title
+  const pane = useContext(ThreadPaneContext)
+  const focused = pane?.focused ?? true
+  const copyThreadLink = pane ? undefined : copyPageLink
   const lineage = useThreadLineage(shownThread)
   const { folder } = lineage
   const sidebarCollapsed = useSidebarCollapsed()
@@ -131,10 +135,11 @@ export function AgentThreadHeader({
     if (!editingRef.current) startRename()
   })
   useEffect(() => {
+    if (!focused) return
     return window.openSweDesktop?.onCommand?.((command) => {
       if (command === "rename-thread") startDesktopRename()
     })
-  }, [])
+  }, [focused])
   const [visibilityOpen, setVisibilityOpen] = useState(false)
   const sharingRef = useRef(false)
   // A rename or the visibility menu started from the thread menu owns focus;
@@ -152,7 +157,7 @@ export function AgentThreadHeader({
       value={thread.visibility ?? "public"}
       open={visibilityOpen}
       onOpenChange={setVisibilityOpen}
-      onCopyLink={copyPageLink}
+      onCopyLink={copyThreadLink}
       onChange={(next) => {
         if (next === "private") continueThreadPrivately()
         else if (canShare) setShareOpen(true)
@@ -180,7 +185,7 @@ export function AgentThreadHeader({
       pinned={pinned}
       archived={archived}
       isDeleting={isDeleting}
-      onCopyLink={copyPageLink}
+      onCopyLink={copyThreadLink}
       onShare={() => {
         sharingRef.current = true
         requestAnimationFrame(() => setVisibilityOpen(true))
@@ -213,14 +218,14 @@ export function AgentThreadHeader({
 
   const header = (
     <header
-      data-desktop-drag-region=""
+      data-desktop-drag-region={pane ? undefined : ""}
       className="relative z-pane-header h-11 shrink-0 border-b border-muted bg-surface-level-1/80 after:pointer-events-none after:absolute after:inset-x-0 after:top-full after:h-4 after:bg-linear-to-b after:from-surface-level-1/60 after:to-transparent"
     >
       <div
         className={cn(
           "@container flex h-full w-full items-center gap-space-3 px-space-4",
-          sidebarCollapsed && (isDesktop ? "pl-48" : "pl-space-8"),
-          panelCollapsed && "pr-space-8"
+          sidebarCollapsed && !pane && (isDesktop ? "pl-48" : "pl-space-8"),
+          panelCollapsed && !pane?.split && "pr-space-8"
         )}
       >
         {!title && loading && <Skeleton className="ml-space-2 h-4 w-40" />}

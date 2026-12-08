@@ -1,6 +1,12 @@
 /** @vitest-environment jsdom */
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { AppCommandPalette, buildPaletteResults } from "./AppCommandPalette"
@@ -59,7 +65,7 @@ const commands: Array<AppCommand> = [
 ]
 
 describe("AppCommandPalette", () => {
-  it("moves through results with the keyboard and opens a cloud thread", () => {
+  it("moves through results with the keyboard and opens a cloud thread", async () => {
     render(
       <AppCommandPalette commands={commands} open onOpenChange={vi.fn()} />
     )
@@ -68,10 +74,12 @@ describe("AppCommandPalette", () => {
     fireEvent.keyDown(input, { key: "ArrowDown" })
     fireEvent.keyDown(input, { key: "Enter" })
 
-    expect(mocks.navigate).toHaveBeenCalledWith({
-      to: "/agents/$threadId",
-      params: { threadId: "cloud-1" },
-    })
+    await waitFor(() =>
+      expect(mocks.navigate).toHaveBeenCalledWith({
+        to: "/agents/$threadId",
+        params: { threadId: "cloud-1" },
+      })
+    )
   })
 
   it("narrows results to the selected tab", () => {

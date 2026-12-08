@@ -14,6 +14,14 @@ function isDesktopCommandId(value) {
   return typeof value === "string" && desktopCommandIds.has(value);
 }
 
+let pendingThreadFocus: string | undefined;
+let threadFocus: ((href: string) => void) | undefined;
+ipcRenderer.on("desktop:thread-focus", (_event, href: unknown) => {
+  if (typeof href !== "string") return;
+  if (threadFocus) threadFocus(href);
+  else pendingThreadFocus = href;
+});
+
 function isLocalAccessModeState(value) {
   return (
     typeof value === "object" &&
@@ -68,16 +76,31 @@ contextBridge.exposeInMainWorld("openSweDesktop", {
     ipcRenderer.invoke("desktop:get-tabs-preference"),
   setDesktopTabsPreference: (enabled: boolean): Promise<void> =>
     ipcRenderer.invoke("desktop:set-tabs-preference", enabled),
+  openThreadWindow: (href: string): Promise<void> =>
+    ipcRenderer.invoke("desktop:open-thread-window", href),
+  focusExistingThread: (href: string): Promise<boolean> =>
+    ipcRenderer.invoke("desktop:focus-existing-thread", href),
+  onThreadFocus: (callback: (href: string) => void) => {
+    threadFocus = callback;
+    if (pendingThreadFocus !== undefined) {
+      const href = pendingThreadFocus;
+      pendingThreadFocus = undefined;
+      callback(href);
+    }
+    return () => {
+      if (threadFocus === callback) threadFocus = undefined;
+    };
+  },
   ...(process.argv.includes("--robin-desktop-tabs") && {
     openThreadTab: (href: string): Promise<void> =>
       ipcRenderer.invoke("desktop:open-thread-tab", href),
-    onShowParentThread: (callback: (pathname: string) => void) => {
-      const listener = (_event, pathname: string) => callback(pathname);
-      ipcRenderer.on("desktop:show-parent-thread", listener);
-      return () =>
-        ipcRenderer.removeListener("desktop:show-parent-thread", listener);
-    },
   }),
+  onShowParentThread: (callback: (pathname: string) => void) => {
+    const listener = (_event, pathname: string) => callback(pathname);
+    ipcRenderer.on("desktop:show-parent-thread", listener);
+    return () =>
+      ipcRenderer.removeListener("desktop:show-parent-thread", listener);
+  },
   getVersion: () => ipcRenderer.invoke("desktop:version"),
   getUpdateState: () => ipcRenderer.invoke("desktop:update-state"),
   installUpdate: () => ipcRenderer.invoke("desktop:install-update"),

@@ -20,6 +20,7 @@ import { ChatCircleIcon } from "@phosphor-icons/react/dist/ssr/ChatCircle"
 import { CommandIcon } from "@phosphor-icons/react/dist/ssr/Command"
 import { GitPullRequestIcon } from "@phosphor-icons/react/dist/ssr/GitPullRequest"
 import { useNavigate } from "@tanstack/react-router"
+import { useOpenAgentThread } from "@/features/agents/lib/useOpenAgentThread"
 import { useEffect, useRef, useState } from "react"
 
 import type { AppCommand } from "@/lib/appCommands"
@@ -114,6 +115,7 @@ export function AppCommandPalette({
   onOpenChange: (open: boolean) => void
 }) {
   const navigate = useNavigate()
+  const openAgentThread = useOpenAgentThread()
   const [query, setQuery] = useState("")
   const [debouncedQuery, setDebouncedQuery] = useState("")
   const [scope, setScope] = useState<PaletteScope>("all")
@@ -200,10 +202,7 @@ export function AppCommandPalette({
     } else if (result.kind === "cloud-thread" && result.thread.reviewPage) {
       void navigate(reviewPageRoute(result.thread.reviewPage))
     } else if (result.kind === "cloud-thread") {
-      void navigate({
-        to: "/agents/$threadId",
-        params: { threadId: result.thread.id },
-      })
+      openAgentThread(result.thread.id)
     } else {
       const [owner, repo] = result.pr.repo.split("/")
       if (owner && repo) {

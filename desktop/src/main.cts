@@ -33,7 +33,7 @@ const { LocalAccessModePreference } = require("./local-access-mode.cjs");
 const { ApprovalQueue } = require("./approval-queue.cjs");
 const { ApprovalPanel } = require("./approval-panel.cjs");
 const { DesktopTabsPreference } = require("./desktop-tabs-preference.cjs");
-const { AppTabs } = require("./tabs.cjs");
+import { AppTabs } from "./tabs.cjs";
 const { DesktopUi } = require("./desktop-ui.cjs");
 const { getUserShellEnv } = require("./shell-env.cjs");
 const { beginLogin } = require("./login-server.cjs");
@@ -207,10 +207,57 @@ const keyboardShortcutCapture = {
 
 type Tab = Electron.WebContentsView;
 let mainWindow: Electron.BaseWindow | null = null;
-let appTabs: InstanceType<typeof AppTabs> | null = null;
+let appTabs: AppTabs | null = null;
+const desktopWindows = {
+  windows: new Map<Electron.BaseWindow, AppTabs>(),
+  tabsFor(contents: Electron.WebContents) {
+    for (const tabs of this.windows.values()) {
+      const tab = tabs.tabFor(contents);
+      if (tab) return { tabs, tab };
+    }
+  },
+  activate(tabs: AppTabs | null) {
+    if (appTabs === tabs) return;
+    const previous = activeTab?.webContents;
+    if (previous && !previous.isDestroyed())
+      previous.send("desktop:tab-deactivated");
+    appTabs = tabs;
+    onTabActivated(tabs?.active ?? null);
+  },
+  focusThread(
+    source: { tabs: AppTabs; tab: Tab },
+    target: URL,
+    standaloneOnly = false,
+  ): boolean {
+    for (const tabs of new Set([source.tabs, ...this.windows.values()])) {
+      const match = tabs.findThread(
+        target,
+        (tab) => appNavigations.get(tab)?.url,
+        tabs === source.tabs ? source.tab : undefined,
+        standaloneOnly,
+      );
+      if (!match) continue;
+      const { tab, focusHref, loaded } = match;
+      if (focusHref) {
+        if (loaded) tab.webContents.send("desktop:thread-focus", focusHref);
+        else void loadApp(tab, new URL(focusHref, APP_URL).href);
+      }
+      const window = tabs.window;
+      if (window.isMinimized()) window.restore();
+      if (!window.isVisible()) window.show();
+      window.focus();
+      tabs.activateWhenLoaded(tab);
+      return true;
+    }
+    return false;
+  },
+};
 let activeTab: Tab | null = null;
 const tabMenuCommands = new WeakMap<Tab, unknown>();
-const tabThreadScopes = new WeakMap<Tab, Map<string, unknown>>();
+const tabThreadScopes = new WeakMap<
+  Tab,
+  { threadId: string; bounds: unknown }
+>();
 const menuCommands = new MenuCommands(
   (commandId, viaShortcut) => {
     if (activeTab && !activeTab.webContents.isDestroyed())
@@ -224,8 +271,10 @@ const menuCommands = new MenuCommands(
 );
 
 function sendToTabs(channel: string, ...args: unknown[]) {
-  for (const tab of appTabs?.tabs ?? [])
-    if (!tab.webContents.isDestroyed()) tab.webContents.send(channel, ...args);
+  for (const tabs of desktopWindows.windows.values())
+    for (const tab of tabs.tabs)
+      if (!tab.webContents.isDestroyed())
+        tab.webContents.send(channel, ...args);
 }
 
 function onTabActivated(tab: Tab | null) {
@@ -236,15 +285,15 @@ function onTabActivated(tab: Tab | null) {
   if (commands) menuCommands.publish(commands);
   createMenu();
   approvalPanel.reset();
-  for (const [threadId, bounds] of (tab && tabThreadScopes.get(tab)) ?? [])
-    approvalPanel.setThread(threadId, bounds);
+  const scope = tab && tabThreadScopes.get(tab);
+  if (scope) approvalPanel.setThread(scope.threadId, scope.bounds);
   approvalPanel.sync();
 }
 
 const panelHosts = new WeakMap<Tab, object>();
 function approvalPanelHost() {
   const tab = activeTab;
-  const window = mainWindow;
+  const window = appTabs?.window;
   if (!tab || tab.webContents.isDestroyed() || !window) return null;
   let host = panelHosts.get(tab);
   if (!host) {
@@ -452,13 +501,35 @@ async function sendBridgeRequest(method, apiPath, { body, signal }) {
 const appTabIpc = {
   requireTab(event: Electron.IpcMainInvokeEvent, active = false) {
     requireTrustedDesktopIpc(event);
-    const tab = appTabs?.tabFor(event.sender);
+    const source = desktopWindows.tabsFor(event.sender);
     if (
-      !tab ||
-      (active && tab !== activeTab) ||
+      !source ||
+      (active && source.tab !== activeTab) ||
       event.senderFrame !== event.sender.mainFrame
     )
       throw new Error("Forbidden");
+    return source;
+  },
+  requireSelectedTab(event: Electron.IpcMainInvokeEvent) {
+    const source = this.requireTab(event);
+    if (source.tab !== source.tabs.active) throw new Error("Forbidden");
+    return source;
+  },
+  threadTarget(href: unknown): URL {
+    if (!backendUrl || typeof href !== "string" || href.length > 8192)
+      throw new Error("Invalid thread URL");
+    const target = URL.parse(href, APP_URL);
+    if (
+      !target ||
+      !isAppUrl(target.href) ||
+      target.host !== "app" ||
+      target.username ||
+      target.password
+    )
+      throw new Error("Invalid thread URL");
+    if (!AppTabs.threadId(target.pathname))
+      throw new Error("Invalid thread path");
+    return target;
   },
 };
 
@@ -499,12 +570,7 @@ function configureDesktopIpc() {
   );
 
   ipcMain.handle("desktop:langsmith-access", async (event) => {
-    requireTrustedDesktopIpc(event);
-    if (
-      !appTabs?.tabFor(event.sender) ||
-      event.senderFrame !== event.sender.mainFrame
-    )
-      throw new Error("Forbidden");
+    appTabIpc.requireTab(event);
     const access = await currentLangSmithAccess();
     if (!access) return null;
     return {
@@ -523,8 +589,8 @@ function configureDesktopIpc() {
 
   ipcMain.handle("desktop:set-menu-commands", (event, commands) => {
     requireTrustedDesktopIpc(event);
-    const tab = appTabs?.tabFor(event.sender);
-    if (!tab) return [];
+    const tab = desktopWindows.tabsFor(event.sender)?.tab;
+    if (!tab || event.senderFrame !== event.sender.mainFrame) return [];
     tabMenuCommands.set(tab, commands);
     if (tab !== activeTab) {
       // A background tab's menu shows once it comes to the front.
@@ -562,43 +628,23 @@ function configureDesktopIpc() {
       await desktopEnvironments.dashboardPageUrl(backendUrl, pagePath),
     );
   });
+  ipcMain.handle("desktop:focus-existing-thread", (event, href: unknown) => {
+    const source = appTabIpc.requireTab(event);
+    return desktopWindows.focusThread(source, appTabIpc.threadTarget(href));
+  });
   ipcMain.handle("desktop:open-thread-tab", (event, href: unknown) => {
-    appTabIpc.requireTab(event);
-    const tabs = appTabs;
-    const source = tabs?.tabFor(event.sender);
-    if (!desktopTabs.enabled || !tabs || !source) throw new Error("Forbidden");
-    if (
-      !backendUrl ||
-      typeof href !== "string" ||
-      href.length > 8192 ||
-      !isAppUrl(href)
-    )
-      throw new Error("Invalid thread URL");
-    const target = new URL(href);
-    if (!/^\/agents\/[a-z0-9_-]+\/?$/i.test(target.pathname))
-      throw new Error("Invalid thread path");
-    const threadPath = target.pathname.replace(/\/$/, "");
-    const existing = tabs.tabs.find((tab) => {
-      if (tab.webContents.isDestroyed()) return false;
-      const url = tab.webContents.getURL() || appNavigations.get(tab)?.url;
-      return (
-        url &&
-        isAppUrl(url) &&
-        new URL(url).pathname.replace(/\/$/, "") === threadPath
-      );
-    });
-    if (!existing) {
-      openTab(target.href, source);
-      return;
-    }
-    const existingUrl = existing.webContents.getURL();
-    if (
-      existingUrl &&
-      new URL(existingUrl).searchParams.get("subagent") &&
-      !target.searchParams.get("subagent")
-    )
-      existing.webContents.send("desktop:show-parent-thread", threadPath);
-    tabs.activateWhenLoaded(existing);
+    const source = appTabIpc.requireTab(event);
+    if (!desktopTabs.enabled) throw new Error("Forbidden");
+    const target = appTabIpc.threadTarget(href);
+    if (!desktopWindows.focusThread(source, target, true))
+      openTab(target.href, source.tabs, source.tab);
+  });
+  ipcMain.handle("desktop:open-thread-window", (event, href: unknown) => {
+    appTabIpc.requireSelectedTab(event);
+    const target = appTabIpc.threadTarget(href);
+    for (const key of ["panes", "widths", "expanded", "draft", "draftFocused"])
+      target.searchParams.delete(key);
+    createWindow(target.href);
   });
   ipcMain.handle("desktop:version", (event) => {
     requireTrustedDesktopIpc(event);
@@ -681,8 +727,13 @@ function configureDesktopIpc() {
   });
 
   ipcMain.on("desktop:tab-painted", (event) => {
-    const tab = appTabs?.tabFor(event.sender);
-    if (tab && isAppUrl(event.sender.getURL())) appTabs?.contentPainted(tab);
+    const source = desktopWindows.tabsFor(event.sender);
+    if (
+      source &&
+      isAppUrl(event.sender.getURL()) &&
+      event.senderFrame === event.sender.mainFrame
+    )
+      source.tabs.contentPainted(source.tab);
   });
   ipcMain.on("desktop:sidebar-inset", (event, inset) => {
     const tab = appTabs?.tabFor(event.sender);
@@ -690,8 +741,13 @@ function configureDesktopIpc() {
       appTabs?.setSidebarInset(tab, inset);
   });
   ipcMain.on("desktop:tab-theme", (event, tokens) => {
-    const tab = appTabs?.tabFor(event.sender);
-    if (tab && isAppUrl(event.sender.getURL())) appTabs?.setTheme(tab, tokens);
+    const source = desktopWindows.tabsFor(event.sender);
+    if (
+      source &&
+      isAppUrl(event.sender.getURL()) &&
+      event.senderFrame === event.sender.mainFrame
+    )
+      source.tabs.setTheme(source.tab, tokens);
   });
 
   // macOS draws the traffic lights for the window's appearance, which follows
@@ -787,12 +843,16 @@ function configureDesktopIpc() {
     "desktop:set-local-access-thread",
     (event, threadId, bounds) => {
       requireTrustedDesktopIpc(event);
-      const tab = appTabs?.tabFor(event.sender);
-      if (!tab || typeof threadId !== "string") return false;
-      const scopes = tabThreadScopes.get(tab) ?? new Map();
-      tabThreadScopes.set(tab, scopes);
-      if (bounds === null) scopes.delete(threadId);
-      else scopes.set(threadId, bounds);
+      const tab = desktopWindows.tabsFor(event.sender)?.tab;
+      if (
+        !tab ||
+        event.senderFrame !== event.sender.mainFrame ||
+        typeof threadId !== "string"
+      )
+        return false;
+      const scope = tabThreadScopes.get(tab);
+      if (bounds !== null || !scope || scope.threadId === threadId)
+        tabThreadScopes.set(tab, { threadId, bounds });
       return tab === activeTab
         ? approvalPanel.setThread(threadId, bounds)
         : true;
@@ -803,8 +863,10 @@ function configureDesktopIpc() {
     return approvalQueue.pendingThreads();
   });
   ipcMain.handle("desktop:review-local-access-request", (event, id) => {
-    requireTrustedDesktopIpc(event);
-    if (typeof id === "string") approvalPanel.review(id);
+    const source = appTabIpc.requireSelectedTab(event);
+    if (!source.tabs.window.isFocused()) return false;
+    desktopWindows.activate(source.tabs);
+    return typeof id === "string" && approvalPanel.review(id);
   });
   ipcMain.handle("desktop:local-access-grants", (event, threadId) => {
     requireTrustedDesktopIpc(event);
@@ -933,7 +995,12 @@ async function loadAlternativeEnvironments() {
 /** Point the app at `url` and reload it there, dropping the last backend's page state. */
 async function connectToBackend(url) {
   const previousUrl = backendUrl;
-  if (previousUrl !== url) langsmithAccess.clear();
+  if (previousUrl !== url) {
+    langsmithAccess.clear();
+    for (const window of desktopWindows.windows.keys())
+      if (window !== mainWindow) window.destroy();
+    desktopWindows.activate(desktopWindows.windows.get(mainWindow) ?? null);
+  }
   backendUrl = url;
   void desktopEnvironments.response(url).catch(() => {});
   if (previousUrl && previousUrl !== url)
@@ -1023,7 +1090,8 @@ async function proxyBackendRequest(
   if (isCredentialRequestUrl(request.url)) {
     return new Response("Forbidden", { status: 403 });
   }
-  const pageUrls = (appTabs?.tabs ?? [])
+  const pageUrls = Array.from(desktopWindows.windows.values())
+    .flatMap((tabs) => tabs.tabs)
     .filter((tab) => !tab.webContents.isDestroyed())
     .map((tab) => tab.webContents.getURL());
   if (!isTrustedProxyRequest(pageUrls)) {
@@ -1173,6 +1241,8 @@ async function loadApp(tab: Tab, url = APP_URL) {
       .catch((pageError) =>
         console.warn("Could not show desktop navigation error", pageError),
       );
+  } finally {
+    if (appNavigations.get(tab) === navigation) appNavigations.delete(tab);
   }
 }
 
@@ -1359,8 +1429,10 @@ function createMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-async function startExternalLogin(navigationUrl: string) {
-  if (!backendUrl) return;
+async function startExternalLogin(navigationUrl: string, tab: Tab) {
+  const sourceUrl = tab.webContents.getURL();
+  const loginBackend = backendUrl;
+  if (!loginBackend) return;
   loginFlow?.cancel();
   loginFlow = null;
 
@@ -1375,15 +1447,18 @@ async function startExternalLogin(navigationUrl: string) {
     return;
   }
   loginFlow = flow;
-  void shell.openExternal(desktopLoginUrl(backendUrl, flow, navigationUrl));
+  void shell.openExternal(desktopLoginUrl(loginBackend, flow, navigationUrl));
 
   const code = await flow.code;
   if (loginFlow !== flow) return;
   loginFlow = null;
-  if (!code) return;
+  if (!code || backendUrl !== loginBackend) return;
 
   try {
-    await completeExternalLogin(flow.verifier, code);
+    await completeExternalLogin(flow.verifier, code, undefined, {
+      tab,
+      url: sourceUrl,
+    });
   } catch (error) {
     dialog.showErrorBox(`${appRuntime.name} sign-in failed`, error.message);
   }
@@ -1549,7 +1624,12 @@ async function backendFetch(url, init: any = {}) {
   return fetch(url, { ...init, headers });
 }
 
-async function completeExternalLogin(verifier, code, exchanged?: Response) {
+async function completeExternalLogin(
+  verifier,
+  code,
+  exchanged?: Response,
+  initiator?: { tab: Tab; url: string },
+) {
   const loginBackend = backendUrl;
   const response =
     exchanged ??
@@ -1583,13 +1663,35 @@ async function completeExternalLogin(verifier, code, exchanged?: Response) {
   langsmithAccess.clear();
   if (exchanged) return;
 
-  const window =
-    mainWindow && !mainWindow.isDestroyed() ? mainWindow : createWindow();
+  const tab = initiator?.tab;
+  const source =
+    tab &&
+    [...desktopWindows.windows.values()].find((tabs) =>
+      tabs.tabs.includes(tab),
+    );
+  const tabs =
+    source || appTabs || desktopWindows.windows.values().next().value;
+  const window = tabs?.window ?? createWindow();
+  for (const openTabs of desktopWindows.windows.values()) {
+    for (const view of openTabs.tabs) {
+      if (view.webContents.isDestroyed()) continue;
+      const url = URL.parse(view.webContents.getURL());
+      if (
+        url &&
+        isAppUrl(url.href) &&
+        (url.pathname.replace(/\/$/, "") === "/login" ||
+          (view === tab &&
+            url.href === initiator?.url &&
+            /^\/(agents|my-settings)\/connections\/?$/.test(url.pathname)))
+      )
+        void loadApp(view, url.href);
+    }
+  }
   if (window.isMinimized()) window.restore();
   window.show();
   window.focus();
   app.focus({ steal: true });
-  if (activeTab) await loadApp(activeTab, activeTab.webContents.getURL());
+  if (source && tab) void source.activate(tab);
 }
 
 async function handleNavigation(tab: Tab, event, url, inNewTab = false) {
@@ -1607,7 +1709,7 @@ async function handleNavigation(tab: Tab, event, url, inNewTab = false) {
   }
   if (isAppLoginUrl(url)) {
     event.preventDefault();
-    void startExternalLogin(url);
+    void startExternalLogin(url, tab);
     return;
   }
   if (isAppUrl(url)) return;
@@ -1619,8 +1721,10 @@ async function handleNavigation(tab: Tab, event, url, inNewTab = false) {
     (await desktopLinks.appUrl(url, navigationBackend));
   if (contents.isDestroyed() || backendUrl !== navigationBackend) return;
   if (targetUrl) {
-    if (inNewTab) openTab(targetUrl, tab, { background: true });
-    else void contents.loadURL(targetUrl);
+    if (inNewTab) {
+      const owner = desktopWindows.tabsFor(contents)?.tabs;
+      if (owner) openTab(targetUrl, owner, tab, { background: true });
+    } else void contents.loadURL(targetUrl);
     return;
   }
   if (
@@ -1703,16 +1807,17 @@ function openLinkInNewContext(tab: Tab, url: string) {
 
 function openTab(
   url: string,
-  after: Tab | null = activeTab,
+  tabs: AppTabs | null = appTabs,
+  after: Tab | null = tabs?.active ?? null,
   { background = false } = {},
 ): Tab | null {
-  if (!appTabs || !mainWindow || mainWindow.isDestroyed()) {
+  if (!tabs || tabs.window.isDestroyed()) {
     createWindow(url);
     return activeTab;
   }
-  const tab = appTabs.add(after);
-  if (background) appTabs.openInBackground(tab);
-  else appTabs.activateWhenLoaded(tab);
+  const tab = tabs.add(after);
+  if (background) tabs.openInBackground(tab);
+  else tabs.activateWhenLoaded(tab);
   void loadApp(tab, url);
   return tab;
 }
@@ -1736,7 +1841,7 @@ function tabMenuItems() {
         : {}),
       enabled: count > 1,
       click: (_: unknown, window?: Electron.BaseWindow) =>
-        window === mainWindow && activeTab && appTabs?.close(activeTab),
+        window === appTabs?.window && activeTab && appTabs.close(activeTab),
     },
     {
       label: "Close Other Tabs",
@@ -1744,7 +1849,9 @@ function tabMenuItems() {
       enabled: count > 1,
       // The app menu also fires from other windows, such as settings.
       click: (_: unknown, window?: Electron.BaseWindow) =>
-        window === mainWindow && activeTab && appTabs?.closeOthers(activeTab),
+        window === appTabs?.window &&
+        activeTab &&
+        appTabs.closeOthers(activeTab),
     },
     { type: "separator" },
     ...(
@@ -1796,7 +1903,7 @@ function openLinkInBrowser(tab: Tab, url: string) {
     );
 }
 
-function createTabView(): Tab {
+function createTabView(window: Electron.BaseWindow): Tab {
   const tab = new WebContentsView({
     webPreferences: {
       contextIsolation: true,
@@ -1850,10 +1957,7 @@ function createTabView(): Tab {
     if (activeTab === tab) approvalPanel.sync();
   });
   contents.on("did-finish-load", () =>
-    contents.send(
-      "desktop:fullscreen-change",
-      Boolean(mainWindow?.isFullScreen()),
-    ),
+    contents.send("desktop:fullscreen-change", window.isFullScreen()),
   );
   contents.on("console-message", (_event, details) =>
     rendererConsole.push(normalizeConsoleMessage(details)),
@@ -1882,12 +1986,17 @@ function createWindow(initialUrl = APP_URL) {
         }
       : {}),
   });
-  mainWindow = window;
-  appTabs = new AppTabs(window, {
-    createTab: createTabView,
-    onActivate: onTabActivated,
-    onLaidOut: () => approvalPanel.sync(),
-    onTabsChanged: () => createMenu(),
+  const tabs = new AppTabs(window, {
+    createTab: () => createTabView(window),
+    onActivate: (tab) => {
+      if (appTabs === tabs) onTabActivated(tab);
+    },
+    onLaidOut: () => {
+      if (appTabs === tabs) approvalPanel.sync();
+    },
+    onTabsChanged: () => {
+      if (appTabs === tabs) createMenu();
+    },
     ...(desktopTabs.enabled && {
       createStrip: () =>
         new WebContentsView({
@@ -1897,35 +2006,49 @@ function createWindow(initialUrl = APP_URL) {
             sandbox: true,
           },
         }),
-      onNewTab: () => openTab(APP_URL),
-      showMenu: (items) => Menu.buildFromTemplate(items).popup(),
+      onNewTab: () => openTab(APP_URL, tabs),
+      showMenu: (items) => Menu.buildFromTemplate(items).popup({ window }),
       dark: () => nativeTheme.shouldUseDarkColors,
     }),
   });
+  desktopWindows.windows.set(window, tabs);
+  mainWindow ??= window;
+  if (!appTabs) desktopWindows.activate(tabs);
   lifecycleLog.record("window-created", { id: window.id });
   window.on("close", () =>
     lifecycleLog.record("window-close", { id: window.id }),
   );
   window.on("closed", () => {
     lifecycleLog.record("window-closed");
-    if (mainWindow !== window) return;
-    mainWindow = null;
-    appTabs = null;
-    activeTab = null;
-    approvalPanel.reset();
-    if (menuCommands.reset()) createMenu();
+    desktopWindows.windows.delete(window);
+    if (mainWindow === window)
+      mainWindow = desktopWindows.windows.keys().next().value ?? null;
+    if (appTabs === tabs)
+      desktopWindows.activate(
+        desktopWindows.windows.get(BaseWindow.getFocusedWindow()) ??
+          desktopWindows.windows.get(mainWindow) ??
+          null,
+      );
   });
-  window.on("focus", () => activeTab?.webContents.focus());
-  window.on("blur", () => keyboardShortcutCapture.clear());
-  window.on("resize", () => approvalPanel.sync());
-  window.on("enter-full-screen", () =>
-    sendToTabs("desktop:fullscreen-change", true),
-  );
-  window.on("leave-full-screen", () =>
-    sendToTabs("desktop:fullscreen-change", false),
-  );
-  const tab = appTabs.add();
-  appTabs.activateWhenLoaded(tab);
+  window.on("focus", () => {
+    desktopWindows.activate(tabs);
+    if (tabs.active && !tabs.active.webContents.isDestroyed())
+      tabs.active.webContents.focus();
+  });
+  window.on("blur", () => {
+    if (appTabs === tabs) keyboardShortcutCapture.clear();
+  });
+  for (const [event, fullscreen] of [
+    ["enter-full-screen", true],
+    ["leave-full-screen", false],
+  ] as const)
+    window.on(event, () => {
+      for (const tab of tabs.tabs)
+        if (!tab.webContents.isDestroyed())
+          tab.webContents.send("desktop:fullscreen-change", fullscreen);
+    });
+  const tab = tabs.add();
+  tabs.activateWhenLoaded(tab);
   // Shown once the first page has painted, as a browser window's ready-to-show.
   const show = () => {
     if (!window.isDestroyed() && !window.isVisible()) window.show();
@@ -2093,13 +2216,34 @@ const desktopLinks = new DesktopLinks({
 });
 
 function openDesktopLink(target: string) {
-  const existingWindow =
-    mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
-  const window = existingWindow || createWindow(target);
-  if (window.isMinimized()) window.restore();
-  window.show();
-  window.focus();
-  if (existingWindow && activeTab) void loadApp(activeTab, target);
+  const tabs = appTabs ?? desktopWindows.windows.values().next().value;
+  const tab = tabs?.active;
+  const url = new URL(target);
+  if (!tabs || !tab) {
+    createWindow(target);
+    return true;
+  }
+  const threadLink = Boolean(AppTabs.threadId(url.pathname));
+  if (threadLink && desktopWindows.focusThread({ tabs, tab }, url)) return true;
+  if (threadLink && !desktopTabs.enabled) {
+    const current = URL.parse(
+      appNavigations.get(tab)?.url ?? tab.webContents.getURL(),
+    );
+    if (
+      current &&
+      AppTabs.threadId(current.pathname) &&
+      (current.searchParams.get("draft") === "true" ||
+        (current.searchParams.get("panes") ?? "").includes(","))
+    ) {
+      createWindow(target);
+      return true;
+    }
+  }
+  if (tabs.window.isMinimized()) tabs.window.restore();
+  tabs.window.show();
+  tabs.window.focus();
+  if (threadLink && desktopTabs.enabled) openTab(target, tabs, tab);
+  else void loadApp(tab, target);
   return true;
 }
 

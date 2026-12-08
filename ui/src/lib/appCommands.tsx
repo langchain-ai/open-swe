@@ -14,6 +14,7 @@ import type {
   DesktopMenuCommand,
 } from "@/desktop"
 
+import { ThreadPaneContext } from "@/features/agents/lib/threadPane"
 import { AppCommandPalette } from "@/components/AppCommandPalette"
 import { AppShortcutReference } from "@/components/AppShortcutReference"
 import { useSession } from "@/lib/session"
@@ -187,13 +188,15 @@ interface CommandRegistration {
 }
 
 interface AppCommandsContextValue {
-  commands: ReadonlyArray<AppCommand>
   openPalette: () => void
   openShortcutReference: () => void
   register: (commands: ReadonlyArray<AppCommand>) => () => void
 }
 
 const AppCommandsContext = createContext<AppCommandsContextValue | null>(null)
+const AppCommandListContext = createContext<ReadonlyArray<AppCommand> | null>(
+  null
+)
 
 export function resolveAppCommands(
   globalCommands: ReadonlyArray<AppCommand>,
@@ -457,13 +460,15 @@ export function AppCommandProvider({
   }, [runCommand])
 
   const context = useMemo<AppCommandsContextValue>(
-    () => ({ commands, openPalette, openShortcutReference, register }),
-    [commands, openPalette, openShortcutReference, register]
+    () => ({ openPalette, openShortcutReference, register }),
+    [openPalette, openShortcutReference, register]
   )
 
   return (
     <AppCommandsContext.Provider value={context}>
-      {children}
+      <AppCommandListContext.Provider value={commands}>
+        {children}
+      </AppCommandListContext.Provider>
       {enabled && (
         <>
           <AppCommandPalette
@@ -492,14 +497,17 @@ export function useAppCommandControls() {
 }
 
 export function useAppCommand(commandId: string) {
-  const context = useContext(AppCommandsContext)
-  if (!context) throw new Error("AppCommandProvider is missing")
-  return context.commands.find((command) => command.id === commandId)
+  const commands = useContext(AppCommandListContext)
+  if (!commands) throw new Error("AppCommandProvider is missing")
+  return commands.find((command) => command.id === commandId)
 }
 
 export function useRegisterAppCommands(commands: ReadonlyArray<AppCommand>) {
   const context = useContext(AppCommandsContext)
   if (!context) throw new Error("AppCommandProvider is missing")
   const { register } = context
-  useEffect(() => register(commands), [commands, register])
+  const focused = useContext(ThreadPaneContext)?.focused ?? true
+  useEffect(() => {
+    if (focused && commands.length) return register(commands)
+  }, [commands, focused, register])
 }

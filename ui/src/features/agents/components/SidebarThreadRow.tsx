@@ -32,7 +32,7 @@ import { GitMergeIcon } from "@phosphor-icons/react/dist/ssr/GitMerge"
 import { GitPullRequestIcon } from "@phosphor-icons/react/dist/ssr/GitPullRequest"
 import { RobotIcon } from "@phosphor-icons/react/dist/ssr/Robot"
 import { WarningCircleIcon } from "@phosphor-icons/react/dist/ssr/WarningCircle"
-import { Link, useSearch } from "@tanstack/react-router"
+import { Link, useMatch, useNavigate, useSearch } from "@tanstack/react-router"
 import { useContext, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 
@@ -68,6 +68,8 @@ import {
 import { reviewPageRoute } from "@/features/reviews/lib/reviewEntry"
 import { useQueryClient } from "@tanstack/react-query"
 import { cn } from "@/lib/utils"
+import { ThreadSplit } from "@/features/agents/lib/threadSplit"
+import { useOpenAgentThread } from "@/features/agents/lib/useOpenAgentThread"
 
 const ICON_SIZE = 14
 
@@ -372,6 +374,17 @@ function TreeBranch() {
   )
 }
 
+function isOrdinaryThreadClick(event: React.MouseEvent<HTMLAnchorElement>) {
+  return (
+    !event.defaultPrevented &&
+    event.button === 0 &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.shiftKey &&
+    !event.altKey
+  )
+}
+
 function openDesktopThreadTab(event: React.MouseEvent<HTMLAnchorElement>) {
   const openThreadTab = window.openSweDesktop?.openThreadTab
   if (
@@ -416,6 +429,7 @@ export function PendingSidebarThreadRow({
 }) {
   const activeRowRef = useRef<HTMLAnchorElement>(null)
   useScrollIntoView(activeRowRef, isActive && !hidden)
+  const openAgentThread = useOpenAgentThread()
   const notifiedActive = useRef(false)
   useEffect(() => {
     if (isActive && !notifiedActive.current) onActive?.()
@@ -430,7 +444,16 @@ export function PendingSidebarThreadRow({
         to="/agents/$threadId"
         params={{ threadId: item.id }}
         aria-current={isActive ? "page" : undefined}
-        onClick={onNavigate}
+        onClick={(event) => {
+          onNavigate()
+          if (
+            !window.openSweDesktop?.onThreadFocus ||
+            !isOrdinaryThreadClick(event)
+          )
+            return
+          event.preventDefault()
+          openAgentThread(item.id, { pending: true })
+        }}
         draggable={false}
         {...sidebarRowProps({
           active: isActive,
@@ -479,6 +502,21 @@ export function SidebarThreadRow({
   onToggleArchived: () => void
 }) {
   const selection = useSidebarThreadSelection()
+  const navigate = useNavigate()
+  const current = useMatch({ from: "/agents/$threadId", shouldThrow: false })
+  const desktop =
+    typeof window !== "undefined" ? window.openSweDesktop : undefined
+  const currentId = current?.params.threadId
+  const search = current?.search ?? {}
+  const paneIds =
+    currentId && desktop?.onThreadFocus
+      ? ThreadSplit.ids(currentId, search)
+      : []
+  const isSplit =
+    paneIds.length > 1 || (paneIds.length === 1 && Boolean(search.draft))
+  const alreadyInPane = paneIds.includes(item.id)
+  const splitFull =
+    paneIds.length + Number(Boolean(search.draft)) >= ThreadSplit.limit
   const actionsZIndex = useZIndex(zIndices.popover) + 1
   const selected = selection?.selected.has(item.id) ?? false
   const draggable = item.status !== "running" && !item.waitingForDelegatedWork
@@ -506,7 +544,7 @@ export function SidebarThreadRow({
     useSearch({
       from: "/agents/$threadId",
       shouldThrow: false,
-      select: (search) => search.subagent,
+      select: (threadSearch) => threadSearch.subagent,
     }) ?? null
 
   const thread = item.thread
@@ -595,7 +633,73 @@ export function SidebarThreadRow({
     if (selection?.click(event, item)) return
     markViewed()
     onNavigate?.()
-    if (!item.reviewPage) openDesktopThreadTab(event)
+    if (
+      !desktop ||
+      item.reviewPage ||
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    )
+      return
+    if (currentId === item.id && !search.subagent && !search.draftFocused) {
+      event.preventDefault()
+      return
+    }
+    if (!desktop.focusExistingThread && !isSplit) {
+      openDesktopThreadTab(event)
+      return
+    }
+    event.preventDefault()
+    if (alreadyInPane) {
+      void navigate({
+        ...ThreadSplit.location(item.id, paneIds, {
+          ...search,
+          subagent: undefined,
+          draftFocused: undefined,
+        }),
+        replace: true,
+      })
+      return
+    }
+    const href = event.currentTarget.href
+    void (async () => {
+      if (await desktop.focusExistingThread?.(href)) return
+      if (desktop.openThreadTab) await desktop.openThreadTab(href)
+      else if (isSplit && desktop.openThreadWindow)
+        await desktop.openThreadWindow(href)
+      else await navigate(ThreadSplit.location(item.id, [item.id]))
+    })().catch((error: unknown) => {
+      console.error("Could not navigate to desktop thread", error)
+      toast.error("Could not open thread")
+    })
+  }
+
+  const openIn = (target: "split" | "tab" | "window") => {
+    const href = new URL(
+      "/agents/" + encodeURIComponent(item.id),
+      window.location.href
+    ).href
+    menuNavigated.current = true
+    if (target === "split") {
+      if (!currentId || (splitFull && !alreadyInPane)) return
+      const ids = alreadyInPane ? paneIds : [...paneIds, item.id]
+      void navigate(
+        ThreadSplit.location(item.id, ids, {
+          draft: search.draft,
+          widths: alreadyInPane ? search.widths : undefined,
+        })
+      )
+      return
+    }
+    const open =
+      target === "tab" ? desktop?.openThreadTab : desktop?.openThreadWindow
+    void open?.(href).catch((error: unknown) => {
+      console.error("Could not open desktop thread", error)
+      toast.error("Could not open thread")
+    })
   }
 
   const saveTitle = () => {
@@ -721,7 +825,13 @@ export function SidebarThreadRow({
         onClick={handleNavigate}
         onKeyDown={openContextMenuFromKeyboard}
         {...rowProps}
-        draggable={draggable}
+        className={cn(
+          rowProps.className,
+          alreadyInPane && !rowIsActive && !selected && "bg-sidebar-row-hover"
+        )}
+        data-split-thread={item.id}
+        data-split-drag-only={!draggable || undefined}
+        draggable={draggable || Boolean(desktop?.onThreadFocus)}
         data-selectable-thread={item.id}
         data-thread-title={item.title}
         data-thread-pinned={pinned}
@@ -739,6 +849,23 @@ export function SidebarThreadRow({
       pinned={pinned}
       archived={archived}
       isDeleting={isDeleting}
+      openIn={
+        !review && desktop
+          ? {
+              split:
+                desktop.onThreadFocus &&
+                currentId &&
+                !(splitFull && !alreadyInPane) &&
+                !(paneIds.length === 1 && !search.draft && alreadyInPane)
+                  ? () => openIn("split")
+                  : undefined,
+              tab: desktop.openThreadTab ? () => openIn("tab") : undefined,
+              window: desktop.openThreadWindow
+                ? () => openIn("window")
+                : undefined,
+            }
+          : undefined
+      }
       onRename={() => {
         editingTitle.current = true
         requestAnimationFrame(() => setTitleDraft(item.title))
@@ -932,13 +1059,23 @@ function SidebarSubagentRow({
 }) {
   const activeRowRef = useRef<HTMLAnchorElement>(null)
   useScrollIntoView(activeRowRef, isActive)
+  const current = useMatch({ from: "/agents/$threadId", shouldThrow: false })
+  const ids =
+    current &&
+    typeof window !== "undefined" &&
+    window.openSweDesktop?.onThreadFocus
+      ? ThreadSplit.ids(current.params.threadId, current.search)
+      : []
+  const inPane = ids.includes(threadId)
 
   const link = (
     <Link
       ref={activeRowRef}
-      to="/agents/$threadId"
-      params={{ threadId }}
-      search={{ subagent: subagent.toolCallId }}
+      {...ThreadSplit.location(threadId, inPane ? ids : [threadId], {
+        ...(inPane ? current?.search : {}),
+        subagent: subagent.toolCallId,
+        draftFocused: undefined,
+      })}
       onClick={() => onNavigate?.()}
       {...sidebarRowProps({
         active: isActive,
@@ -1136,6 +1273,7 @@ function SidebarTaskWorkerRow({
   const rowIsActive = isActive && (!activeSubagent || subagentsCollapsed)
   const activeRowRef = useRef<HTMLAnchorElement>(null)
   useScrollIntoView(activeRowRef, rowIsActive)
+  const openAgentThread = useOpenAgentThread()
   const status = worker.pendingWorkflowApproval
     ? "Awaiting approval"
     : worker.status === "finished"
@@ -1158,7 +1296,12 @@ function SidebarTaskWorkerRow({
         title={`${worker.title} — ${status}`}
         onClick={(event) => {
           onNavigate?.()
-          openDesktopThreadTab(event)
+          if (!window.openSweDesktop?.onThreadFocus) {
+            openDesktopThreadTab(event)
+          } else if (isOrdinaryThreadClick(event)) {
+            event.preventDefault()
+            openAgentThread(worker.id, { preferTab: true })
+          }
         }}
         {...sidebarRowProps({
           active: rowIsActive,

@@ -3,7 +3,6 @@ import { Spinner } from "@langchain/macaw-components/Spinner"
 import { StatusBadge } from "@langchain/macaw-components/StatusBadge"
 import type { ReactNode } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useParams } from "@tanstack/react-router"
 import { LockSimpleIcon } from "@phosphor-icons/react/dist/ssr/LockSimple"
 
 import { LogoMark } from "@/components/Branding"
@@ -35,13 +34,14 @@ const SIGN_IN: Record<NewManagedServer["kind"], string> = {
  * the person confirms here. The thread continues once its services work.
  */
 export function ManagedToolsConnectionCard({
+  threadId,
   cardId,
   offer: offered,
 }: {
+  threadId?: string
   cardId: string
   offer: ManagedToolsCardOffer
 }) {
-  const { threadId } = useParams({ strict: false })
   const qc = useQueryClient()
   const view = useQuery({
     ...managedToolsQuery,

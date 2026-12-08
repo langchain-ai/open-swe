@@ -13,6 +13,7 @@ import { AgentThreadPage } from "./AgentThreadPage"
 import { LoadError } from "@/components/LoadError"
 import { agentThreadKeys, useAgentThread } from "@/features/agents/lib/queries"
 import type { Message } from "@/features/agents/lib/types"
+import { ThreadPaneContext } from "@/features/agents/lib/threadPane"
 import { setThreadSourcePreference } from "@/lib/threadSourcePreference"
 
 const messageLoad = vi.hoisted(() => ({ failed: false }))
@@ -205,6 +206,37 @@ describe("AgentThreadPage", () => {
     expect(document.title).toBe("Fix web title · Robin")
     view.unmount()
     expect(document.title).toBe("Agents · Robin")
+  })
+
+  it("updates the title on focus without remounting either stream", () => {
+    vi.mocked(useAgentThread).mockImplementation(
+      (threadId) =>
+        ({
+          ...threadQuery,
+          data: {
+            id: threadId,
+            title: threadId === "thread-1" ? "First" : "Second",
+          },
+        }) as never
+    )
+    const layout = (focusedId: string) =>
+      ["thread-1", "thread-2"].map((threadId) => (
+        <ThreadPaneContext.Provider
+          key={threadId}
+          value={{ focused: focusedId === threadId, split: true }}
+        >
+          <AgentThreadPage threadId={threadId} />
+        </ThreadPaneContext.Provider>
+      ))
+    const view = render(layout("thread-1"), { wrapper })
+    expect(document.title).toBe("First · Robin")
+    expect(screen.getByText("Second")).toBeTruthy()
+
+    view.rerender(layout("thread-2"))
+
+    expect(document.title).toBe("Second · Robin")
+    expect(screen.getByText("First")).toBeTruthy()
+    expect(stream.mounts).toBe(2)
   })
 
   it.each(["stream", "use_transcript"] as const)(

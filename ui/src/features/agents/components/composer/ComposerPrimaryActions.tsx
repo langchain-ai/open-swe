@@ -1,11 +1,12 @@
 import { ChatComposerAction } from "@langchain/macaw-components/ChatComposer"
-import { useEffect, useRef, useState } from "react"
+import { useContext, useEffect, useRef, useState } from "react"
 import {
   useCommandShortcutLabel,
   useDesktopShortcutOverride,
 } from "@/lib/desktopShortcuts"
 import { DesktopShortcutKey, isHotkeySuppressed } from "@/lib/hotkeys"
 
+import { ThreadPaneContext } from "@/features/agents/lib/threadPane"
 import { useIsInAgentThreadStream } from "@/features/agents/lib/provider/useIsInAgentThreadStream"
 import { useOptionalThreadSource } from "@/features/agents/lib/threadSource/ThreadSourceProvider"
 
@@ -43,6 +44,7 @@ export interface ComposerRun {
 }
 
 function useStopShortcut(enabled: boolean, onStop: () => void) {
+  const focused = useContext(ThreadPaneContext)?.focused ?? true
   const custom = useDesktopShortcutOverride("composer-stop-run")
   const onStopRef = useRef(onStop)
   useEffect(() => {
@@ -50,7 +52,7 @@ function useStopShortcut(enabled: boolean, onStop: () => void) {
   })
 
   useEffect(() => {
-    if (!enabled) return
+    if (!enabled || !focused) return
     const handleKeyDown = (event: KeyboardEvent) => {
       if (
         event.defaultPrevented ||
@@ -76,7 +78,7 @@ function useStopShortcut(enabled: boolean, onStop: () => void) {
     }
     document.addEventListener("keydown", handleKeyDown)
     return () => document.removeEventListener("keydown", handleKeyDown)
-  }, [enabled, custom])
+  }, [enabled, focused, custom])
 }
 
 export function useComposerRun({

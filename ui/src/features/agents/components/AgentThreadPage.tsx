@@ -6,6 +6,7 @@ import { LoadError, useLoadTimedOut } from "@/components/LoadError"
 import { AgentThreadView } from "@/features/agents/components/AgentThreadView"
 import { ConversationLoading } from "@/features/agents/components/ConversationLoading"
 import { SubagentThreadView } from "@/features/agents/components/subagents/SubagentThreadView"
+import { ThreadPaneContext } from "@/features/agents/lib/threadPane"
 import { EmbeddedThreadContext } from "@/features/agents/lib/embeddedThread"
 import { readStoredPanelCollapsed } from "@/features/agents/lib/gitPanelPreferences"
 import { AgentThreadStreamBoundary } from "@/features/agents/lib/provider/useIsInAgentThreadStream"
@@ -118,8 +119,10 @@ function AgentThreadContent({
   ownsTitle?: boolean
   retry: () => void
 }) {
+  const focused = useContext(ThreadPaneContext)?.focused ?? true
   const queryClient = useQueryClient()
-  const threadQuery = useAgentThread(threadId, active)
+  const foreground = active && focused
+  const threadQuery = useAgentThread(threadId, foreground)
   const retryDetail = () => {
     void queryClient.resetQueries({
       queryKey: agentThreadKeys.detail(threadId),
@@ -134,25 +137,25 @@ function AgentThreadContent({
   const detailCachedOnMount = useRef(hasDetail)
 
   useEffect(() => {
-    if (active) ensureThreadLoad(threadId)
-  }, [active, threadId])
+    if (foreground) ensureThreadLoad(threadId)
+  }, [foreground, threadId])
 
   useEffect(() => {
-    if (!active) return
+    if (!foreground) return
     if (hasDetail)
       threadDetailResolved(threadId, { cached: detailCachedOnMount.current })
     else if (threadQuery.isError) threadDetailFailed(threadId)
     else threadDetailPending(threadId)
-  }, [active, hasDetail, threadId, threadQuery.isError])
+  }, [foreground, hasDetail, threadId, threadQuery.isError])
 
   useEffect(() => {
-    if (!active || !ownsTitle || !title) return
+    if (!foreground || !ownsTitle || !title) return
     const documentTitle = pageTitle(title)
     document.title = documentTitle
     return () => {
       if (document.title === documentTitle) document.title = pageTitle("Agents")
     }
-  }, [active, ownsTitle, title])
+  }, [foreground, ownsTitle, title])
 
   const awaitingSummary = threadQuery.isPending && !timedOut
   const skeleton = <AgentThreadLoading threadId={threadId} />
@@ -229,14 +232,15 @@ function AgentThreadLoading({ threadId }: { threadId: string }) {
  */
 function AgentThreadAwaitingSummary({ threadId }: { threadId: string }) {
   const embedded = useContext(EmbeddedThreadContext)
+  const focused = useContext(ThreadPaneContext)?.focused ?? true
   const source = useThreadSource()
   const shown =
     source.messages.length > 0 ? source.messages.slice(source.shownFrom) : null
 
   useEffect(() => {
-    if (!source.isHydrating) threadHydrated(threadId)
-  }, [source.isHydrating, threadId])
-  useThreadTranscriptPaint(threadId, shown, source)
+    if (focused && !source.isHydrating) threadHydrated(threadId)
+  }, [focused, source.isHydrating, threadId])
+  useThreadTranscriptPaint(threadId, focused ? shown : null, source)
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">

@@ -12,6 +12,9 @@ import {
   useQueryClient,
 } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
+
+import { ThreadSplit } from "@/features/agents/lib/threadSplit"
+import { useOpenAgentThread } from "./useOpenAgentThread"
 import { useEffect, useRef } from "react"
 
 import { agentsApi } from "./api"
@@ -48,7 +51,7 @@ import type { SessionUser, Skill, SkillInput } from "@/lib/api"
 import { pullRequestStateTopic } from "@/features/reviews/lib/cache"
 import { invalidationTopic } from "@/lib/invalidations/topics"
 import { api } from "@/lib/api"
-import { useSession } from "@/lib/session"
+import { sessionQueryOptions, useSession } from "@/lib/session"
 import { optimisticUpdate } from "@/lib/optimistic"
 import { useThreadListLoad } from "@/lib/perf/threadListLoad"
 
@@ -1114,6 +1117,14 @@ function agentThreadDetailOptions(threadId: string, queryClient: QueryClient) {
   })
 }
 
+export function useAgentThreadTitle(threadId: string) {
+  return useQuery({
+    queryKey: agentThreadKeys.detail(threadId),
+    enabled: false,
+    select: (thread: AgentThread) => thread.title,
+  }).data
+}
+
 export function useAgentThread(threadId: string, active = true) {
   const queryClient = useQueryClient()
   const query = useQuery(agentThreadDetailOptions(threadId, queryClient))
@@ -1666,8 +1677,34 @@ export function useDeleteAgentThread() {
       pendingThreadStarts.remove(threadId)
       queryClient.removeQueries({ queryKey: agentThreadKeys.detail(threadId) })
       invalidateAgentThreadLists(queryClient)
-      const path = window.location.pathname
-      if (path === `/agents/${threadId}`) {
+      const location = ThreadSplit.fromUrl(new URL(window.location.href))
+      const focused = location?.threadId
+      if (window.openSweDesktop?.onThreadFocus) {
+        const user = queryClient.getQueryData(sessionQueryOptions.queryKey)
+        if (user?.user_id) ThreadSplit.forget(user.user_id, threadId)
+      }
+      if (location && focused && window.openSweDesktop?.onThreadFocus) {
+        const { ids, search } = location
+        if (ids.length > 1 && ids.includes(threadId)) {
+          const remaining = ids.filter((id) => id !== threadId)
+          const next = focused === threadId ? remaining[0] : focused
+          if (next) {
+            void navigate(
+              ThreadSplit.location(next, remaining, {
+                ...search,
+                widths: ThreadSplit.widthsWithout(
+                  search,
+                  ids.length + Number(Boolean(search.draft)),
+                  ids.indexOf(threadId)
+                ),
+                subagent: next === focused ? search.subagent : undefined,
+              })
+            )
+            return
+          }
+        }
+      }
+      if (focused === threadId) {
         navigate({ to: "/agents" })
       }
     },
@@ -1699,7 +1736,7 @@ export function useShareThread() {
 
 export function useContinueThreadPrivately() {
   const queryClient = useQueryClient()
-  const navigate = useNavigate()
+  const openAgentThread = useOpenAgentThread()
 
   return useMutation({
     mutationFn: (threadId: string) =>
@@ -1708,7 +1745,7 @@ export function useContinueThreadPrivately() {
     onSuccess: (thread) => {
       queryClient.setQueryData(agentThreadKeys.detail(thread.id), thread)
       invalidateAgentThreadLists(queryClient)
-      navigate({ to: "/agents/$threadId", params: { threadId: thread.id } })
+      openAgentThread(thread.id)
     },
   })
 }

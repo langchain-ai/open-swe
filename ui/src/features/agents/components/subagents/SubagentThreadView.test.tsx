@@ -10,6 +10,7 @@ import {
 import { cleanup, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest"
 
+import { ThreadPaneContext } from "@/features/agents/lib/threadPane"
 import { ThreadSourceProvider } from "@/features/agents/lib/threadSource/ThreadSourceProvider"
 import type { AgentThread, Message } from "@/features/agents/lib/types"
 import { SubagentThreadView } from "./SubagentThreadView"
@@ -174,16 +175,26 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function renderSubagentPage() {
+function renderSubagentPage(inSplit = false) {
   const router = createRouter({
     routeTree: createRootRoute({
       component: () => (
         <ThreadSourceProvider threadId={THREAD.id}>
-          <SubagentThreadView thread={THREAD} subagentId="call-layout" />
+          <ThreadPaneContext.Provider
+            value={inSplit ? { focused: true, split: true } : null}
+          >
+            <SubagentThreadView thread={THREAD} subagentId="call-layout" />
+          </ThreadPaneContext.Provider>
         </ThreadSourceProvider>
       ),
     }),
-    history: createMemoryHistory({ initialEntries: ["/"] }),
+    history: createMemoryHistory({
+      initialEntries: [
+        inSplit
+          ? "/?panes=" + THREAD.id + ",sibling&widths=2,3&subagent=call-layout"
+          : "/",
+      ],
+    }),
   })
   render(
     <QueryClientProvider client={new QueryClient()}>
@@ -213,15 +224,20 @@ it("shows an earlier run's failed subagent, timed as its messages carry, on a pa
 
 it("shows a subagent whose run ended without a result as stopped", async () => {
   stubAgentServer({ messages: root.slice(0, 2), running: false })
-  renderSubagentPage()
+  renderSubagentPage(true)
 
   expect(
     await screen.findByText("Subagent stopped", undefined, { timeout: 5_000 })
   ).toBeTruthy()
   expect(screen.queryByText("Subagent finished")).toBeNull()
-  expect(
-    screen
-      .getAllByRole("link", { name: THREAD.title })
-      .map((link) => link.getAttribute("href"))
-  ).toEqual([`/agents/${THREAD.id}`, `/agents/${THREAD.id}`])
+  const links = screen.getAllByRole<HTMLAnchorElement>("link", {
+    name: THREAD.title,
+  })
+  for (const link of links) {
+    const url = new URL(link.href)
+    expect(url.pathname).toBe("/agents/" + THREAD.id)
+    expect(url.searchParams.get("panes")).toBe(THREAD.id + ",sibling")
+    expect(url.searchParams.get("widths")).toBe("2,3")
+    expect(url.searchParams.has("subagent")).toBe(false)
+  }
 })

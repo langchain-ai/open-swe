@@ -12,7 +12,8 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 
-import { SidebarThreadRow } from "./SidebarThreadRow"
+import { PendingSidebarThreadRow, SidebarThreadRow } from "./SidebarThreadRow"
+import { pendingThreadStarts } from "../lib/pendingThreadStarts"
 import { LocalAccessRequests } from "./LocalAccessRequests"
 import { EmbeddedThreadContext } from "../lib/embeddedThread"
 import { SidebarLayoutProvider } from "@/components/sidebar-layout"
@@ -66,6 +67,7 @@ const stub = vi.hoisted(() => {
     remove: mutation(),
     rename: mutation(),
     noop: fn(),
+    threadRoute: fn(),
     pullRequestFor: () => undefined,
     session: { data: { login: "octocat" } },
     theme: { toggleTheme: fn() },
@@ -106,6 +108,7 @@ vi.mock("@tanstack/react-router", () => ({
       matches: [{ staticData: { historyControls: true } }],
     }),
   useSearch: () => undefined,
+  useMatch: () => stub.threadRoute(),
   useRouter: () => ({ options: { parseSearch: () => ({}) } }),
 }))
 
@@ -453,7 +456,7 @@ it("renames an unopened thread from its context menu and discards cancelled draf
   })
 })
 
-it("opens asynchronous workers as real conversations and expands the selected worker separately from synchronous subagents", () => {
+it("opens asynchronous workers as real conversations and expands the selected worker separately from synchronous subagents", async () => {
   const worker = {
     id: "worker",
     title: "Implement change",
@@ -558,6 +561,82 @@ it("opens asynchronous workers as real conversations and expands the selected wo
   expect(
     screen.getByRole("link", { name: /Inspect code/ }).getAttribute("href")
   ).toBe("/agents/parent?subagent=sync-tool")
+
+  const openThreadTab = vi.fn().mockResolvedValue(undefined)
+  const focusExistingThread = vi.fn().mockResolvedValue(false)
+  vi.stubGlobal("openSweDesktop", {
+    openThreadTab,
+    focusExistingThread,
+    onThreadFocus: vi.fn(),
+  })
+  try {
+    stub.threadRoute.mockReturnValue({
+      params: { threadId: "other" },
+      search: {},
+    })
+    rerender(row("other"))
+    const parentLink = screen.getByRole<HTMLAnchorElement>("link", {
+      name: "Coordinate change",
+    })
+    fireEvent.click(parentLink)
+    await waitFor(() =>
+      expect(openThreadTab).toHaveBeenCalledWith(parentLink.href)
+    )
+  } finally {
+    stub.threadRoute.mockReset()
+    vi.unstubAllGlobals()
+  }
+})
+
+it("focuses a starting draft without replacing either live split pane", () => {
+  const originalUrl = window.location.href
+  const draft: AgentThread = {
+    ...stub.activeThread,
+    id: "starting",
+    title: "Starting draft",
+    status: "running",
+    branch: "",
+    model: "",
+    viewed: true,
+    createdAt: 0,
+    updatedAt: 0,
+    messages: [],
+  }
+  window.history.replaceState(
+    null,
+    "",
+    "/agents/thread-1?panes=thread-1,thread-2&widths=2,3,4&draft=true"
+  )
+  vi.stubGlobal("openSweDesktop", { onThreadFocus: vi.fn() })
+  pendingThreadStarts.add(draft, stub.activeThread.ownerId)
+  try {
+    render(
+      <TooltipProvider>
+        <PendingSidebarThreadRow
+          item={cloudSidebarThread(draft)}
+          isActive={false}
+          stopRequested={false}
+          onNavigate={() => {}}
+        />
+      </TooltipProvider>
+    )
+    fireEvent.click(screen.getByRole("link", { name: /Starting draft/ }))
+    expect(stub.noop).toHaveBeenCalledWith(
+      expect.objectContaining({
+        params: { threadId: "thread-1" },
+        search: expect.objectContaining({
+          panes: "thread-1,thread-2",
+          widths: "2,3,4",
+          draft: true,
+          draftFocused: true,
+        }),
+      })
+    )
+  } finally {
+    pendingThreadStarts.remove(draft.id)
+    window.history.replaceState(null, "", originalUrl)
+    vi.unstubAllGlobals()
+  }
 })
 
 it("always shows the Recents organize and new thread controls", async () => {

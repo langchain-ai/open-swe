@@ -9,12 +9,14 @@ import {
 import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/ssr/MagnifyingGlass"
 import {
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
   useState,
   type RefObject,
 } from "react"
+import { ThreadPaneContext } from "@/features/agents/lib/threadPane"
 import { useAppCommand, useRegisterAppCommands } from "@/lib/appCommands"
 import { DesktopShortcutKey, eventMatchesShortcut } from "@/lib/hotkeys"
 import {
@@ -152,7 +154,10 @@ export function ConversationFind({
   /** Runs as the bar opens, before the first search. */
   onOpen?: () => void
 }) {
+  const focused = useContext(ThreadPaneContext)?.focused ?? true
   const [open, setOpen] = useState(false)
+  if (open && !focused) setOpen(false)
+  const visible = open && focused
   const [query, setQuery] = useState("")
   const [index, setIndex] = useState(0)
   const [count, setCount] = useState(0)
@@ -212,7 +217,7 @@ export function ConversationFind({
   useRegisterAppCommands(commands)
 
   useEffect(() => {
-    if (!open || !root.current) return
+    if (!visible || !root.current) return
     const finder = new ConversationSearch(root.current)
     search.current = finder
     const refresh = () => {
@@ -242,12 +247,12 @@ export function ConversationFind({
       finder.clear()
       search.current = null
     }
-  }, [open, query, root])
+  }, [visible, query, root])
 
   return (
     <>
       <style>{`::highlight(conversation-find){background-color:var(--bg-warning-subtle);color:var(--text-warning-primary)}::highlight(conversation-find-active){background-color:var(--bg-warning-strong);color:var(--text-primary)}`}</style>
-      {open ? (
+      {visible ? (
         <div
           role="search"
           aria-label="Find in conversation"

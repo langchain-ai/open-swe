@@ -1,3 +1,4 @@
+import { ThreadSplit } from "@/features/agents/lib/threadSplit"
 import { type ReactNode, useCallback, useRef, useState } from "react"
 import type { RefObject } from "react"
 
@@ -83,6 +84,12 @@ export function ThreadDragDrop({
             return
           }
 
+          if (row.dataset.splitDragOnly) {
+            event.dataTransfer.effectAllowed = "move"
+            event.dataTransfer.setData(ThreadSplit.dragType, id)
+            return
+          }
+
           // Disable default drag image served by browser
           if (nativeDragImage.current) {
             event.dataTransfer.setDragImage(nativeDragImage.current, 0, 0)
@@ -97,6 +104,7 @@ export function ThreadDragDrop({
               ).filter(
                 (entry) =>
                   entry.draggable &&
+                  !entry.dataset.splitDragOnly &&
                   selected.has(entry.dataset.selectableThread ?? "")
               )
             : [row]
@@ -140,6 +148,12 @@ export function ThreadDragDrop({
           setPreview({ row, y: event.clientY, items: orderedItems })
           event.dataTransfer.effectAllowed = "move"
           event.dataTransfer.setData("text/plain", id)
+          if (
+            window.openSweDesktop?.onThreadFocus &&
+            orderedItems.length === 1 &&
+            row.dataset.splitThread
+          )
+            event.dataTransfer.setData(ThreadSplit.dragType, id)
 
           setThreadId(id)
         }}

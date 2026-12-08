@@ -67,6 +67,9 @@ declare global {
       getDesktopTabsPreference?: () => Promise<boolean>
       setDesktopTabsPreference?: (enabled: boolean) => Promise<void>
       openThreadTab?: (href: string) => Promise<void>
+      openThreadWindow?: (href: string) => Promise<void>
+      focusExistingThread?: (href: string) => Promise<boolean>
+      onThreadFocus?: (callback: (href: string) => void) => () => void
       onShowParentThread?: (callback: (pathname: string) => void) => () => void
       onCommand: (callback: (commandId: DesktopCommandId) => void) => () => void
       /**
@@ -141,7 +144,7 @@ declare global {
         bounds: { x: number; y: number; width: number; height: number } | null
       ) => Promise<boolean>
       /** Opens the desktop's own approval panel on a request; only it can decide. */
-      reviewLocalAccessRequest?: (id: string) => Promise<void>
+      reviewLocalAccessRequest?: (id: string) => Promise<boolean | void>
       onLocalAccessRequestsChanged?: (callback: () => void) => () => void
       setAppearance: (
         appearance: "light" | "dark" | "system"

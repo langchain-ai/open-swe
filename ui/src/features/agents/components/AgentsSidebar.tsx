@@ -8,6 +8,7 @@ import {
   PushPinRegularIcon,
 } from "@langchain/macaw-components/icons"
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router"
+import { useOpenAgentThread } from "@/features/agents/lib/useOpenAgentThread"
 import { Button } from "@langchain/macaw-components/Button"
 import {
   DropdownMenuGroup,
@@ -217,15 +218,16 @@ export function AgentsSidebar({
       }),
     [desktop, queryClient, user.user_id]
   )
+  const openAgentThread = useOpenAgentThread()
   const openThread = useCallback(
     (threadId: string) => {
       const review = queryClient.getQueryData<AgentThread>(
         agentThreadKeys.detail(threadId)
       )?.reviewPage
       if (review) void navigate(reviewPageRoute(review))
-      else void navigate({ to: "/agents/$threadId", params: { threadId } })
+      else openAgentThread(threadId)
     },
-    [navigate, queryClient]
+    [navigate, openAgentThread, queryClient]
   )
   const prefsHydrated = useSidebarPrefsHydrated()
   const {

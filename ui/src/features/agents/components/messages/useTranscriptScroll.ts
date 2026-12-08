@@ -1,11 +1,14 @@
 import {
   useCallback,
+  useContext,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
 } from "react"
 
+import { ThreadPaneContext } from "@/features/agents/lib/threadPane"
 import { transcriptPositions } from "./transcriptPositions"
 import type { TranscriptPosition } from "./transcriptPositions"
 import type { LoadEarlier } from "./types"
@@ -174,6 +177,8 @@ export function useTranscriptScroll({
   isStreaming: boolean
   loadEarlier?: LoadEarlier | null
 }) {
+  const focused = useContext(ThreadPaneContext)?.focused ?? true
+  const ownsScrollShortcut = useEffectEvent(() => focused)
   const scrollRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const reserveRef = useRef<HTMLDivElement>(null)
@@ -540,7 +545,11 @@ export function useTranscriptScroll({
       userScrollUntil = performance.now() + USER_SCROLL_WINDOW_MS
     }
     const handleKey = (event: KeyboardEvent) => {
-      if (SCROLL_KEYS.has(event.key) && !isEditable(event.target)) {
+      if (
+        ownsScrollShortcut() &&
+        SCROLL_KEYS.has(event.key) &&
+        !isEditable(event.target)
+      ) {
         markUserScroll()
       }
     }

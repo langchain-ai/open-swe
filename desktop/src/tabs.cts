@@ -259,6 +259,7 @@ class AppTabs {
       if (
         route &&
         !route.searchParams.has("subagent") &&
+        route.searchParams.get("draftFocused") !== "true" &&
         /^\/agents\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/?$/i.test(
           route.pathname,
         )
@@ -280,6 +281,87 @@ class AppTabs {
 
   tabFor(contents: unknown): Tab | undefined {
     return this.tabs.find((tab) => tab.webContents === contents);
+  }
+
+  findThread(
+    target: URL,
+    pendingUrl: (tab: Tab) => string | undefined,
+    preferred?: Tab,
+    standaloneOnly = false,
+  ) {
+    const pathname = target.pathname.replace(/\/$/, "");
+    const id = AppTabs.threadId(pathname);
+    if (!id) return undefined;
+    const priority = [preferred, this.active, ...this.tabs];
+    for (const tab of new Set(priority)) {
+      if (!tab || tab.webContents.isDestroyed()) continue;
+      const pending = pendingUrl(tab);
+      const loaded = pending ? "" : tab.webContents.getURL();
+      const route = URL.parse(pending || loaded);
+      if (
+        !route ||
+        route.protocol !== target.protocol ||
+        route.host !== target.host
+      )
+        continue;
+      const currentId = AppTabs.threadId(route.pathname);
+      const raw = route.searchParams.get("panes") ?? "";
+      const keys =
+        raw.length <= 770
+          ? [
+              ...new Set(
+                raw
+                  .split(",")
+                  .filter(
+                    (key) =>
+                      /^[a-z0-9_-]{1,256}$/i.test(key) &&
+                      key !== "new-thread-draft",
+                  ),
+              ),
+            ].slice(0, 3)
+          : [];
+      const panes = currentId && keys.includes(currentId) ? keys : [];
+      const draft =
+        panes.length < 3 && route.searchParams.get("draft") === "true";
+      if (standaloneOnly && (draft || panes.length > 1)) continue;
+      if (currentId !== id && !panes.includes(id)) continue;
+      const subagent = target.searchParams.get("subagent");
+      if (
+        currentId === id &&
+        route.searchParams.get("subagent") === subagent &&
+        route.searchParams.get("draftFocused") !== "true"
+      )
+        return { tab };
+      route.pathname = pathname;
+      if (panes.length) route.searchParams.set("panes", panes.join(","));
+      else route.searchParams.delete("panes");
+      route.searchParams.delete("draftFocused");
+      if (subagent) route.searchParams.set("subagent", subagent);
+      else route.searchParams.delete("subagent");
+      return {
+        tab,
+        pathname,
+        focusHref: route.pathname + route.search + route.hash,
+        loaded: Boolean(loaded),
+      };
+    }
+  }
+
+  static threadId(pathname: string): string | undefined {
+    const id = /^\/agents\/([a-z0-9_-]+)\/?$/i.exec(pathname)?.[1];
+    if (
+      id &&
+      ![
+        "automations",
+        "bots",
+        "chat",
+        "connections",
+        "plugins",
+        "reviews",
+        "skills",
+      ].includes(id)
+    )
+      return id;
   }
 
   get top(): number {
@@ -481,4 +563,4 @@ class AppTabs {
   }
 }
 
-module.exports = { AppTabs, THEME_TOKENS };
+export { AppTabs, THEME_TOKENS };

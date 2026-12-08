@@ -384,6 +384,7 @@ export const Messages = memo(function MessagesComponent({
     return (
       <AgentTurn
         key={message.id}
+        threadId={threadId}
         message={message}
         isStreaming={messageIsStreaming && !isOffloading}
         isMarkdownLive={messageIsMarkdownLive}

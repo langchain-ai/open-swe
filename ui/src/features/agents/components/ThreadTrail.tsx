@@ -3,7 +3,7 @@ import { IconButton } from "@langchain/macaw-components/IconButton"
 import { Tooltip } from "@langchain/macaw-components/Tooltip"
 import { FolderIcon } from "@phosphor-icons/react/dist/ssr/Folder"
 import { Link } from "@tanstack/react-router"
-import { Fragment, useState } from "react"
+import { Fragment, useContext, useState } from "react"
 
 import { Skeleton } from "@/components/Skeleton"
 import {
@@ -12,6 +12,9 @@ import {
   type AncestorThread,
 } from "@/features/agents/lib/queries"
 import { useSidebarPrefs } from "@/features/agents/lib/sidebarPrefs"
+import { ThreadPaneContext } from "@/features/agents/lib/threadPane"
+import { ThreadSplit } from "@/features/agents/lib/threadSplit"
+import { useOpenAgentThread } from "@/features/agents/lib/useOpenAgentThread"
 import type { AgentThread } from "@/features/agents/lib/types"
 import { threadProject, useProjects } from "@/features/projects/lib/projects"
 import { cn } from "@/lib/utils"
@@ -98,6 +101,8 @@ function TrailSeparator({ className }: { className?: string }) {
  * title-sized beside it otherwise.
  */
 function AncestorCrumb({ ancestor }: { ancestor: AncestorThread }) {
+  const pane = useContext(ThreadPaneContext)
+  const openThread = useOpenAgentThread()
   if (ancestor.state === "loading") {
     return <Skeleton className="h-3 w-24 shrink-[3]" />
   }
@@ -110,7 +115,26 @@ function AncestorCrumb({ ancestor }: { ancestor: AncestorThread }) {
         <Link
           to="/agents/$threadId"
           params={{ threadId: thread.id }}
-          search={{}}
+          search={(prev) =>
+            pane &&
+            ThreadSplit.parse(prev).panes?.split(",").includes(thread.id)
+              ? { ...prev, subagent: undefined, draftFocused: undefined }
+              : {}
+          }
+          onClick={(event) => {
+            if (
+              !pane ||
+              event.defaultPrevented ||
+              event.button !== 0 ||
+              event.metaKey ||
+              event.ctrlKey ||
+              event.shiftKey ||
+              event.altKey
+            )
+              return
+            event.preventDefault()
+            openThread(thread.id)
+          }}
         />
       }
       data-no-drag=""

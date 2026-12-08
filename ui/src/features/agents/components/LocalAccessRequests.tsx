@@ -1,14 +1,17 @@
-import { useContext, useEffect, useRef } from "react"
+import { useContext, useEffect, useRef, useState } from "react"
 import { useNavigate } from "@tanstack/react-router"
 import { useSidebarCollapsed } from "@/components/sidebar-layout"
+import { ThreadPaneContext } from "@/features/agents/lib/threadPane"
 import { EmbeddedThreadContext } from "@/features/agents/lib/embeddedThread"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Banner } from "@langchain/macaw-components/Banner"
 import { Button } from "@langchain/macaw-components/Button"
+import { toast } from "sonner"
 import { Icon } from "@langchain/macaw-components/Icon"
 import { LaptopRegularIcon } from "@langchain/macaw-components/icons"
 
 const REQUESTS_QUERY = "local-access-requests"
+const APPROVAL_PANEL_MIN_SIZE = 480
 
 const VERBS: Record<string, string> = {
   read: "read a file",
@@ -34,15 +37,25 @@ export function LocalAccessRequests({
 }) {
   const desktop = window.openSweDesktop
   const embedded = useContext(EmbeddedThreadContext)
+  const pane = useContext(ThreadPaneContext)
+  const focused = pane?.focused ?? true
+  const split = pane?.split ?? false
   const collapsed = useSidebarCollapsed()
   const navigate = useNavigate()
   const region = useRef<HTMLDivElement>(null)
+  const [fitsInSplit, setFitsInSplit] = useState(false)
+  const expandToReview = split && (!focused || !fitsInSplit)
   useEffect(() => {
-    if (!desktop?.setLocalAccessThread) return
+    if (!desktop?.setLocalAccessThread || !focused) return
     const thread = region.current?.closest<HTMLElement>("[data-chat-drop-zone]")
     if (!thread) return
     const update = () => {
+      const { x, y, width, height } = thread.getBoundingClientRect()
+      const fits =
+        width >= APPROVAL_PANEL_MIN_SIZE && height >= APPROVAL_PANEL_MIN_SIZE
+      if (split) setFitsInSplit(fits)
       if (
+        (split && !fits) ||
         composerWriting ||
         embedded ||
         (!collapsed && window.innerWidth < 768)
@@ -50,7 +63,6 @@ export function LocalAccessRequests({
         void desktop.setLocalAccessThread?.(threadId, null)
         return
       }
-      const { x, y, width, height } = thread.getBoundingClientRect()
       void desktop.setLocalAccessThread?.(threadId, { x, y, width, height })
     }
     const observer = new ResizeObserver(update)
@@ -62,7 +74,7 @@ export function LocalAccessRequests({
       window.removeEventListener("resize", update)
       void desktop.setLocalAccessThread?.(threadId, null)
     }
-  }, [collapsed, composerWriting, desktop, embedded, threadId])
+  }, [collapsed, composerWriting, desktop, embedded, focused, split, threadId])
   const queryClient = useQueryClient()
   const requests = useQuery({
     queryKey: [REQUESTS_QUERY, threadId],
@@ -107,18 +119,31 @@ export function LocalAccessRequests({
             <Button
               color="primary"
               size="md"
-              onClick={() => {
-                if (embedded) {
+              onClick={async () => {
+                if (expandToReview && pane?.onExpand) {
+                  pane.onExpand()
+                } else if (embedded || expandToReview || !focused) {
                   void navigate({
                     to: "/agents/$threadId",
                     params: { threadId },
                   })
                 } else {
-                  void desktop?.reviewLocalAccessRequest?.(request.id)
+                  try {
+                    if (await desktop?.reviewLocalAccessRequest?.(request.id))
+                      return
+                  } catch (error) {
+                    console.warn("Could not open local access review", error)
+                  }
+                  toast.error("Could not open the approval panel", {
+                    description:
+                      "Focus the thread, stop typing, and close the sidebar or make the window larger before trying again.",
+                  })
                 }
               }}
             >
-              {embedded ? "Open thread to review" : "Review"}
+              {embedded || expandToReview || !focused
+                ? "Open thread to review"
+                : "Review"}
             </Button>
           }
         >

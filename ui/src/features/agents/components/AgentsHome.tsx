@@ -4,6 +4,8 @@ import { cn } from "@/lib/utils"
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useRouter, useRouterState } from "@tanstack/react-router"
+import { Button } from "@langchain/macaw-components/Button"
+import { ThreadSplit } from "@/features/agents/lib/threadSplit"
 import { Banner } from "@langchain/macaw-components/Banner"
 import { toast } from "sonner"
 
@@ -53,6 +55,7 @@ import {
   usePendingThreadStarts,
 } from "@/features/agents/lib/pendingThreadStarts"
 import { reportError } from "@/lib/errorReporting"
+import { ThreadVisibilityMenu } from "@/features/agents/components/ThreadVisibilityMenu"
 import {
   requestNotificationPermission,
   setNotificationsPref,
@@ -70,6 +73,9 @@ export function AgentsHome({
   initialRepo,
   initialNoRepo,
   initialImportSetup,
+  inSplit = false,
+  focused = true,
+  onThreadStarted,
 }: {
   initialPrompt?: string
   /** A project the composer starts in, as from a sidebar folder's compose button. */
@@ -78,11 +84,21 @@ export function AgentsHome({
   initialNoRepo?: boolean
   /** Ask about importing a local Claude Code or Codex setup, as Settings does. */
   initialImportSetup?: boolean
+  inSplit?: boolean
+  focused?: boolean
+  onThreadStarted?: (threadId: string) => void
 }) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const router = useRouter()
   const session = useSession()
+  const restore =
+    !inSplit &&
+    typeof window !== "undefined" &&
+    window.openSweDesktop?.onThreadFocus &&
+    session.data?.user_id
+      ? ThreadSplit.restore(session.data.user_id)
+      : undefined
   const routePending = useRouterState({
     select: (state) => state.status === "pending",
   })
@@ -302,6 +318,7 @@ export function AgentsHome({
         if (
           !stopping &&
           onHome &&
+          !inSplit &&
           pendingThreadStarts.read().submissionId === threadId
         ) {
           setStartError(
@@ -337,6 +354,11 @@ export function AgentsHome({
       }
       pendingThreadStarts.accept(thread)
       if (pendingThreadStarts.read().submissionId !== threadId) return
+      if (onThreadStarted) {
+        pendingThreadStarts.detach()
+        onThreadStarted(threadId)
+        return
+      }
       await navigate({ to: "/agents/$threadId", params: { threadId } })
     })()
   }
@@ -373,6 +395,7 @@ export function AgentsHome({
       session.data?.display_name || undefined
     )
   )
+  const showStartingTranscript = Boolean(startingThread) && !inSplit
   const traceFlight = useTraceFlight()
 
   return (
@@ -381,7 +404,7 @@ export function AgentsHome({
         data-chat-drop-zone
         className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
       >
-        {session.data && !routePending && (
+        {!inSplit && session.data && !routePending && (
           <OnboardingDialog
             importSetup={
               importLocalSetup && {
@@ -392,33 +415,56 @@ export function AgentsHome({
             }
           />
         )}
-        <AgentThreadHeader
-          startingThread={startingThread ?? undefined}
-          panelCollapsed={panelCollapsed}
-          visibility={preferences.isPending ? undefined : composerVisibility}
-          onVisibilityChange={
-            startingThread ? undefined : setVisibilityOverride
-          }
-        />
+        {inSplit && !preferences.isPending && (
+          <div className="flex shrink-0 justify-end px-space-4 pt-space-2">
+            <ThreadVisibilityMenu
+              value={composerVisibility}
+              onChange={setVisibilityOverride}
+              showPrivateLabel
+              busy={Boolean(startingThread)}
+            />
+          </div>
+        )}
+        {!inSplit && (
+          <AgentThreadHeader
+            startingThread={startingThread ?? undefined}
+            panelCollapsed={panelCollapsed}
+            visibility={preferences.isPending ? undefined : composerVisibility}
+            onVisibilityChange={
+              startingThread ? undefined : setVisibilityOverride
+            }
+          />
+        )}
         <div className="relative flex min-h-0 flex-1 flex-col">
           <div
             inert={traceFlight.playing}
             className={cn(
               "flex min-h-0 flex-1 flex-col",
-              !startingThread &&
+              !showStartingTranscript &&
                 "justify-center-safe overflow-y-auto py-space-6"
             )}
           >
-            {startingThread ? (
+            {showStartingTranscript ? (
               <Messages
                 messages={startingMessages}
                 isStreaming
                 contentWidthClass="max-w-3xl"
               />
             ) : (
-              <AgentChatEmptyState logo={traceFlight.logo} />
+              !inSplit && <AgentChatEmptyState logo={traceFlight.logo} />
             )}
-            <AgentComposerDock scrollable={!startingThread}>
+            <AgentComposerDock scrollable={!showStartingTranscript}>
+              {!startingThread && restore && (
+                <Button
+                  size="sm"
+                  variant="plain"
+                  color="secondary"
+                  className="mb-space-3"
+                  onClick={() => void navigate(restore)}
+                >
+                  Restore split view
+                </Button>
+              )}
               {(startError || modelsError) && (
                 <Banner intent="error" className="mb-space-3 w-full">
                   {startError ??
@@ -433,7 +479,7 @@ export function AgentsHome({
                 }
                 draftKey={
                   session.data?.user_id
-                    ? `${session.data.user_id}:new`
+                    ? `${session.data.user_id}:new${inSplit ? "-split" : ""}`
                     : undefined
                 }
                 activeRun={
@@ -441,7 +487,7 @@ export function AgentsHome({
                     ? { threadId: startingThread.id, running: true }
                     : undefined
                 }
-                autoFocus
+                autoFocus={focused}
                 compact
                 placeholder="Describe a task or ask a question…"
                 onSubmit={(submission) => startThread(submission)}
@@ -489,18 +535,20 @@ export function AgentsHome({
           onCreated={(project) => selectProject(project.id)}
         />
       )}
-      <AgentRightPanel
-        threadRef={NEW_AGENT_PANEL_REF}
-        terminals={newAgentTerminals}
-        terminalTarget={{ threadId: NEW_AGENT_PANEL_ID }}
-        terminalAvailable={false}
-        diffAvailable={false}
-        collapsed={panelCollapsed}
-        onCollapsedChange={handlePanelCollapsedChange}
-        renderDiff={() => null}
-        renderBrowser={() => null}
-        browserAvailable={false}
-      />
+      {!inSplit && (
+        <AgentRightPanel
+          threadRef={NEW_AGENT_PANEL_REF}
+          terminals={newAgentTerminals}
+          terminalTarget={{ threadId: NEW_AGENT_PANEL_ID }}
+          terminalAvailable={false}
+          diffAvailable={false}
+          collapsed={panelCollapsed}
+          onCollapsedChange={handlePanelCollapsedChange}
+          renderDiff={() => null}
+          renderBrowser={() => null}
+          browserAvailable={false}
+        />
+      )}
     </>
   )
 }

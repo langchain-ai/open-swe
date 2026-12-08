@@ -7,6 +7,7 @@ import {
 } from "@/features/reviews/components/ReviewChatActions"
 import { serializeExcerpts } from "@/features/agents/utils/codeExcerpt"
 import type { PassageReply } from "@/features/agents/utils/passageReply"
+import { ThreadPaneContext } from "@/features/agents/lib/threadPane"
 import { EmbeddedThreadContext } from "@/features/agents/lib/embeddedThread"
 import {
   Profiler,
@@ -148,6 +149,10 @@ export function AgentThreadView({
 }: AgentThreadViewProps) {
   const reviewChat = useContext(ReviewChatActionsContext)
   const embedded = useContext(EmbeddedThreadContext)
+  const pane = useContext(ThreadPaneContext)
+  const split = pane?.split ?? false
+  const focused = pane?.focused ?? true
+  const showRightPanel = !embedded && !split && focused
   const localAccess = useLocalAccessGrants(thread.id)
   const localAccessMode = useLocalAccessMode()
   const renameThread = useRenameAgentThread()
@@ -713,9 +718,17 @@ export function AgentThreadView({
       setRevealFilePath(filePath)
       setRevealChangesKey((key) => key + 1)
       handlePanelCollapsedChange(false)
+      if (split) pane?.onExpand?.()
     },
-    [handlePanelCollapsedChange]
+    [handlePanelCollapsedChange, pane, split]
   )
+  const openPanelSurface = (surface: "artifact" | "background") => {
+    useRightPanelStore
+      .getState()
+      .open({ scope: "cloud", threadId: thread.id }, surface)
+    handlePanelCollapsedChange(false)
+    if (split) pane?.onExpand?.()
+  }
   const activeRun = useMemo(
     () => ({ threadId: thread.id, running: thread.status === "running" }),
     [thread.id, thread.status]
@@ -878,21 +891,23 @@ export function AgentThreadView({
   const hydrationFailed = !hasMessages && hydrateError !== null
 
   useEffect(() => {
-    if (!source.isHydrating) threadHydrated(thread.id)
-  }, [source.isHydrating, thread.id])
+    if (focused && !source.isHydrating) threadHydrated(thread.id)
+  }, [focused, source.isHydrating, thread.id])
 
   useThreadTranscriptPaint(
     thread.id,
-    isHydrating ? null : shownMessages,
+    !focused || isHydrating ? null : shownMessages,
     source
   )
 
   return (
-    <div className="flex min-w-0 flex-1">
+    <div className="flex min-h-0 min-w-0 flex-1">
       <div
         data-chat-drop-zone
-        className="relative flex min-w-0 flex-1 flex-col"
-        style={isMobile ? undefined : { minWidth: SIBLING_COLUMN_MIN_WIDTH }}
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col"
+        style={
+          isMobile || split ? undefined : { minWidth: SIBLING_COLUMN_MIN_WIDTH }
+        }
       >
         {/* The page around an embedded thread is its header. */}
         {!embedded && (
@@ -906,7 +921,7 @@ export function AgentThreadView({
                 ? () => localAccess.revoke.mutate()
                 : undefined
             }
-            panelCollapsed={panelCollapsed}
+            panelCollapsed={split || panelCollapsed}
             thread={thread}
           />
         )}
@@ -975,16 +990,8 @@ export function AgentThreadView({
                     scrollKey={thread.id}
                     showPlanArtifact={Boolean(thread.planStatus)}
                     onOpenArtifact={
-                      !embedded
-                        ? () => {
-                            useRightPanelStore
-                              .getState()
-                              .open(
-                                { scope: "cloud", threadId: thread.id },
-                                "artifact"
-                              )
-                            handlePanelCollapsedChange(false)
-                          }
+                      !embedded && (!split || pane?.onExpand)
+                        ? () => openPanelSurface("artifact")
                         : undefined
                     }
                     runCosts={costs}
@@ -1004,7 +1011,9 @@ export function AgentThreadView({
                         )}
                       </div>
                     }
-                    onOpenFile={handleOpenFile}
+                    onOpenFile={
+                      !split || pane?.onExpand ? handleOpenFile : undefined
+                    }
                     loadEarlier={loadEarlier}
                     queuedMessages={queuedRows}
                     onRemoveQueuedMessage={
@@ -1028,16 +1037,8 @@ export function AgentThreadView({
                       <BackgroundWorkStatus
                         threadId={thread.id}
                         onOpen={
-                          !embedded
-                            ? () => {
-                                useRightPanelStore
-                                  .getState()
-                                  .open(
-                                    { scope: "cloud", threadId: thread.id },
-                                    "background"
-                                  )
-                                handlePanelCollapsedChange(false)
-                              }
+                          !embedded && (!split || pane?.onExpand)
+                            ? () => openPanelSurface("background")
                             : undefined
                         }
                       />
@@ -1106,7 +1107,7 @@ export function AgentThreadView({
                     </Link>
                   )
                 }
-                autoFocus={canPost && !embedded}
+                autoFocus={canPost && !embedded && !pane}
                 canOffload={!isStreaming}
                 compact
                 disabled={!canPost || modelsLoading}
@@ -1150,7 +1151,7 @@ export function AgentThreadView({
         </div>
       </div>
       {/* The page around it has its own context; a second panel only squeezes the chat. */}
-      {!embedded && (
+      {showRightPanel && (
         <AgentGitPanel
           thread={thread}
           onComment={canPost ? submitText : undefined}

@@ -53,6 +53,7 @@ export function ThreadMenuItems({
   archived,
   isDeleting,
   onRename,
+  openIn,
   onShare,
   onCopyLink,
   onTogglePin,
@@ -66,6 +67,7 @@ export function ThreadMenuItems({
   pinned: boolean
   archived: boolean
   isDeleting: boolean
+  openIn?: { split?: () => void; tab?: () => void; window?: () => void }
   onRename?: () => void
   onShare?: () => void
   /** Copies the open page's link, so only the header offers it. */
@@ -77,7 +79,7 @@ export function ThreadMenuItems({
   onDelete: () => void
 }) {
   const { Item, Separator } = MENU[menu]
-  const [diagnostics, setDiagnostics] = useState(false)
+  const [submenu, setSubmenu] = useState<"diagnostics" | "open-in" | null>(null)
   const openInBrowser = window.openSweDesktop?.openInBrowser
   const diagnosticItems = (
     <>
@@ -105,31 +107,70 @@ export function ThreadMenuItems({
       </Item>
     </>
   )
-  if (menu === "context" && diagnostics) {
+  const openItems = openIn && (
+    <>
+      <Item onSelect={openIn.split} disabled={!openIn.split}>
+        Split view
+      </Item>
+      {openIn.tab && <Item onSelect={openIn.tab}>New tab</Item>}
+      {openIn.window && <Item onSelect={openIn.window}>New window</Item>}
+    </>
+  )
+  if (menu === "context" && submenu) {
     return (
       <>
         <Item
           onKeyDown={(event) => {
             if (event.key === "ArrowLeft") {
               event.preventDefault()
-              setDiagnostics(false)
+              setSubmenu(null)
             }
           }}
           onSelect={(event) => {
             event.preventDefault()
-            setDiagnostics(false)
+            setSubmenu(null)
           }}
         >
           <ArrowLeftIcon size={ICON_SIZE} />
           Back
         </Item>
         <Separator />
-        {diagnosticItems}
+        {submenu === "open-in" ? openItems : diagnosticItems}
       </>
     )
   }
   return (
     <>
+      {openIn &&
+        (menu === "context" ? (
+          <Item
+            onSelect={(event) => {
+              event.preventDefault()
+              setSubmenu("open-in")
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "ArrowRight") {
+                event.preventDefault()
+                setSubmenu("open-in")
+              }
+            }}
+          >
+            <ArrowSquareOutIcon size={ICON_SIZE} />
+            Open in
+            <CaretRightIcon size={ICON_SIZE} className="ml-auto" />
+          </Item>
+        ) : (
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>
+              <ArrowSquareOutIcon size={ICON_SIZE} />
+              Open in
+              <CaretRightIcon size={ICON_SIZE} className="ml-auto" />
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="min-w-40 bg-popover">
+              {openItems}
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        ))}
       {onRename && (
         <Item onSelect={onRename}>
           <PencilSimpleIcon size={ICON_SIZE} />
@@ -222,12 +263,12 @@ export function ThreadMenuItems({
           onKeyDown={(event) => {
             if (event.key === "ArrowRight") {
               event.preventDefault()
-              setDiagnostics(true)
+              setSubmenu("diagnostics")
             }
           }}
           onSelect={(event) => {
             event.preventDefault()
-            setDiagnostics(true)
+            setSubmenu("diagnostics")
           }}
         >
           <CodeIcon size={ICON_SIZE} />

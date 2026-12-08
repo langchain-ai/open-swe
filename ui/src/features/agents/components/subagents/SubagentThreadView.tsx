@@ -1,4 +1,5 @@
-import { useState } from "react"
+import { useContext, useState } from "react"
+import { ThreadPaneContext } from "@/features/agents/lib/threadPane"
 import { Badge } from "@langchain/macaw-components/Badge"
 import { ChatState } from "@langchain/macaw-components/ChatState"
 import { useMessages, useToolCalls } from "@langchain/react"
@@ -46,6 +47,7 @@ export function SubagentThreadView({
   const isDesktop =
     typeof window !== "undefined" && Boolean(window.openSweDesktop)
   const sidebarCollapsed = useSidebarCollapsed()
+  const inPane = Boolean(useContext(ThreadPaneContext))
   // The stream finds only the root conversation's `task` calls, which start
   // every subagent the sidebar lists. `useTranscript` has no subagent views yet.
   const task =
@@ -118,13 +120,13 @@ export function SubagentThreadView({
   return (
     <div className="flex min-w-0 flex-1 flex-col">
       <header
-        data-desktop-drag-region=""
+        data-desktop-drag-region={inPane ? undefined : ""}
         className="relative z-pane-header h-11 shrink-0 border-b border-subtle bg-surface-level-1/80 after:pointer-events-none after:absolute after:inset-x-0 after:top-full after:h-4 after:bg-linear-to-b after:from-surface-level-1/60 after:to-transparent"
       >
         <div
           className={cn(
             "@container flex h-full w-full items-center gap-space-1 px-space-4",
-            sidebarCollapsed && (isDesktop ? "pl-48" : "pl-space-8")
+            sidebarCollapsed && !inPane && (isDesktop ? "pl-48" : "pl-space-8")
           )}
         >
           {lineage.folder && <ThreadFolderIcon {...lineage.folder} />}

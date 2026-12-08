@@ -1,5 +1,15 @@
+import { ThreadPaneContext } from "@/features/agents/lib/threadPane"
 import { useQuery } from "@tanstack/react-query"
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import {
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+} from "react"
 import { createPortal } from "react-dom"
 import { PaperclipIcon } from "@phosphor-icons/react/dist/ssr/Paperclip"
 import { IconButton } from "@langchain/macaw-components/IconButton"
@@ -514,6 +524,7 @@ export const ChatComposer = memo(function ChatComposer({
   const [draggingPath, setDraggingPath] = useState(false)
   const composerRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const paneFocused = useContext(ThreadPaneContext)?.focused ?? true
   const [focused, setFocused] = useState(false)
   const writing = focused && value.length > 0
   useEffect(() => {
@@ -620,8 +631,11 @@ export const ChatComposer = memo(function ChatComposer({
     }
   }, [autoFocus])
 
+  const focusComposerIfActive = useEffectEvent(() => {
+    if (paneFocused) editorRef.current?.focusAtEnd()
+  })
   useEffect(() => {
-    if (addedReply) editorRef.current?.focusAtEnd()
+    if (addedReply) focusComposerIfActive()
   }, [addedReply])
 
   // Synchronous double-submit guard: blocks a same-tick second send (Enter +
@@ -821,7 +835,7 @@ export const ChatComposer = memo(function ChatComposer({
         ...prev,
       ])
     }
-    editorRef.current?.focusAtEnd()
+    focusComposerIfActive()
   }, [applyPrompt, draftKey, restoreDraft, value])
 
   const handleSubmit = useCallback(

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest"
 import { createElement } from "react"
 import { act, cleanup, fireEvent, render } from "@testing-library/react"
 import { AppCommandProvider, useRegisterAppCommands } from "./appCommands"
+import { ThreadPaneContext } from "@/features/agents/lib/threadPane"
 
 const { mockNavigate } = vi.hoisted(() => ({ mockNavigate: vi.fn() }))
 
@@ -56,6 +57,49 @@ function renderCommands(commands: ReadonlyArray<AppCommand>) {
 }
 
 describe("app commands", () => {
+  it("dispatches only the focused pane's commands when registrations are recreated", () => {
+    const first = vi.fn()
+    const second = vi.fn()
+    const rendered = vi.fn()
+    function PaneCommand({ run }: { run: () => void }) {
+      rendered(run)
+      useRegisterAppCommands([
+        {
+          id: "test-pane",
+          label: "Pane action",
+          group: "Thread",
+          shortcuts: ["mod+j"],
+          run,
+        },
+      ])
+      return null
+    }
+    const split = (firstFocused: boolean) =>
+      createElement(
+        AppCommandProvider,
+        null,
+        createElement(
+          ThreadPaneContext.Provider,
+          { value: { focused: firstFocused, split: true } },
+          createElement(PaneCommand, { run: first })
+        ),
+        createElement(
+          ThreadPaneContext.Provider,
+          { value: { focused: !firstFocused, split: true } },
+          createElement(PaneCommand, { run: second })
+        )
+      )
+    const view = render(split(true))
+    expect(rendered.mock.calls).toEqual([[first], [second]])
+    fireEvent.keyDown(window, { key: "j", ...modifier() })
+    expect(first).toHaveBeenCalledOnce()
+    expect(second).not.toHaveBeenCalled()
+    view.rerender(split(false))
+    fireEvent.keyDown(window, { key: "j", ...modifier() })
+    expect(first).toHaveBeenCalledOnce()
+    expect(second).toHaveBeenCalledOnce()
+    cleanup()
+  })
   it("only allows opted-in modifier commands from text fields", () => {
     const find = vi.fn()
     const navigate = vi.fn()
