@@ -604,7 +604,10 @@ async def attach_task_workers(
     *,
     resolved: bool | None = None,
     include_private: bool = True,
-    filter_workers: Callable[[list[ThreadLike]], Awaitable[list[ThreadLike]]] | None = None,
+    filter_workers: Callable[
+        [list[ThreadLike], Mapping[str, SidebarTaskMembership]], Awaitable[list[ThreadLike]]
+    ]
+    | None = None,
 ) -> None:
     """Attach independently readable task children without recursively expanding them."""
     waiting_ids = [
@@ -642,7 +645,7 @@ async def attach_task_workers(
         and (resolved is None or _is_thread_resolved(_thread_metadata(related[key])) is resolved)
     ]
     if filter_workers is not None:
-        worker_threads = await filter_workers(worker_threads)
+        worker_threads = await filter_workers(worker_threads, children)
     workers = await _summarize_threads(
         client, worker_threads, minimal_run_update=True, viewer_login=login
     )
@@ -731,10 +734,9 @@ async def _task_hierarchy_page(
         )
     }
 
-    async def filter_workers(workers: list[ThreadLike]) -> list[ThreadLike]:
-        worker_memberships = await sidebar_memberships(
-            [str(_thread_id(worker)) for worker in workers]
-        )
+    async def filter_workers(
+        workers: list[ThreadLike], worker_memberships: Mapping[str, SidebarTaskMembership]
+    ) -> list[ThreadLike]:
         beneath_matching_root = {
             worker_id
             for worker_id, membership in worker_memberships.items()
