@@ -5,7 +5,25 @@ from collections.abc import Iterator
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
+from openswe.utils.model_prices import ModelPrice, ModelPrices
 from openswe.utils.model_usage_metrics import CallPosition, ModelUsageMetrics
+
+# gemini-4-carbon's base rates in LangSmith's price map, per token.
+CARBON = ModelPrice(
+    prompt=4e-6, cache_read=2e-7, cache_write=4e-6, cache_write_1h=4e-6, completion=2e-5
+)
+
+
+@pytest.fixture(autouse=True)
+def prices(monkeypatch: pytest.MonkeyPatch) -> dict[str, ModelPrice]:
+    """LangSmith's price map, as the models it prices."""
+    known = {"gemini-4-carbon": CARBON}
+
+    async def get(model: str, _provider: str) -> ModelPrice | None:
+        return known.get(model)
+
+    monkeypatch.setattr(ModelPrices, "get", get)
+    return known
 
 
 @pytest.fixture
@@ -40,7 +58,7 @@ def dogstatsd(monkeypatch: pytest.MonkeyPatch) -> Iterator[socket.socket]:
         ("subagent", 100_000, 0, 100_000, 0),
     ],
 )
-def test_a_reply_counts_its_uncached_input_apart_from_the_cache(
+async def test_a_reply_counts_its_uncached_input_apart_from_the_cache(
     dogstatsd: socket.socket,
     caplog: pytest.LogCaptureFixture,
     position: CallPosition,
@@ -70,10 +88,11 @@ def test_a_reply_counts_its_uncached_input_apart_from_the_cache(
         },
     )
 
-    ModelUsageMetrics.record(
+    await ModelUsageMetrics.record(
         [HumanMessage(content="private prompt"), AIMessage(content="no usage"), reply],
         position=position,
         thread_id="thread-1",
+        billed_robin_user_id="user-1",
     )
 
     tags = f"openswe_env:production,provider:google_genai,model:gemini-4-carbon,call_position:{position}"
@@ -89,6 +108,7 @@ def test_a_reply_counts_its_uncached_input_apart_from_the_cache(
     assert len(observed) == 2
     assert observed[0].__dict__["usage_present"] is False
     assert observed[0].__dict__["input_tokens"] == 0
+    assert observed[0].__dict__["cost_usd"] is None
     assert (
         observed[1].__dict__.items()
         >= {
@@ -104,12 +124,17 @@ def test_a_reply_counts_its_uncached_input_apart_from_the_cache(
             "thread_id": "thread-1",
             "reply_id": "reply-1",
             "invocation_id": "invocation-1",
+            "output_tokens": 10,
+            "billed_robin_user_id": "user-1",
         }.items()
+    )
+    assert observed[1].__dict__["cost_usd"] == pytest.approx(
+        uncached * 4e-6 + cache_read * 2e-7 + cache_creation * 4e-6 + 10 * 2e-5
     )
     assert "private" not in caplog.text
 
 
-def test_an_uncached_reply_still_counts_zero_cache_tokens(
+async def test_an_uncached_reply_still_counts_zero_cache_tokens(
     dogstatsd: socket.socket, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A group that never hits the cache keeps every token type's series, at zero."""
@@ -120,7 +145,7 @@ def test_an_uncached_reply_still_counts_zero_cache_tokens(
         response_metadata={"model_provider": "openai", "model_name": "gpt-6.1"},
     )
 
-    ModelUsageMetrics.record([reply], position="first")
+    await ModelUsageMetrics.record([reply], position="first")
 
     tags = "openswe_env:production,provider:openai,model:gpt-6.1,call_position:first"
     assert dogstatsd.recv(4096).decode().splitlines() == [
@@ -133,7 +158,7 @@ def test_an_uncached_reply_still_counts_zero_cache_tokens(
 
 
 @pytest.mark.parametrize("agent", ["unconfigured", "bad_host", "closed_socket"])
-def test_a_reply_never_raises_into_its_report_without_an_agent(
+async def test_a_reply_never_raises_into_its_report_without_an_agent(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     agent: str,
@@ -159,7 +184,7 @@ def test_a_reply_never_raises_into_its_report_without_an_agent(
         usage_metadata={"input_tokens": 5, "output_tokens": 1, "total_tokens": 6},
     )
 
-    ModelUsageMetrics.record([reply], position="followup", thread_id="thread-1")
+    await ModelUsageMetrics.record([reply], position="followup", thread_id="thread-1")
 
     observed = [r for r in caplog.records if r.message == "Model usage observed"]
     assert len(observed) == 1
@@ -175,3 +200,52 @@ def test_a_reply_never_raises_into_its_report_without_an_agent(
         assert failures[0].exc_info is not None
         assert failures[0].__dict__["thread_id"] == "thread-1"
         assert failures[0].__dict__["reply_id"] == "reply-1"
+
+
+async def test_anthropic_cache_writes_use_their_ttl_rates(
+    prices: dict[str, ModelPrice], caplog: pytest.LogCaptureFixture
+) -> None:
+    prices["claude-opus-5-5"] = ModelPrice(
+        prompt=4e-6, cache_read=4e-7, cache_write=5e-6, cache_write_1h=8e-6, completion=2e-5
+    )
+    caplog.set_level(logging.INFO, logger="openswe.utils.model_usage_metrics")
+    reply = AIMessage(
+        content="done",
+        usage_metadata={
+            "input_tokens": 660_000,
+            "output_tokens": 0,
+            "total_tokens": 660_000,
+            "input_token_details": {
+                "cache_read": 50_000,
+                "cache_creation": 0,
+                "ephemeral_5m_input_tokens": 100_000,
+                "ephemeral_1h_input_tokens": 500_000,
+            },
+        },
+        response_metadata={"model_provider": "anthropic", "model_name": "claude-opus-5-5"},
+    )
+
+    await ModelUsageMetrics.record([reply], position="followup")
+
+    (observed,) = [r for r in caplog.records if r.message == "Model usage observed"]
+    assert observed.__dict__["cost_usd"] == pytest.approx(4.56)
+    assert observed.__dict__["uncached_input_tokens"] == 10_000
+    assert observed.__dict__["cache_creation_tokens"] == 600_000
+
+
+async def test_a_model_langsmith_does_not_price_logs_no_cost(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An unpriced reply carries no cost rather than $0, so it never lowers a thread's sum."""
+    caplog.set_level(logging.INFO, logger="openswe.utils.model_usage_metrics")
+    reply = AIMessage(
+        content="done",
+        usage_metadata={"input_tokens": 30_000, "output_tokens": 10, "total_tokens": 30_010},
+        response_metadata={"model_provider": "openai", "model_name": "gpt-unpriced"},
+    )
+
+    await ModelUsageMetrics.record([reply], position="first", thread_id="thread-1")
+
+    (observed,) = [r for r in caplog.records if r.message == "Model usage observed"]
+    assert observed.__dict__["cost_usd"] is None
+    assert observed.__dict__["billed_robin_user_id"] is None

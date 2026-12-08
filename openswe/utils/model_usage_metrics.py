@@ -10,6 +10,12 @@ call can only read a prefix another thread cached, so a cache that misses there 
 behind the follow-ups' hits in an aggregate rate. A later run's first call
 (``run_first``) is kept apart too: its run rebuilds the system prompt, so it can miss
 the thread's cached history without anything inside a run breaking the cache.
+
+The log line also carries the reply's cost, priced from LangSmith's model price map
+(``model_prices``), and the Robin user it is billed to. Datadog sums it by thread and
+by user for the runaway-spend monitors
+(``deployments/modules/datadog/robin_monitors/thread_spend.tf``), which a DogStatsD
+tag per thread would make too many series for.
 """
 
 import logging
@@ -22,6 +28,7 @@ from urllib.parse import urlsplit
 from langchain_core.messages import AIMessage, BaseMessage
 
 from openswe.config import ENV
+from openswe.utils.model_prices import ModelPrices
 
 logger = logging.getLogger(__name__)
 
@@ -36,18 +43,24 @@ class ModelUsageMetrics:
     _socket: ClassVar[socket.socket | None] = None
 
     @classmethod
-    def record(
+    async def record(
         cls,
         replies: Sequence[BaseMessage],
         *,
         position: CallPosition,
         thread_id: str | None = None,
+        billed_robin_user_id: str | None = None,
     ) -> None:
         """Log replies and count those with usage without raising into their report."""
         for reply in replies:
             if isinstance(reply, AIMessage):
                 try:
-                    cls._record_reply(reply, position=position, thread_id=thread_id)
+                    await cls._record_reply(
+                        reply,
+                        position=position,
+                        thread_id=thread_id,
+                        billed_robin_user_id=billed_robin_user_id,
+                    )
                 except Exception:
                     logger.warning(
                         "Model usage metrics were not sent",
@@ -56,14 +69,22 @@ class ModelUsageMetrics:
                     )
 
     @classmethod
-    def _record_reply(
-        cls, reply: AIMessage, *, position: CallPosition, thread_id: str | None
+    async def _record_reply(
+        cls,
+        reply: AIMessage,
+        *,
+        position: CallPosition,
+        thread_id: str | None,
+        billed_robin_user_id: str | None,
     ) -> None:
         """Log normalized usage before sending one datagram, including zero token types."""
         usage = reply.usage_metadata or {}
         details = usage.get("input_token_details") or {}
         cache_read = details.get("cache_read") or 0
-        cache_creation = details.get("cache_creation") or 0
+        cache_creation_1h = details.get("ephemeral_1h_input_tokens") or 0
+        cache_creation = ((details.get("ephemeral_5m_input_tokens") or 0) + cache_creation_1h) or (
+            details.get("cache_creation") or 0
+        )
         # Every provider's ``input_tokens`` includes what the cache read and wrote.
         counts = {
             "input": max(usage.get("input_tokens", 0) - cache_read - cache_creation, 0),
@@ -78,6 +99,17 @@ class ModelUsageMetrics:
             "model": metadata.get("model_name") or metadata.get("model") or "unknown",
             "call_position": position,
         }
+        cost_usd = None
+        if reply.usage_metadata and tags["model"] != "unknown":
+            price = await ModelPrices.get(tags["model"], tags["provider"])
+            if price is not None:
+                cost_usd = price.cost(
+                    uncached=counts["input"],
+                    cache_read=cache_read,
+                    cache_creation=cache_creation,
+                    cache_creation_1h=cache_creation_1h,
+                    output=usage.get("output_tokens", 0),
+                )
         tagged = ",".join(f"{key}:{ModelUsageMetrics._tag(value)}" for key, value in tags.items())
         logger.info(
             "Model usage observed",
@@ -91,6 +123,10 @@ class ModelUsageMetrics:
                 "uncached_input_tokens": counts["input"],
                 "cache_read_tokens": cache_read,
                 "cache_creation_tokens": cache_creation,
+                "output_tokens": usage.get("output_tokens", 0),
+                # ``None`` when LangSmith has no price for the model: never a guessed $0.
+                "cost_usd": cost_usd,
+                "billed_robin_user_id": billed_robin_user_id,
             },
         )
         if not reply.usage_metadata:

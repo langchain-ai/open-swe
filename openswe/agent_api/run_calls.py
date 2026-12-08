@@ -377,9 +377,11 @@ class TokenRun:
         if request.mid_turn and request.run_id and self.kind.assistant_id == "agent":
             RunInterjections(self.run.thread_id, request.run_id).steered(humans)
         # Once recorded: a report that failed is delivered again.
-        ModelUsageMetrics.record(
+        billed = self.run.metadata.get("billed_robin_user_id")
+        await ModelUsageMetrics.record(
             response,
             thread_id=self.run.thread_id,
+            billed_robin_user_id=billed if isinstance(billed, str) else None,
             position="subagent"
             if request.namespace
             else "first"
