@@ -75,6 +75,8 @@ GITHUB_HEADERS_VERSION = "2022-11-28"
 DEFAULT_TIMEOUT = httpx2.Timeout(30.0, connect=10.0, pool=5.0)
 DEFAULT_MAX_RETRIES = 3
 _PAGE_SIZE = 100
+_VALIDATION_PAGE_SIZE = 50
+_VALIDATION_MAX_PAGES = 100
 _PAGE_CONCURRENCY = 10
 _TEAM_MAX_PAGES = 10
 _FILES_PER_QUERY = 100
@@ -2080,40 +2082,52 @@ class RepoClient:
             json.dumps(sources, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
 
+    async def _validation_page(
+        self, run_id: int, key: Literal["jobs", "artifacts"], page: int
+    ) -> tuple[list[dict[str, JsonValue]], int]:
+        payload = await self.get(
+            f"actions/runs/{run_id}/{key}",
+            {
+                "per_page": str(_VALIDATION_PAGE_SIZE),
+                "page": str(page),
+                **({"filter": "latest"} if key == "jobs" else {}),
+            },
+        )
+        if not isinstance(payload, dict):
+            raise ValueError("Validation listing is not an object")
+        count = payload.get("total_count")
+        if type(count) is not int or count < 0:
+            raise ValueError("Validation listing has no total")
+        return TypeAdapter(list[dict[str, JsonValue]]).validate_python(payload.get(key)), count
+
     async def _validation_pages(
         self, run_id: int, key: Literal["jobs", "artifacts"]
     ) -> list[dict[str, JsonValue]]:
-        items: list[dict[str, JsonValue]] = []
-        total: int | None = None
-        for page in range(1, 51):
-            payload = await self.get(
-                f"actions/runs/{run_id}/{key}",
-                {
-                    "per_page": "100",
-                    "page": str(page),
-                    **({"filter": "latest"} if key == "jobs" else {}),
-                },
-            )
-            if not isinstance(payload, dict):
-                raise ValueError("Validation listing is not an object")
-            count = payload.get("total_count")
-            if type(count) is not int or count < 0 or (total is not None and count != total):
-                raise ValueError("Validation listing changed during pagination")
-            total = count
-            batch = TypeAdapter(list[dict[str, JsonValue]]).validate_python(payload.get(key))
-            items.extend(batch)
-            if len(items) == total:
-                identifiers = TypeAdapter(list[int]).validate_python(
-                    [item.get("id") for item in items], strict=True
-                )
-                if any(identifier <= 0 for identifier in identifiers) or len(
-                    set(identifiers)
-                ) != len(items):
-                    raise ValueError("Validation listing contains duplicate or invalid IDs")
-                return items
-            if not batch or len(items) > total:
-                break
-        raise ValueError("Validation listing is incomplete")
+        # GitHub renders a run's job pages slowly and can answer 502 for a full page of a
+        # rerun run, so read small pages concurrently once the first names the total.
+        items, total = await self._validation_page(run_id, key, 1)
+        pages = -(-total // _VALIDATION_PAGE_SIZE)
+        if pages > _VALIDATION_MAX_PAGES:
+            raise ValueError("Validation listing is too long")
+        semaphore = asyncio.Semaphore(_PAGE_CONCURRENCY)
+
+        async def read(page: int) -> tuple[list[dict[str, JsonValue]], int]:
+            async with semaphore:
+                return await self._validation_page(run_id, key, page)
+
+        with MeteredTransport.attributed():
+            for batch, count in await asyncio.gather(*(read(page) for page in range(2, pages + 1))):
+                if count != total:
+                    raise ValueError("Validation listing changed during pagination")
+                items.extend(batch)
+        if len(items) != total:
+            raise ValueError("Validation listing is incomplete")
+        identifiers = TypeAdapter(list[int]).validate_python(
+            [item.get("id") for item in items], strict=True
+        )
+        if any(identifier <= 0 for identifier in identifiers) or len(set(identifiers)) != total:
+            raise ValueError("Validation listing contains duplicate or invalid IDs")
+        return items
 
     async def validation_jobs(self, run_id: int) -> tuple[ValidationJob, ...]:
         return tuple(

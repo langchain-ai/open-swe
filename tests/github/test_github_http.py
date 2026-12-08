@@ -39,11 +39,17 @@ async def test_validation_listings_reject_incomplete_responses(listing: str) -> 
 
 
 @pytest.mark.parametrize("listing", ["jobs", "artifacts"])
-@pytest.mark.parametrize("fault", [None, "duplicate", "changed_total"])
+@pytest.mark.parametrize("fault", [None, "duplicate", "changed_total", "full_page_502"])
 async def test_validation_lists_all_pages_without_accepting_partial_evidence(listing, fault):
     async def handle(request: httpx2.Request) -> httpx2.Response:
+        per_page = int(request.url.params["per_page"])
         page = int(request.url.params["page"])
-        ids = range(1, 101) if page == 1 else [100 if fault == "duplicate" else 101]
+        if fault == "full_page_502" and per_page >= 100 and page > 1:
+            return httpx2.Response(502, json={"message": "Server Error"})
+        start = (page - 1) * per_page + 1
+        ids = list(range(start, min(start + per_page, 252)))
+        if fault == "duplicate" and page == 2:
+            ids[0] = 1
         items = [
             {
                 "id": i,
@@ -59,7 +65,7 @@ async def test_validation_lists_all_pages_without_accepting_partial_evidence(lis
         return httpx2.Response(
             200,
             json={
-                "total_count": 102 if page == 2 and fault == "changed_total" else 101,
+                "total_count": 252 if page == 2 and fault == "changed_total" else 251,
                 listing: items,
             },
         )
@@ -67,11 +73,11 @@ async def test_validation_lists_all_pages_without_accepting_partial_evidence(lis
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as http:
         repo = GitHubClient(http).repo("acme", "widgets")
         fetch = repo.validation_jobs if listing == "jobs" else repo.validation_artifacts
-        if fault:
+        if fault in {"duplicate", "changed_total"}:
             with pytest.raises(ValueError):
                 await fetch(42)
         else:
-            assert [item.id for item in await fetch(42)] == list(range(1, 102))
+            assert sorted(item.id for item in await fetch(42)) == list(range(1, 252))
 
 
 @pytest.mark.parametrize("fault", [None, "changed", "missing", "duplicate", "truncated", "symlink"])
