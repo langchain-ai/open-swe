@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { useEffect, useId, useRef, useState } from "react"
+import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/ssr/ArrowClockwise"
 import { CaretDownIcon } from "@phosphor-icons/react/dist/ssr/CaretDown"
 import { CaretRightIcon } from "@phosphor-icons/react/dist/ssr/CaretRight"
 import { ListNumbersIcon } from "@phosphor-icons/react/dist/ssr/ListNumbers"
@@ -38,8 +39,6 @@ export function WalkthroughCallout({
     },
   })
   const running = detail.walkthrough_running || scout.isPending
-  const failure = running ? null : detail.walkthrough_error
-  const failureSummary = failure?.trim().split("\n", 1)[0]?.slice(0, 300)
   const delayedUntil =
     running || !detail.walkthrough_delayed_until
       ? null
@@ -47,6 +46,13 @@ export function WalkthroughCallout({
           hour: "numeric",
           minute: "2-digit",
         })
+  const failure =
+    running || delayedUntil || !detail.walkthrough_error?.trim()
+      ? null
+      : detail.walkthrough_error
+  const failureSummary = failure?.includes("SandboxUnreachableError:")
+    ? "Robin couldn't start a sandbox for the walkthrough."
+    : "The walkthrough couldn't be built."
   const wasRunning = useRef(detail.walkthrough_running)
   useEffect(() => {
     if (
@@ -55,17 +61,13 @@ export function WalkthroughCallout({
       !detail.walkthrough_delayed_until
     ) {
       toast.error("The walkthrough failed to build", {
-        description: failureSummary
-          ? `The review scout crashed: ${failureSummary}`
+        description: failure
+          ? "Try again or open Details on the walkthrough card."
           : "The review scout finished without producing steps. Try again, or check its review-scout run in LangSmith.",
       })
     }
     wasRunning.current = detail.walkthrough_running
-  }, [
-    detail.walkthrough_running,
-    detail.walkthrough_delayed_until,
-    failureSummary,
-  ])
+  }, [detail.walkthrough_running, detail.walkthrough_delayed_until, failure])
   useEffect(() => {
     if (!failure) return
     console.error("Review scout failed", {
@@ -100,23 +102,43 @@ export function WalkthroughCallout({
             around {delayedUntil}.
           </p>
         )}
-        {failure && failureSummary && (
-          <div className="mt-space-1 flex items-start gap-space-1">
-            <p className="min-w-0 break-words text-error-secondary">
-              Last attempt failed: {failureSummary}
-            </p>
-            <CopyErrorButton
-              error={failure}
-              details={{
-                "Pull request": `${pr.owner}/${pr.repo}#${pr.number}`,
-                "Head commit": detail.head_sha,
-                "Scout thread": detail.walkthrough_scout_thread_id,
-              }}
-              className="-my-0.5 shrink-0"
-            />
+        {failure && (
+          <div className="mt-space-1">
+            <p className="text-error-secondary">{failureSummary}</p>
+            <details className="group/details mt-space-1">
+              <summary className="inline-flex cursor-pointer list-none items-center gap-space-1 text-secondary hover:text-primary [&::-webkit-details-marker]:hidden">
+                <CaretRightIcon
+                  aria-hidden
+                  className="size-3 group-open/details:rotate-90"
+                />
+                Details
+              </summary>
+              <p className="mt-space-1 max-h-40 overflow-auto rounded-md bg-surface-level-2 p-space-2 font-mono text-xxs break-words whitespace-pre-wrap text-secondary">
+                {failure}
+              </p>
+              <div className="mt-space-1 flex flex-wrap items-center gap-x-space-2">
+                <CopyErrorButton
+                  error={failure}
+                  details={{
+                    "Pull request": `${pr.owner}/${pr.repo}#${pr.number}`,
+                    "Head commit": detail.head_sha,
+                    "Scout thread": detail.walkthrough_scout_thread_id,
+                  }}
+                />
+                {detail.walkthrough_scout_thread_id && (
+                  <Link
+                    to="/agents/$threadId"
+                    params={{ threadId: detail.walkthrough_scout_thread_id }}
+                    className="text-secondary underline-offset-2 hover:text-primary hover:underline"
+                  >
+                    Open thread
+                  </Link>
+                )}
+              </div>
+            </details>
           </div>
         )}
-        {(running || failure) && detail.walkthrough_scout_thread_id && (
+        {running && detail.walkthrough_scout_thread_id && (
           <Link
             to="/agents/$threadId"
             params={{ threadId: detail.walkthrough_scout_thread_id }}
@@ -130,12 +152,12 @@ export function WalkthroughCallout({
         size="sm"
         color="secondary"
         variant="outlined"
-        leftDecorator={ListNumbersIcon}
+        leftDecorator={failure ? ArrowClockwiseIcon : ListNumbersIcon}
         loading={running}
         disabled={running}
         onClick={() => scout.mutate()}
       >
-        {running ? "Building…" : "Build walkthrough"}
+        {running ? "Building…" : failure ? "Retry" : "Build walkthrough"}
       </Button>
     </div>
   )

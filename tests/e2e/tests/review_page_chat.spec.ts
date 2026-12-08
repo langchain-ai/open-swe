@@ -562,7 +562,7 @@ test.describe("review page", () => {
     expect(await second.json()).toEqual({ dismissed: false });
   });
 
-  test("shows the scout's error when the walkthrough fails to build", async ({
+  test("keeps walkthrough diagnostics collapsed and lets the reader retry", async ({
     page,
   }) => {
     await openReview(page, pr);
@@ -597,29 +597,33 @@ test.describe("review page", () => {
     // backend hook raised.
     const failure =
       /RuntimeError: E2E has no sandbox provider for the review scout/;
-    await expect(
-      page.getByText(new RegExp(`^Last attempt failed: .*${failure.source}`)),
-    ).toBeVisible({
-      timeout: 30_000,
-    });
+    const retry = page.getByRole("button", { name: "Retry", exact: true });
+    const card = page.getByText("Read this PR step by step").locator("../..");
+    const diagnostics = card.getByText(failure);
+    const copy = card.getByRole("button", { name: "Copy debugging info" });
+    const details = card.getByText("Details", { exact: true });
+    await expect(retry).toBeEnabled({ timeout: 30_000 });
     await expect(
       page.getByText("The walkthrough failed to build"),
     ).toBeVisible();
-    await expect(
-      page.getByText(
-        new RegExp(`^The review scout crashed: .*${failure.source}`),
-      ),
-    ).toBeVisible();
-    await expect(build).toBeEnabled();
+    await expect(page.getByText(failure)).toBeHidden();
+    await expect(copy).toBeHidden();
+    await details.press("Enter");
+    await expect(diagnostics).toBeVisible();
+    await expect(copy).toBeVisible();
+    await expect(card.getByRole("link", { name: "Open thread" })).toBeVisible();
 
     const labels = await page.evaluate(
       () => (window as unknown as { buildLabels: string[] }).buildLabels,
     );
-    expect(labels).toEqual([
-      "Build walkthrough",
-      "Building…",
-      "Build walkthrough",
-    ]);
+    expect(labels).toEqual(["Build walkthrough", "Building…", "Retry"]);
+
+    await retry.click();
+    await expect(
+      page.getByRole("button", { name: "Building…" }),
+    ).toBeDisabled();
+    await expect(retry).toBeEnabled({ timeout: 30_000 });
+    await expect(diagnostics).toBeHidden();
   });
 
   test("greets an unreviewed PR without claiming to have reviewed it", async ({
