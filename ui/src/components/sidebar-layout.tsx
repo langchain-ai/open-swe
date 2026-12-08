@@ -402,7 +402,6 @@ export function SidebarFrame({
       historyControls={historyControls}
       raised={overlaid}
       inline={inlineControls}
-      alignWithHeader={Boolean(renderHeader && !hidden)}
     />
   )
   const windowControls =
@@ -503,13 +502,11 @@ function WindowControls({
   historyControls,
   raised = false,
   inline,
-  alignWithHeader,
 }: {
   collapsed: boolean
   toggle?: () => void
   historyControls: boolean
   inline: boolean
-  alignWithHeader: boolean
   /** Above a peek; an open sidebar over a narrow window raises them too. */
   raised?: boolean
 }) {
@@ -588,13 +585,10 @@ function WindowControls({
   return (
     <div
       data-no-drag=""
-      data-desktop-header-controls={!inline && alignWithHeader ? "" : undefined}
       className={cn(
         "flex shrink-0 items-center gap-0.5",
         !inline &&
-          (alignWithHeader
-            ? "fixed top-10 left-17 [.desktop-tabbed_&]:top-[max(0px,2.5rem-var(--desktop-tab-strip-height,40px))]"
-            : "fixed top-2 left-[90px] [.desktop-fullscreen_&]:left-[12px]"),
+          "fixed top-2 left-[90px] [.desktop-fullscreen_&]:left-[12px]",
         !inline &&
           (raised
             ? "z-pane"

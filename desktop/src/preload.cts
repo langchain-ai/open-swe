@@ -268,9 +268,6 @@ window.addEventListener("DOMContentLoaded", () => {
     .desktop-beside-sidebar [data-sidebar-frame] ~ [data-desktop-tab-content] {
       margin-block-start: var(--desktop-sidebar-strip-height, 0px);
     }
-    :root:not(.desktop-tabbed):has([data-desktop-header-controls]) [data-desktop-tab-content] {
-      margin-block-start: 40px;
-    }
   `;
   document.head.append(stripStyle);
 
@@ -327,7 +324,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
     /* The window buttons sit in the tab strip, so the page's title-bar
        controls take their place at the left edge. */
-    .desktop-tabbed [data-desktop-window-controls] > :not([data-desktop-header-controls]) {
+    .desktop-tabbed [data-desktop-window-controls] > * {
       left: 12px !important;
     }
   `;
