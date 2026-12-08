@@ -61,8 +61,16 @@ async def _open_swe_user(actor: EndpointActor) -> User | None:
     """The Open SWE user a verified person is; ``None`` for anyone else, on any channel."""
     if actor["provider"] == "slack":
         user = await User.for_person({"id": f"slack:{actor['id']}"})
-        same_team = user is not None and _same_slack_team(user, actor["id"], actor["teamId"])
-        return user if same_team else None
+        if user is None:
+            return None
+        if not _same_slack_team(user, actor["id"], actor["teamId"]):
+            # Their Slack runs fall back to the Slack principal, with its own user memory.
+            logger.warning(
+                "Linked Slack account does not match the sender's workspace",
+                extra={"user_id": str(user.id), "linked_team_id": user.slack_team_id},
+            )
+            return None
+        return user
     if actor["provider"] == "github":
         # Bots and organizations run as the channel.
         if actor["type"] != "User":
