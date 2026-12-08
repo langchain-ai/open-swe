@@ -141,6 +141,7 @@ afterEach(() => {
   cleanup()
   vi.clearAllMocks()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 it("labels the shared date range and changes it independently of usage scope", async () => {
@@ -167,6 +168,22 @@ it("shows org-wide cache usage independently of leaderboard scope", async () => 
   vi.spyOn(api, "prMergeRateByModel").mockResolvedValue(report(captured))
   vi.mocked(api.usageHealth).mockResolvedValue({
     ...emptyHealth,
+    activity: {
+      runs_without_cost: 0,
+      definition: "Active: people with a Robin run that day.",
+      days: [
+        {
+          ends_at: "2026-12-04T12:00:00Z",
+          active_people: 4,
+          cost_usd: 30,
+          runs_without_cost: 0,
+        },
+      ],
+      active_people: 4,
+      cost_usd: 30,
+      cost_per_active_person_day: 7.5,
+      avg_daily_active_people: 4,
+    },
     cache: {
       ...emptyHealth.cache,
       hit_rate: 0.75,
@@ -176,8 +193,27 @@ it("shows org-wide cache usage independently of leaderboard scope", async () => 
       missing_usage_runs: 1,
     },
   })
+  // The activity chart animates with react-spring, which asks for reduced motion.
+  vi.stubGlobal("matchMedia", () => ({
+    matches: true,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }))
   const client = mountReport()
   const cache = await screen.findByLabelText("Prompt cache hit rate")
+  expect(
+    within(screen.getByLabelText("Cost per Active Person per Day")).getByText(
+      "$7.50"
+    )
+  ).toBeTruthy()
+  expect(
+    within(screen.getByLabelText("Daily Active People")).getByText(
+      "4 people in this range"
+    )
+  ).toBeTruthy()
+  expect(
+    within(screen.getByLabelText("Daily Active People")).getByText("4.0")
+  ).toBeTruthy()
   expect(
     screen
       .getByRole("heading", { name: "Reviewer Stats" })
@@ -211,6 +247,7 @@ it("distinguishes missing cache counters from a measured zero hit rate and recov
     within(screen.getByLabelText("Prompt cache hit rate")).getByText("No data")
   ).toBeTruthy()
   expect(screen.queryByText("0%")).toBeNull()
+  expect(screen.queryByLabelText("Daily Active People")).toBeNull()
   vi.mocked(api.usageHealth).mockResolvedValue({
     ...emptyHealth,
     cache: {

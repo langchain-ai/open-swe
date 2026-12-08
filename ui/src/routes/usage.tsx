@@ -41,6 +41,7 @@ import type {
 } from "@/lib/api"
 import { GatewaySpend } from "@/components/GatewaySpend"
 import { GatewaySpendHistory } from "@/components/GatewaySpendHistory"
+import { UsageActivity } from "@/components/UsageActivity"
 import { TablePagination } from "@/components/TablePagination"
 import { CopyDiagnosticsButton } from "@/components/CopyDiagnosticsButton"
 import { AppShell, SettingsSection } from "@/components/AppShell"
@@ -529,6 +530,7 @@ function UsageHealthSection({
         </div>
       ) : data ? (
         <>
+          {data.activity && <UsageActivity activity={data.activity} />}
           <div className="p-space-4">
             <div
               className="flex min-w-0 flex-col gap-space-2"

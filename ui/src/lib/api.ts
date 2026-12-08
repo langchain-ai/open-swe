@@ -745,8 +745,27 @@ export interface UsageLeaderboardPayload extends AnalyticsMetadata {
   reviewer_stats: ReviewerStatsPayload
 }
 
+export interface UsageActivityDay {
+  /** End of the 24-hour window; the latest ends at the payload's `as_of`. */
+  ends_at: string
+  active_people: number
+  cost_usd: number
+  runs_without_cost: number
+}
+
+export interface UsageActivity {
+  days: Array<UsageActivityDay>
+  active_people: number
+  cost_usd: number
+  runs_without_cost: number
+  cost_per_active_person_day: number | null
+  avg_daily_active_people: number | null
+  definition: string
+}
+
 export interface UsageHealthPayload extends AnalyticsMetadata {
   period: UsageLeaderboardPeriod
+  activity?: UsageActivity
   cache: {
     hit_rate: number | null
     prompt_tokens: number | null

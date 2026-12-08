@@ -1,6 +1,96 @@
 {
   "components": {
     "schemas": {
+      "ActivityDay": {
+        "properties": {
+          "active_people": {
+            "title": "Active People",
+            "type": "integer"
+          },
+          "cost_usd": {
+            "title": "Cost Usd",
+            "type": "number"
+          },
+          "ends_at": {
+            "format": "date-time",
+            "title": "Ends At",
+            "type": "string"
+          },
+          "runs_without_cost": {
+            "title": "Runs Without Cost",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ends_at",
+          "active_people",
+          "cost_usd",
+          "runs_without_cost"
+        ],
+        "title": "ActivityDay",
+        "type": "object"
+      },
+      "ActivityHealth": {
+        "description": "Who used Robin and what it cost per person who did, day by day.",
+        "properties": {
+          "active_people": {
+            "title": "Active People",
+            "type": "integer"
+          },
+          "avg_daily_active_people": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Daily Active People"
+          },
+          "cost_per_active_person_day": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Per Active Person Day"
+          },
+          "cost_usd": {
+            "title": "Cost Usd",
+            "type": "number"
+          },
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/ActivityDay"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "definition": {
+            "default": "Active: people with a Robin run that day, PR reviews and automations included, bots excluded. Cost covers every run, including bots' and unattributed ones. Days are 24-hour windows ending now.",
+            "title": "Definition",
+            "type": "string"
+          },
+          "runs_without_cost": {
+            "title": "Runs Without Cost",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "days",
+          "active_people",
+          "cost_usd",
+          "runs_without_cost",
+          "cost_per_active_person_day",
+          "avg_daily_active_people"
+        ],
+        "title": "ActivityHealth",
+        "type": "object"
+      },
       "AddressCommentIntent": {
         "properties": {
           "comment_url": {
@@ -10565,6 +10655,9 @@
       },
       "UsageHealthPayload": {
         "properties": {
+          "activity": {
+            "$ref": "#/components/schemas/ActivityHealth"
+          },
           "as_of": {
             "format": "date-time",
             "title": "As Of",
@@ -10645,7 +10738,8 @@
           "has_failed_events",
           "period",
           "as_of",
-          "cache"
+          "cache",
+          "activity"
         ],
         "title": "UsageHealthPayload",
         "type": "object"

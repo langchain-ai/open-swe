@@ -652,6 +652,86 @@ class TestUsageHealth:
         assert zero.cache.observed_runs == 1
         assert zero.cache.missing_usage_runs == 1
 
+    async def test_activity_counts_people_per_day_and_spreads_all_cost_over_them(self, usage_db):
+        ada = await person("ada")
+        ada_on_slack = uuid4()
+        await insert("identity_aliases", alias_person_id=ada_on_slack, person_id=ada)
+        reviewed = await person("grace")
+        bot = await person("dependabot[bot]")
+        monday = datetime(2026, 11, 9, 15, tzinfo=UTC)
+        tuesday = monday + timedelta(days=1)
+
+        async def costed(user_id, started_at, entry_point, cost):
+            run_id = uuid4()
+            await insert(
+                "run_projection",
+                run_id=run_id,
+                user_id=user_id,
+                started_at=started_at,
+                entry_point=entry_point,
+            )
+            if cost is not None:
+                await insert(
+                    "latest_cost_projection",
+                    run_id=run_id,
+                    observation_revision=1,
+                    observed_at=started_at,
+                    status="complete",
+                    cost_usd=cost,
+                    source="langsmith",
+                    event_id=uuid4(),
+                )
+
+        await costed(ada, monday, "dashboard", 4.0)
+        await costed(ada_on_slack, monday, "slack", 2.0)
+        await costed(reviewed, monday, "github", 3.0)
+        await costed(bot, monday, "github", 1.0)
+        await costed(None, monday, "scheduled", 2.0)
+        await costed(ada, tuesday, "github", 6.0)
+        await costed(reviewed, tuesday, "dashboard", None)
+
+        async with postgres.transaction() as conn:
+            await conn.execute(
+                text("UPDATE deployment_metadata SET collection_started_at = :started_at"),
+                {"started_at": monday - timedelta(days=1)},
+            )
+        activity = (await UsageHealthPayload.read("7d", as_of=self.now)).activity
+        # Windows end at now (Saturday noon), so Monday's 15:00 runs land in the one ending
+        # Tuesday noon.
+        assert [(d.ends_at, d.active_people) for d in activity.days] == [
+            (self.now - timedelta(days=4), 2),
+            (self.now - timedelta(days=3), 2),
+        ]
+        assert [d.cost_usd for d in activity.days] == [12.0, 6.0]
+        assert activity.active_people == 2
+        assert activity.cost_usd == 18.0
+        assert activity.runs_without_cost == 1
+        assert activity.cost_per_active_person_day == 4.5
+        assert activity.avg_daily_active_people == pytest.approx(4 / 6)
+        await costed(bot, tuesday + timedelta(days=1), "github", 1.0)
+        with_bot_only_day = (await UsageHealthPayload.read("7d", as_of=self.now)).activity
+        assert with_bot_only_day.avg_daily_active_people == activity.avg_daily_active_people
+
+        empty = (await UsageHealthPayload.read("24h", as_of=self.now)).activity
+        assert empty.days == []
+        assert empty.cost_per_active_person_day is None
+        assert empty.avg_daily_active_people == 0
+        # One person either side of UTC midnight and at the window's far edge: one window,
+        # one person-day, in the chart and the summary alike.
+        await costed(ada, self.now - timedelta(hours=1), "dashboard", 1.0)
+        await costed(ada, self.now - timedelta(hours=13), "dashboard", 1.0)
+        await costed(ada_on_slack, self.now - timedelta(days=1), "slack", 1.0)
+        rolling = (await UsageHealthPayload.read("24h", as_of=self.now)).activity
+        assert [(d.ends_at, d.active_people) for d in rolling.days] == [(self.now, 1)]
+        assert rolling.avg_daily_active_people == rolling.active_people == 1
+        assert rolling.cost_per_active_person_day == rolling.days[0].cost_usd == 3.0
+        week = (await UsageHealthPayload.read("7d", as_of=self.now)).activity
+        assert week.avg_daily_active_people == pytest.approx(5 / 6)
+        before_collection = (
+            await UsageHealthPayload.read("24h", as_of=monday - timedelta(days=2))
+        ).activity
+        assert before_collection.avg_daily_active_people is None
+
     async def test_cache_respects_reporting_cutover(self, usage_db):
         cutover = self.now - timedelta(hours=2)
         await self.record_run(
