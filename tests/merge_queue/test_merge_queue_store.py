@@ -1510,12 +1510,13 @@ async def enable_native_validation(
     return policy, await claim(queue), operator
 
 
-async def test_expired_batch_without_attempts_makes_way_for_a_new_batch(queue):
+@pytest.mark.parametrize("raced", ["discard_undispatched_attempt", "retire_outdated_run_attempt"])
+async def test_expired_batch_without_spent_attempts_makes_way_for_a_new_batch(queue, raced):
     policy, lease, _ = await enable_native_validation(queue)
     snapshot = native_snapshot((1, 2, 3, 4, 5, 6))
     kwargs = {"policy": policy, "trust": "trusted-policy", "allow_main_advance": True}
     work = await queue.prepare_native_validation(snapshot, 600, lease, **kwargs)
-    assert work is not None and await queue.discard_undispatched_attempt(work, lease)
+    assert work is not None and await getattr(queue, raced)(work, lease)
     async with postgres.session() as session:
         await session.execute(
             update(Batch)
@@ -1928,6 +1929,7 @@ async def test_native_success_cannot_authorize_stale_or_paused_work(queue, fault
         "rejected_dispatch_cleanup",
         "dispatch_raced_main",
         "dispatch_raced_dequeue",
+        "dispatch_run_raced_main",
         "report_policy_mismatch",
         "policy_discovery",
         "policy_requires_recovery",
@@ -1983,6 +1985,7 @@ async def test_native_runtime_recovers_publication_without_revoking_verified_suc
         "policy_revokes_main_advance",
         "dispatch_raced_main",
         "dispatch_raced_dequeue",
+        "dispatch_run_raced_main",
     }:
         config = config.model_copy(update={"allow_main_advance": True})
     if fault == "protected_main":
@@ -2197,6 +2200,42 @@ async def test_native_runtime_recovers_publication_without_revoking_verified_suc
         assert retried.batch_id == raced.batch_id and retried.candidate_sha != raced.candidate_sha
         assert history.batch.deadline == deadline
         assert [attempt.number for attempt in history.attempts] == [1]
+    if fault == "dispatch_run_raced_main":
+        raced = ValidationRequest.model_validate(json.loads(sent[0].content)["contract"])
+        stale = ValidationRun(
+            id=41,
+            actor_id=123,
+            triggering_actor_id=123,
+            repository=raced.repository,
+            head_repository=raced.repository,
+            head_branch="main",
+            head_sha="d" * 40,
+            path=".github/workflows/merge_queue_validate.yml",
+            event="workflow_dispatch",
+            display_title=raced.title,
+            run_attempt=1,
+            status="completed",
+            conclusion="failure",
+        )
+        repo.validation_runs = AsyncMock(return_value=(stale,))
+        repo.validation_run = AsyncMock(return_value=stale)
+        repo.native_queue.return_value = native_snapshot((1, 2, 3, 4, 5, 6), main="d" * 40)
+        repo.merge_base = AsyncMock(side_effect=lambda base, head: base)
+        budget = (await queue.history(raced.batch_id)).batch.max_attempts
+        await reconcile()
+        assert [a.state for a in (await queue.history(raced.batch_id)).attempts] == ["cancelled"]
+        await reconcile()
+        retry = [r for r in sent if r.url.path.endswith("/dispatch")][-1]
+        retried = ValidationRequest.model_validate(json.loads(retry.content)["contract"])
+        assert retried.batch_id == raced.batch_id and retried.workflow_sha == "d" * 40
+        history = await queue.history(raced.batch_id)
+        assert history.batch.max_attempts - len(history.attempts) == budget - 1
+        assert any(
+            json.loads(r.content)["state"] == "cancelled"
+            and json.loads(r.content)["dispatch_body"] == sent[0].content.decode()
+            for r in sent
+            if r.url.path.endswith("/check-reports")
+        )
     if fault == "rejected_dispatch_cleanup":
         rejected = ValidationRequest.model_validate(json.loads(sent[0].content)["contract"])
         # Older rejected attempts lack the marker that suppresses receipt-less cleanup.
@@ -2364,6 +2403,7 @@ async def test_native_runtime_recovers_publication_without_revoking_verified_suc
             "rejected_dispatch_cleanup",
             "dispatch_raced_main",
             "dispatch_raced_dequeue",
+            "dispatch_run_raced_main",
         }
         else 1
     )

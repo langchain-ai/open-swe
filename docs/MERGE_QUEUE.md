@@ -117,6 +117,7 @@ Receipt/dispatch failures, unsigned 5xx responses and transport errors remain un
 An accepted request is not successful validation: Robin independently verifies GitHub runs, jobs and artifacts.
 Failed delivery can consume an attempt without starting a run; discovery and the saved deadline handle that case.
 A 409 rejection is receipt-less, so when Robin's fresh read shows main moved or GitHub rebuilt the candidate, Robin discards the attempt and validates the new candidate without spending budget.
+GitHub dispatches on `main`, not a commit, so main can still move after the gateway's check; once a fresh read confirms main moved, Robin cancels a run that started on a newer main and refunds its attempt, since it tested nothing; the attempt stays as a superseded record so its checks are cleaned up like any other.
 
 ## Human controls
 

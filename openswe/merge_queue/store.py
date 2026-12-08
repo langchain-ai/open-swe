@@ -119,6 +119,8 @@ NATIVE_MAIN_ADVANCE_GRACE = timedelta(seconds=45)
 SPENT_BATCH_RECOVERY_GRACE = timedelta(minutes=15)
 # Split this long before an attempt or batch deadline, whose expiry cancels live checks.
 SPENT_BATCH_DEADLINE_MARGIN = timedelta(minutes=5)
+# Evidence on an attempt whose run raced main: kept for check cleanup, not spent budget.
+REFUNDED_ATTEMPT = "refunded"
 
 
 class NativeSelection(BaseModel):
@@ -649,10 +651,18 @@ class MergeQueue(Record):
                     await self._invalidate(session, batch, now, None)
                     return None
                 if batch.deadline <= now:
-                    if (
-                        await session.scalar(select(Attempt.id).where(Attempt.batch_id == batch.id))
-                        is None
-                    ):
+                    spent = await session.scalar(
+                        select(Attempt.id).where(
+                            Attempt.batch_id == batch.id,
+                            ~select(Evidence.id)
+                            .where(
+                                Evidence.attempt_id == Attempt.id,
+                                Evidence.key == REFUNDED_ATTEMPT,
+                            )
+                            .exists(),
+                        )
+                    )
+                    if spent is None:
                         await self._invalidate(session, batch, now, None)
                     return None
                 policy = QueuePolicy.model_validate(batch.policy["policy"])
@@ -998,16 +1008,37 @@ class MergeQueue(Record):
         async with self._locked(lease) as (session, _, _):
             attempt = await self._attempt(session, work.attempt.id)
             batch = await self._batch(session, attempt.batch_id)
-            started = await session.scalar(
-                select(Evidence.id).where(
-                    Evidence.attempt_id == attempt.id,
-                    Evidence.key.in_(("validation-run", "validation-result")),
-                )
-            )
-            if batch.state != "active" or attempt.state != "running" or started is not None:
+            if not await self._unbound_running(session, batch, attempt):
                 return False
             await session.delete(attempt)
             return True
+
+    async def retire_outdated_run_attempt(self, work: NativeWork, lease: Lease) -> bool:
+        """Cancel a running attempt whose run started on a newer main, returning its budget.
+
+        Its dispatch receipt and any checks it published remain, so the attempt is kept as a
+        superseded record for check cleanup instead of being deleted.
+        """
+        async with self._locked(lease) as (session, _, now):
+            attempt = await self._attempt(session, work.attempt.id)
+            batch = await self._batch(session, attempt.batch_id)
+            if not await self._unbound_running(session, batch, attempt):
+                return False
+            attempt.state, attempt.finished_at = "cancelled", now
+            batch.policy = {**batch.policy, "superseded_attempts": attempt.number}
+            batch.max_attempts += 1
+            await self._save_evidence(session, attempt, REFUNDED_ATTEMPT, {})
+            return True
+
+    @staticmethod
+    async def _unbound_running(session: AsyncSession, batch: Batch, attempt: Attempt) -> bool:
+        started = await session.scalar(
+            select(Evidence.id).where(
+                Evidence.attempt_id == attempt.id,
+                Evidence.key.in_(("validation-run", "validation-result")),
+            )
+        )
+        return batch.state == "active" and attempt.state == "running" and started is None
 
     async def active_native_batch(self, lease: Lease) -> Batch | None:
         """Read the active batch, which has no attempts after a raced dispatch is discarded."""

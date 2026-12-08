@@ -28,7 +28,12 @@ from openswe.merge_queue.dispatch import (
 from openswe.merge_queue.models import Batch, Lease
 from openswe.merge_queue.runtime import JOB_KIND, QueueJob
 from openswe.merge_queue.store import LeaseLost, MergeQueue, NativeSelection, NativeWork
-from openswe.merge_queue.validation import FailedValidation, InvalidValidation, ValidationEvidence
+from openswe.merge_queue.validation import (
+    FailedValidation,
+    InvalidValidation,
+    OutdatedWorkflowRun,
+    ValidationEvidence,
+)
 from openswe.merge_queue.validation_contract import WORKFLOW
 
 logger = logging.getLogger(__name__)
@@ -221,6 +226,13 @@ class NativeQueueRuntime:
                 result = await evidence.result(work.request, run, run_attempt=work.run_attempt)
                 if result is None:
                     return
+            except OutdatedWorkflowRun as exc:
+                if await self._discard_outdated_dispatch(queue, repo, work, lease, dispatched=True):
+                    return
+                await queue.finish_native_validation(
+                    work, {"error": str(exc)}, lease, succeeded=False
+                )
+                return
             except InvalidValidation as exc:
                 await queue.finish_native_validation(
                     work,
@@ -313,12 +325,21 @@ class NativeQueueRuntime:
             )
 
     async def _discard_outdated_dispatch(
-        self, queue: MergeQueue, repo: RepoClient, work: NativeWork, lease: Lease
+        self,
+        queue: MergeQueue,
+        repo: RepoClient,
+        work: NativeWork,
+        lease: Lease,
+        *,
+        dispatched: bool = False,
     ) -> bool:
-        """Drop an attempt the gateway refused because GitHub rebuilt its candidate first.
+        """Drop an attempt whose dispatch lost a race with main or a GitHub candidate rebuild.
 
         The gateway rejects a request whose main or candidate is no longer current before it
-        records a receipt, so nothing ran and the attempt should not spend the batch's budget.
+        records a receipt, so the attempt is forgotten. A request that passes that check can
+        still start on a newer main (``dispatched``), which the run identity check rejects
+        before binding it; that attempt keeps its receipt and checks, so it is retired instead.
+        Either way nothing was tested, so the attempt should not spend the batch's budget.
         """
         try:
             snapshot = await self._snapshot(repo, queue)
@@ -330,9 +351,10 @@ class NativeQueueRuntime:
                 extra={"attempt_id": str(work.attempt.id)},
             )
             return False
-        if not work.outdated_by(snapshot) or not await queue.discard_undispatched_attempt(
-            work, lease
-        ):
+        discard = (
+            queue.retire_outdated_run_attempt if dispatched else queue.discard_undispatched_attempt
+        )
+        if not work.outdated_by(snapshot) or not await discard(work, lease):
             return False
         logger.info(
             "Queue dispatch raced a GitHub candidate rebuild; validating the new candidate",

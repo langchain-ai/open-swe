@@ -22,6 +22,10 @@ class FailedValidation(InvalidValidation):
     pass
 
 
+class OutdatedWorkflowRun(InvalidValidation):
+    """The dispatched run started from a newer main than its request named, so it tested nothing."""
+
+
 class CandidateValidation:
     def __init__(
         self, queue: MergeQueue, repo: RepoClient, policy: QueuePolicy, dispatcher: DispatchGateway
@@ -162,13 +166,14 @@ class ValidationEvidence:
             or run.repository != request.repository
             or run.head_repository != request.repository
             or run.head_branch != "main"
-            or run.head_sha != request.workflow_sha
             or run.path.split("@", 1)[0] != f".github/workflows/{WORKFLOW}"
             or run.event != "workflow_dispatch"
             or run.display_title != request.title
             or run.run_attempt != run_attempt
         ):
             raise InvalidValidation("Workflow identity does not match the validation request")
+        if run.head_sha != request.workflow_sha:
+            raise OutdatedWorkflowRun("Workflow ran on a newer main than the validation request")
 
     async def _collect_evidence(
         self, request: ValidationRequest, run_id: int, run_attempt: int
