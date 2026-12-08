@@ -38,6 +38,7 @@ vi.mock("@/features/agents/components/messages", () => ({
 const THREAD: AgentThread = {
   id: "1dd69115-f4b9-507f-b4d5-9f355f9f5ba0",
   title: "Look into the repository",
+  repoFullName: "",
 } as AgentThread
 const RUN_ID = "run-live"
 const SAVED_UNDER = "tools:4c1f2b7e"
@@ -218,4 +219,9 @@ it("shows a subagent whose run ended without a result as stopped", async () => {
     await screen.findByText("Subagent stopped", undefined, { timeout: 5_000 })
   ).toBeTruthy()
   expect(screen.queryByText("Subagent finished")).toBeNull()
+  expect(
+    screen
+      .getAllByRole("link", { name: THREAD.title })
+      .map((link) => link.getAttribute("href"))
+  ).toEqual([`/agents/${THREAD.id}`, `/agents/${THREAD.id}`])
 })

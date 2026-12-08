@@ -13,11 +13,7 @@ import {
 } from "@langchain/macaw-components/DropdownMenu"
 import { IconButton } from "@langchain/macaw-components/IconButton"
 import { Skeleton } from "@/components/Skeleton"
-import { Tooltip } from "@langchain/macaw-components/Tooltip"
 import { DotsThreeIcon } from "@phosphor-icons/react/dist/ssr/DotsThree"
-import { FolderIcon } from "@phosphor-icons/react/dist/ssr/Folder"
-
-import { useSidebarPrefs } from "@/features/agents/lib/sidebarPrefs"
 
 import { useSidebarCollapsed } from "@/components/sidebar-layout"
 import { DeleteThreadDialog } from "@/features/agents/components/DeleteThreadDialog"
@@ -27,6 +23,12 @@ import {
 } from "@/features/agents/components/ThreadMenuItems"
 import { ThreadVisibilityMenu } from "@/features/agents/components/ThreadVisibilityMenu"
 import { ShareThreadDialog } from "@/features/agents/components/ShareThreadDialog"
+import {
+  hasTrail,
+  ThreadFolderIcon,
+  ThreadTrail,
+  useThreadLineage,
+} from "@/features/agents/components/ThreadTrail"
 import type { AgentThread } from "@/features/agents/lib/types"
 import {
   useContinueThreadPrivately,
@@ -36,60 +38,11 @@ import {
   useResolveAgentThread,
   useShareThread,
   useSidebarPinnedThreads,
-  useSidebarRepos,
 } from "@/features/agents/lib/queries"
-import { threadProject, useProjects } from "@/features/projects/lib/projects"
 import type { ThreadVisibility } from "@/lib/api"
 import { useSession } from "@/lib/session"
 import { cn } from "@/lib/utils"
 import { copyPageLink } from "@/lib/copyText"
-
-/** The folder the sidebar files the thread under: its project, else its repository. */
-function useThreadFolder(thread?: AgentThread) {
-  const { prefs } = useSidebarPrefs()
-  const cloudRepos = useSidebarRepos({
-    ...prefs.filters,
-    enabled: false,
-  })
-  const { projects } = useProjects()
-  if (!thread) return undefined
-  const project = threadProject(projects, thread)
-  if (project) return { kind: "Project", name: project.name }
-  const repo = thread.repoFullName.trim()
-  const repoName =
-    cloudRepos.data?.find(
-      (candidate) =>
-        !candidate.projectId &&
-        candidate.repoFullName?.toLowerCase() === repo.toLowerCase()
-    )?.name ?? (repo ? thread.repo || repo : undefined)
-  return repoName ? { kind: "Repository", name: repoName } : undefined
-}
-
-function ThreadFolderIcon({ kind, name }: { kind: string; name: string }) {
-  const [open, setOpen] = useState(false)
-  return (
-    <Tooltip title={name} side="bottom" open={open} onOpenChange={setOpen}>
-      <IconButton
-        color="secondary"
-        variant="plain"
-        size="sm"
-        icon={FolderIcon}
-        iconWeight="regular"
-        label={`${kind}: ${name}`}
-        tooltipProps={{ disabled: true }}
-        className="size-7 shrink-0"
-        type="button"
-        onClick={(event) => {
-          event.preventDefault()
-          setOpen(true)
-        }}
-        onPointerLeave={() => setOpen(false)}
-        onBlur={() => setOpen(false)}
-        data-no-drag=""
-      />
-    </Tooltip>
-  )
-}
 
 export function AgentThreadHeader({
   panelCollapsed,
@@ -119,7 +72,8 @@ export function AgentThreadHeader({
 }) {
   const shownThread = thread ?? startingThread
   const title = shownThread?.title
-  const folder = useThreadFolder(shownThread)
+  const lineage = useThreadLineage(shownThread)
+  const { folder } = lineage
   const sidebarCollapsed = useSidebarCollapsed()
   const isDesktop =
     typeof window !== "undefined" && Boolean(window.openSweDesktop)
@@ -151,6 +105,7 @@ export function AgentThreadHeader({
   }
   const [draft, setDraft] = useState<string | null>(null)
   const [savingTitle, setSavingTitle] = useState<string | null>(null)
+  const trail = draft === null && hasTrail(lineage)
   const editingRef = useRef(false)
   const titleButtonRef = useRef<HTMLButtonElement>(null)
   const [editorWidth, setEditorWidth] = useState<number>()
@@ -272,28 +227,16 @@ export function AgentThreadHeader({
         {title && (
           <div className="flex min-w-0 items-center gap-space-1 text-sm font-medium">
             {folder && <ThreadFolderIcon {...folder} />}
-            {/* The folder leads the title as a breadcrumb, or sits above it
-                where the header is too narrow for both on one line. */}
+            {/* The folder and a worker's coordinator lead the title as a
+                breadcrumb, or sit above it where the header is too narrow for
+                all of them on one line. */}
             <div
               className={cn(
                 "flex min-w-0 items-center",
-                folder &&
-                  draft === null &&
-                  "flex-col items-start @xl:flex-row @xl:items-center"
+                trail && "flex-col items-start @xl:flex-row @xl:items-center"
               )}
             >
-              {folder && draft === null && (
-                <span
-                  aria-hidden="true"
-                  title={folder.name}
-                  className="flex max-w-full min-w-0 shrink-[2] cursor-default items-center gap-space-2 px-space-2 text-xs leading-4 text-tertiary select-none @xl:max-w-60 @xl:pr-space-1 @xl:text-sm @xl:leading-normal"
-                >
-                  <span className="truncate">{folder.name}</span>
-                  <span className="hidden font-normal text-quaternary @xl:inline">
-                    /
-                  </span>
-                </span>
-              )}
+              {trail && <ThreadTrail {...lineage} />}
               {draft !== null ? (
                 <div className="min-w-0" style={{ width: editorWidth }}>
                   <Input
@@ -335,7 +278,7 @@ export function AgentThreadHeader({
                   data-no-drag=""
                   className={cn(
                     "h-auto max-w-full min-w-0 shrink justify-start truncate px-space-2 py-space-1 text-left text-inherit hover:bg-surface-level-2 focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none disabled:bg-transparent",
-                    folder && "@max-xl:py-0"
+                    trail && "@max-xl:py-0"
                   )}
                   onClick={startRename}
                 >
@@ -348,7 +291,7 @@ export function AgentThreadHeader({
                 <span
                   className={cn(
                     "max-w-full min-w-0 truncate border border-transparent px-space-2 py-space-1 leading-[1.15] tracking-tighter",
-                    folder && "@max-xl:py-0"
+                    trail && "@max-xl:py-0"
                   )}
                   title={title}
                 >

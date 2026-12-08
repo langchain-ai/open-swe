@@ -1373,6 +1373,34 @@ describe("optimistic thread mutations", () => {
     )
   })
 
+  it("keeps a worker's coordinator when a rename's summary leaves its task out", async () => {
+    const worker: AgentThread = {
+      ...thread,
+      taskMembership: {
+        role: "worker",
+        taskId: "task-1",
+        coordinatorThreadId: "coordinator-1",
+      },
+    }
+    vi.spyOn(agentsApi, "renameThread").mockResolvedValue({
+      ...thread,
+      title: "After",
+    })
+    const client = testClient()
+    client.setQueryData(agentThreadKeys.detail(worker.id), worker)
+    const { result } = renderHook(() => useRenameAgentThread(), {
+      wrapper: wrapperFor(client),
+    })
+
+    await act(() =>
+      result.current.mutateAsync({ threadId: worker.id, title: "After" })
+    )
+
+    expect(
+      client.getQueryData<AgentThread>(agentThreadKeys.detail(worker.id))
+    ).toMatchObject({ title: "After", taskMembership: worker.taskMembership })
+  })
+
   it("keeps an optimistic resolution when a pinned fetch was already in flight", async () => {
     const stalePins = deferred<Array<AgentThread>>()
     vi.spyOn(agentsApi, "resolveThread").mockReturnValue(

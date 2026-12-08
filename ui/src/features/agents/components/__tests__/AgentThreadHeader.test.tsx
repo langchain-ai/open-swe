@@ -8,22 +8,35 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react"
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { TooltipProvider } from "@langchain/macaw-components/Tooltip"
 import { AgentThreadHeader } from "@/features/agents/components/AgentThreadHeader"
+import type { AncestorThread } from "@/features/agents/lib/queries"
 import type { AgentThread } from "@/features/agents/lib/types"
 import type { Project } from "@/features/projects/lib/projects"
 
 import { toast } from "sonner"
 
-const { shareThread, useSidebarPinnedThreads, useSidebarRepos, useProjects } =
-  vi.hoisted(() => ({
-    shareThread: vi.fn(),
-    useSidebarPinnedThreads: vi.fn(() => ({ data: [] })),
-    useSidebarRepos: vi.fn(() => ({ data: [] })),
-    useProjects: vi.fn(() => ({ projects: [] as Array<Project> })),
-  }))
+const {
+  shareThread,
+  useSidebarPinnedThreads,
+  useSidebarRepos,
+  useProjects,
+  useTaskCoordinator,
+} = vi.hoisted(() => ({
+  shareThread: vi.fn(),
+  useSidebarPinnedThreads: vi.fn(() => ({ data: [] })),
+  useSidebarRepos: vi.fn(() => ({ data: [] })),
+  useProjects: vi.fn(() => ({ projects: [] as Array<Project> })),
+  useTaskCoordinator: vi.fn((): AncestorThread | undefined => undefined),
+}))
 vi.mock("@/features/projects/lib/projects", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/features/projects/lib/projects")
@@ -40,6 +53,7 @@ vi.mock("@/features/agents/lib/sidebarPrefs", () => ({
 vi.mock("@/features/agents/lib/queries", () => ({
   useSidebarPinnedThreads,
   useSidebarRepos,
+  useTaskCoordinator,
   useSetAgentThreadViewed: () => ({ isPending: false, mutate: vi.fn() }),
   usePinAgentThread: () => ({ isPending: false, mutate: vi.fn() }),
   useResolveAgentThread: () => ({ isPending: false, mutate: vi.fn() }),
@@ -58,6 +72,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.clearAllMocks()
   useProjects.mockReturnValue({ projects: [] })
+  useTaskCoordinator.mockReturnValue(undefined)
 })
 
 describe("AgentThreadHeader", () => {
@@ -310,5 +325,51 @@ describe("AgentThreadHeader", () => {
     )
     expect(screen.getByRole("button", { name: "Project: Robin" })).toBeTruthy()
     expect(screen.getByText("Robin")).toBeTruthy()
+  })
+
+  it("leads a worker's title with a link to its coordinator", async () => {
+    useTaskCoordinator.mockReturnValue({
+      state: "ready",
+      thread: {
+        id: "coordinator-1",
+        title: "Fix the glob bridge",
+      } as AgentThread,
+    })
+    const router = createRouter({
+      routeTree: createRootRoute({
+        component: () => (
+          <AgentThreadHeader
+            panelCollapsed={false}
+            thread={
+              {
+                id: "worker-1",
+                title,
+                repoFullName: "",
+                taskMembership: {
+                  role: "worker",
+                  taskId: "task-1",
+                  coordinatorThreadId: "coordinator-1",
+                },
+              } as AgentThread
+            }
+          />
+        ),
+      }),
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+    })
+    await router.load()
+    render(
+      <TooltipProvider>
+        <RouterProvider router={router} />
+      </TooltipProvider>
+    )
+    const links = await screen.findAllByRole("link", {
+      name: "Fix the glob bridge",
+    })
+    expect(links.map((link) => link.getAttribute("href"))).toEqual([
+      "/agents/coordinator-1",
+      "/agents/coordinator-1",
+    ])
+    expect(screen.getByText(title)).toBeTruthy()
   })
 })

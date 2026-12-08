@@ -1,6 +1,4 @@
-import { ArrowLeftIcon } from "@langchain/macaw-components/icons"
 import { useState } from "react"
-import { Link } from "@tanstack/react-router"
 import { Badge } from "@langchain/macaw-components/Badge"
 import { ChatState } from "@langchain/macaw-components/ChatState"
 import { useMessages, useToolCalls } from "@langchain/react"
@@ -8,6 +6,11 @@ import type { SubagentDiscoverySnapshot } from "@langchain/react"
 
 import { LoadError, useLoadTimedOut } from "@/components/LoadError"
 import { ConversationLoading } from "@/features/agents/components/ConversationLoading"
+import {
+  ThreadFolderIcon,
+  ThreadTrail,
+  useThreadLineage,
+} from "@/features/agents/components/ThreadTrail"
 import { useSidebarCollapsed } from "@/components/sidebar-layout"
 import { Messages } from "@/features/agents/components/messages"
 import type { MessagesProps } from "@/features/agents/components/messages"
@@ -61,20 +64,9 @@ export function SubagentThreadView({
   const title = description.split("\n", 1)[0]?.trim() || "Subagent"
   const subagentType = asString(task?.input?.subagent_type)
   const isRunning = task?.status === "in_progress"
-  const backLink = (
-    <Link
-      to="/agents/$threadId"
-      params={{ threadId: thread.id }}
-      search={{}}
-      data-no-drag=""
-      className="flex h-7 shrink-0 items-center gap-space-1 rounded-md px-space-1 text-secondary transition-colors duration-normal hover:bg-surface-level-1-hover hover:text-primary focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"
-    >
-      <ArrowLeftIcon size={14} weight="regular" aria-hidden />
-      <span className="max-w-48 truncate text-xs" title={thread.title}>
-        {thread.title}
-      </span>
-    </Link>
-  )
+  // The thread that started the subagent ends the trail, after its own lineage.
+  const lineage = useThreadLineage(thread)
+  const ancestors = [...lineage.ancestors, { state: "ready", thread } as const]
 
   let body: React.ReactNode
   if (source.isHydrating) {
@@ -131,33 +123,33 @@ export function SubagentThreadView({
       >
         <div
           className={cn(
-            "flex h-full w-full items-center gap-space-2 px-space-4",
+            "@container flex h-full w-full items-center gap-space-1 px-space-4",
             sidebarCollapsed && (isDesktop ? "pl-48" : "pl-space-8")
           )}
         >
-          {backLink}
-          <span className="text-quaternary" aria-hidden>
-            /
-          </span>
-          <div className="flex min-w-0 items-center gap-space-2 text-sm font-medium text-primary">
-            <span className="min-w-0 truncate" title={description || title}>
-              {title}
-            </span>
-            {subagentType && (
-              <Badge color="secondary" size="xs" className="shrink-0">
-                {subagentType}
-              </Badge>
-            )}
-            {task && (
-              <ChatState
-                announce={false}
-                key={task.toolCallId}
-                variant="simple"
-                status={SUBAGENT_STATUS[task.status].state}
-                label={`Subagent ${SUBAGENT_STATUS[task.status].verb}`}
-                showElapsed={false}
-              />
-            )}
+          {lineage.folder && <ThreadFolderIcon {...lineage.folder} />}
+          <div className="flex min-w-0 flex-col items-start text-sm font-medium @xl:flex-row @xl:items-center">
+            <ThreadTrail folder={lineage.folder} ancestors={ancestors} />
+            <div className="flex max-w-full min-w-0 items-center gap-space-2 px-space-2 text-primary">
+              <span className="min-w-0 truncate" title={description || title}>
+                {title}
+              </span>
+              {subagentType && (
+                <Badge color="secondary" size="xs" className="shrink-0">
+                  {subagentType}
+                </Badge>
+              )}
+              {task && (
+                <ChatState
+                  announce={false}
+                  key={task.toolCallId}
+                  variant="simple"
+                  status={SUBAGENT_STATUS[task.status].state}
+                  label={`Subagent ${SUBAGENT_STATUS[task.status].verb}`}
+                  showElapsed={false}
+                />
+              )}
+            </div>
           </div>
         </div>
       </header>

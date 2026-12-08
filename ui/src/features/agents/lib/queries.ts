@@ -837,25 +837,61 @@ export function useCachedAgentThread(
   }).data
 }
 
-function useFetchedSidebarThread(
-  threadId: string | undefined,
-  enabled: boolean
-): AgentThread | undefined {
-  return useQuery({
+/** A thread's summary as the sidebar loads it when no loaded page lists it. */
+function sidebarThreadOptions(threadId: string | undefined) {
+  return queryOptions({
     queryKey: agentThreadKeys.sidebarActive(threadId ?? ""),
     queryFn: () => agentsApi.getThread(threadId!),
-    enabled: enabled && Boolean(threadId),
-    refetchOnMount: "always",
-    refetchOnWindowFocus: "always",
-    refetchInterval: (current) =>
-      sidebarRefreshInterval(current.state.data ? [current.state.data] : []),
+    enabled: Boolean(threadId),
     meta: {
       invalidatedBy: threadId
         ? [invalidationTopic("task-workers", threadId)]
         : [],
     },
     retry: false,
+  })
+}
+
+function useFetchedSidebarThread(
+  threadId: string | undefined,
+  enabled: boolean
+): AgentThread | undefined {
+  return useQuery({
+    ...sidebarThreadOptions(threadId),
+    enabled: enabled && Boolean(threadId),
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
+    refetchInterval: (current) =>
+      sidebarRefreshInterval(current.state.data ? [current.state.data] : []),
   }).data
+}
+
+/** A thread a header links back to, such as a worker's coordinator. */
+export type AncestorThread =
+  | { state: "loading" }
+  | { state: "ready"; thread: AgentThread }
+
+/**
+ * A worker's coordinator, or nothing for any other thread or a coordinator the
+ * viewer can't read. It reads the coordinator's open-thread copy when there is
+ * one and otherwise shares the sidebar's request for its row, without polling.
+ */
+export function useTaskCoordinator(
+  thread: AgentThread | undefined
+): AncestorThread | undefined {
+  const membership = thread?.taskMembership
+  const coordinatorId =
+    membership?.role === "worker"
+      ? (membership.coordinatorThreadId ?? undefined)
+      : undefined
+  const detail = useCachedAgentThread(coordinatorId)
+  const fetched = useQuery({
+    ...sidebarThreadOptions(coordinatorId),
+    enabled: Boolean(coordinatorId) && !detail,
+  })
+  const coordinator = detail ?? fetched.data
+  if (coordinator) return { state: "ready", thread: coordinator }
+  return coordinatorId && fetched.isPending ? { state: "loading" } : undefined
 }
 
 /**
@@ -1677,12 +1713,28 @@ export function useContinueThreadPrivately() {
   })
 }
 
+/**
+ * Store a mutation's summary of a thread. Only a thread's own read attaches its
+ * task (`attach_task_workers`), so a summary without one keeps the cached copy's.
+ */
 export function storeAgentThread(
   queryClient: QueryClient,
   thread: AgentThread
 ): void {
-  queryClient.setQueryData(agentThreadKeys.detail(thread.id), thread)
-  queryClient.setQueryData(agentThreadKeys.sidebarActive(thread.id), thread)
+  const withCachedTask = (cached: AgentThread | undefined): AgentThread =>
+    cached
+      ? {
+          taskMembership: cached.taskMembership,
+          taskWorkers: cached.taskWorkers,
+          waitingForDelegatedWork: cached.waitingForDelegatedWork,
+          ...thread,
+        }
+      : thread
+  queryClient.setQueryData(agentThreadKeys.detail(thread.id), withCachedTask)
+  queryClient.setQueryData(
+    agentThreadKeys.sidebarActive(thread.id),
+    withCachedTask
+  )
 }
 
 export function usePinAgentThread() {
