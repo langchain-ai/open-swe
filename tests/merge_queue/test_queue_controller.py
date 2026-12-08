@@ -1,5 +1,6 @@
 """Trusted workflow and repository identity are checked before controller operations."""
 
+import asyncio
 import hashlib
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -78,6 +79,36 @@ def native_response(
             },
         },
     }
+
+
+@pytest.mark.parametrize("prefix", [None, 1])
+async def test_native_squash_proves_head_without_waiting_for_tail(monkeypatch, prefix):
+    response = squash_response()
+    entries = response["mergeQueue"]["entries"]["nodes"]
+    tail = entries[1]["headCommit"]["oid"]
+    attempted = set()
+
+    async def squash_includes(self, sha, *_args, **_kwargs):
+        attempted.add(sha)
+        if sha == tail:
+            await asyncio.Future()
+        return True
+
+    monkeypatch.setattr(RepoClient, "squash_includes", squash_includes)
+    async with httpx2.AsyncClient(
+        transport=httpx2.MockTransport(
+            lambda request: httpx2.Response(200, json={"data": {"repository": response}})
+        )
+    ) as http:
+        snapshot = (
+            await GitHubClient(http)
+            .repo("acme", "widgets")
+            .native_queue("main", squash_timeout=0.1, proof_prefix=prefix)
+        )
+    assert [[p.number for p in c.members] for c in snapshot.candidates.values()] == [[1]]
+    assert len(snapshot.buildable) == 2
+    assert not any(entry.squash_disproven for entry in snapshot.buildable)
+    assert (tail in attempted) is (prefix is None)
 
 
 @pytest.mark.parametrize("unresolved,more", [(False, False), (True, False), (False, True)])

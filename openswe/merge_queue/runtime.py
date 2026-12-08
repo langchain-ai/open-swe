@@ -11,6 +11,7 @@ from uuid import UUID, uuid7
 from pydantic import BaseModel, ConfigDict, Field
 
 from openswe.github.http import RepoClient
+from openswe.jobs import queue as jobs
 from openswe.jobs.queue import Job, cancel
 from openswe.merge_queue.admission import QueuePolicy
 from openswe.merge_queue.dispatch import ConflictRemoval, DispatchGateway
@@ -30,6 +31,20 @@ class QueueJob(BaseModel):
     queue_id: UUID
     routing_id: UUID
     conflict: ConflictRemoval | None = Field(default=None, exclude_if=lambda value: value is None)
+    retry_on_busy: bool = Field(default=False, exclude_if=lambda value: not value)
+
+    @property
+    def validation_wakeup_key(self) -> str:
+        return f"merge-queue-validation-wakeup:{self.queue_id}:{self.routing_id}"
+
+    async def retry_soon(self) -> None:
+        await jobs.schedule(
+            JOB_KIND,
+            self.model_copy(update={"retry_on_busy": True}).model_dump(mode="json"),
+            key=f"merge-queue-native-retry:{self.queue_id}:{self.routing_id}",
+            due_at=datetime.now(UTC) + timedelta(seconds=5),
+            replace=False,
+        )
 
 
 class QueueRuntime:
@@ -114,8 +129,14 @@ async def reconcile_queue(job: Job) -> None:
             await start_queue()
         except ValueError:
             logger.exception("Queue configuration is unavailable")
-    if RUNTIME is not None:
-        await RUNTIME.reconcile(payload)
+    runner = RUNTIME
+    if runner is not None:
+        try:
+            await runner.reconcile(payload)
+        except TimeoutError:
+            if job.cron is not None and not isinstance(runner, QueueRuntime):
+                await payload.retry_soon()
+            raise
         return
     queue = await MergeQueue.load(payload.queue_id, payload.routing_id)
     if queue is None or queue.mode != "native":

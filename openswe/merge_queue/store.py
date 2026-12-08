@@ -1078,10 +1078,9 @@ class MergeQueue(Record):
         *,
         main_advance_from: str | None = None,
         equivalent_candidates: tuple[str, str] | None = None,
-        attempt_id: UUID | None = None,
     ) -> AsyncIterator[NativeCheckUpdate | None]:
         """Acknowledge one report only after delivery; fence it against policy changes."""
-        async with asyncio.timeout(5), self._locked(lease) as (session, queue, now):
+        async with asyncio.timeout(5) as budget, self._locked(lease) as (session, queue, now):
             if queue.mode != "native" or snapshot.branch != queue.target_branch:
                 raise ValueError("Queue is not reporting this native target")
             rows = (
@@ -1090,7 +1089,7 @@ class MergeQueue(Record):
                     .join(Batch, Attempt.batch_id == Batch.id)
                     .where(
                         Batch.queue_id == queue.id,
-                        Attempt.id == attempt_id if attempt_id is not None else true(),
+                        or_(Batch.state != "landed", Attempt.deadline > now - timedelta(days=1)),
                         select(Evidence.id)
                         .where(Evidence.attempt_id == Attempt.id, Evidence.key == "native-request")
                         .exists(),
@@ -1110,15 +1109,16 @@ class MergeQueue(Record):
                 if snapshot.queue
                 else set()
             )
+            by_attempt: dict[UUID, dict[str, dict[str, JsonValue]]] = {}
+            if rows:
+                for row in await session.scalars(
+                    select(Evidence)
+                    .where(Evidence.attempt_id.in_([attempt.id for attempt, _ in rows]))
+                    .order_by(Evidence.created_at, Evidence.id)
+                ):
+                    by_attempt.setdefault(row.attempt_id, {})[row.key] = row.reference
             for attempt, batch in rows:
-                references = {
-                    row.key: row.reference
-                    for row in await session.scalars(
-                        select(Evidence)
-                        .where(Evidence.attempt_id == attempt.id)
-                        .order_by(Evidence.created_at, Evidence.id)
-                    )
-                }
+                references = by_attempt[attempt.id]
                 work = await NativeWork.restore(batch, attempt, references)
                 request = work.request
                 expired = min(attempt.deadline, batch.deadline) <= now
@@ -1196,7 +1196,7 @@ class MergeQueue(Record):
                     acceptance = targets[pending[-1]]
                 elif batch.state == "active" and attempt.state == "failed" and not queue.paused:
                     state = "recovering"
-                elif acceptance is not None and attempt.state in {"running", "succeeded"}:
+                elif acceptance is not None and attempt.state == "running":
                     state = "in_progress"
                 else:
                     continue
@@ -1228,6 +1228,7 @@ class MergeQueue(Record):
                         "members": [member.model_dump(mode="json") for member in work.members],
                     }
                 )
+                budget.reschedule(asyncio.get_running_loop().time() + 10)
                 yield NativeCheckUpdate(envelope, state, acceptance)
                 await self._save_evidence(
                     session,

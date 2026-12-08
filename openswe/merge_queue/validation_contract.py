@@ -1,5 +1,6 @@
 """Immutable workflow inputs, bound to the suite selected by the controller policy."""
 
+from collections.abc import Mapping
 from typing import Literal, Self
 from uuid import UUID
 
@@ -52,3 +53,14 @@ class ValidationDispatch(BaseModel):
     policy_digest: str
     lease_owner: UUID
     fence: int
+
+    @staticmethod
+    def matches_completion(event: str, payload: Mapping[str, object]) -> bool:
+        run = payload.get("workflow_run")
+        return (
+            event == "workflow_run"
+            and payload.get("action") == "completed"
+            and isinstance(run, Mapping)
+            and run.get("event") == "workflow_dispatch"
+            and run.get("path") == f".github/workflows/{WORKFLOW}"
+        )

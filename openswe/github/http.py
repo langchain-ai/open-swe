@@ -1446,7 +1446,12 @@ class RepoClient:
         return payload
 
     async def native_queue(
-        self, branch: str, *, squash_timeout: float | None = None, prove_squashes: bool = True
+        self,
+        branch: str,
+        *,
+        squash_timeout: float | None = None,
+        prove_squashes: bool = True,
+        proof_prefix: int | None = None,
     ) -> NativeQueueSnapshot:
         """Read a bounded, complete queue view; candidate ancestry determines membership."""
         data = await self.graphql(
@@ -1484,16 +1489,21 @@ class RepoClient:
             raise ValueError("Native queue repository or target changed")
         if not prove_squashes:
             return snapshot
-        async with asyncio.timeout(squash_timeout):
-            return await self._prove_squashes(snapshot)
+        return await self._prove_squashes(snapshot, timeout=squash_timeout, prefix=proof_prefix)
 
-    async def _prove_squashes(self, snapshot: NativeQueueSnapshot) -> NativeQueueSnapshot:
+    async def _prove_squashes(
+        self,
+        snapshot: NativeQueueSnapshot,
+        *,
+        timeout: float | None,
+        prefix: int | None,
+    ) -> NativeQueueSnapshot:
         """Check every single-parent entry's squash; unproven entries end the candidates."""
         if snapshot.queue is None:
             return snapshot
         prior_heads: set[tuple[str, str]] = set()
         squashes: list[tuple[NativeEntry, str | None]] = []
-        for entry in snapshot.buildable:
+        for entry in snapshot.buildable[:prefix]:
             pull = entry.pull
             if entry.head_sha is None:
                 continue
@@ -1526,8 +1536,19 @@ class RepoClient:
                     return None
 
         with MeteredTransport.attributed():
-            results = await asyncio.gather(*(prove(entry, base) for entry, base in squashes))
-        proven = {entry.id: result for (entry, _), result in zip(squashes, results, strict=True)}
+            tasks = {asyncio.create_task(prove(entry, base)): entry.id for entry, base in squashes}
+            try:
+                done, pending = await asyncio.wait(tasks, timeout=timeout)
+                if pending:
+                    logger.info(
+                        "Native squash proof budget expired", extra={"pending": len(pending)}
+                    )
+                proven = {tasks[task]: task.result() for task in done}
+            finally:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
         entries = snapshot.queue.entries
         nodes = tuple(
             entry.model_copy(

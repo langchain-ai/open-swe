@@ -1068,10 +1068,12 @@ async def test_queue_startup_preserves_state_and_running_job(
     assert controller.CONTROLLER is None and runtime.RUNTIME is None
 
 
+@pytest.mark.parametrize("event_type", ["merge_group", "workflow_run"])
 async def test_native_observation_survives_restart_and_old_events(
-    queue_controller: QueueController, monkeypatch: pytest.MonkeyPatch
+    queue_controller: QueueController, monkeypatch: pytest.MonkeyPatch, event_type: str
 ) -> None:
     from openswe.jobs import queue as jobs
+    from openswe.webhooks import common, event_log
     from tests.github_channel import deliver_github_event
     from tests.merge_queue.test_queue_controller import native_response
 
@@ -1137,10 +1139,41 @@ async def test_native_observation_survives_restart_and_old_events(
         },
         "merge_group": {"head_sha": old_abc, "base_ref": "refs/heads/main"},
     }
+    if event_type == "workflow_run":
+        event = {
+            "action": "completed",
+            "repository": event["repository"],
+            "workflow_run": {
+                "event": "workflow_dispatch",
+                "path": ".github/workflows/merge_queue_validate.yml",
+                "head_sha": old_abc,
+            },
+        }
+        key = f"merge-queue-validation-wakeup:{original.id}:{original.bound_routing_id}"
+        monkeypatch.setattr(event_log, "DROPPED_EVENTS", frozenset({"github:workflow_run"}))
+        record = AsyncMock()
+        monkeypatch.setattr(event_log.EventLog, "record_once", record)
+        with monkeypatch.context() as denied:
+            denied.setattr(common, "ALLOWED_GITHUB_ORGS", frozenset())
+            denied.setattr(common, "ALLOWED_GITHUB_REPOS", frozenset({"acme/other"}))
+            await deliver_github_event(denied, event_type, event)
+            assert await jobs.get(key) is None
+        other_workflow = {
+            **event,
+            "workflow_run": {**event["workflow_run"], "path": ".github/workflows/ci.yml"},
+        }
+        await deliver_github_event(monkeypatch, event_type, other_workflow)
+        assert await jobs.get(key) is None
+    else:
+        key = f"merge-queue-native-wakeup:{original.id}:{original.bound_routing_id}"
     for _ in range(2):
-        delivered = await deliver_github_event(monkeypatch, "merge_group", event)
-        assert delivered.work == ("wake_merge_queue",)
-    job = await jobs.get(f"merge-queue-native-wakeup:{original.id}:{original.bound_routing_id}")
+        delivered = await deliver_github_event(monkeypatch, event_type, event)
+        if event_type == "workflow_run":
+            assert not delivered.facts.allowed
+            record.assert_not_awaited()
+        else:
+            assert delivered.work == ("wake_merge_queue",)
+    job = await jobs.get(key)
     assert job is not None and runtime.RUNTIME is not None
     await runtime.RUNTIME.reconcile(QueueJob.model_validate(job.payload))
     current = await MergeQueue.load(original.id, original.bound_routing_id)
@@ -2098,6 +2131,12 @@ async def test_native_runtime_recovers_publication_without_revoking_verified_suc
                 return httpx2.Response(report_status)
             if body["state"] == "success":
                 return httpx2.Response(report_status)
+            if (
+                fault == "main_advance"
+                and body["state"] == "in_progress"
+                and (body.get("acceptance") or {}).get("base_sha") == "e" * 40
+            ):
+                return httpx2.Response(409)
         elif fault == "rejected_dispatch_cleanup" and len(sent) == 1:
             return httpx2.Response(409)
         elif fault == "dispatch_raced_main" and len(sent) == 1:
@@ -2426,7 +2465,9 @@ async def test_native_runtime_recovers_publication_without_revoking_verified_suc
         assert original["acceptance"]["base_sha"] == "d" * 40
         repo.native_queue.return_value = native_snapshot((1, 2, 3, 4, 5, 6), main="e" * 40)
         await reconcile()
-        accepted = json.loads(sent[-1].content)["acceptance"]
+        report = json.loads(sent[-1].content)
+        assert report["state"] == "success"
+        accepted = report["acceptance"]
         assert accepted["base_sha"] == "e" * 40
         assert accepted["candidate_sha"] != original["acceptance"]["candidate_sha"]
         assert len([r for r in sent if r.url.path.endswith("/dispatch")]) == 1

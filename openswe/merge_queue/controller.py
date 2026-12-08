@@ -147,7 +147,9 @@ class QueueController:
 CONTROLLER: QueueController | None = None
 
 
-async def wake_native_queue(payload: Mapping[str, object]) -> bool:
+async def wake_native_queue(
+    payload: Mapping[str, object], *, validation_completed: bool = False
+) -> bool:
     controller = CONTROLLER
     if controller is None or controller.config.mode != "native":
         return False
@@ -166,14 +168,20 @@ async def wake_native_queue(payload: Mapping[str, object]) -> bool:
         return False
     queue = controller.queue
     # Events only wake a live read; old payloads never overwrite the observed queue.
-    await jobs.schedule(
-        runtime.JOB_KIND,
-        runtime.QueueJob(queue_id=queue.id, routing_id=queue.bound_routing_id).model_dump(
-            mode="json"
-        ),
-        key=f"merge-queue-native-wakeup:{queue.id}:{queue.bound_routing_id}",
-        replace=False,
+    job = runtime.QueueJob(
+        queue_id=queue.id, routing_id=queue.bound_routing_id, retry_on_busy=validation_completed
     )
+    if validation_completed:
+        await jobs.coalesce(
+            runtime.JOB_KIND, job.model_dump(mode="json"), key=job.validation_wakeup_key
+        )
+    else:
+        await jobs.schedule(
+            runtime.JOB_KIND,
+            job.model_dump(mode="json"),
+            key=f"merge-queue-native-wakeup:{queue.id}:{queue.bound_routing_id}",
+            replace=False,
+        )
     return True
 
 

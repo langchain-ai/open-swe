@@ -12,6 +12,7 @@ from typing import Final
 
 from runtime_api.github import GitHubDeliveryFacts, GitHubWorkName
 
+from openswe.merge_queue.validation_contract import ValidationDispatch
 from openswe.webhooks.common import (
     GH_PR_AGENT_STATE_ACTIONS,
     GH_PR_FIRST_REVIEW_ACTIONS,
@@ -47,7 +48,9 @@ def delivery_work(
         return ("wake_merge_queue",)
     action = str(payload.get("action") or "")
     work: list[GitHubWorkName] = []
-    if event in {"push", "pull_request", "pull_request_review"}:
+    if event in {"push", "pull_request", "pull_request_review"} or (
+        ValidationDispatch.matches_completion(event, payload)
+    ):
         work.append("wake_merge_queue")
     if event == "pull_request":
         return (*work, *_pull_request(action, facts))
