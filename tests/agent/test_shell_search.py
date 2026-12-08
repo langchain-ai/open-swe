@@ -1,6 +1,7 @@
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from deepagents.middleware.subagents import GENERAL_PURPOSE_SUBAGENT
 
 from openswe import reviewer
 from openswe.dashboard.settings import Settings
@@ -50,6 +51,8 @@ async def test_the_scouts_subagent_only_reads(saved_thread_scope: dict[str, obje
         "walkthrough_split_hunks",
         "walkthrough_move_to_other",
     } & set(subagent.tools)
+    assert subagent.description != GENERAL_PURPOSE_SUBAGENT["description"]
+    assert subagent.system_prompt != GENERAL_PURPOSE_SUBAGENT["system_prompt"]
 
 
 @pytest.mark.parametrize("kind", _PLANNERS)

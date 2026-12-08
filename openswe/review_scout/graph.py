@@ -330,8 +330,8 @@ async def review_scout_catalog(config: RunnableConfig, surface: ToolSurface) -> 
     surface.subagents = [
         SurfaceSubagent(
             name=GENERAL_PURPOSE_SUBAGENT["name"],
-            description=GENERAL_PURPOSE_SUBAGENT["description"],
-            system_prompt=GENERAL_PURPOSE_SUBAGENT["system_prompt"],
+            description=prompt("review-scout/subagent-description"),
+            system_prompt=prompt("review-scout/subagent"),
             tools=(walkthrough_read.__name__,),
         )
     ]
