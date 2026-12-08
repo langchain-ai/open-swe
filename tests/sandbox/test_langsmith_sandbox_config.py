@@ -296,3 +296,73 @@ async def test_service_url_asks_for_a_workspace_grant(
     )
     assert request.headers["X-API-Key"] == "lsv2-key"
     assert json.loads(request.content) == {"port": 3000, "access": "workspace"}
+
+
+@pytest.mark.asyncio
+async def test_sandbox_calls_go_to_the_sandbox_langsmith(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sandboxes may live in another LangSmith than the one people sign in to."""
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(
+            200,
+            json={
+                "browser_url": "https://l-abc.sandbox.example/",
+                "service_url": "https://l-abc.sandbox.example/",
+                "access": "workspace",
+            },
+        )
+
+    monkeypatch.setenv("LANGSMITH_ENDPOINT", "http://localhost:1980/api")
+    monkeypatch.setenv("LANGSMITH_API_KEY", "local-key")
+    monkeypatch.setenv("LANGSMITH_SANDBOX_ENDPOINT", "https://dev.api.smith.langchain.com")
+    monkeypatch.setenv("LANGSMITH_SANDBOX_API_KEY", "hosted-key")
+    monkeypatch.setenv("LANGSMITH_WORKSPACE_ID", "local-workspace")
+    monkeypatch.setenv("LANGSMITH_SANDBOX_WORKSPACE_ID", "hosted-workspace")
+    _serve(monkeypatch, handler)
+
+    await create_workspace_service_url("sandbox-1", 3000)
+
+    assert str(requests[0].url) == (
+        "https://dev.api.smith.langchain.com/v2/sandboxes/boxes/sandbox-1/service-url"
+    )
+    assert requests[0].headers["X-API-Key"] == "hosted-key"
+    assert requests[0].headers["X-Tenant-Id"] == "hosted-workspace"
+
+
+@pytest.mark.asyncio
+async def test_sandboxes_are_created_in_the_sandbox_workspace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clients: list[dict[str, object]] = []
+
+    class _Client:
+        def __init__(self, **kwargs: object) -> None:
+            clients.append(kwargs)
+
+        async def __aenter__(self) -> _Client:
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            return None
+
+        async def create_sandbox(self, **_: object) -> MagicMock:
+            return MagicMock()
+
+    monkeypatch.setenv("LANGSMITH_SANDBOX_ENDPOINT", "https://dev.api.smith.langchain.com")
+    monkeypatch.setenv("LANGSMITH_SANDBOX_WORKSPACE_ID", "hosted-workspace")
+    monkeypatch.setattr(langsmith_provider, "AsyncSandboxClient", _Client)
+    monkeypatch.setattr(langsmith_provider, "TimeoutLangSmithSandbox", MagicMock())
+
+    await LangSmithProvider(api_key="hosted-key").get_or_create()
+
+    assert clients == [
+        {
+            "api_key": "hosted-key",
+            "api_endpoint": "https://dev.api.smith.langchain.com/v2/sandboxes",
+            "headers": {"X-Tenant-Id": "hosted-workspace"},
+        }
+    ]

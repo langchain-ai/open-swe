@@ -536,7 +536,9 @@ async def create_workspace_service_url(sandbox_id: str, port: int) -> str:
 def get_async_sandbox_client() -> AsyncSandboxClient:
     """Build an ``AsyncSandboxClient`` from the resolved sandbox LangSmith credentials."""
     api = SandboxAPI.from_env()
-    return AsyncSandboxClient(api_key=api.api_key, api_endpoint=api.endpoint)
+    return AsyncSandboxClient(
+        api_key=api.api_key, api_endpoint=api.endpoint, headers=api.workspace_headers
+    )
 
 
 async def capture_snapshot_with_tag(
@@ -990,9 +992,9 @@ class LangSmithProvider(SandboxProvider):
         api = SandboxAPI.from_env()
         self._api_key = api_key or api.api_key
         self._api_endpoint = api.endpoint
+        self._headers = api.workspace_headers
         if not self._api_key:
-            msg = "LANGSMITH_API_KEY not set"
-            raise ValueError(msg)
+            raise ValueError(SandboxAPI.MISSING_KEY)
 
     @classmethod
     def validate_startup_config(cls) -> None:
@@ -1048,7 +1050,7 @@ class LangSmithProvider(SandboxProvider):
             msg = f"Received unsupported arguments: {list(kwargs.keys())}"
             raise TypeError(msg)
         async with AsyncSandboxClient(
-            api_key=self._api_key, api_endpoint=self._api_endpoint
+            api_key=self._api_key, api_endpoint=self._api_endpoint, headers=self._headers
         ) as client:
             if sandbox_id:
                 sandbox = await _reuse_existing_sandbox(client, sandbox_id)

@@ -100,6 +100,9 @@ SLACK_BOT_USER_ID=""            # the bot's member id (bot profile → ⋮ → C
 SLACK_BOT_USERNAME=""           # the bot's handle, e.g. robin_you
 SLACK_PUBLIC_BASE_URL="https://<name>.ngrok-free.dev"  # your existing domain from step 3; used by Slack OAuth and the admin manifest
 SANDBOX_PUBLIC_BASE_URL="https://<name>.ngrok-free.dev"  # the same domain; LangSmith's sandbox proxy calls back there for GitHub credentials
+LANGSMITH_SANDBOX_ENDPOINT=""   # optional: the LangSmith whose sandboxes the backend uses; defaults to LANGSMITH_ENDPOINT
+LANGSMITH_SANDBOX_API_KEY=""    # optional: a key in that LangSmith; defaults to LANGSMITH_API_KEY
+LANGSMITH_SANDBOX_WORKSPACE_ID="" # optional: the workspace there; defaults to the key's own
 
 TOKEN_ENCRYPTION_KEY=""         # openssl rand -base64 32  (encrypts stored GitHub and Slack tokens)
 DASHBOARD_JWT_SECRET=""         # openssl rand -hex 32     (signs the session cookie and OAuth state)
@@ -113,6 +116,7 @@ REMOTE_RUNTIME_TOKEN_SECRET=""  # openssl rand -hex 32     (signs the run tokens
 
 Every Robin thread runs its model loop on Managed Deep Agents, from the project in `mda/`.
 Locally that is `make dev-mda` on port 2025, which reads its own `mda/.env`: set `OPEN_SWE_BACKEND_URL=http://localhost:2024` there, plus `LANGSMITH_API_KEY` and the same model key as above ([mda/README.md](../mda/README.md#run-locally)).
+When the backend's sandboxes live in another LangSmith (`LANGSMITH_SANDBOX_ENDPOINT` above), set the same `LANGSMITH_SANDBOX_ENDPOINT`, `LANGSMITH_SANDBOX_API_KEY` and `LANGSMITH_SANDBOX_WORKSPACE_ID` in `mda/.env` too, so MDA opens each thread's sandbox there.
 
 `LANGGRAPH_URL` defaults to `http://localhost:2024`, and `DASHBOARD_BASE_URL` / `DASHBOARD_API_BASE_URL` default to it, so none of the three is needed locally.
 Keep them on localhost when setting `SLACK_PUBLIC_BASE_URL` and `SANDBOX_PUBLIC_BASE_URL` to the tunnel.

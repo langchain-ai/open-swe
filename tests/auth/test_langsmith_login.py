@@ -229,6 +229,9 @@ async def langsmith_client(registry_db, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("LANGSMITH_OAUTH_CLIENT_SECRET", "test-client-secret")
     monkeypatch.setenv("LANGSMITH_API_KEY", "deployment-key")
     monkeypatch.setenv("LANGSMITH_ENDPOINT", ISSUER)
+    # Sign-in stays on LANGSMITH_ENDPOINT when sandboxes live in another LangSmith.
+    monkeypatch.setenv("LANGSMITH_SANDBOX_ENDPOINT", "https://sandboxes.invalid")
+    monkeypatch.setenv("LANGSMITH_SANDBOX_API_KEY", "sandbox-key")
     monkeypatch.setenv("ALLOWED_GITHUB_USERS", "alice")
     monkeypatch.setenv("ALLOWED_GITHUB_ORGS", "")
     server = LangSmithServer()

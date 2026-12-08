@@ -576,6 +576,24 @@ ENV.var(
 )
 ENV.var("SANDBOX_EXECUTE_CLIENT_GRACE_SECONDS", "Client-side grace past a command's own timeout.")
 ENV.var(
+    "LANGSMITH_SANDBOX_ENDPOINT",
+    "LangSmith API endpoint whose sandboxes the backend creates and opens, and whose keys it "
+    "verifies sandbox proxy callbacks with; defaults to LANGSMITH_ENDPOINT. Set it, with "
+    "LANGSMITH_SANDBOX_API_KEY, to run sandboxes in a hosted LangSmith while people sign in "
+    "to another, such as a local one.",
+)
+ENV.var(
+    "LANGSMITH_SANDBOX_API_KEY",
+    "LangSmith API key for the sandboxes at LANGSMITH_SANDBOX_ENDPOINT; defaults to "
+    "LANGSMITH_API_KEY.",
+    secret=True,
+)
+ENV.var(
+    "LANGSMITH_SANDBOX_WORKSPACE_ID",
+    "LangSmith workspace for the sandboxes at LANGSMITH_SANDBOX_ENDPOINT; without it, sandbox "
+    "calls go to LANGSMITH_SANDBOX_API_KEY's own workspace.",
+)
+ENV.var(
     "EXECUTION_SNAPSHOT_PREFIX",
     "Prefix for execution image snapshot names.",
     default="openswe",

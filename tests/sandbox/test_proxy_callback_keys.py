@@ -32,6 +32,18 @@ async def test_reads_the_sandbox_callback_keys(monkeypatch: pytest.MonkeyPatch) 
     served.assert_awaited_once_with(_CALLBACK_KEYS)
 
 
+async def test_reads_the_callback_keys_of_the_sandbox_langsmith(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LANGSMITH_SANDBOX_ENDPOINT", "https://sandboxes.invalid")
+    served = AsyncMock(return_value=True)
+    monkeypatch.setattr(SandboxProxyCallback, "_jwks_served", served)
+
+    verifier = await SandboxProxyCallback._callback_verifier()
+
+    assert verifier._jwks_url == "https://sandboxes.invalid/v2/sandboxes/jwks.json"
+
+
 async def test_reads_the_platform_jwks_until_langsmith_serves_the_callback_keys(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

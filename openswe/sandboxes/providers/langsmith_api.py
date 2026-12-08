@@ -4,7 +4,7 @@ Kept apart from the LangSmith provider so the dashboard can call the API without
 importing the agent stack the provider's sandbox backend pulls in.
 """
 
-from typing import Literal, Self
+from typing import Final, Literal, Self
 
 import httpx2
 
@@ -16,16 +16,30 @@ _SANDBOX_API_SUFFIX = "/v2/sandboxes"
 
 
 class SandboxAPI:
-    """Where the LangSmith API is, and the key this deployment calls it with."""
+    """Where the LangSmith sandbox API is, and the key and workspace this deployment calls
+    it with."""
 
-    def __init__(self, root: str, api_key: str | None) -> None:
+    MISSING_KEY: Final = "LANGSMITH_SANDBOX_API_KEY or LANGSMITH_API_KEY not set"
+
+    def __init__(self, root: str, api_key: str | None, workspace_id: str | None = None) -> None:
         self.api_root = root.rstrip("/").removesuffix(_SANDBOX_API_SUFFIX)
         self.api_key = api_key
+        self.workspace_id = workspace_id
 
     @classmethod
     def from_env(cls) -> Self:
-        """The API ``LANGSMITH_ENDPOINT`` names, with ``LANGSMITH_API_KEY``."""
-        return cls(ENV.LANGSMITH_ENDPOINT.get(), ENV.LANGSMITH_API_KEY.optional())
+        """The API ``LANGSMITH_SANDBOX_ENDPOINT`` names, with ``LANGSMITH_SANDBOX_API_KEY``
+        in ``LANGSMITH_SANDBOX_WORKSPACE_ID``.
+
+        The endpoint and key fall back to the LangSmith people sign in to
+        (``LANGSMITH_ENDPOINT``, ``LANGSMITH_API_KEY``), so sandboxes can live in another
+        LangSmith deployment; without a workspace, calls go to the key's own.
+        """
+        return cls(
+            ENV.LANGSMITH_SANDBOX_ENDPOINT.optional() or ENV.LANGSMITH_ENDPOINT.get(),
+            ENV.LANGSMITH_SANDBOX_API_KEY.optional() or ENV.LANGSMITH_API_KEY.optional(),
+            ENV.LANGSMITH_SANDBOX_WORKSPACE_ID.optional(),
+        )
 
     @property
     def endpoint(self) -> str:
@@ -46,12 +60,16 @@ class SandboxAPI:
         """
         return f"{self.endpoint}/jwks.json"
 
+    @property
+    def workspace_headers(self) -> dict[str, str]:
+        """The header scoping calls to ``workspace_id``, or none for the key's own."""
+        return {"X-Tenant-Id": self.workspace_id} if self.workspace_id else {}
+
     def headers(self) -> dict[str, str]:
         """Headers that authenticate this deployment to the sandbox API, sockets included."""
         if not self.api_key:
-            msg = "LANGSMITH_API_KEY not set"
-            raise ValueError(msg)
-        return {"X-API-Key": self.api_key}
+            raise ValueError(self.MISSING_KEY)
+        return {"X-API-Key": self.api_key, **self.workspace_headers}
 
     async def request(
         self,
