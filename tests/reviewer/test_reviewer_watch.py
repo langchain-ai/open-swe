@@ -251,6 +251,76 @@ async def test_push_event_skips_when_pr_diff_unchanged_since_last_review(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["pr_head", "fork_stale_pr_head", "raced_thread_head", "restored_after_unpublished"]
+)
+async def test_unchanged_push_guards_stale_deliveries_but_allows_patch_restore(
+    case: str,
+) -> None:
+    payload = _push_payload(ref="refs/heads/feat-x", after="b" * 40, repo_id=123)
+    pr = {
+        "number": 7,
+        "html_url": "https://github.com/lc/repo/pull/7",
+        "title": "T",
+        "head": {
+            "sha": "c" * 40 if case == "pr_head" else "b" * 40,
+            "ref": "feat-x",
+            "repo": {"id": 456 if case == "fork_stale_pr_head" else 123},
+        },
+        "base": {"sha": "basesha", "ref": "main"},
+    }
+    initial = {
+        "kind": "reviewer",
+        "watch": True,
+        "last_reviewed_sha": "a" * 40,
+        "head_sha": "a" * 40 if case == "raced_thread_head" else "c" * 40,
+    }
+    later = {**initial, "head_sha": "c" * 40}
+    set_metadata = AsyncMock()
+    link_review = AsyncMock()
+
+    with (
+        patch.object(PublishedAssessment, "latest", AsyncMock(return_value=None)),
+        patch("openswe.github.webhook.PullRequest.link_review", link_review),
+        patch("openswe.github.webhook.Walkthrough.carry_forward", AsyncMock()),
+        patch("openswe.webhooks.common.enforce_public_repo_org_gate", AsyncMock(return_value=None)),
+        patch("openswe.webhooks.common.is_repo_auto_review_enabled", AsyncMock(return_value=True)),
+        patch(
+            "openswe.webhooks.common.get_github_app_installation_token_with_expiry",
+            AsyncMock(return_value=("t", None)),
+        ),
+        patch("openswe.webhooks.common.fetch_open_pr_for_branch", AsyncMock(return_value=pr)),
+        patch(
+            "openswe.github.pull_request_status.PullRequestClient.head_sha",
+            AsyncMock(return_value="c" * 40),
+        ),
+        patch(
+            "openswe.webhooks.common.get_thread_metadata_safe",
+            AsyncMock(side_effect=[initial, later]),
+        ),
+        patch(
+            "openswe.webhooks.common.is_pr_diff_unchanged_since_last_review",
+            AsyncMock(return_value=True),
+        ),
+        patch("openswe.webhooks.common.set_reviewer_thread_metadata", set_metadata),
+        patch("openswe.webhooks.common.create_review_check_run", AsyncMock(return_value=None)),
+    ):
+        if case == "fork_stale_pr_head":
+            await github_webhooks.process_github_pr_synchronize({**payload, "pull_request": pr})
+        else:
+            await github_webhooks.process_github_push_event(payload)
+
+    if case == "restored_after_unpublished":
+        link_review.assert_awaited_once()
+        set_metadata.assert_awaited_once()
+        assert set_metadata.await_args is not None
+        assert set_metadata.await_args.kwargs["head_sha"] == "b" * 40
+    else:
+        link_review.assert_not_awaited()
+        set_metadata.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("fork", [False, True])
 @pytest.mark.parametrize("approval_mode,unchanged_diff", [("off", False), ("approve", True)])
 async def test_head_update_triggers_re_review_run_when_watching(

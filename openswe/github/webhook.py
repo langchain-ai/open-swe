@@ -887,13 +887,61 @@ async def _process_github_head_update(
             ).configured
         )
     ):
+        live_head = pull_request.head_sha
+        if event_type == "pull_request":
+            try:
+                async with GitHubClient.connect(token=app_token) as github:
+                    live_head = (
+                        await github.repo(repo_config["owner"], repo_config["name"])
+                        .pull_request(pr_number)
+                        .head_sha()
+                    )
+            except httpx2.HTTPError, ValueError:
+                common.logger.warning(
+                    "Could not verify live PR head for fork push to %s; skipping carry-forward",
+                    head_ref,
+                    exc_info=True,
+                )
+                return
+        if live_head and live_head not in {head_sha, last_reviewed_sha}:
+            common.logger.info(
+                "Push to %s ignored: PR head already moved to %s",
+                head_ref,
+                live_head,
+            )
+            return
+        initial_head = metadata.get("head_sha")
+        latest_metadata = await common.get_thread_metadata_safe(thread_id)
+        latest_head = latest_metadata.get("head_sha") if isinstance(latest_metadata, dict) else None
+        latest_reviewed = (
+            latest_metadata.get("last_reviewed_sha") if isinstance(latest_metadata, dict) else None
+        )
+        if (
+            isinstance(latest_head, str)
+            and latest_head
+            and latest_head != initial_head
+            and latest_head != head_sha
+        ) or (
+            isinstance(latest_reviewed, str)
+            and latest_reviewed
+            and latest_reviewed != last_reviewed_sha
+        ):
+            common.logger.info(
+                "Push to %s ignored: reviewer thread already moved past %s",
+                head_ref,
+                last_reviewed_sha,
+            )
+            return
         await PullRequest(
             owner=repo_config["owner"], repo=repo_config["name"], number=pr_number
         ).link_review(reviewer_thread_id=thread_id, head_sha=head_sha)
         if previous_assessment is not None and previous_assessment.head_sha == last_reviewed_sha:
             await previous_assessment.model_copy(update={"head_sha": head_sha}).save()
         await common.set_reviewer_thread_metadata(
-            thread_id, last_reviewed_sha=head_sha, last_reviewed_base_sha=base_sha
+            thread_id,
+            head_sha=head_sha,
+            last_reviewed_sha=head_sha,
+            last_reviewed_base_sha=base_sha,
         )
         try:
             await Walkthrough.carry_forward(

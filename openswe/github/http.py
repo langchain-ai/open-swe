@@ -1318,6 +1318,28 @@ class RepoClient:
                     found[path] = blob["text"]
         return found
 
+    async def blob_oids(self, specs: Sequence[tuple[str, str]]) -> dict[tuple[str, str], str]:
+        """Git blob OIDs for ``(ref, path)`` pairs present as blobs, read in batched GraphQL."""
+        unique = list(dict.fromkeys(specs))
+        found: dict[tuple[str, str], str] = {}
+        for start in range(0, len(unique), _FILES_PER_QUERY):
+            batch = unique[start : start + _FILES_PER_QUERY]
+            params = "".join(f",$e{i}:String!" for i in range(len(batch)))
+            fields = "".join(
+                f"f{i}:object(expression:$e{i}){{...on Blob{{oid}}}}" for i in range(len(batch))
+            )
+            data = await self.graphql(
+                f"query($owner:String!,$repo:String!{params})"
+                f"{{repository(owner:$owner,name:$repo){{{fields}}}}}",
+                {f"e{i}": f"{ref}:{path}" for i, (ref, path) in enumerate(batch)},
+            )
+            repository = data.get("repository") or {}
+            for i, spec in enumerate(batch):
+                blob = repository.get(f"f{i}")
+                if isinstance(blob, Mapping) and isinstance(blob.get("oid"), str):
+                    found[spec] = blob["oid"]
+        return found
+
     async def read_dir(self, path: str, ref: str | None) -> dict[str, str | None]:
         """Text of each file directly in ``path`` at ``ref`` (the default branch when ``None``).
 

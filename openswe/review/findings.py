@@ -480,7 +480,7 @@ async def resolve_review_head_sha(thread_id: str, cfg: RunConfig) -> str:
     carries no head (first review, eval, tests).
     """
     config_head = cfg.head_sha or ""
-    if not thread_id:
+    if not thread_id or cfg.reviewer_event == "preview_ready":
         return config_head
     metadata = await get_thread_metadata(thread_id)
     meta_head = metadata.get("head_sha")
@@ -1041,8 +1041,30 @@ async def append_finding(thread_id: str, finding: Finding) -> AppendFindingResul
             if existing.get("status", "open") != "open":
                 continue
             if _current_fingerprint(existing) == fingerprint:
+                changed = False
+                unpublished = (
+                    not comment_ids_for_finding(existing)
+                    and review_id_for_finding(existing) is None
+                    and not is_surfaced(existing)
+                )
+                if unpublished:
+                    new_sha = finding.get("last_confirmed_sha")
+                    if new_sha and existing.get("last_confirmed_sha") != new_sha:
+                        existing["last_confirmed_sha"] = new_sha
+                        changed = True
+                    if existing.get("in_diff") != finding.get("in_diff"):
+                        existing["in_diff"] = finding["in_diff"]
+                        changed = True
+                    if finding.get("diff_hunk") and existing.get("diff_hunk") != finding.get(
+                        "diff_hunk"
+                    ):
+                        existing["diff_hunk"] = finding["diff_hunk"]
+                        changed = True
+                    if existing.get("suggestion") != finding.get("suggestion"):
+                        existing["suggestion"] = finding["suggestion"]
+                        changed = True
                 captured["finding"] = existing
-                return False
+                return changed
         findings.append(finding)
         captured["finding"] = finding
         return True

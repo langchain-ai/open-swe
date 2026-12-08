@@ -155,6 +155,12 @@ def _isolate_publish_review_pr_state() -> Iterator[None]:
         patch.object(ApprovalWithdrawal, "queue", autospec=True),
         patch("openswe.review.approval_withdrawal.queue.cancel", AsyncMock()),
         patch("openswe.tools.publish_review._withdraw_open_swe_change_requests", AsyncMock()),
+        patch("openswe.tools.publish_review.fetch_pr_diff", AsyncMock(return_value=None)),
+        patch(
+            "openswe.github.pull_request_status.PullRequestClient.head_sha",
+            AsyncMock(return_value=""),
+        ),
+        patch.object(RepoClient, "blob_oids", AsyncMock(return_value={})),
         patch(
             "openswe.tools.publish_review.resolve_review_head_sha",
             AsyncMock(
@@ -995,29 +1001,49 @@ async def test_publish_review_backfills_from_threads_when_review_comments_are_em
 
 
 @pytest.mark.asyncio
-async def test_re_review_only_posts_current_head_unpublished_findings() -> None:
+async def test_re_review_posts_new_and_unchanged_carried_over_findings() -> None:
     from openswe.tools.publish_review import _publish_review_async
 
-    old = _f(id="f_old", first_seen_sha="oldsha", file="old.py")
+    posted = _f(id="f_posted", first_seen_sha="oldsha", file="posted.py", github_review_id=500)
+    shifted = _f(id="f_shifted", first_seen_sha="oldsha", file="shifted.py")
+    left_old = _f(id="f_left", first_seen_sha="oldsha", side="LEFT", file="carried.py")
+    reconfirmed = _f(
+        id="f_reconfirmed", first_seen_sha="oldsha", last_confirmed_sha="newsha", file="shifted.py"
+    )
+    carried = _f(id="f_carried", first_seen_sha="oldsha", file="carried.py")
     new = _f(id="f_new", first_seen_sha="newsha", file="new.py")
-    findings = [old, new]
+    findings = [posted, shifted, left_old, reconfirmed, carried, new]
     post_review = AsyncMock(return_value={"id": 888})
     fetch_comments = AsyncMock(
         return_value=[
             {
-                "id": 303,
-                "path": "new.py",
+                "id": 301,
+                "path": "shifted.py",
                 "line": 10,
-                "body": render_inline_comment_body(new),
-            }
+                "body": render_inline_comment_body(reconfirmed),
+            },
+            {
+                "id": 302,
+                "path": "carried.py",
+                "line": 10,
+                "body": render_inline_comment_body(carried),
+            },
+            {"id": 303, "path": "new.py", "line": 10, "body": render_inline_comment_body(new)},
         ]
     )
+    oids = {
+        ("oldsha", "carried.py"): "same-blob",
+        ("newsha", "carried.py"): "same-blob",
+        ("oldsha", "shifted.py"): "old-blob",
+        ("newsha", "shifted.py"): "new-blob",
+    }
 
     with (
         patch("openswe.tools.publish_review.get_thread_id_from_runtime", return_value="tid"),
         patch("openswe.tools.publish_review.list_findings_async", AsyncMock(return_value=findings)),
         patch("openswe.tools.publish_review.post_pull_request_review", post_review),
         patch("openswe.tools.publish_review.fetch_review_comments", fetch_comments),
+        patch.object(RepoClient, "blob_oids", AsyncMock(return_value=oids)),
         patch(
             "openswe.tools.publish_review._resolve_threads_for_resolved_findings",
             new_callable=AsyncMock,
@@ -1035,12 +1061,18 @@ async def test_re_review_only_posts_current_head_unpublished_findings() -> None:
         )
 
     assert result["success"] is True
-    assert result["surfaced_count"] == 1
+    assert result["surfaced_count"] == 3
     assert post_review.await_args is not None
     inline_comments = post_review.await_args.kwargs["inline_comments"]
-    assert [comment["path"] for comment in inline_comments] == ["new.py"]
-    assert old["github_review_id"] is None
-    assert new["github_review_id"] == 888
+    assert [comment["path"] for comment in inline_comments] == [
+        "carried.py",
+        "new.py",
+        "shifted.py",
+    ]
+    assert shifted["github_review_id"] is None
+    assert left_old["github_review_id"] is None
+    assert reconfirmed["github_review_comment_ids"] == [301]
+    assert carried["github_review_comment_ids"] == [302]
     assert new["github_review_comment_ids"] == [303]
 
 
@@ -1646,27 +1678,29 @@ async def test_approval_publication_handles_github_rejections(
 
 
 @pytest.mark.asyncio
-async def test_publish_review_fetches_pr_diff_when_diff_line_set_missing() -> None:
-    """Reviewer runs clear ``diff_line_set`` from config before the agent
-    starts, so the publish-time retry path must fall back to fetching the
-    PR's unified diff on demand and recomputing the line set — otherwise no
-    finding is ever droppable and the retry surfaces empty
-    ``unresolvable_findings`` for the reachable production case."""
+@pytest.mark.parametrize("live_head", ["sha", "moved_sha"])
+async def test_publish_review_fetches_live_diff_and_detects_moved_head_on_422(
+    live_head: str,
+) -> None:
     from openswe.tools.publish_review import _publish_review_async
 
     findings = [
         _f(id="f_good", severity="high", file="in_diff.py", start_line=10, end_line=10),
         _f(id="f_bad", severity="high", file="not_in_diff.py", start_line=99, end_line=99),
     ]
+    stale_state = {
+        "diff_line_set": {
+            "in_diff.py": {"RIGHT": {10}, "LEFT": set()},
+            "not_in_diff.py": {"RIGHT": {99}, "LEFT": set()},
+        }
+    }
     first_response = {
         "_error": "HTTP 422: ...",
         "_error_kind": "unresolved_anchor",
         "_raw_errors": ["Path could not be resolved"],
         "_status": 422,
     }
-    retry_response = {"id": 9999}
-    post_review = AsyncMock(side_effect=[first_response, retry_response])
-
+    post_review = AsyncMock(side_effect=[first_response, {"id": 9999}])
     pr_diff = (
         "diff --git a/in_diff.py b/in_diff.py\n"
         "--- a/in_diff.py\n"
@@ -1676,35 +1710,23 @@ async def test_publish_review_fetches_pr_diff_when_diff_line_set_missing() -> No
     )
 
     with (
-        patch(
-            "openswe.run_config.get_config",
-            return_value={"configurable": {"thread_id": "tid"}},
-        ),
+        patch("openswe.run_config.get_config", return_value={"configurable": {"thread_id": "tid"}}),
         patch("openswe.tools.publish_review.get_thread_id_from_runtime", return_value="tid"),
-        patch(
-            "openswe.tools.publish_review.list_findings_async",
-            AsyncMock(return_value=findings),
-        ),
+        patch("openswe.tools.publish_review.list_findings_async", AsyncMock(return_value=findings)),
         patch("openswe.tools.publish_review.post_pull_request_review", post_review),
+        patch("openswe.tools.publish_review.fetch_pr_diff", AsyncMock(return_value=pr_diff)),
         patch(
-            "openswe.tools.publish_review.fetch_pr_diff",
-            AsyncMock(return_value=pr_diff),
+            "openswe.github.pull_request_status.PullRequestClient.head_sha",
+            AsyncMock(return_value=live_head),
         ),
         patch("openswe.tools.publish_review.fetch_review_comments", AsyncMock(return_value=[])),
         patch(
             "openswe.tools.publish_review._resolve_threads_for_resolved_findings",
-            new_callable=AsyncMock,
-            return_value=0,
+            AsyncMock(return_value=0),
         ),
-        patch(
-            "openswe.tools.publish_review._store_thread_ids_on_findings",
-            new_callable=AsyncMock,
-        ),
-        patch("openswe.tools.publish_review.set_reviewer_thread_metadata", new_callable=AsyncMock),
-        patch(
-            "openswe.tools.publish_review._maybe_post_slack_completion_reply",
-            new_callable=AsyncMock,
-        ),
+        patch("openswe.tools.publish_review._store_thread_ids_on_findings", AsyncMock()),
+        patch("openswe.tools.publish_review.set_reviewer_thread_metadata", AsyncMock()),
+        patch("openswe.tools.publish_review._maybe_post_slack_completion_reply", AsyncMock()),
     ):
         result = await _publish_review_async(
             owner="o",
@@ -1713,13 +1735,21 @@ async def test_publish_review_fetches_pr_diff_when_diff_line_set_missing() -> No
             head_sha="sha",
             token="t",
             is_re_review=False,
+            state=stale_state,
         )
 
-    assert post_review.await_count == 2
-    retry_inline = post_review.await_args_list[1].kwargs["inline_comments"]
-    assert {c["path"] for c in retry_inline} == {"in_diff.py"}
-    assert result["success"] is True
     assert result["unresolvable_findings"] == ["f_bad"]
+    if live_head == "sha":
+        assert post_review.await_count == 2
+        assert {c["path"] for c in post_review.await_args_list[1].kwargs["inline_comments"]} == {
+            "in_diff.py"
+        }
+        assert result["success"] is True
+    else:
+        assert post_review.await_count == 1
+        assert result["success"] is False
+        assert result["error_kind"] == "head_superseded"
+        assert result["live_head_sha"] == "moved_sha"
 
 
 class _GitHubWithPendingReview:

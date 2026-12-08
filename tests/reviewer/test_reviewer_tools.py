@@ -121,6 +121,22 @@ async def test_add_finding_uses_resolved_head_sha_for_provenance() -> None:
     assert captured[0]["last_confirmed_sha"] == "freshhead"
 
 
+async def test_resolve_review_head_sha_keeps_config_head_for_preview_ready() -> None:
+    from openswe.review.findings import resolve_review_head_sha
+    from openswe.run_config import RunConfig
+
+    with patch(
+        "openswe.review.findings.get_thread_metadata",
+        AsyncMock(return_value={"head_sha": "stale_head"}),
+    ) as get_meta:
+        sha = await resolve_review_head_sha(
+            "tid-1", RunConfig(head_sha="preview_head", reviewer_event="preview_ready")
+        )
+
+    assert sha == "preview_head"
+    get_meta.assert_not_awaited()
+
+
 async def test_resolve_finding_thread_resolves_all_known_threads() -> None:
     finding = {
         "id": "f1",

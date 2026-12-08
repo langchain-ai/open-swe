@@ -207,6 +207,32 @@ async def test_finding_events_capture_changes_without_duplicate_or_noop_events()
 
 
 @pytest.mark.usefixtures("registry_db")
+async def test_append_finding_refreshes_last_confirmed_sha_for_unpublished_duplicate() -> None:
+    with patch("openswe.review.findings.get_client", return_value=_metadata_client()):
+        first = await append_finding(
+            "tid",
+            _f(id="f_a", first_seen_sha="sha_1", last_confirmed_sha="sha_1", suggestion="fix v1"),
+        )
+        second = await append_finding(
+            "tid",
+            _f(id="f_b", first_seen_sha="sha_2", last_confirmed_sha="sha_2", suggestion="fix v2"),
+        )
+        third = await append_finding(
+            "tid",
+            _f(id="f_c", first_seen_sha="sha_3", last_confirmed_sha="sha_3", suggestion=None),
+        )
+
+    assert first["created"] is True
+    assert second["created"] is False
+    assert second["finding"]["id"] == "f_a"
+    assert second["finding"]["first_seen_sha"] == "sha_1"
+    assert second["finding"]["last_confirmed_sha"] == "sha_2"
+    assert second["finding"]["suggestion"] == "fix v2"
+    assert third["finding"]["last_confirmed_sha"] == "sha_3"
+    assert third["finding"]["suggestion"] is None
+
+
+@pytest.mark.usefixtures("registry_db")
 @pytest.mark.parametrize("status", ["success", "error", "timeout", "interrupted"])
 @pytest.mark.parametrize(("carried", "closed"), [(False, False), (True, False), (False, True)])
 async def test_review_run_events_are_linked_and_deduplicated(

@@ -3,7 +3,7 @@
 import asyncio
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Annotated, Any
 from uuid import uuid7
 
@@ -232,8 +232,24 @@ async def publish_review(
     if not head_sha:
         return {"success": False, "error": "Missing head_sha in run config"}
 
+    token: str | None = None
+    carried_over: frozenset[str] = frozenset()
     try:
-        if ranking_error := await _record_ranking(ranking, cfg, state):
+        if is_re_review and not apps_only and not cfg.review_shadow and not cfg.is_eval:
+            thread_id = get_thread_id_from_runtime()
+            findings = await list_findings_async(thread_id)
+            resolved_head = await resolve_review_head_sha(thread_id, cfg)
+            if PublishSelection.carried_over_candidates(findings, head_sha=resolved_head):
+                token = await resolve_thread_github_token()
+                if token:
+                    carried_over = await PublishSelection.carried_over_ids(
+                        findings,
+                        head_sha=resolved_head,
+                        owner=cfg.repo.owner,
+                        repo=cfg.repo.name,
+                        token=token,
+                    )
+        if ranking_error := await _record_ranking(ranking, cfg, state, carried_over=carried_over):
             return ranking_error
     except ReviewerThreadMissingError as exc:
         return thread_missing_tool_result(exc)
@@ -255,7 +271,8 @@ async def publish_review(
         except ReviewerThreadMissingError as exc:
             return thread_missing_tool_result(exc)
 
-    token = await resolve_thread_github_token()
+    if not token:
+        token = await resolve_thread_github_token()
     if not token:
         return {"success": False, "error": "No GitHub token available"}
 
@@ -281,6 +298,7 @@ async def publish_review(
             assessment=assessment,
             apps_only=apps_only,
             app_results=app_results,
+            carried_over=carried_over,
         )
         events = ReviewEvents.from_config(cfg)
         if events is not None:
@@ -310,7 +328,11 @@ async def publish_review(
 
 
 async def _record_ranking(
-    ranking: list[str], cfg: RunConfig, state: dict[str, Any] | None = None
+    ranking: list[str],
+    cfg: RunConfig,
+    state: dict[str, Any] | None = None,
+    *,
+    carried_over: Collection[str] = (),
 ) -> dict[str, Any] | None:
     """Store the reviewer's best-first order over the findings this publish would post.
 
@@ -327,6 +349,7 @@ async def _record_ranking(
         earlier=_state_errors(state, "review_earlier_finding_ids")
         if cfg.reviewer_event == "preview_ready"
         else (),
+        carried_over=carried_over,
     )
     expected = [finding["id"] for finding in selection.rankable]
     known = {finding["id"] for finding in findings}
@@ -436,6 +459,7 @@ async def _publish_review_async(
     base_sha: str = "",
     apps_only: bool = False,
     app_results: tuple[ReviewAppResult, ...] = (),
+    carried_over: Collection[str] | None = None,
 ) -> dict[str, Any]:
     """Publish findings and verified app results without changing the code verdict for apps-only runs."""
     thread_id = get_thread_id_from_runtime()
@@ -461,7 +485,11 @@ async def _publish_review_async(
     # mid-run updated the live head in thread metadata. Prefer that so the
     # review anchors to (and last_reviewed_sha advances to) the commit actually
     # reviewed, not the stale one this run was created for.
-    reviewed_head_sha = await resolve_review_head_sha(thread_id, RunConfig(head_sha=head_sha))
+    reviewed_head_sha = (
+        head_sha
+        if apps_only
+        else await resolve_review_head_sha(thread_id, RunConfig(head_sha=head_sha))
+    )
     if assessment is not None and assessment.head_sha != reviewed_head_sha:
         return {
             "success": False,
@@ -520,12 +548,26 @@ async def _publish_review_async(
     # id already lives on GitHub from a prior publish — reposting would create
     # duplicate inline comments and break the resolve-on-fix flow (only
     # whichever duplicate id we'd cache last would resolve later).
+    resolved_carried_over = (
+        carried_over
+        if carried_over is not None
+        else await PublishSelection.carried_over_ids(
+            findings,
+            head_sha=head_sha,
+            owner=owner,
+            repo=repo,
+            token=token,
+        )
+        if is_re_review and not apps_only
+        else ()
+    )
     selection = PublishSelection(
         findings,
         destination="github",
         re_review=is_re_review,
         head_sha=head_sha,
         earlier=_state_errors(state, "review_earlier_finding_ids") if apps_only else (),
+        carried_over=resolved_carried_over,
     )
     open_unpublished = selection.open
     eligible = selection.eligible
@@ -743,6 +785,16 @@ async def _publish_review_async(
         isinstance(review_response, dict)
         and review_response.get("_error_kind") == "unresolved_anchor"
     ):
+        live_head: str | None = None
+        try:
+            async with GitHubClient.connect(token=token) as github:
+                live_head = await github.repo(owner, repo).pull_request(pr_number).head_sha()
+        except httpx2.HTTPError, ValueError:
+            logger.warning(
+                "Could not read live PR head after 422 unresolved_anchor",
+                extra={"repository": f"{owner}/{repo}", "pr_number": pr_number},
+                exc_info=True,
+            )
         valid_with_payload, dropped_ids = await _filter_against_pr_diff(
             eligible_with_payload,
             owner=owner,
@@ -751,6 +803,25 @@ async def _publish_review_async(
             token=token,
             state=state,
         )
+        if live_head and live_head != head_sha:
+            return {
+                "success": False,
+                "published": False,
+                "error_kind": "head_superseded",
+                "reviewed_head_sha": head_sha,
+                "live_head_sha": live_head,
+                "error": (
+                    f"Failed to POST PR review: PR head moved from {head_sha[:12]} to "
+                    f"{live_head[:12]} while reviewing, so GitHub rejected inline comments "
+                    f"for {head_sha[:12]} ({review_response['_error']})"
+                ),
+                "unresolvable_findings": dropped_ids,
+                "hint": (
+                    f"The pull request is now at {live_head[:12]}, not {head_sha[:12]}. "
+                    "Do not retry against the superseded commit. "
+                    "Wait for or run a re-review on the new head."
+                ),
+            }
         if dropped_ids and valid_with_payload:
             retry_inline = [p for _, p in valid_with_payload]
             retry_body = render_review_body(
@@ -912,6 +983,7 @@ async def _publish_review_async(
             inline_with_payload=eligible_with_payload,
             comment_records=comment_records,
             langgraph_run_id=langgraph_run_id,
+            unresolvable_ids=unresolvable_findings,
         )
 
     if review_id is not None and inline_comments:
@@ -1212,6 +1284,7 @@ async def _record_review_publication(
     inline_with_payload: list[tuple[Finding, dict[str, Any]]],
     comment_records: list[dict[str, Any]],
     langgraph_run_id: str | None,
+    unresolvable_ids: Collection[str] = (),
 ) -> None:
     """Stamp the review id and inline comment ids onto findings in one write.
 
@@ -1241,6 +1314,11 @@ async def _record_review_publication(
         )
         or changed
     )
+    dropped = set(unresolvable_ids)
+    for finding in latest:
+        if finding.get("id") in dropped and finding.get("in_diff", True):
+            finding["in_diff"] = False
+            changed = True
     if changed:
         await replace_findings(thread_id, latest)
 
@@ -1253,27 +1331,15 @@ async def _resolve_diff_line_set(
     token: str,
     state: dict[str, Any] | None = None,
 ) -> dict[str, dict[str, set[int]]] | None:
-    """Return the new-side line set for the PR diff, fetching it if needed.
-
-    Reviewer runs clear ``configurable['diff_line_set']`` before the agent
-    starts (so ``add_finding`` trusts the agent's anchors), which means the
-    publish-time retry path can't rely on it being populated. Fetch the PR's
-    unified diff from the GitHub REST API and recompute the line set on the
-    fly. Returns ``None`` if the fetch fails — caller treats that as "we
-    can't tell which finding is bad, don't retry blindly".
-    """
+    """Fetch the live PR diff line set, falling back to cached state only if the fetch fails."""
+    diff_text = await fetch_pr_diff(owner=owner, repo=repo, pr_number=pr_number, token=token)
+    if diff_text is not None:
+        return await asyncio.to_thread(compute_diff_line_set, diff_text)
     if isinstance(state, dict):
         state_cached = state.get("diff_line_set")
         if isinstance(state_cached, dict):
             return state_cached
-    cached = RunConfig.from_runtime().diff_line_set
-    if cached is not None:
-        return cached
-
-    diff_text = await fetch_pr_diff(owner=owner, repo=repo, pr_number=pr_number, token=token)
-    if diff_text is None:
-        return None
-    return await asyncio.to_thread(compute_diff_line_set, diff_text)
+    return RunConfig.from_runtime().diff_line_set
 
 
 async def _filter_against_pr_diff(

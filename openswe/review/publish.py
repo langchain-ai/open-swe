@@ -31,6 +31,7 @@ from openswe.github.checks import CheckConclusion, complete_review_check_run
 from openswe.github.http import (
     GITHUB_API_BASE,
     GITHUB_GRAPHQL,
+    GitHubClient,
     github_client,
     github_request,
 )
@@ -330,7 +331,8 @@ class PublishSelection:
     """Which of a reviewer's findings one publish would post, by the rules every publish shares.
 
     ``destination`` says how an earlier publish marked what it posted. A re-review
-    posts only what its head introduced; anything older was reviewed before.
+    posts what its head introduced plus any ``carried_over`` unpublished findings
+    whose file is verified unchanged at ``head_sha``.
     """
 
     def __init__(
@@ -341,6 +343,7 @@ class PublishSelection:
         re_review: bool,
         head_sha: str,
         earlier: Collection[str] = (),
+        carried_over: Collection[str] = (),
     ) -> None:
         """``earlier`` names findings this publish leaves alone, such as the code review's
         when a run for a deployed preview publishes only what its apps' work turned up."""
@@ -348,15 +351,30 @@ class PublishSelection:
             finding
             for finding in findings
             if not self._published(finding, destination)
-            and (not re_review or finding.get("first_seen_sha") == head_sha)
             and finding.get("id") not in earlier
+            and (
+                not re_review
+                or finding.get("first_seen_sha") == head_sha
+                or (
+                    finding.get("status", "open") == "open"
+                    and bool(finding.get("in_diff", True))
+                    and (
+                        finding.get("last_confirmed_sha") == head_sha
+                        or finding.get("id") in carried_over
+                    )
+                )
+            )
         ]
 
     @staticmethod
     def _published(finding: Finding, destination: ReviewDestination) -> bool:
         match destination:
             case "github":
-                return bool(comment_ids_for_finding(finding))
+                return (
+                    bool(comment_ids_for_finding(finding))
+                    or review_id_for_finding(finding) is not None
+                    or is_surfaced(finding)
+                )
             case "shadow":
                 # A shadow's findings never reach GitHub; its publish marks the ones it would post.
                 return is_surfaced(finding)
@@ -364,6 +382,71 @@ class PublishSelection:
                 return bool(comment_ids_for_finding(finding)) or (
                     review_id_for_finding(finding) is not None
                 )
+
+    @classmethod
+    def carried_over_candidates(
+        cls,
+        findings: list[Finding],
+        *,
+        head_sha: str,
+        earlier: Collection[str] = (),
+    ) -> list[Finding]:
+        """Open, in-diff, unpublished findings from earlier heads eligible for file-hash verification."""
+        if not head_sha:
+            return []
+        return [
+            finding
+            for finding in findings
+            if not cls._published(finding, "github")
+            and finding.get("id") not in earlier
+            and finding.get("status", "open") == "open"
+            and bool(finding.get("in_diff", True))
+            and finding.get("side", "RIGHT") == "RIGHT"
+            and bool(finding.get("first_seen_sha"))
+            and finding.get("first_seen_sha") != head_sha
+            and finding.get("last_confirmed_sha") != head_sha
+            and bool(finding.get("file"))
+        ]
+
+    @classmethod
+    async def carried_over_ids(
+        cls,
+        findings: list[Finding],
+        *,
+        head_sha: str,
+        owner: str,
+        repo: str,
+        token: str,
+        earlier: Collection[str] = (),
+    ) -> frozenset[str]:
+        """Ids of carried-over findings whose file blob OID is unchanged at ``head_sha``."""
+        candidates = cls.carried_over_candidates(findings, head_sha=head_sha, earlier=earlier)
+        if not candidates:
+            return frozenset()
+        specs = [
+            spec
+            for finding in candidates
+            for spec in (
+                (finding["first_seen_sha"], finding["file"]),
+                (head_sha, finding["file"]),
+            )
+        ]
+        try:
+            async with GitHubClient.connect(token=token) as github:
+                oids = await github.repo(owner, repo).blob_oids(specs)
+        except httpx2.HTTPError, ValueError:
+            logger.warning(
+                "Could not verify carried-over finding file hashes; skipping carry-over",
+                extra={"repository": f"{owner}/{repo}", "head_sha": head_sha},
+                exc_info=True,
+            )
+            return frozenset()
+        return frozenset(
+            finding["id"]
+            for finding in candidates
+            if (old_oid := oids.get((finding["first_seen_sha"], finding["file"]))) is not None
+            and oids.get((head_sha, finding["file"])) == old_oid
+        )
 
     @property
     def open(self) -> list[Finding]:
