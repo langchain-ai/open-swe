@@ -278,3 +278,58 @@ def test_rest_still_decides_when_graphql_is_unavailable_or_unsure() -> None:
 
     assert _resolve_mergeability(rest, None) == (False, "dirty")
     assert _resolve_mergeability(rest, unsure) == (False, "dirty")
+
+
+@pytest.mark.parametrize(
+    ("unit_status", "fresh_reads"),
+    [("completed", 1), ("in_progress", 0)],
+)
+async def test_assess_rereads_cached_required_checks_before_they_alone_block(
+    unit_status: str, fresh_reads: int
+) -> None:
+    async def for_branch(*_args: object, recent: bool = False, **_kwargs: object):
+        # The cache still lists a check the branch has since stopped requiring.
+        return {RequiredCheck("legacy-ci")} if recent else set()
+
+    required = AsyncMock(side_effect=for_branch)
+    with (
+        patch.object(
+            PullRequestClient,
+            "pull",
+            AsyncMock(
+                return_value={
+                    "state": "open",
+                    "head": {"sha": "newsha"},
+                    "base": {"ref": "main"},
+                    "user": {"login": "ada"},
+                    "mergeable": True,
+                    "mergeable_state": "clean",
+                }
+            ),
+        ),
+        patch.object(
+            RepoClient,
+            "commit_ci",
+            AsyncMock(
+                return_value=CommitCI(
+                    runs=[{"name": "unit", "status": unit_status, "conclusion": "success"}],
+                    statuses=[],
+                )
+            ),
+        ),
+        patch.object(RequiredCheck, "for_branch", required),
+        patch.object(PullRequestClient, "unresolved_threads", AsyncMock(return_value=[])),
+        patch.object(PullRequestClient, "reviews", AsyncMock(return_value=[])),
+        patch.object(PullRequestClient, "mergeability", AsyncMock(return_value=None)),
+    ):
+        result = await Readiness.assess(
+            GitHubClient(MagicMock()).repo("lc", "repo").pull_request(7)
+        )
+
+    assert result is not None
+    fresh = [call for call in required.await_args_list if not call.kwargs.get("recent")]
+    assert len(fresh) == fresh_reads
+    if fresh_reads:
+        assert result.ready
+    else:
+        assert "checks are still running" in result.blockers

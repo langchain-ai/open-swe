@@ -692,12 +692,21 @@ async def _evaluate_pull(watch: BabySitWatch, pull: PullRequestClient) -> str:
     if state == "success":
         if not ci.base_ref:
             return await _record_evaluation_error(watch, "base branch unavailable")
-        required = await RequiredCheck.for_branch(pull.repo, ci.base_ref)
+        required = await RequiredCheck.for_branch(pull.repo, ci.base_ref, recent=True)
         if required is None:
             return await _record_evaluation_error(watch, "required checks unavailable")
         if checks.unreported(required):
             await WATCHES.save(watch)
             return "pending"
+        if watch.ready_head_sha != watch.head_sha:
+            # A head is reported ready once, so confirm against the branch's current rules:
+            # a check required since the cache was filled would otherwise never be waited on.
+            required = await RequiredCheck.for_branch(pull.repo, ci.base_ref)
+            if required is None:
+                return await _record_evaluation_error(watch, "required checks unavailable")
+            if checks.unreported(required):
+                await WATCHES.save(watch)
+                return "pending"
         return await _finish_ready(watch)
     if state == "blocked":
         return await _finish_watch(

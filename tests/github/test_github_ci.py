@@ -83,6 +83,58 @@ async def test_required_checks_merge_branch_protection_and_every_ruleset_page(
     ) == ["deploy", "unit tests"]
 
 
+def _credentialed_repo(token: str = "t") -> RepoClient:
+    http = MagicMock()
+    http.headers = {"Authorization": f"token {token}"}
+    return GitHubClient(http).repo("o", "r")
+
+
+@pytest.mark.parametrize("fails_first", [False, True])
+async def test_recent_required_checks_come_from_the_shared_cache(
+    monkeypatch: pytest.MonkeyPatch, fails_first: bool
+) -> None:
+    reads: list[str] = []
+    contexts = ["lint"]
+    failing = fails_first
+
+    async def request(_client: object, _method: str, url: str, **_: object) -> httpx2.Response:
+        reads.append(url)
+        if failing:
+            return _response(url, {"message": "boom"}, 500)
+        if "/rules/" in url:
+            return _response(url, [{"type": "workflows"}])
+        return _response(url, {"protection": {"required_status_checks": {"contexts": contexts}}})
+
+    monkeypatch.setattr(github_http, "github_request", request)
+    for_branch = github_ci.RequiredCheck.for_branch
+
+    if fails_first:
+        assert await for_branch(_credentialed_repo(), "main", recent=True) is None
+        failing = False
+        reads.clear()
+    assert await for_branch(_credentialed_repo(), "main", recent=True) == {
+        github_ci.RequiredCheck("lint")
+    }
+    assert len(reads) == 2
+    contexts = ["deploy"]
+    # The kept answer serves every flag, and a different token reads its own.
+    assert (
+        await for_branch(_credentialed_repo(), "main", recent=True, require_mappable_rules=True)
+        is None
+    )
+    assert len(reads) == 2
+    assert await for_branch(_credentialed_repo("u"), "main", recent=True) == {
+        github_ci.RequiredCheck("deploy")
+    }
+    assert len(reads) == 4
+    # A caller that needs it fresh reads GitHub and refreshes the kept answer.
+    assert await for_branch(_credentialed_repo(), "main") == {github_ci.RequiredCheck("deploy")}
+    assert await for_branch(_credentialed_repo(), "main", recent=True) == {
+        github_ci.RequiredCheck("deploy")
+    }
+    assert len(reads) == 6
+
+
 @pytest.mark.parametrize("rule_type", [None, "workflows", "code_scanning"])
 async def test_required_checks_unavailable_is_none(
     monkeypatch: pytest.MonkeyPatch, rule_type: str | None

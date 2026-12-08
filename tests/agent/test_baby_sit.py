@@ -898,3 +898,33 @@ async def test_a_rerun_the_watch_started_keeps_it_going_past_the_idle_limit(
     runs[:] = [_check_run(2, "tests", "failure")]
     assert await baby_sit.evaluate_watch(watch.key) == "dispatched"
     assert dispatch.await_count == 2
+
+
+async def test_a_check_required_since_the_cache_filled_holds_the_ready_wakeup(
+    registry_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _start_watch()
+    monkeypatch.setattr(HumanReviewRequest, "active_for", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        github_app, "get_github_app_installation_token", AsyncMock(return_value="t")
+    )
+    current = {RequiredCheck("tests"), RequiredCheck("e2e")}
+
+    async def for_branch(*_args: object, recent: bool = False, **_kwargs: object):
+        return {RequiredCheck("tests")} if recent else current
+
+    monkeypatch.setattr(RequiredCheck, "for_branch", AsyncMock(side_effect=for_branch))
+    monkeypatch.setattr(
+        PullRequestClient,
+        "ci",
+        _ci([{"id": 1, "name": "tests", "status": "completed", "conclusion": "success"}]),
+    )
+    dispatch = AsyncMock(return_value={"run_id": "run-1"})
+    monkeypatch.setattr(baby_sit, "dispatch_agent_run", dispatch)
+
+    assert await baby_sit.evaluate_watch("acme/repo#7") == "pending"
+    dispatch.assert_not_awaited()
+
+    current = {RequiredCheck("tests")}
+    assert await baby_sit.evaluate_watch("acme/repo#7") != "pending"
+    dispatch.assert_awaited_once()
