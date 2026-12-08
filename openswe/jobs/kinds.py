@@ -43,6 +43,7 @@ from openswe.github.sandbox_budget import PURGE_JOB as SANDBOX_GITHUB_CALL_PURGE
 from openswe.github.sandbox_budget import PURGE_SCHEDULE as SANDBOX_GITHUB_CALL_SCHEDULE
 from openswe.github.sandbox_budget import SandboxGitHubCalls
 from openswe.github.webhook import PreviewReady
+from openswe.human_review import closed_sweep
 from openswe.human_review.deadlines import SCHEDULER_TASK as HUMAN_REVIEW_DEADLINE
 from openswe.human_review.lifecycle import close_for_pull_request
 from openswe.human_review.settling import CLOSE_JOB as HUMAN_REVIEW_CLOSE
@@ -130,6 +131,7 @@ WORKER.register("event_subscription_timeout")(EventSubscription.wake_on_timeout)
 WORKER.register(ApprovalWithdrawal.JOB)(ApprovalWithdrawal.retry)
 WORKER.register(ThreadSandbox.DELETE_JOB)(ThreadSandbox.delete_job)
 WORKER.register(ReviewSandboxes.JOB)(ReviewSandboxes.run)
+WORKER.register(closed_sweep.JOB)(closed_sweep.sweep)
 WORKER.register(ReviewScoutTarget.RETRY_JOB)(ReviewScoutTarget.retry)
 WORKER.register(BlockedReview.JOB)(BlockedReview.retry)
 WORKER.register(WORKER_RETRY_JOB)(deliver_worker_retry)
@@ -426,6 +428,7 @@ async def start_jobs() -> None:
         lambda: queue.schedule(
             ProactiveHeartbeat.JOB, cron=ProactiveHeartbeat.SCHEDULE, key=ProactiveHeartbeat.JOB
         ),
+        lambda: queue.schedule(closed_sweep.JOB, cron=closed_sweep.SCHEDULE, key=closed_sweep.JOB),
     ]
     for step in steps:
         try:

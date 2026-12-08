@@ -489,6 +489,26 @@ class PullRequest(Base):
             )
 
     @classmethod
+    async def record_state(
+        cls, pull_request_id: UUID, state: PrState, *, unless_changed_since: datetime
+    ) -> bool:
+        """Correct the stored PR state unless the row changed during the read."""
+        async with postgres.session() as session:
+            updated = await session.scalar(
+                update(cls)
+                .where(
+                    cls.id == pull_request_id,
+                    cls.state != state,
+                    or_(cls.updated_at.is_(None), cls.updated_at < unless_changed_since),
+                )
+                .values(state=state, updated_at=func.clock_timestamp())
+                .returning(cls.id)
+            )
+            return updated is not None or state == await session.scalar(
+                select(cls.state).where(cls.id == pull_request_id)
+            )
+
+    @classmethod
     async def record_approval_check(
         cls, owner: str, repo: str, number: int, *, head_sha: str, verdict: str, note_id: int | None
     ) -> None:

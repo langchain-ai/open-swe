@@ -32,7 +32,7 @@ from openswe.expedited_review.readiness import (
 from openswe.expedited_review.reviews import dismiss_approval
 from openswe.github.http import GitHubAppUnavailable, or_none
 from openswe.github.pull_request_status import PullRequestClient
-from openswe.github.pull_requests import PullRequestPayload
+from openswe.github.pull_requests import PullRequest, PullRequestPayload
 from openswe.github.repo_files import RepoSettings
 from openswe.github.repositories import Repository
 from openswe.human_review import card as standard_card
@@ -1192,19 +1192,25 @@ class ReviewPicks:
         return dropped
 
 
-async def close_for_pull_request(owner: str, repo: str, number: int, *, retries: int = 0) -> None:
-    """Settle a PR's open card once the PR is closed on GitHub, whoever closed it.
+async def close_for_pull_request(
+    owner: str, repo: str, number: int, *, retries: int = 0, repair_state: bool = False
+) -> bool:
+    """Settle a PR's open card using its current GitHub state, not a prior observation.
 
-    Reads the PR's current state, so a late webhook cannot close a card for a reopened
-    PR. Only the card and the merged reaction change: nothing new is posted and the
-    agent is not woken. A failed read is retried with backoff, since nothing else
-    revisits a closed PR.
+    A late webhook therefore cannot close a card for a reopened PR. Only the card and the
+    merged reaction change: nothing new is posted and the agent is not woken. A failed
+    read is retried with backoff, since nothing else revisits a closed PR.
+
+    The daily sweep passes ``repair_state``, having no close webhook: the stored state is
+    repaired before the request retires, and a concurrent write that prevents the repair,
+    or a failed read, leaves the request open for the next sweep instead of a retry.
     """
     request = await HumanReviewRequest.active_for(owner, repo, number)
     if request is None:
-        return
+        return False
     try:
         async with PullRequestClient.as_app(owner, repo, number) as pull:
+            read_at = datetime.now(UTC)
             payload = await or_none(pull.pull())
     except GitHubAppUnavailable:
         payload = None
@@ -1213,10 +1219,20 @@ async def close_for_pull_request(owner: str, repo: str, number: int, *, retries:
             "Could not read a closed pull request to settle its review card",
             extra={"request_id": str(request.id), "kind": request.kind, "retries": retries},
         )
-        await CloseTarget(owner, repo, number, retries).retry()
-        return
+        if not repair_state:
+            await CloseTarget(owner, repo, number, retries).retry()
+        return False
     current = PullRequestPayload.model_validate(payload)
+    if not current.merged and current.state != "closed":
+        return False
+    if repair_state and not await PullRequest.record_state(
+        request.pull_request_id,
+        "merged" if current.merged else "closed",
+        unless_changed_since=read_at,
+    ):
+        return False
     if current.merged:
         await ReviewCard(request).mark_merged()
-    elif current.state == "closed":
+    else:
         await ReviewCard(request).mark_closed()
+    return True

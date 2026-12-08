@@ -1000,6 +1000,20 @@ class KeptSquashProof:
             logger.warning("Squash proof cache write failed", exc_info=True)
 
 
+# Aliased ``pullRequest`` fields per query, well under GitHub's node limits.
+_PULLS_PER_QUERY = 50
+
+
+@dataclass(frozen=True, slots=True)
+class PullState:
+    """A pull request's lifecycle as GraphQL reports it."""
+
+    # ``OPEN``, ``CLOSED`` or ``MERGED``.
+    state: str
+    merged: bool
+    draft: bool
+
+
 @dataclass(frozen=True, slots=True)
 class RepoClient:
     """One repository's calls; REST paths are relative to ``repos/<owner>/<name>/``.
@@ -1104,32 +1118,57 @@ class RepoClient:
             return exc.data, exc.any_at_workflow_run
 
     async def open_pull_heads(self, numbers: Collection[int]) -> dict[int, str]:
-        """The head commit of each of ``numbers`` that is open, read in one GraphQL query.
+        """The head commit of each of ``numbers`` that is open, read in batched GraphQL queries.
 
         A number GitHub can't resolve, as a deleted pull request, is left out.
         """
-        if not numbers:
-            return {}
-        fields = " ".join(
-            f"pr{number}: pullRequest(number: {number}) {{ state headRefOid }}"
-            for number in sorted(set(numbers))
-        )
-        data = await self.github.graphql(
-            "query OpenPullHeads($owner: String!, $repo: String!) "
-            f"{{ repository(owner: $owner, name: $repo) {{ {fields} }} }}",
-            {"owner": self.owner, "repo": self.name},
-            partial=True,
-        )
-        repository = data.get("repository")
-        if not isinstance(repository, Mapping):
-            raise ValueError("GitHub answered pull request heads without the repository")
-        heads: dict[int, str] = {}
-        for number in numbers:
-            pull = repository.get(f"pr{number}")
-            head = pull.get("headRefOid") if isinstance(pull, Mapping) else None
-            if isinstance(pull, Mapping) and pull.get("state") == "OPEN" and isinstance(head, str):
-                heads[number] = head
-        return heads
+        pulls = await self._pulls(numbers, "state headRefOid", "OpenPullHeads")
+        return {
+            number: head
+            for number, pull in pulls.items()
+            if pull.get("state") == "OPEN" and isinstance(head := pull.get("headRefOid"), str)
+        }
+
+    async def pull_states(self, numbers: Collection[int]) -> dict[int, PullState]:
+        """Each of ``numbers``'s state, read in batched GraphQL queries.
+
+        A number GitHub can't resolve, as a deleted pull request, is left out.
+        """
+        pulls = await self._pulls(numbers, "state merged isDraft", "PullStates")
+        return {
+            number: PullState(
+                state=str(pull.get("state") or ""),
+                merged=pull.get("merged") is True,
+                draft=pull.get("isDraft") is True,
+            )
+            for number, pull in pulls.items()
+        }
+
+    async def _pulls(
+        self, numbers: Collection[int], fields: str, operation: str
+    ) -> dict[int, Mapping[str, Any]]:
+        """``fields`` of each of ``numbers``, ``_PULLS_PER_QUERY`` aliased pulls a query."""
+        ordered = sorted(set(numbers))
+        found: dict[int, Mapping[str, Any]] = {}
+        for start in range(0, len(ordered), _PULLS_PER_QUERY):
+            batch = ordered[start : start + _PULLS_PER_QUERY]
+            aliases = " ".join(
+                f"pr{number}: pullRequest(number: {number}) {{ {fields} }}" for number in batch
+            )
+            data = await self.github.graphql(
+                f"query {operation}($owner: String!, $repo: String!) "
+                f"{{ repository(owner: $owner, name: $repo) {{ {aliases} }} }}",
+                {"owner": self.owner, "repo": self.name},
+                partial=True,
+            )
+            repository = data.get("repository")
+            if not isinstance(repository, Mapping):
+                raise ValueError("GitHub answered pull requests without the repository")
+            for number in batch:
+                pull = repository.get(f"pr{number}")
+                if isinstance(pull, Mapping):
+                    found[number] = pull
+        return found
 
     @staticmethod
     def _participant_page(

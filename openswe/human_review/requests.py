@@ -484,6 +484,21 @@ class HumanReviewRequest(Base):
             return list(rows)
 
     @classmethod
+    async def open_pull_requests_before(
+        cls, before: datetime, *, kinds: tuple[RequestKind, ...]
+    ) -> list[tuple[str, str, int]]:
+        """PRs with an open request older than ``before``, oldest first."""
+        async with postgres.session() as session:
+            rows = await session.execute(
+                select(PullRequest.owner, PullRequest.repo, PullRequest.number)
+                .join(cls.pull_request)
+                .where(cls.kind.in_(kinds), cls.state == "open", cls.created_at < before)
+                .group_by(PullRequest.id)
+                .order_by(func.min(cls.created_at))
+            )
+            return [tuple(row) for row in rows]
+
+    @classmethod
     async def superseded_on_slack(cls, pull_request_id: UUID) -> list[Self]:
         """Superseded cards for a pull request whose Slack message is still up."""
         async with postgres.session() as session:
