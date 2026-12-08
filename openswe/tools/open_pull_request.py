@@ -1120,7 +1120,7 @@ async def _open_pull_request(
         )
 
     async with (
-        DraftPreference(draft) as preference,
+        DraftPreference(True if ask_channel else draft) as preference,
         httpx2.AsyncClient(transport=pooled_transport(), timeout=30.0) as client,
     ):
         if (
@@ -1162,7 +1162,7 @@ async def _open_pull_request(
             await _maybe_append_references(client, token, owner, repo, body),
             state,
         )
-        draft = True if ask_channel or handoff is not None else preference.value
+        draft = True if handoff is not None else preference.value
         payload = {
             "title": title,
             "head": head,

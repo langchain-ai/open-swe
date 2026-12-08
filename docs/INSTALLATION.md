@@ -508,7 +508,7 @@ The listening-channel migration clears existing channel bindings; re-add channel
 Existing conversations are not deleted.
 Listening channels can answer ordinary questions from unlinked humans without borrowing personal credentials.
 Implementation and PR requests require the requester to sign in and link Slack and their own GitHub account in **Settings → Connections**.
-Public listening-channel PRs remain drafts and require the requester's linked GitHub authorization and repository access, without falling back to Robin.
+Public listening-channel PRs follow the requester's draft preference and require their linked GitHub authorization and repository access, without falling back to Robin.
 Instructions cannot grant credentials or tool permissions.
 Slack-triggered automations remain useful for separate event-driven tasks; they do not replace listening channels' ongoing conversation and reply handling.
 

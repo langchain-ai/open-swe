@@ -32,5 +32,5 @@ Returns: On success: {"success": True, "created": bool, "url": str, "number": in
 ``created`` is False when an open PR already existed.
 On failure: {"success": False, "error": str}, where ``error`` states what failed and quotes the request, status, headers, and body GitHub actually returned — read it and decide what to do next.
 
-Public listening-channel PRs use the requester’s linked GitHub authorization and repository access, without falling back to the App, and remain drafts.
+Public listening-channel PRs use the requester’s linked GitHub authorization and repository access, without falling back to the App, and follow the requester’s draft preference.
 A human other than the requester must validate and approve; preserve the repository’s review policy.

@@ -242,6 +242,42 @@ def test_profile_draft_preference_overrides_tool_argument(
     assert client.post_calls[0]["json"]["draft"] is handoff
 
 
+async def test_listening_channel_defaults_to_draft_without_profile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_config(
+        monkeypatch,
+        {"source": "slack", "github_login": "bob", "draft_prs": None},
+        metadata={
+            "visibility": "public",
+            "owner_type": "user",
+            "owner_login": "alice",
+            **_SLACK_CHANNEL,
+        },
+    )
+    _stub_token(monkeypatch)
+    _listens(monkeypatch, True)
+    monkeypatch.setattr("openswe.dashboard.profiles.PROFILES.get", AsyncMock(return_value=None))
+    monkeypatch.setattr(opr.PullRequestApproval, "record_requesters", AsyncMock(return_value=True))
+    client = _FakeClient(
+        post=_FakeResponse(201, {"html_url": "u", "number": 1, "user": {"login": "bob"}})
+    )
+    _install_client(monkeypatch, client)
+
+    result = await opr.open_pull_request(
+        owner="langchain-ai",
+        repo="open-swe",
+        head="feature",
+        base="main",
+        title="fix: x",
+        body="body",
+        draft=False,
+    )
+
+    assert result["success"] is True
+    assert client.post_calls[0]["json"]["draft"] is True
+
+
 def test_a_handoff_run_opens_only_the_approved_pr(monkeypatch: pytest.MonkeyPatch) -> None:
     _set_config(
         monkeypatch,
@@ -993,7 +1029,7 @@ def test_ask_pr_uses_requesters_authorization(
             base="main",
             title="fix: x",
             body="body",
-            draft=False,
+            draft=True,
         )
     )
     preflight_headers = [
@@ -1009,7 +1045,7 @@ def test_ask_pr_uses_requesters_authorization(
         assert result["author"] == login
         assert result["token_kind"] == "user"
         assert client.post_calls[0]["headers"]["Authorization"] == f"Bearer {login}-token"
-        assert client.post_calls[0]["json"]["draft"] is True
+        assert client.post_calls[0]["json"]["draft"] is False
         record_requester.assert_awaited_once_with("langchain-ai", "open-swe", 1, {login})
     else:
         assert result["success"] is False
