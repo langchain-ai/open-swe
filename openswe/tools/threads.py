@@ -71,6 +71,7 @@ from openswe.utils.dashboard_links import (
     dashboard_thread_id,
     dashboard_thread_url,
 )
+from openswe.utils.html_artifact import HtmlArtifact
 from openswe.utils.json_types import as_json_object, thread_metadata
 from openswe.utils.langsmith import (
     LangSmithCostUnavailable,
@@ -779,8 +780,17 @@ async def _queued_message_count(thread_id: str) -> int:
 
 def _compact_plan(content: Mapping[str, Any], comments: list[dict[str, Any]]) -> dict[str, Any]:
     approved_by = content.get("approved_by")
-    raw_content = content.get("html") or content.get("markdown")
-    plan_content = raw_content if isinstance(raw_content, str) else None
+    html_content = content.get("html")
+    markdown_content = content.get("markdown")
+    if isinstance(html_content, str) and html_content:
+        plan_format: PlanFormat | None = "html"
+        plan_content: str | None = HtmlArtifact.compact_for_inspection(html_content)
+    elif isinstance(markdown_content, str) and markdown_content:
+        plan_format = "markdown"
+        plan_content = markdown_content
+    else:
+        plan_format = None
+        plan_content = None
     returned_comments = [
         {
             "id": comment.get("id"),
@@ -795,11 +805,7 @@ def _compact_plan(content: Mapping[str, Any], comments: list[dict[str, Any]]) ->
     ]
     return {
         "status": content.get("status"),
-        "format": "html"
-        if content.get("html")
-        else "markdown"
-        if content.get("markdown")
-        else None,
+        "format": plan_format,
         "content": plan_content[:_MAX_INSPECTION_CONTENT_CHARS] if plan_content else None,
         "content_truncated": bool(
             plan_content and len(plan_content) > _MAX_INSPECTION_CONTENT_CHARS

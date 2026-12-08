@@ -1539,3 +1539,102 @@ async def test_public_worker_can_only_reply_to_its_owners_relaying_private_threa
             "status_code": 403,
         }
         proxy.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("detail_client")
+async def test_get_thread_compacts_html_plan_styles_scripts_and_inline_data_uris(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    css = ":root { --gray-25: #fcfcfc; }\n" + ("/* token */\n" * 4_500)
+    png_b64 = ("iVBORw0KGgo" * 3_000) + "\n" + ("AAAA" * 3_000)
+    svg_b64 = "PHN2Zz48L3N2Zz4=" * 500
+    webp_b64 = "UklGRg==" * 500
+    html_plan = (
+        "<!doctype html><html><head><meta charset='utf-8'>"
+        "<title>Rollout Plan</title>"
+        f'<style type="text/css">{css}</style>'
+        f'<script type="module">console.log("{"x" * 1_000}");</script>'
+        "</head><body><main>"
+        "<h2>Milestone 1</h2>"
+        f'<img alt="Errors tab" src="data:image/png;base64,{png_b64}">'
+        f"<img alt='Chart' src='data:image/svg+xml;base64,{svg_b64}'>"
+        f'<div style="background:url(data:image/webp;base64,{webp_b64})"></div>'
+        "<h2>Milestone 2</h2><p>Keep literal <code>&lt;style&gt;</code> docs.</p>"
+        "</main></body></html>"
+    )
+    assert len(css) > threads_tool._MAX_INSPECTION_CONTENT_CHARS
+    monkeypatch.setattr(threads_tool, "_actor", AsyncMock(return_value=_actor()))
+    monkeypatch.setattr(
+        threads_tool,
+        "get_dashboard_thread",
+        AsyncMock(return_value={"id": "thread-1", "visibility": "public", "status": "finished"}),
+    )
+    monkeypatch.setattr(
+        threads_tool,
+        "get_plan_content",
+        AsyncMock(return_value={"status": "shared", "html": html_plan}),
+    )
+    monkeypatch.setattr(threads_tool, "list_plan_comments", AsyncMock(return_value=[]))
+    monkeypatch.setattr(threads_tool, "get_workflow_push_approvals", AsyncMock(return_value={}))
+    monkeypatch.setattr(threads_tool, "_queued_message_count", AsyncMock(return_value=0))
+    monkeypatch.setattr(threads_tool, "_thread_cost", AsyncMock(return_value=None))
+
+    result = await threads_tool.get_thread("thread-1")
+
+    assert result["success"] is True
+    plan = result["plan"]
+    assert plan["format"] == "html"
+    assert plan["content_truncated"] is False
+    content = plan["content"]
+    assert "<title>Rollout Plan</title>" in content
+    assert "<h2>Milestone 1</h2>" in content
+    assert "<h2>Milestone 2</h2>" in content
+    assert "<code>&lt;style&gt;</code>" in content
+    assert 'alt="Errors tab"' in content
+    assert 'src="data:image/png;base64,[omitted]"' in content
+    assert "src='data:image/svg+xml;base64,[omitted]'" in content
+    assert "url(data:image/webp;base64,[omitted])" in content
+    assert "--gray-25" not in content
+    assert "console.log" not in content
+    assert "iVBORw0KGgo" not in content
+    assert "PHN2Zz4" not in content
+    assert "UklGRg==" not in content
+
+
+@pytest.mark.usefixtures("detail_client")
+async def test_get_thread_marks_large_plan_body_truncated_and_preserves_markdown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(threads_tool, "_actor", AsyncMock(return_value=_actor()))
+    monkeypatch.setattr(
+        threads_tool,
+        "get_dashboard_thread",
+        AsyncMock(return_value={"id": "thread-1", "visibility": "public", "status": "finished"}),
+    )
+    monkeypatch.setattr(threads_tool, "list_plan_comments", AsyncMock(return_value=[]))
+    monkeypatch.setattr(threads_tool, "get_workflow_push_approvals", AsyncMock(return_value={}))
+    monkeypatch.setattr(threads_tool, "_queued_message_count", AsyncMock(return_value=0))
+    monkeypatch.setattr(threads_tool, "_thread_cost", AsyncMock(return_value=None))
+
+    large_body = "<p>" + ("word " * 12_000) + "</p>"
+    monkeypatch.setattr(
+        threads_tool,
+        "get_plan_content",
+        AsyncMock(
+            return_value={"status": "shared", "html": f"<html><body>{large_body}</body></html>"}
+        ),
+    )
+    html_result = await threads_tool.get_thread("thread-1")
+    assert html_result["plan"]["content_truncated"] is True
+    assert len(html_result["plan"]["content"]) == threads_tool._MAX_INSPECTION_CONTENT_CHARS
+
+    md_plan = "# Plan\n\n```html\n<style>body{}</style>\n```\n\ndata:image/png;base64,AAAA"
+    monkeypatch.setattr(
+        threads_tool,
+        "get_plan_content",
+        AsyncMock(return_value={"status": "shared", "markdown": md_plan}),
+    )
+    md_result = await threads_tool.get_thread("thread-1")
+    assert md_result["plan"]["format"] == "markdown"
+    assert md_result["plan"]["content_truncated"] is False
+    assert md_result["plan"]["content"] == md_plan

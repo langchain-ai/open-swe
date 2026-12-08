@@ -83,3 +83,33 @@ def wrap_html_artifact(content: str, *, title: str | None = None) -> str:
         title = html.unescape(found.group(1)).strip() or title
     prefix, suffix = artifact_skeleton(title)
     return f"{prefix}{content}{suffix}"
+
+
+class HtmlArtifact:
+    """Helpers for preparing self-contained HTML artifacts for inspection."""
+
+    _NON_CONTENT_BLOCKS = re.compile(
+        r"<(style|script)\b[^>]*>.*?(?:</\1\s*>|$)",
+        re.IGNORECASE | re.DOTALL,
+    )
+    _QUOTED_BASE64_DATA_URI = re.compile(
+        r"""(?P<quote>["'])data:(?P<media>[^"'<>\s,]*?);base64,[A-Za-z0-9+/=_\-\s]+(?P=quote)""",
+        re.IGNORECASE,
+    )
+    _UNQUOTED_BASE64_DATA_URI = re.compile(
+        r"data:(?P<media>[^,\s\"'<>()]*?);base64,[A-Za-z0-9+/=_-]+",
+        re.IGNORECASE,
+    )
+
+    @classmethod
+    def compact_for_inspection(cls, content: str) -> str:
+        """Strip stylesheet/script blocks and inline base64 payloads from an HTML artifact."""
+        compacted = cls._NON_CONTENT_BLOCKS.sub("", content)
+        compacted = cls._QUOTED_BASE64_DATA_URI.sub(
+            r"\g<quote>data:\g<media>;base64,[omitted]\g<quote>",
+            compacted,
+        )
+        return cls._UNQUOTED_BASE64_DATA_URI.sub(
+            r"data:\g<media>;base64,[omitted]",
+            compacted,
+        )
