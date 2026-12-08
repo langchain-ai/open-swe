@@ -551,10 +551,6 @@ async def upsert_agent_thread_metadata(
         metadata["repo_name"] = repo_config["name"]
     if title:
         metadata["title"] = title[:80]
-    # Only ever set here: the dashboard clears it when someone continues the
-    # thread on the web, and that promotion must survive later Slack events.
-    if unlisted:
-        metadata["unlisted"] = True
     if extra_metadata:
         metadata.update(extra_metadata)
 
@@ -663,6 +659,8 @@ async def upsert_agent_thread_metadata(
         existing_meta.get("created_at_ms") is None and not visibility_is_settled(existing_meta)
     ):
         metadata["visibility"] = visibility
+        if unlisted:
+            metadata["unlisted"] = True
         if PROVISIONAL_VISIBILITY_KEY in existing_meta:
             metadata[PROVISIONAL_VISIBILITY_KEY] = None
         metadata["owner_type"] = owner_type

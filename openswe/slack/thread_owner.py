@@ -48,6 +48,7 @@ async def wake_thread_owner(
     workflow: WakeWorkflow,
     origin: str = "slack",
     wait_for_completion: bool = True,
+    unlisted: bool = False,
     reviewer_pick_wake_id: str | None = None,
 ) -> str:
     """Start a run for the thread's owning agent, acting for ``slack_user_id``, about ``event``."""
@@ -84,6 +85,7 @@ async def wake_thread_owner(
                 text=prompt("slack/thread-owner-event", event=event),
                 bot_user_id=common.SLACK_BOT_USER_ID,
                 thread_id=thread_id,
+                unlisted=unlisted,
             ),
             repo,
             wait_for_completion=wait_for_completion,

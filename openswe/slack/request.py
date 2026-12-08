@@ -61,6 +61,7 @@ class SlackRequest(BaseModel):
     option_selection: bool = False
     pr_handoff: PrHandoffTarget | None = None
     explicit_mention: bool = False
+    unlisted: bool = False
 
     @property
     def target(self) -> SlackRequestTarget:

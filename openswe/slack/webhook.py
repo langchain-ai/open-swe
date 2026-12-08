@@ -860,6 +860,7 @@ async def _mark_slack_thread_errored(
                 visibility=visibility,
                 owner_login=owner_login or "",
                 identity=ThreadIdentity(owner_login) if owner_login else None,
+                unlisted=request.unlisted,
             )
     except Exception:  # noqa: BLE001
         common.logger.warning(
@@ -1503,6 +1504,7 @@ async def _process_slack_mention_impl(
         owner_type="system"
         if allowed_bot or (signed_out_ask and not thread_record.started)
         else "user",
+        unlisted=request.unlisted,
         public_only=signed_out_ask,
         # The thread's pin, as the dashboard and ``switch_to_performance_model`` record it, so
         # later turns run on it as picked (``ThreadRecord.model_choice``).

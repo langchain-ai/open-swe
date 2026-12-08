@@ -1619,6 +1619,7 @@ async def _wake_picker(
                 text,
                 workflow=WakeWorkflow.REVIEWER_PICK,
                 origin=origin or str(request.run_config.get("origin") or "automation"),
+                unlisted=True,
                 reviewer_pick_wake_id=wake_id,
             )
         except ThreadOwnerGone:

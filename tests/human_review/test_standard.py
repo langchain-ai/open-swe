@@ -281,13 +281,16 @@ async def test_picker_stops_retrying_a_slack_thread_that_can_never_run_again(
             AsyncMock(return_value=SlackChannelContext(id="C1")),
         ),
         patch.object(thread_owner.common, "get_slack_repo_config", AsyncMock(return_value=None)),
-        patch.object(thread_owner.webhook, "start_slack_run", AsyncMock(side_effect=refused)),
+        patch.object(
+            thread_owner.webhook, "start_slack_run", AsyncMock(side_effect=refused)
+        ) as start_run,
         patch.object(standard, "_assignment_minutes", AsyncMock(return_value=120)),
         patch.object(standard, "_schedule", AsyncMock(return_value=True)) as schedule,
         patch.object(HumanReviewRequest, "log_event", AsyncMock()),
     ):
         woken = await standard._wake_picker(request, asked=False, trigger=None, suggestions=[])
     assert woken is False
+    assert start_run.await_args.args[0].unlisted is True
     assert schedule.await_count == int(retried)
 
 
