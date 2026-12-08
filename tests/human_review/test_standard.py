@@ -1614,7 +1614,12 @@ async def test_only_auto_merge_requests_merge_when_approved(
         patch.object(
             Readiness,
             "assess",
-            AsyncMock(return_value=Readiness(snapshot=_snapshot(author=author), blockers=[])),
+            AsyncMock(
+                return_value=Readiness(
+                    snapshot=_snapshot(author=author, review_states={"grace": "APPROVED"}),
+                    blockers=[],
+                )
+            ),
         ),
         patch.object(
             User, "for_login", AsyncMock(return_value=User() if author == "ada" else None)
@@ -1625,9 +1630,7 @@ async def test_only_auto_merge_requests_merge_when_approved(
             "read_file",
             AsyncMock(return_value='{"reviewAllowedAuthors": ["langsmith-engine[bot]"]}'),
         ),
-        patch.object(
-            standard, "latest_review_states", AsyncMock(return_value={"grace": "APPROVED"})
-        ),
+        patch.object(PullRequestClient, "reviews", AsyncMock()) as reviews,
         patch.object(Coverage, "load", AsyncMock(return_value=None)),
         patch.object(ReviewPicks, "complete", AsyncMock()),
         patch.object(ReviewPicks, "release", AsyncMock(return_value=request)),
@@ -1647,6 +1650,8 @@ async def test_only_auto_merge_requests_merge_when_approved(
             await standard.settle_pull_request("lc", "repo", 7)
         held = auto_merge and activity != "idle"
         assert merge.await_count == int(auto_merge and not held and not design_only)
+        # The settle reads the reviews once, inside the readiness check.
+        reviews.assert_not_awaited()
         if held:
             assert request.state == "open"
             assert request.detail.startswith("auto-merge paused")

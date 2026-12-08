@@ -78,11 +78,9 @@ async def test_blocked_reactions_track_an_approved_posts_current_head(
         mergeable_state="unknown",
         check_state="pending",
         unresolved_threads=0,
+        review_states={"grace": "APPROVED"},
     )
     monkeypatch.setattr(Readiness, "assess", AsyncMock(return_value=Readiness(snapshot, [])))
-    monkeypatch.setattr(
-        standard, "latest_review_states", AsyncMock(return_value={"grace": "APPROVED"})
-    )
 
     async def settle_with_reactions(expected: set[str]) -> None:
         start = len(slack_api.calls)

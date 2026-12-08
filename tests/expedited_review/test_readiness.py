@@ -232,6 +232,9 @@ async def test_assess_readiness_does_not_wait_on_an_open_swe_review(
     assert result.snapshot.approved_review_ids == (
         frozenset({live_approval_id}) if live_approval_id is not None else frozenset()
     )
+    assert result.snapshot.review_states == (
+        {"grace": "APPROVED"} if live_approval_id is not None else {}
+    )
 
 
 def test_mergeability_still_computing_is_not_ready() -> None:

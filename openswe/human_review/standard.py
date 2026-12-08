@@ -1244,10 +1244,7 @@ async def _settle(request: HumanReviewRequest, pull: PullRequestClient) -> bool:
         await ReviewCard(request).mark_closed()
         return True
     await ReviewCard(request).update_blocked_reactions(snapshot)
-    states = await latest_review_states(pull, snapshot.author)
-    if states is None:
-        return False
-    states = await SupplementaryReviews(request).engineering_states(states)
+    states = await SupplementaryReviews(request).engineering_states(dict(snapshot.review_states))
     await ReviewPicks(request).complete(
         {
             login.lower()

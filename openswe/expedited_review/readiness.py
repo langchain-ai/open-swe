@@ -38,6 +38,8 @@ class PullRequestSnapshot:
     failing_required_checks: list[str] = field(default_factory=list)
     unreported_required_checks: list[str] = field(default_factory=list)
     changes_requested_by: list[str] = field(default_factory=list)
+    # Each non-author reviewer's latest APPROVED, CHANGES_REQUESTED or DISMISSED state.
+    review_states: dict[str, str] = field(default_factory=dict)
     allowed_merge_methods: list[str] = field(default_factory=list)
     approved_review_ids: frozenset[int] = frozenset()
     # The latest time any check or status on the head finished.
@@ -121,6 +123,7 @@ class Readiness:
             }
         )
         author_login = author if isinstance(author, str) else ""
+        review_states = _latest_reviews_by_user(reviews, author_login)
         snapshot = PullRequestSnapshot(
             state=str(pr.get("state") or ""),
             merged=bool(pr.get("merged")) or isinstance(pr.get("merged_at"), str),
@@ -136,10 +139,9 @@ class Readiness:
             failing_required_checks=failing_required_checks,
             unreported_required_checks=checks.unreported(required),
             changes_requested_by=sorted(
-                login
-                for login, state in _latest_reviews_by_user(reviews, author_login).items()
-                if state == "CHANGES_REQUESTED"
+                login for login, state in review_states.items() if state == "CHANGES_REQUESTED"
             ),
+            review_states=review_states,
             allowed_merge_methods=_merge_methods(pr),
             approved_review_ids=frozenset(
                 parsed.id
