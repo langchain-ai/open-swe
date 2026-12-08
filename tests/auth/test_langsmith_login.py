@@ -935,7 +935,7 @@ async def test_login_requires_an_org_source_and_org_changes_invalidate_cached_ac
     monkeypatch.setenv("LANGSMITH_API_KEY", "deployment-key")
     assert (await client.get("/dashboard/api/me")).status_code == 200
     server.deployment_org = "different-org"
-    server.clock += 61
+    server.clock += 15 * 60 + 1
     assert (await client.get("/dashboard/api/me")).status_code == 403
 
 
@@ -999,11 +999,11 @@ async def test_cached_authorization_uses_no_provider_calls_or_refresh_lock(
     assert server.discoveries == discoveries
     credential = await load_credential("langsmith_login", session["sub"])
     assert credential is not None and credential.login_authorized_until is not None
-    assert credential.login_authorized_until <= datetime.now(UTC) + timedelta(seconds=60)
+    assert credential.login_authorized_until <= datetime.now(UTC) + timedelta(minutes=15)
     await server.expire_authorization(session["sub"])
     assert (await client.get("/dashboard/api/me")).status_code == 200
     assert server.authorizations == checks + 1
-    server.clock += 61
+    server.clock += 15 * 60 + 1
     assert (await client.get("/dashboard/api/me")).status_code == 503
     server.discovery_unavailable = False
     assert (await client.get("/dashboard/api/me")).status_code == 503

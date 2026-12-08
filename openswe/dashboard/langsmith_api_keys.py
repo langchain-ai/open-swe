@@ -39,7 +39,7 @@ SERVICE_KEY_PREFIX = "lsv2_sk_"
 BOT_PERMISSION = "workspaces:manage"
 # How long LangSmith's answer for a key is reused. A key revoked in LangSmith, or
 # one whose role lost BOT_PERMISSION, keeps working here for at most this long.
-VERIFIED_TTL_SECONDS = 60.0
+VERIFIED_TTL_SECONDS = 15 * 60.0
 MAX_VERIFIED = 1024
 
 INVALID_KEY = "invalid LangSmith API key"

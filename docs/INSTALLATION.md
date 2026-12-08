@@ -576,7 +576,7 @@ curl "<URL>/dashboard/api/me" \
 Robin mints no keys of its own.
 Send a LangSmith key as `Authorization: Bearer <key>` or `X-Api-Key: <key>`, and Robin asks LangSmith (its tenant `/auth` endpoint) who it is, pinned to the LangSmith workspace Robin signs people in to: the workspace of the deployment's own `LANGSMITH_API_KEY`.
 A key that cannot act in that workspace is refused, whatever else it can reach.
-LangSmith's answer is reused for up to 60 seconds, so a key revoked in LangSmith stops working here within a minute.
+LangSmith's answer is reused for up to 15 minutes, so a key revoked in LangSmith can keep working here for up to 15 minutes.
 
 - A **personal access token** (`lsv2_pt_…`) acts as its person: the Robin user who signed in with that LangSmith account, with the same access as their session.
   Their Robin login must still be live (the same check a session gets), because their runs call models on it; otherwise the token gets a 403 asking them to sign in again.

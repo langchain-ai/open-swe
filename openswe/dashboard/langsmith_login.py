@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-LANGSMITH_AUTHORIZATION_TTL = timedelta(seconds=60)
+LANGSMITH_AUTHORIZATION_TTL = timedelta(minutes=15)
 LANGSMITH_WORKSPACE_LOGIN_SINCE = datetime(2026, 11, 12, 4, 15, 14, tzinfo=UTC)
 # The callback already registered on the LangSmith OAuth client.
 LANGSMITH_LOGIN_CALLBACK_PATH = "/dashboard/api/langsmith/callback"
