@@ -112,7 +112,12 @@ POSTGRES_URI=""                 # local dev defaults to localhost:5433; set this
 
 MDA_RUNTIME_URL="http://localhost:2025"   # `make dev-mda`; the backend refuses to start without it
 REMOTE_RUNTIME_TOKEN_SECRET=""  # openssl rand -hex 32     (signs the run tokens Managed Deep Agents calls back with)
+RUN_COMPLETE_WEBHOOK_SECRET=""  # openssl rand -hex 32     (authenticates MDA's run-complete webhook)
+COMPLETION_WEBHOOK_URL="http://localhost:2024/webhooks/run-complete"  # `mda dev` calls it as each run ends
 ```
+
+Without the webhook pair, a thread reads as running until the backend's reconcile job finds it, up to two minutes after its run ends.
+A localhost `COMPLETION_WEBHOOK_URL` is used only while `MDA_RUNTIME_URL` is localhost too: `mda dev` allows loopback webhooks, and a deployed MDA refuses them.
 
 Every Robin thread runs its model loop on Managed Deep Agents, from the project in `mda/`.
 Locally that is `make dev-mda` on port 2025, which reads its own `mda/.env`: set `OPEN_SWE_BACKEND_URL=http://localhost:2024` there, plus `LANGSMITH_API_KEY` and the same model key as above ([mda/README.md](../mda/README.md#run-locally)).

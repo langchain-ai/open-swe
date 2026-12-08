@@ -278,28 +278,49 @@ _COMPLETION_WEBHOOK_BASE = ENV.COMPLETION_WEBHOOK_URL.optional() or "/webhooks/r
 _RUN_COMPLETE_SECRET = ENV.RUN_COMPLETE_WEBHOOK_SECRET.optional()
 
 
-def _is_loopback_webhook(url: str) -> bool:
-    """Whether a webhook URL is relative or points at localhost (platform-rejected)."""
-    parsed = urlparse(url)
+def _is_loopback_host(url: str | None) -> bool:
+    """Whether ``url`` is absolute and names this machine."""
+    parsed = urlparse(url or "")
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        return True  # relative / schemeless
+        return False
     return (parsed.hostname or "").lower() in {"localhost", "127.0.0.1", "::1"}
 
 
-def _resolve_completion_webhook_url(base: str, secret: str | None) -> str | None:
+def _is_loopback_webhook(url: str, *, runtime_url: str | None) -> bool:
+    """Whether the runtime at ``runtime_url`` refuses a webhook to ``url``.
+
+    The platform refuses a relative or localhost webhook. ``mda dev`` takes a localhost
+    one (its build allows loopback webhooks): a runtime on this machine reaches a
+    backend on this machine.
+    """
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return True  # relative / schemeless
+    return _is_loopback_host(url) and not _is_loopback_host(runtime_url)
+
+
+def _resolve_completion_webhook_url(
+    base: str, secret: str | None, *, runtime_url: str | None = None
+) -> str | None:
     """Resolve the completion webhook URL, or None to attach no webhook.
 
     Degrades to None (with a warning) for a relative/loopback URL rather than
     letting a rejected webhook poison every ``runs.create``.
     """
     if not secret:
-        return None
-    if _is_loopback_webhook(base):
         logger.warning(
-            "RUN_COMPLETE_WEBHOOK_SECRET is set but COMPLETION_WEBHOOK_URL (%r) is relative "
-            "or loopback; the platform rejects such webhooks, so run-completion replies are "
-            "disabled. Set COMPLETION_WEBHOOK_URL to the deployment's absolute https URL "
-            "ending in /webhooks/run-complete to enable them.",
+            "RUN_COMPLETE_WEBHOOK_SECRET is unset, so runs get no run-complete webhook: a "
+            "thread reads as running until the thread_status_reconcile job, once a minute, "
+            "finds it busy for over a minute."
+        )
+        return None
+    if _is_loopback_webhook(base, runtime_url=runtime_url):
+        logger.warning(
+            "RUN_COMPLETE_WEBHOOK_SECRET is set but COMPLETION_WEBHOOK_URL (%r) is relative, "
+            "or loopback while MDA_RUNTIME_URL is not; the platform rejects such webhooks, so "
+            "run-completion replies are disabled. Set COMPLETION_WEBHOOK_URL to the "
+            "deployment's absolute https URL ending in /webhooks/run-complete to enable them "
+            "(a localhost one only reaches a local `mda dev`).",
             base,
         )
         return None
@@ -309,7 +330,7 @@ def _resolve_completion_webhook_url(base: str, secret: str | None) -> str | None
 
 
 COMPLETION_WEBHOOK_URL: str | None = _resolve_completion_webhook_url(
-    _COMPLETION_WEBHOOK_BASE, _RUN_COMPLETE_SECRET
+    _COMPLETION_WEBHOOK_BASE, _RUN_COMPLETE_SECRET, runtime_url=ENV.MDA_RUNTIME_URL.optional()
 )
 
 

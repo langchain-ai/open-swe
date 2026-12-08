@@ -11,7 +11,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Final
 
-from openswe.dispatch import channel_of
+from openswe.dispatch import COMPLETION_WEBHOOK_URL, channel_of
 from openswe.threads import index
 from openswe.threads.index import ThreadStatus
 from openswe.threads.runtimes import RUNTIMES
@@ -47,6 +47,17 @@ async def refresh_thread_status(
         status = await runtime.status(thread_id)
     if status is not None:
         await index.set_status(thread_id, status)
+    if status != thread.status:
+        logger.info(
+            "Thread status refreshed",
+            extra={
+                "thread_id": thread_id,
+                "thread_runtime": thread.runtime,
+                "status_before": thread.status,
+                "status_after": status,
+                "status_age_s": round((datetime.now(UTC) - thread.updated_at).total_seconds(), 1),
+            },
+        )
     return status
 
 
@@ -73,5 +84,17 @@ async def reconcile_busy_threads() -> int:
                 exc_info=True,
             )
             continue
-        settled += status is not None and status != "busy"
+        if status is not None and status != "busy":
+            settled += 1
+            # The run-complete webhook settles a thread as its run ends; one only this job
+            # settles had no webhook, or one that failed.
+            logger.info(
+                "Reconcile settled a busy thread no run-complete webhook settled",
+                extra={
+                    "thread_id": thread.thread_id,
+                    "status_after": status,
+                    "busy_for_s": round((now - thread.updated_at).total_seconds(), 1),
+                    "completion_webhook": COMPLETION_WEBHOOK_URL is not None,
+                },
+            )
     return settled
