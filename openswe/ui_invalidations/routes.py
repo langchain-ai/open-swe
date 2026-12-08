@@ -14,13 +14,13 @@ from collections.abc import AsyncGenerator
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import StreamingResponse
 
 from openswe.dashboard.deps import SESSION_DEP
 from openswe.ui_invalidations import outbox
 from openswe.ui_invalidations.hub import HUB, REPLAY_MARGIN_SECONDS
 from openswe.ui_invalidations.topics import Topic
 from openswe.utils.build_info import backend_build_info
+from openswe.utils.held_streams import HeldStream
 
 logger = logging.getLogger(__name__)
 
@@ -40,15 +40,13 @@ _SSE_HEADERS = {
 async def api_ui_invalidations(
     t: Annotated[list[str] | None, Query()] = None,
     session: dict[str, Any] = SESSION_DEP,
-) -> StreamingResponse:
+) -> HeldStream:
     """``t`` is repeated ``<age seconds>.<topic>``, e.g. ``t=42.settings``."""
     ages = _parse_subscriptions(t or [])
     audible = await Topic.audible(session, ages)
     heard = {topic: age for topic, age in ages.items() if topic in audible}
     denied = sorted(set(ages) - set(heard))
-    return StreamingResponse(
-        _stream(heard, denied), media_type="text/event-stream", headers=_SSE_HEADERS
-    )
+    return HeldStream(_stream(heard, denied), media_type="text/event-stream", headers=_SSE_HEADERS)
 
 
 def _parse_subscriptions(values: list[str]) -> dict[str, float]:

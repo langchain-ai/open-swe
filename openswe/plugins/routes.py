@@ -22,7 +22,7 @@ from uuid import UUID
 
 import httpx2
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import Response
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -103,6 +103,7 @@ from openswe.plugins.threads import (
 from openswe.review_apps.outcomes import ReviewOutcome
 from openswe.review_apps.requests import PluginReviews
 from openswe.users.models import User
+from openswe.utils.held_streams import HeldStream
 from openswe.utils.json_types import JsonObject
 from openswe.utils.object_store import ObjectStoreError
 
@@ -1710,7 +1711,7 @@ class _RoomStream:
 async def api_plugin_rooms_stream(
     plugin: PluginDep,
     rooms: str = Query(description="JSON list of {room, repository, after}"),
-) -> StreamingResponse:
+) -> HeldStream:
     try:
         joins = [RoomJoin.model_validate(item) for item in json.loads(rooms)]
     except (ValueError, TypeError) as exc:
@@ -1720,7 +1721,7 @@ async def api_plugin_rooms_stream(
     stream = _RoomStream(plugin, joins)
     with _as_http():
         await stream.join()
-    return StreamingResponse(stream.events(), media_type="text/event-stream", headers=_SSE_HEADERS)
+    return HeldStream(stream.events(), media_type="text/event-stream", headers=_SSE_HEADERS)
 
 
 @router.post("/{installation_id}/rooms/{room:path}/updates")
