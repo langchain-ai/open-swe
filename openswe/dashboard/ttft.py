@@ -332,11 +332,11 @@ class DashboardSendTrace:
         return {self.TRACE_ID_KEY: self.trace_id, self.DOTTED_ORDER_KEY: self.root.dotted_order}
 
     @classmethod
-    def project_of(cls, metadata: Mapping[str, object]) -> str | None:
-        """The separate project a run's trace is in, the one its start routed it to, or
-        ``None`` where the SDK's own settings placed it."""
+    def project_of(cls, metadata: Mapping[str, object]) -> str:
+        """The project a run's trace is in: the one its start routed it to, else the MDA
+        deployment's own, where :meth:`open` started it."""
         project = metadata.get(TRACE_PROJECT_KEY)
-        return project if isinstance(project, str) and project else None
+        return project if isinstance(project, str) and project else default_trace_project()
 
     @classmethod
     def of_run(

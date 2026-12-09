@@ -98,7 +98,7 @@ class SlackSendTrace(DashboardSendTrace):
     _CLOSE_KEYS: ClassVar[frozenset[str]] = frozenset()
 
     @classmethod
-    def project_of(cls, metadata: Mapping[str, object]) -> str | None:
+    def project_of(cls, metadata: Mapping[str, object]) -> str:
         """The project MDA's deployment opened the trace in, which its own runs trace to."""
         project = metadata.get(SEND_PROJECT_KEY)
         return project if isinstance(project, str) and project else super().project_of(metadata)

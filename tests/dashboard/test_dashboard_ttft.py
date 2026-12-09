@@ -220,6 +220,26 @@ async def test_a_routed_send_traces_only_into_its_runs_project(
     assert ttft.DashboardSendTrace.project_of({TRACE_PROJECT_KEY: expected}) == expected
 
 
+def test_an_unrouted_runs_send_trace_closes_in_the_mda_project(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    monkeypatch.setenv("LANGSMITH_PROJECT", "backend")
+    monkeypatch.setenv("MDA_LANGSMITH_PROJECT", "open-swe-mda")
+    monkeypatch.setenv("LANGSMITH_API_KEY", "deployment-key")
+    trace_id = "01a25608-17c8-738e-8559-760bd4fb0f88"
+    trace = ttft.DashboardSendTrace.of_run(
+        {
+            ttft.DashboardSendTrace.TRACE_ID_KEY: trace_id,
+            ttft.DashboardSendTrace.DOTTED_ORDER_KEY: f"20261208T000000000000Z{trace_id}",
+        },
+        thread_id="thread-1",
+        started_at_ms=SENT_AT,
+    )
+    assert trace is not None
+    assert trace.root.session_name == "open-swe-mda"
+
+
 @pytest.mark.parametrize(
     "origin", [RunOrigin.DASHBOARD, RunOrigin.SLACK, RunOrigin.API, RunOrigin.AUTOMATION]
 )
