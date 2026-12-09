@@ -4,7 +4,7 @@ import time
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from deepagents.backends.protocol import ExecuteResponse, SandboxBackendProtocol
@@ -487,6 +487,67 @@ async def test_a_missing_checkout_is_reported_unless_allowed(tmp_path: Path) -> 
     with pytest.raises(CheckoutError, match="Repository not found"):
         await missing.pinned()
     assert await missing.pinned(allow_missing=True) is None
+
+
+class _CountingShellBackend(_ShellBackend):
+    def __init__(self) -> None:
+        self.commands: list[str] = []
+
+    async def aexecute(self, command: str, timeout: int | None = None) -> ExecuteResponse:
+        self.commands.append(command)
+        return await super().aexecute(command, timeout)
+
+
+def _merge_base_is(monkeypatch: pytest.MonkeyPatch, merge_base: str) -> None:
+    pull = MagicMock(merge_base=AsyncMock(return_value=merge_base))
+    client = MagicMock(
+        __aenter__=AsyncMock(return_value=pull), __aexit__=AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr("openswe.walkthrough.checkout.PullRequestClient.as_app", lambda *_: client)
+
+
+async def test_pinning_a_checkout_takes_one_command_and_leaves_a_pinned_one_alone(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    head = _commit(repo, {"cli.py": "print(1)\n"}, "feature")
+    _merge_base_is(monkeypatch, base)
+    backend = _CountingShellBackend()
+    checkout = PinnedCheckout(cast(SandboxBackendProtocol, backend), str(repo))
+
+    assert await checkout.pin(full_name="o/repo", pr_number=1, head_sha=head) is True
+    assert await checkout.pinned() == (base, head)
+    assert len(backend.commands) == 2
+    backend.commands.clear()
+
+    assert await checkout.pin(full_name="o/repo", pr_number=1, head_sha=head) is False
+    assert len(backend.commands) == 1
+
+    moved = _commit(repo, {"cli.py": "print(2)\n"}, "push")
+    assert await checkout.pin(full_name="o/repo", pr_number=1, head_sha=moved) is True
+    assert await checkout.pinned() == (base, moved)
+
+
+async def test_pinning_a_commit_the_checkout_cannot_get_reports_gits_error(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    missing = "0" * 40
+    _merge_base_is(monkeypatch, base)
+    checkout = PinnedCheckout(cast(SandboxBackendProtocol, _CountingShellBackend()), str(repo))
+    git_error = subprocess.run(
+        ["git", "cat-file", "-e", f"{missing}^{{commit}}"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+
+    with pytest.raises(CheckoutError) as error:
+        await checkout.pin(full_name="o/repo", pr_number=1, head_sha=missing)
+
+    assert git_error.returncode != 0
+    assert str(error.value) == (git_error.stdout + git_error.stderr).strip()
+    assert await checkout.pinned() is None
 
 
 async def test_reading_names_each_hunk_and_line_as_the_planning_tools_take_them(

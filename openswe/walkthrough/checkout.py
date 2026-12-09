@@ -8,6 +8,7 @@ so only an index of hunks and the rendered chunks come back.
 """
 
 import re
+import secrets
 import shlex
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -75,9 +76,10 @@ class PinnedCheckout:
         work_dir = await resolve_sandbox_work_dir(backend)
         return cls(backend, await resolve_checkout_dir(backend, work_dir, repo))
 
-    async def _run(self, script: str, *, cwd: str = "") -> str:
+    async def _run(self, script: str, *, cwd: str = "", setup: str = "") -> str:
+        """Run ``script`` in ``cwd``, stopping at its first failure; ``setup`` runs first, unchecked."""
         result = await self.backend.aexecute(
-            f"set -e\ncd {shlex.quote(cwd or self.repo_dir)}\n{script}",
+            f"{setup}set -e\ncd {shlex.quote(cwd or self.repo_dir)}\n{script}",
             timeout=GIT_TIMEOUT_SECONDS,
         )
         if result.exit_code not in (0, None):
@@ -122,15 +124,23 @@ class PinnedCheckout:
             raise CheckoutError(f"could not find the pull request's merge base: {exc}") from exc
         except (GitHubAppUnavailable, httpx2.HTTPError, ValueError) as exc:
             raise CheckoutError(f"could not find the pull request's merge base: {exc}") from exc
-        if await self.pinned(allow_missing=True) == (merge_base_sha, head_sha):
-            return False
         work_dir, _, name = self.repo_dir.rpartition("/")
         merge_base, head = shlex.quote(merge_base_sha), shlex.quote(head_sha)
         pull_ref = shlex.quote(f"refs/pull/{pr_number}/head")
-        await self.backend.aexecute(
-            f"mkdir -p {shlex.quote(work_dir)}", timeout=GIT_TIMEOUT_SECONDS
+        # Fresh each call, so nothing a checkout or the sandbox prints can pass for it.
+        already = f"open-swe-already-pinned-{secrets.token_hex(16)}"
+        # One command, as each opens its own connection: a checkout already pinned here
+        # stops before the work dir is made, and the clone and fetches never run.
+        setup = (
+            f"if ( cd {shlex.quote(self.repo_dir)} 2>/dev/null && test -e .git"
+            f' && [ "$(git rev-parse -q --verify {MERGE_BASE_REF} 2>/dev/null)" = {merge_base} ]'
+            f' && [ "$(git rev-parse -q --verify {HEAD_REF} 2>/dev/null)" = {head} ] ); then\n'
+            f"  printf %s {already}\n"
+            "  exit 0\n"
+            "fi\n"
+            f"mkdir -p {shlex.quote(work_dir)} >/dev/null 2>&1 || true\n"
         )
-        await self._run(
+        output = await self._run(
             f"[ -d {shlex.quote(name)}/.git ] || gh repo clone {shlex.quote(full_name)} "
             f"{shlex.quote(name)} -- --quiet {BLOBLESS_CLONE_ARGS}\n"
             f"cd {shlex.quote(name)}\n"
@@ -146,8 +156,9 @@ class PinnedCheckout:
             f"git update-ref {MERGE_BASE_REF} {merge_base}\n"
             f"git update-ref {HEAD_REF} {head}",
             cwd=work_dir,
+            setup=setup,
         )
-        return True
+        return already not in output
 
     async def diff(self) -> str:
         """The PR's diff from its merge base, with git's default context."""
