@@ -373,6 +373,23 @@ class SlackChannel(Base):
         return dict(channel.payload) if channel is not None else None
 
     @classmethod
+    async def has_member(cls, channel_id: str, slack_user_id: str) -> bool:
+        """Whether ``slack_user_id`` is in the channel, by Slack's ``conversations.members``."""
+        cursor: str | None = None
+        async with SlackClient.bot() as client:
+            while True:
+                data = await client.conversations_members(
+                    channel=channel_id, limit=200, cursor=cursor
+                )
+                members = data.get("members")
+                if isinstance(members, list) and slack_user_id in members:
+                    return True
+                metadata = data.get("response_metadata")
+                cursor = metadata.get("next_cursor") if isinstance(metadata, dict) else None
+                if not isinstance(cursor, str) or not cursor:
+                    return False
+
+    @classmethod
     async def context_for(cls, channel_id: str, *, use_cache: bool = True) -> SlackChannelContext:
         """One channel's context, empty but for its id when the channel is unreadable."""
         try:

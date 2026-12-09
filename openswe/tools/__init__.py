@@ -87,6 +87,7 @@ _TOOL_MODULES = {
     "start_thread": ".threads",
     "slack_add_reaction": "openswe.slack.tools.add_reaction",
     "slack_attach_html": "openswe.slack.tools.attach_html",
+    "slack_offer_thread_reply": "openswe.slack.tools.offer_thread_reply",
     "slack_list_channel_members": "openswe.slack.tools.channels",
     "slack_list_channels": "openswe.slack.tools.channels",
     "slack_search_channel_directory": "openswe.slack.tools.channels",
@@ -191,6 +192,7 @@ __all__ = [
     "start_thread",
     "slack_add_reaction",
     "slack_attach_html",
+    "slack_offer_thread_reply",
     "slack_list_channel_members",
     "slack_list_channels",
     "slack_search_channel_directory",
@@ -230,6 +232,7 @@ if TYPE_CHECKING:
     )
     from openswe.slack.tools.move_thread import slack_move_thread
     from openswe.slack.tools.no_reply_needed import slack_no_reply_needed
+    from openswe.slack.tools.offer_thread_reply import slack_offer_thread_reply
     from openswe.slack.tools.read_channel_messages import slack_read_channel_messages
     from openswe.slack.tools.read_thread_messages import slack_read_thread_messages
     from openswe.slack.tools.reply import slack_reply

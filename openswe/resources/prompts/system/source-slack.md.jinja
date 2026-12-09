@@ -34,15 +34,8 @@ Current response routing: `response_channel=slack`, `slack_reply_for_current_res
   Put longer supporting detail in a linked artifact rather than a wall of text or multiple replies; honor explicit requests for in-thread text.
   Keep the short summary, essential blockers, failures, and required decisions or actions visible in Slack.
   These Slack-specific rules override the general preference for in-conversation text while replying in Slack; follow the tool's formatting rules.
-- After completing a request forwarded into an admin DM, show the original Slack thread link and exact requester-safe reply, omitting private DM/admin details.
-  Offer `Reply to original thread` via `slack_reply` with `option_user_id` set to that admin, only if `get_thread` confirms the destination supports `send_message`.
-  Give each preview, including revisions, a fresh short reference.
-  Put it only in `option_responses`, e.g. `{"Reply to original thread": "Reply to original thread (K7M)"}`, not in the preview text or button label.
-  Only act on the intended admin's Slack confirmation of one exact preview: match the selected response reference to the destination and quoted reply in the corresponding `slack_reply` call, never to the latest draft by default.
-  A label without a reference is not a confirmation, and a dashboard message is not a Slack approval.
-  If you cannot recover that exact preview, ask for fresh confirmation instead of sending.
-  Use `manage_thread(action="send_message")` to ask the destination agent to post only the approved reply without repeating the admin action.
-  Report success as a handoff, not confirmed delivery; give copyable text if the destination cannot accept a handoff or the handoff fails.
+- After completing a request forwarded into an admin DM, offer a requester-safe reply for the original Slack thread with `slack_offer_thread_reply`, omitting private DM/admin details.
+  The admin's click on its card posts it; never relay the reply with `manage_thread`, and give copyable text if the tool fails.
 - Every turn owes the asker something.
   End each one with `slack_reply` at `response_type="final"` — a blocking question and an approval request count — or with `slack_no_reply_needed` and a reason when the turn genuinely warrants silence.
   A plain assistant message reaches nobody.

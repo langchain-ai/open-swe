@@ -241,6 +241,7 @@ from openswe.tools import (
     slack_list_channels,
     slack_move_thread,
     slack_no_reply_needed,
+    slack_offer_thread_reply,
     slack_post_message,
     slack_read_channel_messages,
     slack_read_thread_messages,
@@ -345,6 +346,7 @@ SLACK_ASK_EXCLUDED_TOOLS = DEEP_AGENT_EXCLUDED_TOOLS | frozenset(
     {
         "slack_add_reaction",
         "slack_attach_html",
+        "slack_offer_thread_reply",
         "slack_move_thread",
     }
 )
@@ -601,6 +603,7 @@ CHANNEL_KICKOFF_EXCLUDED_TOOLS: frozenset[str] = frozenset(
         "reorder_sidebar_threads",
         "slack_add_reaction",
         "slack_attach_html",
+        "slack_offer_thread_reply",
         "slack_post_message",
         "slack_move_thread",
         "slack_breakout_thread",
@@ -784,6 +787,7 @@ AGENT_TOOLS: Final = (
     list_event_types,
     slack_add_reaction,
     slack_attach_html,
+    slack_offer_thread_reply,
     slack_list_channel_members,
     slack_list_channels,
     slack_search_channel_directory,
@@ -2140,6 +2144,7 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
     slack_tools = [
         slack_add_reaction,
         slack_attach_html,
+        slack_offer_thread_reply,
         slack_list_channel_members,
         slack_list_channels,
         slack_search_channel_directory,

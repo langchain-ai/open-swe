@@ -107,7 +107,7 @@ The backend never runs middleware around a model call; the only middleware objec
 - An agent thread's view of its Slack thread never diverges from the Slack thread: its next turn reads every message there it doesn't hold yet.
   That includes commands another thread took (`/btw`, `/breakout`) and their answers, and anything Robin posts that the thread's own agent didn't write; post those as notices (`SlackNotice`; replay keeps what `is_slack_notice` matches).
   Never start a run or create a thread just to deliver them: a thread created later reads the Slack thread from its start.
-- Only the agent that owns a Slack channel thread posts in it.
+- Only the agent that owns a Slack channel thread posts in it, except a reply a person approved by clicking its card (`slack/thread_reply.py`), which Robin posts as a notice.
   Background work hands it events instead: `wake_thread_owner` when it must act or report, `note_for_thread_owner` to queue informational ones for its next run.
   A DM sent for a thread passes `origin` to `send_dm`.
 - Use exceptions for Python failures, not `(value, error)` returns.

@@ -19,6 +19,7 @@ from openswe.slack import (
     pr_handoff,
     retry,
     suggested_actions,
+    thread_reply,
     workflow_approval,
 )
 from openswe.slack import webhook as service
@@ -1096,6 +1097,17 @@ async def act_on_interaction(
                 )
                 return ignored("Invalid PR handoff button")
             return await handoff.queue(interaction, channel_context, background_tasks)
+        if button.type == thread_reply.BUTTON_TYPE:
+            reply = thread_reply.ThreadReply.from_value(button_value or {})
+            if reply is None:
+                await common.post_slack_ephemeral_message(
+                    channel_id,
+                    user_id,
+                    "This reply card has expired. Ask Robin for a new one.",
+                    thread_ts=reply_ts or None,
+                )
+                return ignored("Invalid thread reply button")
+            return await reply.handle(interaction, background_tasks)
         if button.type == expedited_review.BUTTON_TYPE:
             return await expedited_review.handle_button(interaction, button, background_tasks)
         if button.type in {human_review.BUTTON_TYPE, human_review.readiness.BUTTON_TYPE}:
