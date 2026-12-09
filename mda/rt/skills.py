@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from functools import partial
 from typing import Final, cast
@@ -19,7 +20,12 @@ from deepagents.backends.protocol import (
     ReadResult,
     WriteResult,
 )
-from deepagents.middleware.skills import SkillsMiddleware, SkillsState, SkillsStateUpdate
+from deepagents.middleware.skills import (
+    SkillMetadata,
+    SkillsMiddleware,
+    SkillsState,
+    SkillsStateUpdate,
+)
 from langchain.agents.middleware.types import ExtendedModelResponse, ModelRequest, ModelResponse
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
@@ -29,6 +35,7 @@ from runtime_api.skill_hub import SkillHubSettings
 from runtime_api.skills import SKILLS, RunSkills, SkillsRequest
 
 from rt.backend import OpenSweBackend, RunLocal
+from rt.prompts import prompt
 from rt.run_prompt import ThreadPromptMiddleware
 from rt.tools import run_id
 from rt.tracing import MIDDLEWARE_TRACE_POLICY
@@ -36,6 +43,22 @@ from rt.tracing import MIDDLEWARE_TRACE_POLICY
 logger = logging.getLogger(__name__)
 SKILL_ROUTES: Final = ("/my-skills/", "/organization-skills/", "/skills/")
 _READ_ONLY: Final = "Skills are read-only here"
+# Room for a skill's lead sentence, which says what it is for, and the head of the sentence that
+# says when to use it.
+_DESCRIPTION_CHARS: Final = 160
+# A "Use when…" sentence after the lead keeps at least this much room, cut if it is longer.
+_TRIGGER_CHARS: Final = 60
+# A sentence ends at `.`, `!` or `?` before a space and a non-lowercase letter, but not in `e.g.`.
+_SENTENCE_END: Final = re.compile(
+    r"(?<!\be\.g\.)(?<!\bi\.e\.)(?<!\bvs\.)(?<!\bcf\.)(?<=[.!?])\s+(?![a-z])"
+)
+# A sentence that says when to use a skill, which the model relies on to pick it.
+_TRIGGER: Final = re.compile(
+    r"(?:Use|Load|Invoke|Read|Trigger)s?\b[^.]*?\b(?:when(?:ever)?|for|before|after|if|on)\b"
+    r"|(?:When|Whenever|Only|Not for|Do not|Also trigger)\b"
+)
+_CLAUSE_BREAKS: Final = ("; ", " — ", ", ", " (")
+_UNPLACED: Final = "Skills not stored under their name; read each one's `Instructions:` path:"
 
 
 class _NamedRepos:
@@ -188,7 +211,93 @@ class RunSkillsMiddleware(SkillsMiddleware):
 
     def __init__(self, files: BackendProtocol, *, thread_prompt: bool = False) -> None:
         self._thread_prompt = ThreadPromptMiddleware() if thread_prompt else None
-        super().__init__(backend=files, sources=list(SKILL_ROUTES))
+        super().__init__(backend=files, sources=list(SKILL_ROUTES), system_prompt=prompt("skills"))
+
+    # These two override private deepagents formatters (deepagents 0.7.46
+    # middleware/skills.py:1078/:1089). test_skills.py fails if upstream renames them or changes
+    # how `path` is built.
+    # Remove when langchain-ai/deepagents#8320 is released.
+    def _format_skills_locations(self) -> str:
+        sources = ", ".join(f"`{source}`" for source in reversed(self.sources))
+        return (
+            f"Skill sources, highest priority first: {sources}. Skills are listed under their"
+            " source directory, and each one's full instructions are at"
+            " `<source directory><name>/SKILL.md` unless the entry gives an `Instructions:` path."
+            " When sources share a skill name, only the highest-priority one is listed."
+        )
+
+    def _format_skills_list(self, skills: list[SkillMetadata]) -> str:
+        if not skills:
+            return super()._format_skills_list(skills)
+        grouped: dict[str, list[str]] = {source: [] for source in self.sources}
+        unplaced: list[str] = []
+        for skill in skills:
+            line = f"- **{skill['name']}**: {self._summary(skill)}"
+            source = skill["path"].removesuffix(f"{skill['name']}/SKILL.md")
+            if source in grouped:
+                grouped[source].append(line)
+            else:
+                # A skill whose directory differs from its name: its path can't be derived.
+                unplaced.append(f"{line} Instructions: `{skill['path']}`")
+        sections = [
+            "\n".join([f"`{source}`", *lines]) for source, lines in grouped.items() if lines
+        ]
+        if unplaced:
+            sections.append("\n".join([_UNPLACED, *unplaced]))
+        return "\n\n".join(sections)
+
+    @classmethod
+    def _summary(cls, skill: SkillMetadata) -> str:
+        """The skill's description cut to one line, with its tools and annotations."""
+        summary = cls._one_line(skill["description"])
+        notes = [
+            f"{label}: {value}"
+            for label, value in (
+                ("License", skill.get("license")),
+                ("Compatibility", skill.get("compatibility")),
+                ("Allowed tools", ", ".join(skill["allowed_tools"])),
+            )
+            if value
+        ]
+        return f"{summary} ({'; '.join(notes)})" if notes else summary
+
+    @classmethod
+    def _one_line(cls, description: str) -> str:
+        """The description cut to one line: its lead sentence and its "Use when…" sentence.
+
+        The lead says what the skill is for and the trigger sentence when to use it. Sentences
+        between them are kept while they fit; whatever does not fit is cut at a clause or word.
+        """
+        text = " ".join(description.split())
+        if len(text) <= _DESCRIPTION_CHARS:
+            return text
+        lead, *rest = _SENTENCE_END.split(text)
+        trigger_at = next(
+            (i for i, sentence in enumerate(rest) if _TRIGGER.match(sentence)), len(rest)
+        )
+        trigger = rest[trigger_at] if trigger_at < len(rest) and not _TRIGGER.match(lead) else ""
+        room = _DESCRIPTION_CHARS - (min(len(trigger), _TRIGGER_CHARS) + 1 if trigger else 0)
+        kept = cls._clip(lead, room)
+        for sentence in rest[:trigger_at] if trigger else rest:
+            if len(kept) + 1 + len(sentence) > room or kept.endswith("…"):
+                break
+            kept = f"{kept} {sentence}"
+        if trigger:
+            kept = f"{kept} {cls._clip(trigger, _DESCRIPTION_CHARS - len(kept) - 1)}"
+        return kept
+
+    @staticmethod
+    def _clip(text: str, limit: int) -> str:
+        """The text if it fits in `limit` chars, else cut at a clause or word with `…`."""
+        if len(text) <= limit:
+            return text
+        head = text[: limit - 1]
+        cut = max(head.rfind(mark) for mark in _CLAUSE_BREAKS)
+        if cut < limit // 2:
+            cut = head.rfind(" ")
+        if cut <= 0:
+            cut = len(head)
+        return f"{head[:cut].rstrip(',;:')}…"
 
     async def abefore_agent(
         self, state: SkillsState, runtime: Runtime, config: RunnableConfig
