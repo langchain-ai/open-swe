@@ -226,18 +226,26 @@ function SlackReply({ chunk }: ReplyCardProps) {
   if (isSlackBlockArray(chunk.input?.blocks)) {
     return renderSlackBlocks(chunk.input.blocks)
   }
-  const options = optionLabels(chunk.input?.options)
+  const responses = chunk.input?.option_responses
+  const recipientScoped = Boolean(chunk.input?.option_user_id)
+  const buttons = optionLabels(chunk.input?.options).map((label) => {
+    if (recipientScoped) return { label }
+    const key = label.trim()
+    const response =
+      responses &&
+      typeof responses === "object" &&
+      Object.hasOwn(responses, key)
+        ? Reflect.get(responses, key)
+        : undefined
+    return {
+      label,
+      answer: (typeof response === "string" && response.trim()) || key,
+    }
+  })
   return (
     <div className="flex flex-col gap-space-2">
       <Markdown content={markdown} />
-      {options.length > 0 && (
-        <SlackButtons
-          buttons={options.map((option) => ({
-            label: option,
-            answer: option.trim(),
-          }))}
-        />
-      )}
+      {buttons.length > 0 && <SlackButtons buttons={buttons} />}
     </div>
   )
 }

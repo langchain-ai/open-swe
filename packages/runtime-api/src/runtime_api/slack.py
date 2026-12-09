@@ -240,7 +240,7 @@ class SlackTurnStarted(SlackTurnStart):
 
 
 class OptionClick(BaseModel):
-    """One of the agent's option buttons: its label is the person's answer."""
+    """The response carried by the agent's clicked option button."""
 
     kind: Literal["option"] = "option"
     text: str = Field(min_length=1, max_length=4000)

@@ -152,7 +152,9 @@ class _Click:
         start = await self._plan(OptionClick(text=text))
         if start.backend or not start.acted:
             return None
-        await self._replace_buttons(f"Selected: {self._label(text)}")
+        await self._replace_buttons(
+            f"Selected: {self._label(_text(self.value.get('label')) or text)}"
+        )
         return run_result(start)
 
     async def workflow_push(self) -> ChannelRunResult | None:

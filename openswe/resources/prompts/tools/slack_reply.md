@@ -44,8 +44,12 @@ If supplying explicit `blocks`, use the formatting required by each block type.
 Use confirmation buttons only for a genuinely unresolved decision or required authorization, not to reconfirm work the user already requested or an approach they already selected.
 Proceed with clear implementation requests and agreed approaches without an "Implement" or "Proceed" button, even when there is only one useful next action.
 When a decision is needed, pass `options` to offer one-click answer buttons, including for blocking questions and required approvals.
-Slack renders interactive buttons and the web UI renders the same choices.
+Slack renders interactive buttons and the web UI renders the same choices, but recipient-scoped choices can only be clicked in Slack.
 Use short, concrete button labels.
+Use `option_responses` to map an option label to a different response Robin receives when clicked, for example to distinguish revisions that use the same label.
+The response is not shown in the Slack message or button label; do not put secrets in it.
+Unmapped options send their label as before.
+Only use this with `options`, not custom `blocks`.
 In `message`, explain exactly what each button means and what choosing it will do; never rely on the short label alone.
 Name the specific change and its scope rather than vague actions like "Save rule".
 For example: "Block PRs" prevents PR creation in concierge DMs and requires a separate work thread; "Keep PRs allowed" leaves PR creation in concierge DMs enabled.

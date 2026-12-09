@@ -1142,7 +1142,9 @@ async def act_on_interaction(
             channel_context=channel_context,
             thread_id=thread_id,
         )
-        background_tasks.add_task(_update_selected_option_message, interaction, action, response)
+        background_tasks.add_task(
+            _update_selected_option_message, interaction, action, button.label or response
+        )
         request = SlackRequest(
             channel_id=channel_id,
             channel_context=channel_context,

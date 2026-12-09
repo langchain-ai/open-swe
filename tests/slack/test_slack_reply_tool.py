@@ -144,17 +144,27 @@ async def test_slack_reply_preserves_option_recipient(
     monkeypatch.setattr(slack_reply_tool, "_post_and_store_mapping", post)
 
     result = await slack_reply_tool.slack_reply(
-        "<@U2>, choose", "final", options=["Keep fallback"], option_user_id=recipient
+        "<@U2>, choose",
+        "final",
+        options=["Keep fallback"],
+        option_user_id=recipient,
+        option_responses={"Keep fallback": "Keep fallback (K7M)"} if recipient else None,
     )
 
     assert result["success"] is True
     blocks = post.await_args.kwargs["blocks"]
     actions = next(block for block in blocks if block["type"] == "actions")
-    value = json.loads(actions["elements"][0]["value"])
+    [button] = actions["elements"]
+    assert button["text"]["text"] == "Keep fallback"
+    assert "K7M" not in post.await_args.args[2]
+    value = json.loads(button["value"])
     assert value == {
         "type": "open_swe_option",
-        "response": "Keep fallback",
-        **({"user_id": recipient} if recipient is not None else {}),
+        **(
+            {"response": "Keep fallback (K7M)", "label": "Keep fallback", "user_id": recipient}
+            if recipient
+            else {"response": "Keep fallback"}
+        ),
     }
 
 

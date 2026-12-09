@@ -92,12 +92,19 @@ async def slack_reply(
     state: Annotated[dict[str, Any] | None, InjectedState] = None,
     *,
     option_user_id: str | None = None,
+    option_responses: dict[str, str] | None = None,
     preserve_github_links: bool = False,
 ) -> dict[str, Any] | list[dict[str, object]]:
     """Implement the `slack_reply` tool."""
     with github_link_delivery(preserve_github_links):
         result = await send_slack_reply(
-            message, response_type, options, blocks, state, option_user_id=option_user_id
+            message,
+            response_type,
+            options,
+            blocks,
+            state,
+            option_user_id=option_user_id,
+            option_responses=option_responses,
         )
     result.pop("channel_id", None)
     result.pop("footer", None)
@@ -126,6 +133,7 @@ async def send_slack_reply(
     state: dict[str, Any] | None = None,
     *,
     option_user_id: str | None = None,
+    option_responses: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Post a reply in the run's Slack thread."""
     if option_user_id is not None and (
@@ -135,6 +143,8 @@ async def send_slack_reply(
             "success": False,
             "error": "option_user_id requires a canonical Slack member ID (U/W followed by uppercase letters or digits), options, and no custom blocks",
         }
+    if option_responses and (not options or blocks is not None):
+        return {"success": False, "error": "option_responses requires options and no custom blocks"}
     config = get_config()
     cfg = RunConfig.from_config(config)
     run_id = _current_run_id(config)
@@ -233,9 +243,16 @@ async def send_slack_reply(
             }
         slack_blocks = blocks
         if blocks is None:
-            slack_blocks = _reply_blocks(
-                message, options, reserve=reserve, option_user_id=option_user_id
-            )
+            try:
+                slack_blocks = _reply_blocks(
+                    message,
+                    options,
+                    reserve=reserve,
+                    option_user_id=option_user_id,
+                    option_responses=option_responses,
+                )
+            except ValueError as exc:
+                return {"success": False, "error": str(exc)}
             if len(message) > _NATIVE_MARKDOWN_MAX_CHARS:
                 message = markdown_to_mrkdwn(message)
         if feedback is not None and slack_blocks:
@@ -609,10 +626,15 @@ def _oversized_options_error(message: str) -> dict[str, str | int | bool]:
 
 
 def _reply_blocks(
-    message: str, options: list[str] | None, *, reserve: int, option_user_id: str | None = None
+    message: str,
+    options: list[str] | None,
+    *,
+    reserve: int,
+    option_user_id: str | None = None,
+    option_responses: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]] | None:
     """``message`` then option buttons; ``None`` when they cannot fit in one message."""
-    actions = option_actions(options, user_id=option_user_id)
+    actions = option_actions(options, user_id=option_user_id, responses=option_responses)
     body = markdown_blocks(message)
     if body is None or len(body) + len(actions) + reserve > MESSAGE_MAX_BLOCKS:
         return None

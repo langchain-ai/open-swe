@@ -1,14 +1,58 @@
 /** @vitest-environment jsdom */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { cleanup, render, screen } from "@testing-library/react"
-import { afterEach, describe, expect, it } from "vitest"
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { ReplyCard } from "./ReplyCard"
+import { ReplyCard, ReplyOptionContext } from "./ReplyCard"
 
 afterEach(() => cleanup())
 
 describe("ReplyCard", () => {
+  it.each([
+    ["Reply to original thread", "Reply to original thread (K7M)", undefined],
+    ["Keep as draft", "Keep as draft", undefined],
+    ["Reply to original thread", undefined, "U123"],
+  ])(
+    "renders %s and submits %s with Slack recipient %s",
+    async (label, answer, recipient) => {
+      const submit = vi.fn(async (_answer: string) => {})
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <ReplyOptionContext.Provider value={submit}>
+            <ReplyCard
+              chunk={{
+                kind: "tool-execution",
+                toolCallId: "reply-approval",
+                title: "Reply",
+                toolKind: "slack",
+                status: "completed",
+                input: {
+                  message: "Preview: The task is complete.",
+                  options: ["Reply to original thread", "Keep as draft"],
+                  option_user_id: recipient,
+                  option_responses: {
+                    "Reply to original thread":
+                      "Reply to original thread (K7M)",
+                  },
+                },
+              }}
+            />
+          </ReplyOptionContext.Provider>
+        </QueryClientProvider>
+      )
+
+      expect(screen.queryByText(/K7M/)).toBeNull()
+      expect(screen.getByText(label)).toBeTruthy()
+      const button = screen.queryByRole("button", { name: label })
+      expect(Boolean(button)).toBe(answer !== undefined)
+      await act(async () => {
+        if (button) fireEvent.click(button)
+      })
+      expect(submit.mock.calls).toEqual(answer === undefined ? [] : [[answer]])
+    }
+  )
+
   it.each([false, true])(
     "links the delivered message (content blocks: %s)",
     (blocks) => {

@@ -65,7 +65,11 @@ def _options(result: object) -> dict[str, Any]:
 
 
 def _click(
-    value: dict[str, Any], *, clicker: str = "U1", response_url: str = _RESPONSE_URL
+    value: dict[str, Any],
+    *,
+    clicker: str = "U1",
+    response_url: str = _RESPONSE_URL,
+    include_action_text: bool = True,
 ) -> SlackInteractionEvent:
     return SlackInteractionEvent(
         delivery_id="delivery-1",
@@ -85,7 +89,11 @@ def _click(
                 {
                     "action_id": "open_swe_option_select_1",
                     "action_ts": "171.6",
-                    "text": {"type": "plain_text", "text": "Option B"},
+                    **(
+                        {"text": {"type": "plain_text", "text": "Option B"}}
+                        if include_action_text
+                        else {}
+                    ),
                 }
             ],
         },
@@ -158,7 +166,12 @@ def test_an_option_runs_as_the_clicker(
 ) -> None:
     slack = _Slack(monkeypatch, SlackClickStart(run=_RUN, interrupts=False))
 
-    result = asyncio.run(clicks.start_click(_click(_option(recipient), clicker=clicker), _THREAD))
+    response = "Option B (K7M)" if recipient else "Option B"
+    value = _option(recipient)
+    if recipient:
+        value.update(response=response, label="Option B")
+    event = _click(value, clicker=clicker, include_action_text=recipient is None)
+    result = asyncio.run(clicks.start_click(event, _THREAD))
 
     assert _options(result)["input"] == _RUN.input
     # A click waits behind the work in progress, as the person's message would.
@@ -169,7 +182,7 @@ def test_an_option_runs_as_the_clicker(
     )
     assert "thread" not in run
     [asked] = slack.asked
-    assert asked.click == OptionClick(text="Option B")
+    assert asked.click == OptionClick(text=response)
     assert (asked.user_id, asked.message_ts, asked.action_ts, asked.team_id) == (
         clicker,
         "171.5",

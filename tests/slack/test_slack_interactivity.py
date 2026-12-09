@@ -159,7 +159,10 @@ async def test_option_interaction_schedules_update_only_for_authorized_actor(
     recipient: str | None,
 ) -> None:
     payload = _option_payload()
-    actions = option_actions(["Option B"], user_id=recipient)
+    response = "Option B (K7M)" if recipient else "Option B"
+    actions = option_actions(
+        ["Option B"], user_id=recipient, responses={"Option B": response} if recipient else None
+    )
     action = actions[0]["elements"][0]
     payload["actions"][0]["value"] = action["value"]
     payload["message"]["blocks"][1]["elements"][0]["value"] = action["value"]
@@ -212,7 +215,7 @@ async def test_option_interaction_schedules_update_only_for_authorized_actor(
     )
     process.assert_awaited_once()
     request = process.await_args.args[0]
-    assert (request.user_id, request.text, request.thread_id) == ("U1", "Option B", "thread-1")
+    assert (request.user_id, request.text, request.thread_id) == ("U1", response, "thread-1")
     assert request.option_selection is True
     assert repo.await_args.kwargs["slack_user_id"] == "U1"
 
