@@ -19,7 +19,8 @@ import openswe.server as server
 from openswe.agent_api.tokens import AgentTurnSettings
 from openswe.execution import ExecutionProfile
 from openswe.middleware.prepare_run import PrepareRunState
-from openswe.prompt import SystemPrompt, construct_system_prompt
+from openswe.prompt import SystemPrompt, TurnContext, construct_system_prompt
+from openswe.prompts import prompt as prompt_text
 from openswe.sandboxes.providers.langsmith import LangSmithCreateOptions, TimeoutLangSmithSandbox
 from openswe.utils import ttl_cache
 
@@ -437,3 +438,149 @@ class AnyContext:
 
     def __repr__(self) -> str:
         return f"AnyContext({self._opening!r}, {self._text!r})"
+
+
+def test_repository_workflows_come_only_with_a_repository() -> None:
+    """A thread with no repository leaves out the repository and pull request workflows."""
+    with_repo = construct_system_prompt(repo_guidance=True)
+    without = construct_system_prompt(repo_guidance=False)
+    for heading in (
+        "### Committing Changes and Opening Pull Requests",
+        "### Dependencies",
+        "### Working with Code",
+        "Before any task that changes code, follow the repository setup steps",
+    ):
+        assert heading in with_repo.shared
+        assert heading not in without.shared
+    assert "No repository is bound to this thread" not in with_repo.shared
+    assert "No repository is bound to this thread" in without.shared
+    assert "`open_pull_request` tool" in without.shared
+    assert len(without.shared) < len(with_repo.shared) - 10_000
+
+    assert "#### Repository Setup Steps" in TurnContext(working_dir="/work").environment()
+    bare = TurnContext(working_dir="/work", repo_guidance=False)
+    assert "#### Repository Setup Steps" not in bare.environment()
+    assert "/work/<repo>" in bare.environment()
+    assert bare.source_guidance() == TurnContext(working_dir="/work").source_guidance()
+
+
+def test_a_prompt_kept_from_before_the_guidance_was_conditional_carries_it() -> None:
+    without = construct_system_prompt(repo_guidance=False)
+    assert without.state()["rendered_prompt_repo_guidance"] is False
+    assert SystemPrompt.from_state(without.state()) == without
+    # A prompt with the guidance keeps the state a thread from before this change has.
+    legacy = construct_system_prompt().state()
+    assert "rendered_prompt_repo_guidance" not in legacy
+    kept = SystemPrompt.from_state(legacy)
+    assert kept is not None and kept.repo_guidance
+    assert SystemPrompt.execution_update(legacy, None, execution="") == {}
+
+
+def test_appended_repository_workflows_match_the_system_prompt() -> None:
+    block = TurnContext(working_dir="/work", repo_guidance_context=True).messages(set())[0]
+    assert block["content"] == AnyContext("repo-guidance", "now works in a repository")
+    shared = construct_system_prompt(repo_guidance=True).shared
+    for section in ("system/dependencies", "system/commit-pr", "system/working-with-code"):
+        text = prompt_text(section)
+        assert text in shared
+        assert text in block["content"]
+    setup = prompt_text("system/repository-setup")
+    assert setup in shared and setup in block["content"]
+    assert TurnContext(working_dir="/work").messages(set()) == TurnContext(
+        working_dir="/work", repo_guidance_context=False
+    ).messages(set())
+
+
+async def test_a_thread_given_a_repository_later_keeps_its_prompt_and_is_told_once(
+    prepare_harness: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Binding a repository mid-thread appends the workflows and leaves the prompt as it was."""
+    monkeypatch.setattr(server, "construct_system_prompt", construct_system_prompt)
+
+    async def run_repo(cfg: Any) -> dict[str, str] | None:
+        return cfg.repo.model_dump() if cfg.repo else None
+
+    monkeypatch.setattr(server, "_resolve_prompt_default_repo", run_repo)
+    prepare_harness["thread_metadata"] = {}
+    runtime = cast(Runtime[Any], MagicMock())
+    dashboard = {"thread_id": "thread-1", "source": "dashboard", "github_login": "mason-gh"}
+
+    def turn(state: dict[str, Any], prepared: dict[str, Any], ask: str) -> dict[str, Any]:
+        told = [HumanMessage(content=m["content"]) for m in prepared.get("messages", [])]
+        return {
+            **state,
+            **{key: value for key, value in prepared.items() if key != "messages"},
+            "messages": [*state.get("messages", []), *told, HumanMessage(ask)],
+        }
+
+    async def prepare(state: dict[str, Any], invocation: str, **extra: Any) -> dict[str, Any]:
+        config = {"configurable": {**dashboard, "invocation_id": invocation, **extra}}
+        return await _middleware(config)._prepare(cast(PrepareRunState, state), runtime)
+
+    first: dict[str, Any] = {"messages": [HumanMessage("Summarize this doc", id="h1")]}
+    unbound = await prepare(first, "i1")
+    unbound_prompt = cast(str, unbound["rendered_system_prompt"])
+    assert unbound["rendered_prompt_repo_guidance"] is False
+    assert "### Committing Changes and Opening Pull Requests" not in unbound_prompt
+    [environment, _source] = [m["content"] for m in cast(list[dict[str, str]], unbound["messages"])]
+    assert "#### Repository Setup Steps" not in environment
+
+    second = turn(first, unbound, "Thanks")
+    still = await prepare(second, "i2")
+    assert "rendered_system_prompt" not in still
+    assert "messages" not in still
+
+    third = turn(second, still, "Now fix the login bug")
+    bound = await prepare(third, "i3", repo={"owner": "acme", "name": "api"})
+    assert not {"rendered_system_prompt", "rendered_thread_prompt"} & bound.keys()
+    assert bound["repo_guidance_appended"] is True
+    assert [m["content"] for m in cast(list[dict[str, str]], bound["messages"])] == [
+        AnyContext("repo-guidance", "### Committing Changes and Opening Pull Requests"),
+        AnyContext("environment", "#### Repository Setup Steps"),
+    ]
+
+    # Later runs, with or without a repository, add nothing while the block is in view.
+    fourth = turn(third, bound, "And signup?")
+    kept = await prepare(fourth, "i4")
+    assert "rendered_system_prompt" not in kept
+    assert "messages" not in kept
+
+    fifth = turn(fourth, kept, "Check the login tests")
+    other = await prepare(fifth, "i5", repo={"owner": "acme", "name": "web"})
+    assert "rendered_system_prompt" not in other
+    assert "messages" not in other
+    assert fifth["rendered_system_prompt"] == unbound_prompt
+
+
+async def test_a_thread_rendered_with_a_repository_gets_no_appended_workflows(
+    prepare_harness: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(server, "construct_system_prompt", construct_system_prompt)
+
+    async def run_repo(cfg: Any) -> dict[str, str] | None:
+        return cfg.repo.model_dump() if cfg.repo else None
+
+    monkeypatch.setattr(server, "_resolve_prompt_default_repo", run_repo)
+    prepare_harness["thread_metadata"] = {}
+    config = {
+        "configurable": {
+            "thread_id": "thread-1",
+            "source": "dashboard",
+            "github_login": "mason-gh",
+            "invocation_id": "i1",
+            "repo": {"owner": "acme", "name": "api"},
+        }
+    }
+    prepared = await _middleware(config)._prepare(
+        {"messages": [HumanMessage("Fix the login bug", id="h1")]},
+        cast(Runtime[Any], MagicMock()),
+    )
+    assert "rendered_prompt_repo_guidance" not in prepared
+    assert "repo_guidance_appended" not in prepared
+    assert "### Committing Changes and Opening Pull Requests" in cast(
+        str, prepared["rendered_system_prompt"]
+    )
+    assert [m["content"] for m in cast(list[dict[str, str]], prepared["messages"])] == [
+        AnyContext("environment", "#### Repository Setup Steps"),
+        AnyContext("source", ""),
+    ]

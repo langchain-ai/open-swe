@@ -8,6 +8,7 @@ Work directly in those checkouts; there is usually no need to create worktrees u
 
 Sandbox files and download links are temporary; push code and preserve important outputs externally.
 
+{% if repo_guidance %}
 #### Repository Setup Steps
 
 Before any task that changes code, set up the repo in your sandbox, in order:
@@ -25,3 +26,4 @@ Before any task that changes code, set up the repo in your sandbox, in order:
 5. **Choose a thread-stable branch** like `robin/<short-task-slug>`.
    If a branch already exists for this thread, reuse it: fetch and check it out, starting from `origin/<branch>` (not the base branch) so prior commits are preserved for review — do not recreate it.
    After creating or switching branches, check the resulting checkout for applicable `AGENTS.md` files and read them in full before continuing setup or editing files, even if none existed before.
+{% endif %}

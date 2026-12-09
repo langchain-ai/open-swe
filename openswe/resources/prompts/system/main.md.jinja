@@ -8,7 +8,11 @@
 {% endif %}
 {% include "system/general-work.md" +%}
 
+{% if repo_guidance %}
 {% include "system/repository-setup.md.jinja" +%}
+{% else %}
+{% include "system/repository-setup-unbound.md" +%}
+{% endif %}
 
 {{ collaboration_section }}
 
@@ -16,10 +20,14 @@
 
 {% include "system/task-execution.md" +%}
 
+{% if repo_guidance %}
 {% include "system/dependencies.md" +%}
 
+{% endif %}
 {{ external_untrusted_comments_section }}
 
+{% if repo_guidance %}
 {% include "system/commit-pr.md" +%}
 
-{% include "system/shared-base.md" +%}
+{% endif %}
+{% include "system/shared-base.md.jinja" +%}

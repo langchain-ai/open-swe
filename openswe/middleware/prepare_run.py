@@ -29,6 +29,10 @@ class PrepareRunState(AgentState):
     rendered_execution_prompt: NotRequired[Annotated[str | None, OmitFromOutput, _take_latest]]
     # How the rendered prompt ends: the part only this thread's says.
     rendered_thread_prompt: NotRequired[Annotated[str | None, OmitFromOutput, _take_latest]]
+    # Whether the rendered prompt carries the repository and pull request workflows.
+    rendered_prompt_repo_guidance: NotRequired[Annotated[bool | None, OmitFromOutput, _take_latest]]
+    # Whether the repository workflows the rendered prompt lacks were appended as context.
+    repo_guidance_appended: NotRequired[Annotated[bool | None, OmitFromOutput, _take_latest]]
     system_prompt_fixed: NotRequired[Annotated[bool, OmitFromOutput, _take_latest]]
     requested_model: NotRequired[Annotated[str | None, OmitFromOutput]]
     requested_effort: NotRequired[Annotated[str | None, OmitFromOutput]]

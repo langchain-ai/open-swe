@@ -77,6 +77,8 @@ class SystemPrompt:
     shared: str
     execution: str = ""
     thread: str = ""
+    # Whether the shared part carries the repository and pull request workflows.
+    repo_guidance: bool = True
 
     @staticmethod
     def execution_section(instructions: str, repos: list[str]) -> str:
@@ -103,7 +105,9 @@ class SystemPrompt:
                 full = full[: -len(part) - 2]
             else:
                 return None
-        return cls(shared=full, execution=execution, thread=thread)
+        # A prompt rendered before the guidance was conditional always carried it.
+        repo_guidance = state.get("rendered_prompt_repo_guidance") is not False
+        return cls(shared=full, execution=execution, thread=thread, repo_guidance=repo_guidance)
 
     @classmethod
     def execution_update(
@@ -116,7 +120,12 @@ class SystemPrompt:
         baseline = rendered or cls.from_state(state)
         if baseline is None:
             raise ValueError("The system prompt must be rendered before applying instructions")
-        updated = cls(shared=baseline.shared, execution=execution, thread=baseline.thread).state()
+        updated = cls(
+            shared=baseline.shared,
+            execution=execution,
+            thread=baseline.thread,
+            repo_guidance=baseline.repo_guidance,
+        ).state()
         return {} if all(state.get(key) == value for key, value in updated.items()) else updated
 
     def state(self) -> dict[str, str | bool]:
@@ -127,6 +136,9 @@ class SystemPrompt:
             "rendered_execution_prompt": self.execution,
             "rendered_thread_prompt": self.thread,
             "system_prompt_fixed": True,
+            # Only a prompt without them says so, which leaves threads rendered before the
+            # guidance was conditional, and any that carry it, with the state they had.
+            **({} if self.repo_guidance else {"rendered_prompt_repo_guidance": False}),
         }
 
 
@@ -138,10 +150,16 @@ def construct_system_prompt(
     admin: bool = False,
     sole_writer: bool = False,
     continued_from_collaborative: bool = False,
+    repo_guidance: bool = True,
 ) -> SystemPrompt:
-    """Render shared instructions and the current thread context."""
+    """Render shared instructions and the current thread context.
+
+    ``repo_guidance`` adds the repository setup, dependency, code, and pull request
+    workflows; a thread with no repository gets a short stand-in instead.
+    """
     shared = prompt(
         "system/main",
+        repo_guidance=repo_guidance,
         dashboard_context_section=prompt(
             "system/dashboard-context",
             environment=ENV.OPENSWE_ENV.optional(),
@@ -169,7 +187,7 @@ def construct_system_prompt(
         admin=admin,
         sole_writer=sole_writer,
     )
-    return SystemPrompt(shared=shared, thread=thread)
+    return SystemPrompt(shared=shared, thread=thread, repo_guidance=repo_guidance)
 
 
 @dataclass(frozen=True)
@@ -200,6 +218,12 @@ class TurnContext:
     tool_catalog_note: str = ""
     # The sender's other recent threads, whose activity changes from turn to turn.
     recent_threads: str = ""
+    # Whether the repository workflows apply, from the system prompt or from
+    # ``repo_guidance_context``; the environment's repository setup steps belong to them.
+    repo_guidance: bool = True
+    # The thread's system prompt was rendered without the repository workflows and the
+    # thread works in a repository now, so they reach the model as a context block instead.
+    repo_guidance_context: bool = False
 
     def environment(self) -> str:
         environment = prompt(
@@ -207,6 +231,7 @@ class TurnContext:
             if self.external_sandbox
             else "system/working-environment",
             working_dir=self.working_dir,
+            repo_guidance=self.repo_guidance,
         )
         if self.local_access:
             environment += "\n\n" + prompt("system/local-access")
@@ -258,7 +283,15 @@ class TurnContext:
 
     def messages(self, visible: Collection[str]) -> list[RunMessage]:
         """The blocks the model does not see as they now are, given the ``visible`` context hashes."""
-        guidance = {"environment": self.environment(), "source": self.source_guidance()}
+        guidance = {
+            **(
+                {"repo-guidance": prompt("system/repo-guidance-context")}
+                if self.repo_guidance_context
+                else {}
+            ),
+            "environment": self.environment(),
+            "source": self.source_guidance(),
+        }
         if self.recent_threads:
             guidance["recent-threads"] = self.recent_threads
         blocks = {

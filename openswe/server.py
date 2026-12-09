@@ -1495,7 +1495,7 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
         configurable["draft_prs"] = self._draft_prs
         cfg = RunConfig.parse(configurable)
         execution = ExecutionProfile.current()
-        render_prompt = SystemPrompt.from_state(state) is None
+        kept_prompt = SystemPrompt.from_state(state)
         github_token = await resolving_token
         triggering_user_identity_task = asyncio.create_task(
             resolve_triggering_user_identity(as_json_object(self._config), github_token)
@@ -1542,7 +1542,9 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
         if stale_execution := take_stale_boot(self._thread_id):
             await StaleExecutionReporter.report(self._thread_id, stale_execution)
         rendered_prompt = (
-            asyncio.create_task(self._render_system_prompt(cfg)) if render_prompt else None
+            asyncio.create_task(self._render_system_prompt(cfg, external_sandbox=external_sandbox))
+            if kept_prompt is None
+            else None
         )
         # Reads only who the run is for, so it runs alongside participants.
         recent_threads = asyncio.create_task(self._recent_threads(cfg))
@@ -1587,6 +1589,14 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
                 )
                 sender_messages = self._participants_messages(state, participants)
         defaults = await defaults_task
+        system_prompt_now = await rendered_prompt if rendered_prompt is not None else kept_prompt
+        prompt_repo_guidance = system_prompt_now is None or system_prompt_now.repo_guidance
+        # A thread's system prompt never changes once rendered, so everything after it stays
+        # cached. One rendered without a repository that later works in one gets the repository
+        # workflows as an appended context block instead, and keeps them from then on.
+        appended_repo_guidance = not prompt_repo_guidance and (
+            state.get("repo_guidance_appended") is True or cfg.repo is not None or external_sandbox
+        )
         turn = TurnContext(
             working_dir=work_dir,
             source="background_task" if cfg.background_task_completion else self._source,
@@ -1606,11 +1616,13 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
             external_sandbox=external_sandbox,
             tool_catalog_note=self._tool_catalog_note,
             recent_threads=await recent_threads,
+            repo_guidance=prompt_repo_guidance or appended_repo_guidance,
+            repo_guidance_context=appended_repo_guidance,
         )
         added = [*sender_messages, *turn.messages(visible_dynamic_context_hashes(state))]
         system_prompt = SystemPrompt.execution_update(
             state,
-            await rendered_prompt if rendered_prompt is not None else None,
+            system_prompt_now,
             execution=""
             if external_sandbox
             else (execution.prompt() if execution is not None else ""),
@@ -1637,6 +1649,11 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
                 else {}
             ),
             **system_prompt,
+            **(
+                {"repo_guidance_appended": True}
+                if appended_repo_guidance and state.get("repo_guidance_appended") is not True
+                else {}
+            ),
         }
 
     async def _recent_threads(self, cfg: RunConfig) -> str:
@@ -1653,8 +1670,14 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
                 slack_channel_id=(cfg.slack_thread.channel_id if cfg.slack_thread else None),
             )
 
-    async def _render_system_prompt(self, cfg: RunConfig) -> SystemPrompt:
-        """The thread's system prompt, from what holds for it as its first run starts."""
+    async def _render_system_prompt(
+        self, cfg: RunConfig, *, external_sandbox: bool
+    ) -> SystemPrompt:
+        """The thread's system prompt, from what holds for it as its first run starts.
+
+        The repository workflows come with a repository to work in: the run's, the
+        requester's or organization's default, or a caller-supplied sandbox.
+        """
         default_repo = await _timed(
             self._thread_id, "prepare.default_repo", _resolve_prompt_default_repo(cfg)
         )
@@ -1666,6 +1689,7 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
             admin=self._admin,
             sole_writer=self._sole_writer,
             continued_from_collaborative=bool(cfg.continued_from_thread_id),
+            repo_guidance=default_repo is not None or external_sandbox,
         )
 
 
