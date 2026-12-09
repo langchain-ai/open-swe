@@ -1553,7 +1553,7 @@ async def test_personal_automation_runs_privately_as_its_creator(
     fake_client: _FakeClient, auth: None, monkeypatch: pytest.MonkeyPatch, test_run: bool
 ) -> None:
     from openswe import dispatch
-    from openswe.agent_api.connections import ACTING_USER_KEY
+    from openswe.agent_api.connections import ACTING_USER_KEY, SENDER_USER_KEY
     from openswe.users import User
 
     monkeypatch.setenv("ALLOWED_GITHUB_USERS", "alice")
@@ -1583,7 +1583,9 @@ async def test_personal_automation_runs_privately_as_its_creator(
     assert run["metadata"]["billed_robin_user_id"] == str(alice.id)
     assert run["metadata"]["billed_user_email"] == "alice@example.com"
     assert run["metadata"]["user_id"] == str(alice.id)
-    assert ACTING_USER_KEY not in run["metadata"]
+    # It acts as its creator, but no message of theirs started it.
+    assert run["metadata"][ACTING_USER_KEY] == str(alice.id)
+    assert SENDER_USER_KEY not in run["metadata"]
     assert run["config"]["configurable"]["github_login"] == "alice"
     assert run["config"]["configurable"]["user_email"] == "alice@example.com"
 

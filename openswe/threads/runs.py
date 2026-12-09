@@ -571,13 +571,14 @@ async def start_dashboard_thread(
     run_metadata: dict[str, str] | None = None,
     run_configurable: dict[str, Any] | None = None,
     handed_off_from: str | None = None,
+    on_behalf_of: uuid.UUID | None = None,
 ) -> str:
     """Start a person's dashboard thread; the first repo is the one its sandbox opens in.
 
     ``context`` sends ``prompt`` as someone other than the person, such as a system.
     ``run_metadata`` and ``run_configurable`` are added to the first run's.
     ``handed_off_from`` names the agent thread that started it, which its first run
-    reports back to.
+    reports back to. ``on_behalf_of`` as ``create_durable_run``.
     """
     identity = ThreadIdentity(login)
     if identity.user_id is not None and repos:
@@ -617,6 +618,7 @@ async def start_dashboard_thread(
         systems=systems,
         metadata=run_metadata,
         client=client,
+        on_behalf_of=on_behalf_of,
     )
     if handed_off_from:
         from openswe.slack.routed_work import RoutedWork

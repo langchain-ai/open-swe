@@ -129,6 +129,12 @@ class IndexedThread(BaseModel):
         """Whether this is a This Mac thread, which ran on its owner's machine and runs no more."""
         return MacSandbox.names(self.metadata.get("sandbox_id"))
 
+    @property
+    def tenant_scoped(self) -> bool:
+        """Whether MDA scopes it to a tenant, the only way the backend's runs act as a person."""
+        tenant = self.metadata.get(MDA_TENANT_KEY)
+        return isinstance(tenant, str) and bool(tenant)
+
     @classmethod
     def from_agent_server(cls, thread: Mapping[str, object]) -> Self | None:
         """The thread as the local Agent Server keeps it; ``None`` without its timestamps."""

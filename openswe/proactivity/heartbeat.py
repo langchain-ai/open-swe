@@ -21,6 +21,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from openswe.config import ENV
 from openswe.database import postgres
 from openswe.dispatch import dispatch_agent_run, follow_up_configurable
 from openswe.input_messages import InputMessageContext, SystemIdentity
@@ -249,6 +250,7 @@ class ProactiveHeartbeat:
                 systems=[_SYSTEM],
                 metadata={"proactive_review": "checking_in", **metadata},
                 multitask_strategy="enqueue",
+                on_behalf_of=self.engine.user.id,
             )
             outcome: BeatOutcome = "checking_in"
             patch = UserPreferencesPatch(proactive_checked_at=checked_at)
@@ -264,6 +266,7 @@ class ProactiveHeartbeat:
                 systems=[_SYSTEM],
                 run_metadata={"proactive_review": "started", **metadata},
                 run_configurable=check_in_run,
+                on_behalf_of=self.engine.user.id,
             )
             outcome = "started"
             patch = UserPreferencesPatch(
@@ -273,7 +276,8 @@ class ProactiveHeartbeat:
         return outcome
 
     async def _check_in_thread(self) -> IndexedThread | None:
-        """The person's check-in thread, while it is still their own private dashboard thread."""
+        """The person's check-in thread, while it is still their own private dashboard thread
+        that its check-ins can act as them on."""
         thread_id = self.engine.user.typed_preferences.proactive_thread_id
         thread = await THREADS.get(thread_id) if thread_id else None
         if thread is None:
@@ -284,6 +288,8 @@ class ProactiveHeartbeat:
             or not thread_is_private(meta)
             or not thread_is_owner(meta, self.engine.login)
             or thread_is_unlisted(meta)
+            # One made before threads were tenant-scoped; a new one is.
+            or (ENV.MDA_TENANT_SCOPED_THREADS.get_bool() and not thread.tenant_scoped)
         ):
             return None
         return await THREADS.with_current_run(thread)

@@ -1341,6 +1341,10 @@ async def _launch_agent_schedule_record(
         "surface": "automation",
         "kind": "system",
     }
+    # A personal automation acts as its creator only on the prompt they wrote; an event's
+    # prompt quotes other people.
+    creator_id = metadata.get("automation_creator_user_id")
+    on_behalf_of = uuid.UUID(creator_id) if creator_id and prompt is None else None
     run = await create_durable_run(
         thread_id,
         _AGENT_ASSISTANT_ID,
@@ -1354,6 +1358,7 @@ async def _launch_agent_schedule_record(
         thread_title=None,
         config=run_config,
         client=client,
+        on_behalf_of=on_behalf_of,
     )
     run_id = run.get("run_id") if isinstance(run, dict) else getattr(run, "run_id", None)
     # The run is durable now; bookkeeping failures must not release delivery claims.

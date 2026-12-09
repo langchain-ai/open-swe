@@ -25,10 +25,11 @@ from openswe.run_config import RunConfig
 logger = logging.getLogger(__name__)
 
 #: Run metadata naming the Open SWE user a run acts as, whose own connections it reads.
-#: Only the backend writes it, and only for a run that person started: a channel's run,
-#: which MDA starts as its verified sender, or one they started from the dashboard on a
-#: channel's or a tenant-scoped thread, which the backend starts as their principal. The run's
-#: ``user_id`` is whom it is attributed to, which is not whom it acts as.
+#: Only the backend writes it, and only for a run that person started or set up to run for
+#: them: a channel's run, which MDA starts as its verified sender, or, on a channel's or a
+#: tenant-scoped thread, which the backend starts as their principal, one they started from
+#: the dashboard or their own automation or proactive check-in. The run's ``user_id`` is
+#: whom it is attributed to, which is not whom it acts as.
 ACTING_USER_KEY: Final = "acting_user_id"
 #: Run metadata naming the Open SWE user whose own message started the run, on any thread:
 #: whom its model calls bill to (``LangSmithModelAccess``). The backend writes it under the

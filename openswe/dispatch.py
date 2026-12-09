@@ -487,6 +487,7 @@ async def prepare_durable_run(
     source: str,
     origin: str | None = None,
     as_sender: bool = False,
+    on_behalf_of: UUID | None = None,
     system_billing: bool = False,
 ) -> LangGraphRunConfig:
     """The config and metadata a durable run starts with, wherever it is created.
@@ -495,11 +496,12 @@ async def prepare_durable_run(
     ``origin`` overrides an execution source inherited from another turn.
     Reviews are attributed to the PR author but call models on Robin's key; other runs are
     attributed to the config's person unless the server opts into system billing.
-    A run acts as the config's person (``ACTING_USER_KEY``) only when they started it:
-    ``as_sender`` for a message they
-    sent from the dashboard, and a channel's own run, which MDA starts as its verified
-    sender. Any other run, such as a wakeup, an event match or a task message, acts as
-    no one, whoever it is attributed to.
+    A run acts as the config's person (``ACTING_USER_KEY``) only when they started it or
+    set it up to run for them: ``as_sender`` for a message they sent from the dashboard,
+    a channel's own run, which MDA starts as its verified sender, and ``on_behalf_of``
+    naming that same person for background work of their own, such as their personal
+    automation or proactive check-in. Any other run, such as a wakeup, an event match or
+    a task message, acts as no one, whoever it is attributed to.
     """
     recorded = RunMetadata.of_run(assistant_id, config)
     run_metadata = {
@@ -513,6 +515,15 @@ async def prepare_durable_run(
     if execution_user_id is not None and (as_sender or channel_of(run_metadata) is not None):
         run_metadata[ACTING_USER_KEY] = execution_user_id
         run_metadata[SENDER_USER_KEY] = execution_user_id
+    elif on_behalf_of is not None:
+        # No message of theirs started it, so its model calls don't spend as their sender.
+        if execution_user_id == str(on_behalf_of):
+            run_metadata[ACTING_USER_KEY] = execution_user_id
+        else:
+            logger.warning(
+                "Run on a person's behalf is attributed to someone else; it acts as no one",
+                extra={"on_behalf_of": str(on_behalf_of)},
+            )
     billing = (
         await recorded.billing_metadata() or {"billing_bucket": "system"}
         if assistant_id in _PULL_REQUEST_GRAPHS
@@ -559,6 +570,7 @@ async def create_durable_run(
     source_context: SourceContext | None = None,
     origin: str | None = None,
     as_sender: bool = False,
+    on_behalf_of: UUID | None = None,
     system_billing: bool = False,
     run_format: RunFormat = SERVER_STREAM,
 ) -> Run:
@@ -568,7 +580,8 @@ async def create_durable_run(
     means the caller already created and titled the thread. Agent and reviewer
     threads run on Managed Deep Agents; the request goes here regardless and
     ``openswe.threads.router`` routes it. ``as_sender`` is for a run the person it is
-    attributed to started themselves (``prepare_durable_run``).
+    attributed to started themselves, ``on_behalf_of`` for one they set up to run for
+    them (``prepare_durable_run``).
     """
     client = client or dispatch_client()
     if thread_title is not None:
@@ -580,6 +593,7 @@ async def create_durable_run(
         source=source,
         origin=origin,
         as_sender=as_sender,
+        on_behalf_of=on_behalf_of,
         system_billing=system_billing,
     )
     recorded = RunMetadata.of_run(assistant_id, config)
@@ -635,6 +649,7 @@ async def dispatch_agent_run(
     source_context: SourceContext | None = None,
     origin: str | None = None,
     as_sender: bool = False,
+    on_behalf_of: UUID | None = None,
     system_billing: bool = False,
     run_format: RunFormat = SERVER_STREAM,
 ) -> Run:
@@ -642,7 +657,8 @@ async def dispatch_agent_run(
 
     Routes every Slack / Linear / GitHub / dashboard trigger through one
     contract. ``source`` is for logging/metadata only; ``assistant_id`` selects
-    the graph (``"agent"`` or ``"reviewer"``); ``as_sender`` as ``create_durable_run``.
+    the graph (``"agent"`` or ``"reviewer"``); ``as_sender`` and ``on_behalf_of`` as
+    ``create_durable_run``.
     """
     if input is not None and any(
         value is not None for value in (content, context, channels, systems)
@@ -675,6 +691,7 @@ async def dispatch_agent_run(
         source_context=source_context,
         origin=origin,
         as_sender=as_sender,
+        on_behalf_of=on_behalf_of,
         system_billing=system_billing,
         run_format=run_format,
     )

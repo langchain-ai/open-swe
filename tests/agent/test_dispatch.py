@@ -261,6 +261,22 @@ async def test_run_metadata_uses_users_id_across_slack_and_github(
     assert sent["config"]["metadata"][ACTING_USER_KEY] == str(user_id)
     assert sent["config"]["metadata"][SENDER_USER_KEY] == str(user_id)
 
+    # Background work the person set up for themselves acts as them, but sent nothing.
+    for on_behalf_of, acts in ((user_id, True), (uuid7(), False)):
+        await dispatch.create_durable_run(
+            "thread-1",
+            "agent",
+            input={"messages": []},
+            source="schedule",
+            thread_title=None,
+            config={"configurable": {"github_login": "mason-gh"}},
+            client=client,
+            on_behalf_of=on_behalf_of,
+        )
+        background = client.runs.created[-1]["metadata"]
+        assert background.get(ACTING_USER_KEY) == (str(user_id) if acts else None)
+        assert SENDER_USER_KEY not in background
+
     await dispatch.create_durable_run(
         "thread-1",
         "agent",
