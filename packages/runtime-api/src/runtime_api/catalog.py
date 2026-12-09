@@ -196,6 +196,10 @@ class SandboxSpec(BaseModel):
     bind_after_prepare: bool = False
     # Who commits in the sandbox: the thread's owner, written before the run's first command.
     git_identity: GitIdentity = GitIdentity()
+    # Repositories (``owner/name``) whose image-preloaded checkout MDA fetches and fast-forwards
+    # as it readies a sandbox the run is about to create, before the run's first tool that
+    # may change a checkout. Empty on a sandbox the thread already worked in.
+    refresh_checkouts: list[str] = []
     # Externally created LangSmith sandbox (evals): adopt as-is without setup, proxy writes, or replacement.
     external: bool = False
 

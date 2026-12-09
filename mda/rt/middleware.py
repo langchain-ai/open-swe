@@ -499,6 +499,8 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
             run.git_identity,
             None if boot is None else partial(boot, runtime),
             skip_setup=external,
+            refresh=run.sandbox.refresh_checkouts,
+            record=run.trace.update,
         )
         if not external:
             turn_git(run).start(files, held.get("work_dir"), sandbox_setup(run).done)

@@ -88,8 +88,28 @@ class RunSandbox:
                 # pins their shape.
                 "create": {**dumped["create"], "env_vars": sandbox.env_vars},
                 "git_identity": await git_identity,
+                "refresh_checkouts": self.refresh_checkouts(sandbox),
             }
         )
+
+    def refresh_checkouts(self, sandbox: ManagedSandbox) -> list[str]:
+        """The repositories whose preloaded checkout MDA fast-forwards in ``sandbox``: the
+        thread's own, when MDA is about to create the thread's own sandbox from the image.
+
+        A sandbox the thread already worked in may hold its work, a task worker's is its
+        coordinator's, a review checks out its pull request itself, and an eval pins the
+        checkout it grades.
+        """
+        if (
+            self.reviews
+            or self._cfg.is_eval
+            or sandbox.external
+            or sandbox.sandbox_id is not None
+            or sandbox.thread_id is not None
+            or not self._cfg.repo
+        ):
+            return []
+        return [self._cfg.repo.full_name]
 
     @staticmethod
     async def _drop(git_identity: asyncio.Future[GitIdentity]) -> None:

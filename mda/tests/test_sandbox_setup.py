@@ -1,0 +1,100 @@
+import subprocess
+from pathlib import Path
+
+from deepagents.backends.local_shell import LocalShellBackend
+from rt.sandbox_setup import SandboxSetup
+
+
+def _git(*args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def _commit(path: Path, content: str) -> str:
+    (path / "file").write_text(content)
+    _git("-C", str(path), "add", "file")
+    _git("-C", str(path), "commit", "-m", content)
+    return _git("-C", str(path), "rev-parse", "HEAD")
+
+
+def _preloaded(tmp_path: Path, name: str, origin: str) -> tuple[Path, str]:
+    """A checkout under ``workspace/`` as an image preloads it, whose GitHub origin has
+    since moved one commit ahead; returns it and origin's new head."""
+    upstream = tmp_path / "upstream" / f"{name}.git"
+    _git("init", "--bare", "-b", "main", str(upstream))
+    author = tmp_path / "author" / name
+    _git("clone", str(upstream), str(author))
+    _commit(author, "initial")
+    _git("-C", str(author), "push", "origin", "main")
+    checkout = tmp_path / "workspace" / name
+    _git("clone", str(upstream), str(checkout))
+    _git("-C", str(checkout), "remote", "set-url", "origin", origin)
+    # Reach the local upstream wherever the checkout's origin names GitHub.
+    _git("-C", str(checkout), "config", f"url.{upstream}.insteadOf", origin)
+    head = _commit(author, "upstream moved")
+    _git("-C", str(author), "push", "origin", "main")
+    return checkout, head
+
+
+async def test_a_new_sandbox_fast_forwards_only_a_clean_default_branch_of_the_threads_repo(
+    tmp_path: Path,
+) -> None:
+    clean, upstream_head = _preloaded(tmp_path, "clean", "https://github.com/Org/clean.git")
+    preloaded_head = _git("-C", str(clean), "rev-parse", "--short", "HEAD")
+    dirty, _ = _preloaded(tmp_path, "dirty", "git@github.com:org/dirty.git")
+    (dirty / "file").write_text("uncommitted")
+    branched, _ = _preloaded(tmp_path, "branched", "https://github.com/org/branched")
+    _git("-C", str(branched), "checkout", "-b", "work")
+    diverged, _ = _preloaded(tmp_path, "diverged", "https://github.com/org/diverged.git")
+    local_head = _commit(diverged, "local work")
+    fork, _ = _preloaded(tmp_path, "fork", "https://github.com/someone/fork.git")
+    # The image wrote a file the checkout ignores, which the default branch has since tracked.
+    ignored, _ = _preloaded(tmp_path, "ignored", "https://github.com/org/ignored.git")
+    (ignored / ".git" / "info" / "exclude").write_text("config.local.json\n")
+    (ignored / "config.local.json").write_text("image setup")
+    author = tmp_path / "author" / "ignored"
+    (author / "config.local.json").write_text("tracked")
+    _git("-C", str(author), "add", "config.local.json")
+    _git("-C", str(author), "commit", "-m", "track config")
+    _git("-C", str(author), "push", "origin", "main")
+    before = {
+        path: _git("-C", str(path), "rev-parse", "HEAD")
+        for path in (dirty, branched, fork, ignored)
+    }
+
+    result = await LocalShellBackend(virtual_mode=False).aexecute(
+        SandboxSetup.refresh_command(
+            [
+                "org/clean",
+                "org/dirty",
+                "org/branched",
+                "org/diverged",
+                "org/fork",
+                "org/ignored",
+                "org/absent",
+            ],
+            work_dir=str(tmp_path / "workspace"),
+        ),
+        timeout=60,
+    )
+
+    assert result.exit_code == 0
+    assert _git("-C", str(clean), "rev-parse", "HEAD") == upstream_head
+    assert _git("-C", str(diverged), "rev-parse", "HEAD") == local_head
+    assert {path: _git("-C", str(path), "rev-parse", "HEAD") for path in before} == before
+    assert (dirty / "file").read_text() == "uncommitted"
+    assert _git("-C", str(branched), "branch", "--show-current") == "work"
+    assert (ignored / "config.local.json").read_text() == "image setup"
+    assert result.output.splitlines() == [
+        f"org/clean: main at {_git('-C', str(clean), 'rev-parse', '--short', 'HEAD')}, was {preloaded_head}",
+        "org/dirty: skipped, uncommitted changes",
+        "org/branched: skipped, not on main",
+        "org/diverged: skipped, cannot fast-forward main",
+        "org/fork: skipped, origin is another repository",
+        "org/ignored: skipped, cannot fast-forward main",
+        "org/absent: skipped, no checkout",
+    ]

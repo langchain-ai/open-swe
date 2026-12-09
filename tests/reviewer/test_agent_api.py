@@ -2481,6 +2481,51 @@ async def test_a_runs_sandbox_and_its_committer_are_read_together(
     assert spec.git_identity == identity
 
 
+@pytest.mark.parametrize(
+    ("configurable", "sandbox", "reviews", "expected"),
+    [
+        ({"repo": {"owner": "org", "name": "app"}}, {}, False, ["org/app"]),
+        # The thread already worked in its sandbox.
+        ({"repo": {"owner": "org", "name": "app"}}, {"sandbox_id": "sandbox-1"}, False, []),
+        # A task worker's sandbox is its coordinator's.
+        ({"repo": {"owner": "org", "name": "app"}}, {"thread_id": "coordinator"}, False, []),
+        ({"repo": {"owner": "org", "name": "app"}}, {}, True, []),
+        ({"repo": {"owner": "org", "name": "app"}, "eval": True}, {}, False, []),
+        ({}, {}, False, []),
+    ],
+)
+async def test_only_a_threads_new_sandbox_refreshes_its_repositorys_checkout(
+    monkeypatch: pytest.MonkeyPatch,
+    configurable: dict[str, object],
+    sandbox: dict[str, str],
+    reviews: bool,
+    expected: list[str],
+) -> None:
+    from openswe.agent_api import run_sandbox
+    from openswe.sandboxes.managed import ManagedSandbox
+    from openswe.sandboxes.providers.langsmith import LangSmithCreateOptions
+
+    async def managed(_self: run_sandbox.RunSandbox) -> ManagedSandbox:
+        return ManagedSandbox(
+            create=LangSmithCreateOptions(
+                fs_capacity_bytes=1, idle_ttl_seconds=1, delete_after_stop_seconds=1
+            ),
+            **sandbox,
+        )
+
+    async def git_identity(_self: run_sandbox.RunSandbox) -> GitIdentity:
+        return GitIdentity()
+
+    monkeypatch.setattr(run_sandbox.RunSandbox, "managed", managed)
+    monkeypatch.setattr(run_sandbox.RunSandbox, "git_identity", git_identity)
+
+    spec = await run_sandbox.RunSandbox(
+        {"configurable": {"thread_id": "t1", **configurable}}, reviews=reviews
+    ).spec()
+
+    assert spec.refresh_checkouts == expected
+
+
 @pytest.mark.parametrize("fails", [False, True])
 async def test_a_failed_sandbox_read_drops_its_committer_read(
     monkeypatch: pytest.MonkeyPatch, fails: bool
