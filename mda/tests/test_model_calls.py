@@ -1,6 +1,7 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from datetime import timedelta
 from typing import Protocol, cast
@@ -656,18 +657,37 @@ def _sse(kind: str, **fields: object) -> bytes:
     return f"event: {kind}\ndata: {json.dumps({'type': kind, **fields})}\n\n".encode()
 
 
+_USAGE = {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2,
+          "input_tokens_details": {"cached_tokens": 0},
+          "output_tokens_details": {"reasoning_tokens": 0}}  # fmt: skip
+
+
+def _completed(*output: object) -> bytes:
+    return _sse("response.completed",
+                response={**_RESPONSE, "status": "completed", "output": list(output), "usage": _USAGE})  # fmt: skip
+
+
 def _answer(text: str, index: int = 0) -> list[bytes]:
     item = {"id": "msg_1", "type": "message", "role": "assistant", "status": "completed",
             "content": [{"type": "output_text", "text": text, "annotations": []}]}  # fmt: skip
-    usage = {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2,
-             "input_tokens_details": {"cached_tokens": 0},
-             "output_tokens_details": {"reasoning_tokens": 0}}  # fmt: skip
     return [
         _sse("response.output_item.added", output_index=index, item={**item, "content": []}),
         _sse("response.output_text.delta", item_id="msg_1", output_index=index, content_index=0,
              delta=text),
-        _sse("response.completed",
-             response={**_RESPONSE, "status": "completed", "output": [item], "usage": usage}),
+        _completed(item),
+    ]  # fmt: skip
+
+
+def _tool_call(arguments: list[str]) -> list[bytes]:
+    item = {"id": "fc_1", "type": "function_call", "call_id": "call_1", "name": "eval",
+            "arguments": ""}  # fmt: skip
+    done = {**item, "arguments": "".join(arguments), "status": "completed"}
+    return [
+        _sse("response.output_item.added", output_index=0, item={**item, "status": "in_progress"}),
+        *[_sse("response.function_call_arguments.delta", item_id="fc_1", output_index=0,
+               delta=part) for part in arguments],
+        _sse("response.output_item.done", output_index=0, item=done),
+        _completed(done),
     ]  # fmt: skip
 
 
@@ -683,23 +703,15 @@ _RUNAWAY = [
     *[_sse("response.output_text.delta", item_id="msg_1", output_index=0, content_index=0,
            delta="again ")] * 40,
 ]  # fmt: skip
+# A script that ends its JSON string early with a bare quote, then pads the arguments.
+_WHITESPACE_RUNAWAY = ['{"code": "rg -n \'^name = ', '"', *[" \t" * 50] * 20, "}"]
+_INDENTED_SCRIPT = "\n".join(f"{'        ' * (i % 4)}console.log({i});" for i in range(200))
 
 
-@pytest.mark.parametrize(
-    ("first_stream", "requests"),
-    [
-        # Output keeps arriving, so `stream_chunk_timeout` never fires; only the attempt
-        # deadline ends this reply.
-        (_RUNAWAY, 2),
-        (_REASONING + _answer("answered", index=1), 1),
-    ],
-    ids=["runaway-reply-is-retried", "reply-within-deadline-is-not-cut"],
-)
-async def test_openai_attempt_deadline_ends_a_reply_that_keeps_streaming(
-    monkeypatch: pytest.MonkeyPatch, first_stream: list[bytes], requests: int
-) -> None:
-    monkeypatch.setattr("rt.model_retries.random.uniform", lambda *args: 0.0)
-    monkeypatch.setattr("rt.model_retries.get_stream_writer", lambda: lambda event: None)
+@asynccontextmanager
+async def _responses_api(first_stream: list[bytes]) -> AsyncIterator[tuple[ChatOpenAI, list[int]]]:
+    """A local Responses API: it streams ``first_stream`` to the first request and answers
+    every later one with "answered"."""
     served: list[int] = []
 
     async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -735,19 +747,70 @@ async def test_openai_attempt_deadline_ends_a_reply_that_keeps_streaming(
         stream_chunk_timeout=0.3,
         max_retries=0,
     )
+    async with server:
+        yield model, served
+
+
+async def _attempt(model: ChatOpenAI, deadline: float) -> ModelResponse:
+    """One main-agent model call through the retry and OpenAI attempt middleware."""
 
     async def provider(request: ModelRequest) -> ModelResponse:
         return ModelResponse(result=[await request.model.ainvoke(request.messages)])
 
-    attempt = OpenAIAttemptTimeoutMiddleware(timeout_seconds=1.0)
-    async with server:
-        reply = await ModelRetriesMiddleware().awrap_model_call(
-            ModelRequest(model=model, messages=[HumanMessage(content="go")]),
-            lambda request: attempt.awrap_model_call(request, provider),
-        )
+    attempt = OpenAIAttemptTimeoutMiddleware(timeout_seconds=deadline)
+    return await ModelRetriesMiddleware().awrap_model_call(
+        ModelRequest(model=model, messages=[HumanMessage(content="go")]),
+        lambda request: attempt.awrap_model_call(request, provider),
+    )
+
+
+@pytest.fixture
+def instant_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("rt.model_retries.random.uniform", lambda *args: 0.0)
+    monkeypatch.setattr("rt.model_retries.get_stream_writer", lambda: lambda event: None)
+
+
+@pytest.mark.parametrize(
+    ("first_stream", "requests"),
+    [
+        # Output keeps arriving, so `stream_chunk_timeout` never fires; only the attempt
+        # deadline ends this reply.
+        (_RUNAWAY, 2),
+        (_REASONING + _answer("answered", index=1), 1),
+    ],
+    ids=["runaway-reply-is-retried", "reply-within-deadline-is-not-cut"],
+)
+@pytest.mark.usefixtures("instant_retries")
+async def test_openai_attempt_deadline_ends_a_reply_that_keeps_streaming(
+    first_stream: list[bytes], requests: int
+) -> None:
+    async with _responses_api(first_stream) as (model, served):
+        reply = await _attempt(model, deadline=1.0)
 
     assert reply.result[0].text == "answered"
     assert len(served) == requests
+
+
+@pytest.mark.usefixtures("instant_retries")
+async def test_openai_tool_call_padded_with_whitespace_is_retried_before_the_deadline() -> None:
+    async with _responses_api(_tool_call(_WHITESPACE_RUNAWAY)) as (model, served):
+        reply = await _attempt(model, deadline=30.0)
+
+    assert reply.result[0].text == "answered"
+    assert len(served) == 2
+
+
+@pytest.mark.usefixtures("instant_retries")
+async def test_openai_tool_call_with_indented_code_is_not_cut() -> None:
+    arguments = json.dumps({"code": _INDENTED_SCRIPT})
+    parts = [arguments[i : i + 500] for i in range(0, len(arguments), 500)]
+    async with _responses_api(_tool_call(parts)) as (model, served):
+        reply = await _attempt(model, deadline=30.0)
+
+    message = reply.result[0]
+    assert isinstance(message, AIMessage)
+    assert [call["args"] for call in message.tool_calls] == [{"code": _INDENTED_SCRIPT}]
+    assert len(served) == 1
 
 
 @pytest.mark.parametrize(

@@ -47,9 +47,10 @@ from langchain.agents.middleware.types import (
 )
 from langchain_anthropic import ChatAnthropic
 from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
+from langchain_core.callbacks import AsyncCallbackHandler
 from langchain_core.exceptions import ModelError, ModelRefusalError
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, AnyMessage, HumanMessage, ToolMessage
 from langchain_fireworks import ChatFireworks
 from langchain_openai import ChatOpenAI
 from langgraph.runtime import Runtime
@@ -94,6 +95,11 @@ OPENAI_ATTEMPT_NO_OUTPUT_SECONDS: Final = 90.0
 # usually Responses ``created``, sent before prefill and hidden reasoning, which on a
 # long thread at high effort can outlast the window between outputs.
 OPENAI_ATTEMPT_FIRST_OUTPUT_SECONDS: Final = 180.0
+# A tool call whose streamed arguments end in this much unbroken whitespace has run away.
+# A JSON string carries a newline as the escape ``\n``, so indented code stays far below
+# it (under 60 in production calls); a model that ended its string early with a bare ``"``
+# streams spaces and tabs between JSON tokens, about 220 a second, until something stops it.
+RUNAWAY_WHITESPACE_CHARS: Final = 1_000
 # As the in-process graphs': a tool call can outlast the 5m default between model calls.
 PROMPT_CACHE_TTL: Final = "1h"
 # Bindings nest a few deep at most; the bound stops a self-referencing chain.
@@ -890,9 +896,48 @@ class OutputLimitContinuationMiddleware(_ModelCallGuard):
         return count
 
 
+class _WhitespaceRunaway(AsyncCallbackHandler):
+    """Fail a model call once one tool call's streamed arguments end in a long run of whitespace."""
+
+    run_inline = True
+    raise_error = True
+
+    def __init__(self) -> None:
+        # Per model call and tool call: the whitespace its arguments currently end in.
+        self._trailing: dict[tuple[uuid.UUID, object], int] = {}
+        self.cut_at: int | None = None
+
+    async def on_llm_new_token(
+        self,
+        token: str | list[str | dict[str, object]],
+        *,
+        chunk: object = None,
+        run_id: uuid.UUID,
+        parent_run_id: uuid.UUID | None = None,
+        tags: list[str] | None = None,
+        **kwargs: object,
+    ) -> None:
+        message = getattr(chunk, "message", None)
+        if not isinstance(message, AIMessageChunk):
+            return
+        for part in message.tool_call_chunks:
+            args = part.get("args") or ""
+            if not args:
+                continue
+            key = (run_id, part.get("index"))
+            written = args.rstrip()
+            trailing = len(args) - len(written) + (0 if written else self._trailing.get(key, 0))
+            self._trailing[key] = trailing
+            if trailing >= RUNAWAY_WHITESPACE_CHARS:
+                self.cut_at = trailing
+                raise ModelCallTimeoutError(
+                    f"A tool call's arguments ran away into {trailing} characters of whitespace"
+                )
+
+
 class OpenAIAttemptTimeoutMiddleware(ModelCallTimeoutMiddleware):
-    """Fail an attempt on OpenAI past its deadline, or once its stream stops delivering
-    output, so the retry around it tries OpenAI again.
+    """Fail an attempt on OpenAI past its deadline, or if its stream stops delivering
+    output or its tool arguments run away into whitespace, so it retries on OpenAI.
 
     From the stream's first chunk, its first text, reasoning or tool call may take
     ``first_output_seconds``; after that, each next one ``no_output_seconds``. Either cut
@@ -928,12 +973,13 @@ class OpenAIAttemptTimeoutMiddleware(ModelCallTimeoutMiddleware):
                 stall.reschedule(loop.time() + window())
 
         progress = ModelProgress(restart)
+        whitespace = _WhitespaceRunaway()
         cut = "deadline"
         try:
             async with self.deadline():
                 try:
                     async with stall:
-                        with watching(progress):
+                        with watching(progress), watching(whitespace):
                             return await handler(request)
                 except TimeoutError as exc:
                     if not stall.expired():
@@ -943,9 +989,14 @@ class OpenAIAttemptTimeoutMiddleware(ModelCallTimeoutMiddleware):
                         f"Model call sent no new output for {window()}s"
                     ) from exc
         except ModelCallTimeoutError:
+            if whitespace.cut_at is not None:
+                cut = "whitespace_runaway"
             logger.warning(
-                "OpenAI model attempt cut",
+                "Model tool call arguments ran away into whitespace"
+                if whitespace.cut_at is not None
+                else "OpenAI model attempt cut",
                 extra={
+                    "whitespace_chars": whitespace.cut_at,
                     "model_attempt_cut": {
                         "reason": cut,
                         "model": getattr(_chat_model(request.model), "model_name", None),
@@ -953,7 +1004,7 @@ class OpenAIAttemptTimeoutMiddleware(ModelCallTimeoutMiddleware):
                         "no_output_seconds": self._no_output_seconds,
                         "first_output_seconds": self._first_output_seconds,
                         **progress.report(),
-                    }
+                    },
                 },
             )
             raise
