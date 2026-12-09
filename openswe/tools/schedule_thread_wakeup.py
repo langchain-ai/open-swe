@@ -38,8 +38,8 @@ _run_config = TypeAdapter(WakeupRunConfig)
 _run_input = TypeAdapter(RunInput)
 
 _AGENT_ASSISTANT_ID = "agent"
-_MIN_DELAY_SECONDS = 60
-_MAX_DELAY_SECONDS = 86_400
+_MAX_WAKEUP_DAYS = 30
+_MAX_DELAY_MINUTES = _MAX_WAKEUP_DAYS * 24 * 60
 _END_TIME_PADDING_SECONDS = 90
 
 WAKEUP_KIND = "thread_wakeup"
@@ -245,15 +245,35 @@ async def run_thread_wakeup(
     return run["run_id"]
 
 
-async def schedule_thread_wakeup(delay_minutes: int, prompt: str | None = None) -> dict[str, Any]:
-    """Implement the `schedule_thread_wakeup` tool."""
-    if not isinstance(delay_minutes, int) or delay_minutes < 1:
-        return {"success": False, "error": "delay_minutes must be a positive integer (>= 1)"}
-    delay_seconds = delay_minutes * 60
-    if delay_seconds < _MIN_DELAY_SECONDS:
-        return {"success": False, "error": "delay must be at least 1 minute"}
-    if delay_seconds > _MAX_DELAY_SECONDS:
-        return {"success": False, "error": "delay must be at most 1440 minutes (24 hours)"}
+async def schedule_thread_wakeup(
+    delay_minutes: int | None = None, prompt: str | None = None, *, wake_at: str | None = None
+) -> dict[str, Any]:
+    """Schedule a one-shot wakeup after a delay or at a future timestamp."""
+    if (delay_minutes is None) == (wake_at is None):
+        return {"success": False, "error": "Specify exactly one of delay_minutes or wake_at"}
+
+    now = datetime.now(UTC)
+    if delay_minutes is not None:
+        if type(delay_minutes) is not int or not 1 <= delay_minutes <= _MAX_DELAY_MINUTES:
+            return {
+                "success": False,
+                "error": f"delay_minutes must be an integer from 1 to {_MAX_DELAY_MINUTES}",
+            }
+        due_at = now + timedelta(minutes=delay_minutes)
+    else:
+        parsed = _parse_iso(wake_at)
+        if parsed is None or parsed.tzinfo is None:
+            return {
+                "success": False,
+                "error": "wake_at must be an ISO 8601 timestamp with a UTC offset",
+            }
+        if not now < parsed <= now + timedelta(days=_MAX_WAKEUP_DAYS):
+            return {
+                "success": False,
+                "error": f"wake_at must be in the next {_MAX_WAKEUP_DAYS} days",
+            }
+        due_at = parsed.astimezone(UTC)
+    fire_time = _ceil_to_next_minute(due_at)
 
     cfg = RunConfig.from_runtime()
     thread_id = cfg.thread_id
@@ -261,7 +281,6 @@ async def schedule_thread_wakeup(delay_minutes: int, prompt: str | None = None) 
         return {"success": False, "error": "No thread_id in current run config"}
 
     client = get_client(url=langgraph_url())
-    fire_time = _ceil_to_next_minute(datetime.now(UTC) + timedelta(seconds=delay_seconds))
     wakeup_prompt = (
         prompt.strip() if isinstance(prompt, str) and prompt.strip() else _DEFAULT_WAKEUP_PROMPT
     )

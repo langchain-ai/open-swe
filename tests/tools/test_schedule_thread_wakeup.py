@@ -191,20 +191,41 @@ def _input_message(message_id: str, *, kind: str, sender: str) -> dict[str, str]
     }
 
 
-async def test_schedule_thread_wakeup_rejects_zero_delay(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("openswe.run_config.get_config", _config)
-    result = await wakeup_tool.schedule_thread_wakeup(0)
+@pytest.mark.parametrize(
+    ("delay_minutes", "wake_at", "error"),
+    [
+        (0, None, "integer from 1"),
+        (43_201, None, "43200"),
+        (None, None, "exactly one"),
+        (10, "2030-01-01T09:00:00Z", "exactly one"),
+        (None, "2030-01-01T09:00:00", "UTC offset"),
+        (None, "not a timestamp", "ISO 8601"),
+        (None, "2000-01-01T09:00:00Z", "next 30 days"),
+        (None, "9999-12-31T23:59:59-06:00", "next 30 days"),
+    ],
+)
+async def test_schedule_thread_wakeup_rejects_invalid_time(
+    delay_minutes: int | None, wake_at: str | None, error: str, fake_jobs: _FakeJobs
+) -> None:
+    result = await wakeup_tool.schedule_thread_wakeup(delay_minutes, wake_at=wake_at)
     assert result["success"] is False
-    assert "positive" in result["error"].lower()
+    assert error in result["error"]
+    assert not fake_jobs.scheduled
 
 
-async def test_schedule_thread_wakeup_rejects_delay_over_24h(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_schedule_thread_wakeup_queues_absolute_time(
+    monkeypatch: pytest.MonkeyPatch, fake_jobs: _FakeJobs
 ) -> None:
     monkeypatch.setattr("openswe.run_config.get_config", _config)
-    result = await wakeup_tool.schedule_thread_wakeup(1441)
-    assert result["success"] is False
-    assert "1440" in result["error"]
+    requested = (datetime.now(UTC) + timedelta(days=7)).replace(second=30, microsecond=0)
+    expected = requested.replace(second=0) + timedelta(minutes=1)
+    wake_at = (requested - timedelta(hours=6)).replace(tzinfo=None).isoformat() + "-06:00"
+
+    result = await wakeup_tool.schedule_thread_wakeup(wake_at=wake_at)
+
+    assert result["success"] is True
+    assert result["scheduled_for"] == expected.isoformat()
+    assert fake_jobs.scheduled[0]["due_at"] == expected
 
 
 async def test_schedule_thread_wakeup_schedules_a_wakeup(monkeypatch: pytest.MonkeyPatch) -> None:
