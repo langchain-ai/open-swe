@@ -98,3 +98,31 @@ async def test_a_new_sandbox_fast_forwards_only_a_clean_default_branch_of_the_th
         "org/ignored: skipped, cannot fast-forward main",
         "org/absent: skipped, no checkout",
     ]
+
+
+async def test_a_refresh_skips_untracked_files_and_says_when_a_step_ran_out_of_time(
+    tmp_path: Path,
+) -> None:
+    untracked, upstream_head = _preloaded(tmp_path, "untracked", "https://github.com/org/untracked")
+    (untracked / "notes.txt").write_text("the agent's scratch file")
+    slow, _ = _preloaded(tmp_path, "slow", "https://github.com/org/slow")
+    slow_head = _git("-C", str(slow), "rev-parse", "HEAD")
+    # A `timeout` whose status read in the slow checkout runs out of time, as `timeout` reports it.
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    (stubs / "timeout").write_text(
+        '#!/bin/sh\nshift\ncase "$PWD $*" in *slow*status*) exit 124 ;; esac\nexec "$@"\n'
+    )
+    (stubs / "timeout").chmod(0o755)
+    command = SandboxSetup.refresh_command(
+        ["org/untracked", "org/slow"], work_dir=str(tmp_path / "workspace")
+    )
+
+    result = await LocalShellBackend(virtual_mode=False).aexecute(
+        f"PATH={stubs}:$PATH\n{command}", timeout=60
+    )
+
+    assert _git("-C", str(untracked), "rev-parse", "HEAD") == upstream_head
+    assert (untracked / "notes.txt").read_text() == "the agent's scratch file"
+    assert _git("-C", str(slow), "rev-parse", "HEAD") == slow_head
+    assert result.output.splitlines()[1:] == ["org/slow: skipped, status timed out"]

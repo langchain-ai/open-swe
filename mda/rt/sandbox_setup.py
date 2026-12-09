@@ -13,10 +13,11 @@ for, and so never made again.
 A sandbox boots from an image whose checkouts may be hours old, so as MDA creates one the
 readying also fetches the repositories the catalog names (``SandboxSpec.refresh_checkouts``)
 and fast-forwards each checkout that is clean and on its default branch, leaving any other
-as it is, and never replaces a file the checkout ignores. Its status read and fetch are each
-bounded (``REFRESH_FETCH_SECONDS``), and one that fails or times out only leaves its checkout
-as the image had it; the whole refresh leaves a fast-forward it starts time to finish. What it
-did goes on the turn's trace (``robin_checkout_refresh``).
+as it is, and never replaces a file the checkout ignores. Its status read
+(``REFRESH_STATUS_SECONDS``) and fetch (``REFRESH_FETCH_SECONDS``) are each bounded, and one
+that fails or times out only leaves its checkout as the image had it; the whole refresh leaves
+a fast-forward it starts time to finish. What it did goes on the turn's trace
+(``robin_checkout_refresh``).
 """
 
 import asyncio
@@ -35,13 +36,19 @@ from rt.backend import Run, RunLocal
 
 logger = logging.getLogger(__name__)
 
-# How long reading one checkout's status, or fetching its default branch, may take before it is
-# left as it was.
+# How long reading one checkout's status may take before it is left as it was. The read stats
+# every tracked file, which in a sandbox booted alongside many others can take well past the
+# fetch's bound; once read, the index it writes makes the fast-forward's own check quick.
+REFRESH_STATUS_SECONDS: Final = 45
+# How long fetching one checkout's default branch may take before it is left as it was.
 REFRESH_FETCH_SECONDS: Final = 15
 # What the whole refresh allows a fast-forward past those bounds, so a merge it starts finishes.
 REFRESH_MERGE_SECONDS: Final = 30
-# Fast-forwards the checkout in "$1" from "$2" (``owner/name``, lowercase) when it is clean,
-# on origin's default branch, and origin is that repository; prints one line saying what it did.
+# Fast-forwards the checkout in "$1" from "$2" (``owner/name``, lowercase) when it has no
+# uncommitted changes to tracked files, is on origin's default branch, and origin is that
+# repository; prints one line saying what it did. Untracked files are not read: the
+# fast-forward refuses to replace one, as it refuses an ignored one. A bounded step that runs
+# out of time says so (``timeout`` exits 124).
 _REFRESH: Final = r"""refresh() (
   repo="$2"
   cd "$1" 2>/dev/null && [ -d .git ] || { echo "$repo: skipped, no checkout"; exit 0; }
@@ -56,12 +63,13 @@ _REFRESH: Final = r"""refresh() (
   branch=${default#origin/}
   [ "$(git symbolic-ref --quiet --short HEAD)" = "$branch" ] \
     || { echo "$repo: skipped, not on $branch"; exit 0; }
-  status=$($bounded git status --porcelain) || { echo "$repo: skipped, status failed"; exit 0; }
+  status=$($status_bound git status --porcelain --untracked-files=no) \
+    || { [ $? = 124 ] && echo "$repo: skipped, status timed out" || echo "$repo: skipped, status failed"; exit 0; }
   [ -z "$status" ] || { echo "$repo: skipped, uncommitted changes"; exit 0; }
   before=$(git rev-parse --short HEAD)
   GIT_TERMINAL_PROMPT=0 $bounded git fetch --quiet --no-tags origin \
     "+refs/heads/$branch:refs/remotes/origin/$branch" 2>&1 \
-    || { echo "$repo: skipped, fetch failed"; exit 0; }
+    || { [ $? = 124 ] && echo "$repo: skipped, fetch timed out" || echo "$repo: skipped, fetch failed"; exit 0; }
   git -c core.hooksPath=/dev/null merge --ff-only --no-overwrite-ignore --quiet \
     "refs/remotes/origin/$branch" >/dev/null 2>&1 || { echo "$repo: skipped, cannot fast-forward $branch"; exit 0; }
   echo "$repo: $branch at $(git rev-parse --short HEAD), was $before"
@@ -107,7 +115,9 @@ class SandboxSetup:
         ]
         return "\n".join(
             [
-                f"bounded=; command -v timeout >/dev/null && bounded='timeout {REFRESH_FETCH_SECONDS}'",
+                "bounded=; status_bound=; command -v timeout >/dev/null && "
+                f"bounded='timeout {REFRESH_FETCH_SECONDS}' "
+                f"status_bound='timeout {REFRESH_STATUS_SECONDS}'",
                 _REFRESH,
                 *calls,
             ]
@@ -181,7 +191,8 @@ class SandboxSetup:
         try:
             result = await files.aexecute(
                 self.refresh_command(repos),
-                timeout=(2 * REFRESH_FETCH_SECONDS + REFRESH_MERGE_SECONDS) * len(repos),
+                timeout=(REFRESH_STATUS_SECONDS + REFRESH_FETCH_SECONDS + REFRESH_MERGE_SECONDS)
+                * len(repos),
             )
         except Exception:
             logger.warning("Could not refresh the sandbox's checkouts", exc_info=True)
