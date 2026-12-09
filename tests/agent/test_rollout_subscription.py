@@ -134,6 +134,36 @@ async def test_rollout_request_destination_survives_web_follow_up(
     assert subscription.run_config["slack_thread"] == (
         destination if reports_to_slack else latest_destination
     )
+    # The run is Web-routed now, so Slack-bound results carry the Slack reply rules themselves.
+    assert ("### Slack Replies" in subscription.instructions) is reports_to_slack
+    # The guide's no-repeat rule must not cancel the dashboard copy the rollout task asks for.
+    assert "Do not repeat the answer in the final assistant response.\n" not in (
+        subscription.instructions
+    )
+    if reports_to_slack:
+        assert "as well as a normal assistant message in the dashboard" in subscription.instructions
+        assert "except for rollout/deployment results" in subscription.instructions
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["slack", "linear"])
+async def test_rollout_with_slack_destination_carries_reply_guide(
+    monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    created = _ready(monkeypatch)
+    await subscribe_merged_thread(
+        "thread-1",
+        owner="lc",
+        repo="repo",
+        number=7,
+        sha=_SHA,
+        metadata={
+            "source": source,
+            "rollout_check_context": {"slack_thread": {"channel_id": "C1", "thread_ts": "1.2"}},
+        },
+    )
+    assert "`slack_reply`" in created[0].instructions
+    assert "### Slack Replies" in created[0].instructions
 
 
 def _skill_file(

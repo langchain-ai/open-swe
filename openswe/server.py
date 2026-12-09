@@ -1601,6 +1601,7 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
             working_dir=work_dir,
             source="background_task" if cfg.background_task_completion else self._source,
             slack_context=cfg.slack_context,
+            slack_reply_route=_initial_reply_surface(cfg) == SLACK_REPLY_SURFACE,
             automation_slack_reply=cfg.source == "schedule"
             and cfg.automation_slack_reply is not None,
             slack_ask=cfg.slack_ask_mode,

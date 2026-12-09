@@ -185,11 +185,11 @@ def _requested_slack_thread(metadata: dict[str, object]) -> SlackThreadRef | Non
 
 
 def _instructions(sha: str, metadata: dict[str, object]) -> str:
-    return prompt(
-        "runs/rollout-deployed",
-        merge_sha=sha,
-        slack_thread=_requested_slack_thread(metadata),
-    )
+    slack_thread = _requested_slack_thread(metadata)
+    instructions = prompt("runs/rollout-deployed", merge_sha=sha, slack_thread=slack_thread)
+    if slack_thread:
+        instructions += "\n\n" + prompt("system/slack-reply-guide")
+    return instructions
 
 
 def _copy_config(config: dict[str, JsonValue], values: dict[str, object]) -> None:

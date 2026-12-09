@@ -202,6 +202,8 @@ class TurnContext:
     source: str = "dashboard"
     slack_context: bool = False
     automation_slack_reply: bool = False
+    # The run owes its answer in Slack, whatever source template it renders.
+    slack_reply_route: bool = False
     slack_ask: bool = False
     slack_breakout: bool = False
     slack_by_the_way: bool = False
@@ -277,6 +279,14 @@ class TurnContext:
         else:
             guidance = prompt(f"system/source-{name}")
         guidance = f"<open_swe_source_context>\n{guidance}\n</open_swe_source_context>"
+        # The Slack reply tools stay bound on every surface for prompt caching, so their
+        # descriptions stay short and the detailed reply rules go only to Slack-routed runs.
+        if (
+            self.slack_reply_route
+            or name.startswith("slack")
+            or (name == "schedule" and self.automation_slack_reply)
+        ):
+            guidance += "\n" + prompt("system/slack-reply-guide")
         if self.slack_context and self.slack_follow_up_suggestions:
             guidance += "\n" + prompt("system/slack-follow-up-suggestions")
         return guidance
