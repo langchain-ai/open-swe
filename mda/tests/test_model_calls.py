@@ -1494,7 +1494,7 @@ async def test_a_gateway_spend_limit_ends_with_an_actionable_reply(
     assert endpoint is RUN_ENDED
     assert ended.model_failure == "model_access"
     backend.run.trace.update.assert_called_once_with(
-        {"end_reason": "model_access", "model_failure": "model_access"}
+        {"robin_end_reason": "model_access", "model_failure": "model_access"}
     )
 
 

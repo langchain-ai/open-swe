@@ -84,6 +84,9 @@ _json_dicts = TypeAdapter(list[dict[str, JsonValue]])
 _ROLE: Final = "task-role:"
 # Starts the id of the message holding what the backend worked out for this run.
 _RUN_CONTEXT: Final = "run-context:"
+# The trace key for why Robin ended a run. Not ``end_reason``: the SDK's turn tracer
+# writes that one as the root run ends, over anything set before.
+_END_REASON: Final = "robin_end_reason"
 # How a run that ended on the runtime's own answer ended, by that answer's kind.
 _END_REASONS: Final = {
     "model_access": "model_access",
@@ -292,7 +295,7 @@ class RunLoop:
         if seen := self._seen_notices(_messages(state)):
             task_ids: list[JsonValue] = [notice.task_id for notice in seen]
             self._backend.run.trace.update(
-                {"end_reason": "background_notices_seen", "seen_background_tasks": task_ids}
+                {_END_REASON: "background_notices_seen", "seen_background_tasks": task_ids}
             )
             logger.info(
                 "Ended a run whose background notices the agent already read",
@@ -763,7 +766,7 @@ class RunLoop:
         ]
         if failure is not None:
             self._backend.run.trace.update(
-                {"end_reason": _END_REASONS.get(failure, failure), "model_failure": failure}
+                {_END_REASON: _END_REASONS.get(failure, failure), "model_failure": failure}
             )
         ended = RunEnded(
             run_id=current,

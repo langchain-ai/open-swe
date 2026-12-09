@@ -1028,12 +1028,17 @@ async def test_a_run_for_notices_the_agent_already_read_ends_before_its_model_ca
     monkeypatch: pytest.MonkeyPatch, messages: list[BaseMessage]
 ) -> None:
     backend, calls = _backend(monkeypatch, {}, LoopRules())
+    traced: list[Mapping[str, JsonValue]] = []
+    monkeypatch.setattr(TurnTrace, "update", lambda _trace, metadata: traced.append(metadata))
 
     planned = await RunLoop(backend).before_model(_state(*messages))
 
     assert planned.jump_to == "end"
     assert planned.call is None
     assert calls == []
+    # Under its own key: the turn tracer writes ``end_reason`` when the root run ends.
+    [metadata] = traced
+    assert metadata["robin_end_reason"] == "background_notices_seen"
 
 
 @pytest.mark.parametrize(
