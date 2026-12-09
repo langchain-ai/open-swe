@@ -27,6 +27,15 @@ async def test_identity_is_reset_each_run_in_the_first_command(
     commands: list[str] = []
     home = tmp_path / "home"
     home.mkdir()
+    # HOME alone is not enough: git writes --global to $XDG_CONFIG_HOME/git/config when
+    # that exists and ~/.gitconfig does not, and reads the system config too.
+    sandbox_env = {
+        **os.environ,
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "GIT_CONFIG_GLOBAL": str(home / ".gitconfig"),
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
 
     async def execute(command: str, *, timeout: int | None = None) -> ExecuteResponse:
         commands.append(command)
@@ -34,7 +43,7 @@ async def test_identity_is_reset_each_run_in_the_first_command(
             "bash",
             "-c",
             command,
-            env={**os.environ, "HOME": str(home)},
+            env=sandbox_env,
             cwd=home,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,

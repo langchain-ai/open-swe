@@ -3,7 +3,6 @@ import importlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import time
 import uuid
@@ -26,7 +25,7 @@ from openswe.slack import thinking as slack_thinking
 from openswe.tasks import schemas
 from openswe.tasks import service as task_service
 from openswe.tools import threads
-from openswe.tools.background_execute import TASK_ROOT, background_execute, current_backend
+from openswe.tools.background_execute import background_execute, current_backend
 from openswe.utils.background_task_state import update_background_task_state
 from tests.conftest import serve_runs_from, serve_threads_from
 
@@ -55,14 +54,15 @@ def fake_curl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-def _script(**constants: str) -> Path:
-    """The real background-task script in the task root, with ``constants`` replaced."""
+def _script(root: Path, **constants: str) -> Path:
+    """The real background-task script, with ``constants`` replaced; its tasks live beside it in
+    ``root``, not in the sandbox's task root."""
     text = source("background_task.py")
     for name, value in constants.items():
         text, count = re.subn(rf"^{name} = .*$", f"{name} = {value}", text, flags=re.M)
         assert count == 1, name
-    path = Path(TASK_ROOT, f"test-script-{uuid.uuid4().hex}.py")
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path = root / "tasks" / "background_task.py"
+    path.parent.mkdir()
     path.write_text(text)
     return path
 
@@ -106,84 +106,65 @@ def test_runner_calls_back_on_completion_until_accepted(
     fake_curl: Path, callback: bool, codes: list[str], calls: int
 ) -> None:
     (fake_curl / "codes").write_text("\n".join(codes))
-    script = _script(CALLBACK_RETRY_DELAYS="(0, 0, 0, 0)")
+    script = _script(fake_curl, CALLBACK_RETRY_DELAYS="(0, 0, 0, 0)")
     task_id = f"test-{uuid.uuid4().hex}"
-    try:
-        _launch(script, task_id, "echo hi", 10, callback=callback)
-        state = _finished(script, task_id)
+    _launch(script, task_id, "echo hi", 10, callback=callback)
+    state = _finished(script, task_id)
 
-        assert state["status"] == "completed"
-        assert state["owner_thread_id"] == "thread-a"
-        assert state["origin"] == "github"
-        url = f"{TOOLS_URL}/background-tasks/{task_id}/complete"
-        calls_file = fake_curl / "calls"
-        deadline = time.monotonic() + 5
-        while (
-            calls
-            and len(calls_file.read_text().splitlines() if calls_file.exists() else []) < calls
-        ):
-            assert time.monotonic() < deadline
-            time.sleep(0.05)
-        time.sleep(0.2)
-        recorded = calls_file.read_text().splitlines() if calls_file.exists() else []
-        assert recorded == [f'url = "{url}"'] * calls
-    finally:
-        shutil.rmtree(Path(TASK_ROOT, task_id), ignore_errors=True)
-        script.unlink(missing_ok=True)
+    assert state["status"] == "completed"
+    assert state["owner_thread_id"] == "thread-a"
+    assert state["origin"] == "github"
+    url = f"{TOOLS_URL}/background-tasks/{task_id}/complete"
+    calls_file = fake_curl / "calls"
+    deadline = time.monotonic() + 5
+    while calls and len(calls_file.read_text().splitlines() if calls_file.exists() else []) < calls:
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    time.sleep(0.2)
+    recorded = calls_file.read_text().splitlines() if calls_file.exists() else []
+    assert recorded == [f'url = "{url}"'] * calls
 
 
-def test_background_launch_requires_callback_url(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_background_launch_requires_callback_url(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     if Path(tool_access.TOOLS_URL_FILE).exists():
         pytest.skip("this host has a provisioned sandbox tools URL")
     monkeypatch.delenv("OPEN_SWE_TOOLS_URL", raising=False)
-    script = _script()
+    script = _script(tmp_path)
     task_id = f"test-{uuid.uuid4().hex}"
-    try:
-        result = _launch(script, task_id, "true", 10, callback=True)
-        assert "callback URL" in result["error"] or "curl" in result["error"]
-        assert not Path(TASK_ROOT, task_id).exists()
-    finally:
-        shutil.rmtree(Path(TASK_ROOT, task_id), ignore_errors=True)
-        script.unlink(missing_ok=True)
+    result = _launch(script, task_id, "true", 10, callback=True)
+    assert "callback URL" in result["error"] or "curl" in result["error"]
+    assert not (script.parent / task_id).exists()
 
 
 def test_background_command_returns_while_running_then_caps_output(fake_curl: Path) -> None:
-    script = _script()
+    script = _script(fake_curl)
     task_id = f"test-{uuid.uuid4().hex}"
     command = "python3 -c \"print('x' * 1200000)\"; sleep .5; echo done"
-    try:
-        started = time.monotonic()
-        launched = _launch(script, task_id, command, 10, callback=True)
-        assert time.monotonic() - started < 2
-        assert launched["status"] == "running"
-        assert launched["owner_thread_id"] == "thread-a"
+    started = time.monotonic()
+    launched = _launch(script, task_id, command, 10, callback=True)
+    assert time.monotonic() - started < 2
+    assert launched["status"] == "running"
+    assert launched["owner_thread_id"] == "thread-a"
 
-        state = _finished(script, task_id)
+    state = _finished(script, task_id)
 
-        assert state["status"] == "completed"
-        assert state["exit_code"] == 0
-        assert "bytes omitted" in state["output"]
-        assert state["output"].endswith("done\n")
-        assert len(state["output"].encode()) < 65_600
-    finally:
-        shutil.rmtree(Path(TASK_ROOT, task_id), ignore_errors=True)
-        script.unlink(missing_ok=True)
+    assert state["status"] == "completed"
+    assert state["exit_code"] == 0
+    assert "bytes omitted" in state["output"]
+    assert state["output"].endswith("done\n")
+    assert len(state["output"].encode()) < 65_600
 
 
 def test_background_command_timeout_and_stop(fake_curl: Path) -> None:
-    script = _script()
-    try:
-        for timeout, stop, expected in ((1, False, "timed_out"), (10, True, "stopped")):
-            task_id = f"test-{uuid.uuid4().hex}"
-            try:
-                _launch(script, task_id, "sleep 30", timeout, callback=False)
-                if stop:
-                    assert _run(script, "stop", task_id=task_id)["status"] == "stopped"
-                assert _finished(script, task_id)["status"] == expected
-            finally:
-                shutil.rmtree(Path(TASK_ROOT, task_id), ignore_errors=True)
-    finally:
-        script.unlink(missing_ok=True)
+    script = _script(fake_curl)
+    for timeout, stop, expected in ((1, False, "timed_out"), (10, True, "stopped")):
+        task_id = f"test-{uuid.uuid4().hex}"
+        _launch(script, task_id, "sleep 30", timeout, callback=False)
+        if stop:
+            assert _run(script, "stop", task_id=task_id)["status"] == "stopped"
+        assert _finished(script, task_id)["status"] == expected
 
 
 async def _callback_client(monkeypatch: pytest.MonkeyPatch) -> tuple[httpx.AsyncClient, str]:

@@ -39,6 +39,7 @@ from openswe.utils.thread_ops import langgraph_url
 from openswe.webhooks import common as webhook_common
 from tests.sharding import pytest_collection_modifyitems as pytest_collection_modifyitems
 from tests.support.postgres import MigratedTemplate, isolated_database
+from tests.support.user_config import UserConfigIsolation
 
 # What `langgraph dev` sets for its in-memory runtime; langgraph_api.config reads them on import.
 os.environ.setdefault("REDIS_URI", "fake")
@@ -47,6 +48,26 @@ os.environ.setdefault("DATABASE_URI", ":memory:")
 os.environ.setdefault("FF_INMEM_CORE", "false")
 # A test that wants the stall watchdog turns it back on.
 os.environ.setdefault("EVENT_LOOP_STALL_MS", "0")
+
+_USER_CONFIG = pytest.StashKey[UserConfigIsolation]()
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Before collection, so every subprocess a test or import starts inherits it."""
+    isolation = UserConfigIsolation()
+    isolation.apply()
+    config.stash[_USER_CONFIG] = isolation
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    if isolation := config.stash.get(_USER_CONFIG, None):
+        isolation.restore()
+
+
+@pytest.fixture
+def user_config(request: pytest.FixtureRequest) -> UserConfigIsolation:
+    return request.config.stash[_USER_CONFIG]
+
 
 _THREAD_MODULES: tuple[ModuleType, ...] = (access, diffs, handlers, listing, proxy, runs, summary)
 _MAX_PARAM_ID_CHARS = 40
@@ -539,9 +560,12 @@ async def _reset_ttl_cache() -> AsyncIterator[None]:
     """Keep the process-global caches from leaking settings, MCP catalogs and PR files between tests."""
     from langgraph_api import cache
     from langgraph_api.feature_flags import IS_POSTGRES_OR_GRPC_BACKEND
+    from langsmith import utils as langsmith_utils
 
     async def clear() -> None:
         ttl_cache.clear()
+        # The SDK caches what it reads of LANGSMITH_TRACING, which tests set.
+        langsmith_utils.get_env_var.cache_clear()
         await CHANGED_FILES.clear()
         langsmith_api_keys.LANGSMITH_API_KEYS.clear()
         authentication.LANGSMITH_REQUEST_IDENTITIES.clear()

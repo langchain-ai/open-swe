@@ -25,19 +25,16 @@ def _fresh_caches(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture
-def write_backend_sidecar():
-    path = Path(build_info_module.__file__).parent / "open-swe-build-info.json"
-    assert not path.exists()
-    written = False
+def write_backend_sidecar(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Stands in for the in-repo sidecar, so tests never write into the source tree."""
+    path = tmp_path / "in-repo" / "open-swe-build-info.json"
+    path.parent.mkdir()
+    monkeypatch.setattr(build_info_module, "_IN_REPO_BUILD_INFO", path)
 
     def write(data: object) -> None:
-        nonlocal written
         path.write_text(json.dumps(data))
-        written = True
 
-    yield write
-    if written:
-        path.unlink()
+    return write
 
 
 def test_configured_directory_sidecar_wins_over_in_repo_stamp(

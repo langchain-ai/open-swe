@@ -26,6 +26,8 @@ _BUILD_INFO_NAME = "open-swe-build-info.json"
 # created explicitly because custom dockerfile_lines run before the source copy.
 _IMAGE_BUILD_INFO_DIR = Path("/opt/open-swe-backend")
 _IMAGE_DASHBOARD_DIR = Path("/opt/open-swe-dashboard")
+# Local builds that stamp next to this module.
+_IN_REPO_BUILD_INFO = Path(__file__).resolve().parent / _BUILD_INFO_NAME
 
 
 def _read_build_info(path: Path) -> dict[str, str]:
@@ -57,8 +59,7 @@ def _backend_sidecar_path() -> Path:
     override = ENV.OPEN_SWE_BUILD_INFO_DIR.optional()
     directory = Path(override) if override else _IMAGE_BUILD_INFO_DIR
     stamped = directory / _BUILD_INFO_NAME
-    # In-repo sidecar kept for local builds that stamp next to this module.
-    return stamped if stamped.exists() else Path(__file__).resolve().parent / _BUILD_INFO_NAME
+    return stamped if stamped.exists() else _IN_REPO_BUILD_INFO
 
 
 @functools.lru_cache(maxsize=1)
