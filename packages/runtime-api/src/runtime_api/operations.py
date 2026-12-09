@@ -62,6 +62,9 @@ class OperationResult(BaseModel):
     # What the model reads, as a tool result's content.
     content: str | list[JsonValue]
     status: Literal["success", "error"] = "success"
+    # The content is JSON text LangChain made of the dict or list the tool returned, which
+    # code mode hands the code as that value rather than as text.
+    json_content: bool = False
     # Data the dashboard renders, as a tool result's artifact.
     artifact: JsonValue = None
     # An id the result message must carry, such as a client tool's pending result.

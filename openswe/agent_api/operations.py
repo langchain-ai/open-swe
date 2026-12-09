@@ -6,6 +6,7 @@ and no tool-call middleware: the tool call around it, with its result message,
 errors, transcript and checks, is the MDA run's.
 """
 
+import functools
 import weakref
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -14,7 +15,7 @@ from typing import Annotated, cast, get_args, get_origin, get_type_hints
 from langchain.tools import ToolRuntime
 from langchain_core.messages import ToolCall, ToolMessage
 from langchain_core.runnables import RunnableConfig
-from langchain_core.tools import BaseTool
+from langchain_core.tools import BaseTool, StructuredTool
 from langgraph.config import get_config, get_stream_writer
 from langgraph.errors import NodeCancelledError
 from langgraph.prebuilt import InjectedState
@@ -107,13 +108,43 @@ _INJECTIONS: weakref.WeakKeyDictionary[Callable[..., object], Injections] = (
 )
 
 
+class ToolReturn:
+    """What a tool's own function returned on one call, before LangChain made it a message.
+
+    A tool called with a tool call has a ``dict`` or ``list`` it returns turned into JSON
+    text as the message's content, which reads the same as text the tool returned itself.
+    """
+
+    def __init__(self, tool: BaseTool) -> None:
+        self.value: object = None
+        self.tool = self._watching(tool)
+
+    def _watching(self, tool: BaseTool) -> BaseTool:
+        """``tool``, keeping what its function returns; any other kind of tool as it is."""
+        if not isinstance(tool, StructuredTool) or tool.coroutine is None:
+            return tool
+        coroutine = tool.coroutine
+
+        @functools.wraps(coroutine)
+        async def watched(*args: object, **kwargs: object) -> object:
+            self.value = await coroutine(*args, **kwargs)
+            return self.value
+
+        return tool.model_copy(update={"coroutine": watched})
+
+    def made_json(self, message: ToolMessage) -> bool:
+        """Whether ``message``'s content is the JSON text LangChain made of what the tool returned."""
+        return isinstance(self.value, dict | list) and isinstance(message.content, str)
+
+
 async def invoke(
     tool: BaseTool,
     arguments: Mapping[str, JsonValue],
     state: Mapping[str, object],
     request_id: str,
-) -> ToolMessage | Command:
-    """Run ``tool`` once with ``arguments``, handing it what its signature injects.
+) -> tuple[ToolMessage | Command, bool]:
+    """Run ``tool`` once with ``arguments``, handing it what its signature injects, and say
+    whether its result's content is JSON text LangChain made of a dict or list it returned.
 
     Runs inside the run's graph context, which ``get_config`` and the stream writer
     read from.
@@ -132,10 +163,13 @@ async def invoke(
             store=None,
         )
     call = ToolCall(name=tool.name, args=supplied, id=request_id, type="tool_call")
-    result = await tool.ainvoke(call)
-    if isinstance(result, ToolMessage | Command):
-        return result
-    return ToolMessage(content=cast(str, result), tool_call_id=request_id, name=tool.name)
+    returned = ToolReturn(tool)
+    result = await returned.tool.ainvoke(call)
+    if isinstance(result, Command):
+        return result, False
+    if isinstance(result, ToolMessage):
+        return result, returned.made_json(result)
+    return ToolMessage(content=cast(str, result), tool_call_id=request_id, name=tool.name), False
 
 
 class Operation:
@@ -164,7 +198,9 @@ class Operation:
             f"Accepted parameters: {accepted or '(none)'} (* = required)"
         )
 
-    def _result(self, outcome: ToolMessage | Command) -> OperationResult:
+    def _result(
+        self, outcome: ToolMessage | Command, json_content: bool = False
+    ) -> OperationResult:
         """What the tool's own result says, as the operation's result."""
         request_id = self.request.request_id
         state: Mapping[str, object] = {}
@@ -189,6 +225,7 @@ class Operation:
             artifact=jsonable(message.artifact),
             message_id=message.id,
             state=json_state(state),
+            json_content=json_content,
         )
 
     async def run(
@@ -230,7 +267,9 @@ class Operation:
                 LocalReviews.carrying(request.local_review),
             ):
                 try:
-                    outcome = await invoke(tool, decision.arguments, state, request.request_id)
+                    outcome, json_content = await invoke(
+                        tool, decision.arguments, state, request.request_id
+                    )
                 except NodeCancelledError:
                     # The run is being cancelled: that ends the call, not just its result.
                     raise
@@ -243,7 +282,7 @@ class Operation:
                         status="error",
                         sandbox_unreachable=failure.sandbox_unreachable,
                     )
-            result = self._result(outcome)
+            result = self._result(outcome, json_content)
             return result.model_copy(update={"pull_requests": pull_requests})
 
         held: Sessions = {}

@@ -95,7 +95,7 @@ from runtime_api.catalog import (
 )
 from runtime_api.endpoint import Endpoint
 from runtime_api.loop import SANDBOX_UNREACHABLE
-from runtime_api.operations import RunRequest
+from runtime_api.operations import OperationResult, RunRequest
 from runtime_api.reports import Reports
 from runtime_api.tool_search import KeptTools, LateTools, ResolvedTool, ToolSpecs
 
@@ -213,7 +213,7 @@ def browsers() -> Browsers:
 
 
 @pytest.fixture
-def operation_contents() -> dict[str, str]:
+def operation_contents() -> dict[str, str | OperationResult]:
     """What each operation answers the model, by its name; any other answers "found"."""
     return {}
 
@@ -249,7 +249,7 @@ def backend_calls(
     prepared: Prepared,
     bound: Bound,
     browsers: Browsers,
-    operation_contents: dict[str, str],
+    operation_contents: dict[str, str | OperationResult],
     kept_tools: KeptTools,
     late_tool_pages: list[LateTools | int],
 ) -> BackendCalls:
@@ -285,8 +285,10 @@ def backend_calls(
         if hook == "browser":
             browsers.append((json["browser"], json["opened"]))
         if hook == "operation":
-            content = operation_contents.get(str(json["name"]), "found")
-            return httpx2.Response(200, request=request, json={"content": content})
+            answer = operation_contents.get(str(json["name"]), "found")
+            if isinstance(answer, str):
+                answer = OperationResult(content=answer)
+            return httpx2.Response(200, request=request, json=answer.model_dump(mode="json"))
         if hook == "tool_specs":
             catalog = _CATALOGS[headers["Authorization"].removeprefix("Bearer ")]
             names = json["names"]
@@ -1357,6 +1359,81 @@ async def test_code_mode_calls_tools_its_catalog_leaves_out(
         ("operation", "withheld_lookup:found-grant"),
         ("resolve_tool", "noTool"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("operation_contents", "code", "expected"),
+    [
+        (
+            {
+                "lookup": OperationResult(
+                    content=json.dumps({"url": "https://example.test/pr/1"}), json_content=True
+                )
+            },
+            "(await tools.lookup({})).url",
+            "https://example.test/pr/1",
+        ),
+        (
+            {
+                "lookup": OperationResult(
+                    content=json.dumps([{"n": 1}, {"n": 2}]), json_content=True
+                )
+            },
+            "(await tools.lookup({}))[1].n",
+            "2",
+        ),
+        # Code written for the old string result keeps working.
+        (
+            {
+                "lookup": OperationResult(
+                    content=json.dumps({"url": "https://example.test/pr/1"}), json_content=True
+                )
+            },
+            "JSON.parse(await tools.lookup({})).url",
+            "https://example.test/pr/1",
+        ),
+        # A result's own `toString` field is left as the tool returned it.
+        (
+            {
+                "lookup": OperationResult(
+                    content=json.dumps({"toString": "kept"}), json_content=True
+                )
+            },
+            "(await tools.lookup({})).toString",
+            "kept",
+        ),
+        # JSON text the tool returned itself stays text.
+        ({"lookup": json.dumps({"queued": True})}, "typeof (await tools.lookup({}))", "string"),
+    ],
+)
+async def test_code_mode_reads_an_operations_dict_or_list_as_its_native_value(
+    monkeypatch: pytest.MonkeyPatch, backend_calls: BackendCalls, code: str, expected: str
+) -> None:
+    seen: list[BaseMessage] = []
+    generate = GenericFakeChatModel._agenerate
+
+    async def answering(
+        model: GenericFakeChatModel,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: AsyncCallbackManagerForLLMRun | None = None,
+        **kwargs: object,
+    ) -> ChatResult:
+        seen[:] = messages
+        return await generate(model, messages, stop, run_manager)
+
+    monkeypatch.setattr(GenericFakeChatModel, "_agenerate", answering)
+    replies = [
+        AIMessage(content="", tool_calls=[ToolCall(name="eval", args={"code": code}, id="eval")]),
+        AIMessage(content="done"),
+    ]
+    monkeypatch.setattr(agent, "_DEFAULT_MODEL", GenericFakeChatModel(messages=iter(replies)))
+    catalog = _catalog("lookup", "grant").model_copy(update={"code_only": ["lookup"]})
+
+    await _run(InMemoryStore(), "native", _context("agent", "token", catalog))
+
+    [evaluated] = [m for m in seen if isinstance(m, ToolMessage) and m.tool_call_id == "eval"]
+    assert f"<result>{expected}</result>" in evaluated.text
 
 
 async def test_a_disabled_tool_is_offered_but_refused_without_calling_the_backend(

@@ -1113,6 +1113,33 @@ async def test_operation_respects_open_tool_argument_schemas(additional: JsonVal
         )
 
 
+@pytest.mark.parametrize(
+    ("returned", "json_content"),
+    [
+        ({"url": "https://example.test/pr/1"}, True),
+        ([{"n": 1}], True),
+        # Text the tool returned stays text, JSON or not.
+        (json.dumps({"queued": True}), False),
+        ("found", False),
+    ],
+)
+async def test_an_operation_marks_the_json_langchain_made_of_a_dict_or_list(
+    returned: JsonValue, json_content: bool
+) -> None:
+    from langchain_core.tools import StructuredTool
+
+    async def lookup() -> JsonValue:
+        return returned
+
+    tool = StructuredTool.from_function(coroutine=lookup, name="lookup", description="Look up")
+
+    result = await _Offering(tool).operate(RunOperation(name="lookup", request_id="call-1"))
+
+    assert isinstance(result.content, str)
+    assert result.json_content is json_content
+    assert (json.loads(result.content) if json_content else result.content) == returned
+
+
 def test_run_token_round_trips_the_signed_run() -> None:
     from openswe.agent_api.tokens import AgentTurnSettings, RunSettings
 

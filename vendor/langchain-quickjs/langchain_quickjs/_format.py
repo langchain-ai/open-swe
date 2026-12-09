@@ -15,6 +15,11 @@ if TYPE_CHECKING:
 
 _TRUNCATE_MARKER = "… [truncated {n} chars]"
 
+# Marks, in a `ToolMessage`'s `response_metadata`, content that is JSON text of
+# the dict or list the tool returned (as LangChain stringifies one for a tool
+# call), which the PTC bridge hands the code as that value rather than as text.
+JSON_CONTENT = "json_content"
+
 
 def format_handle(handle: Any) -> str:
     """Describe a `Handle` value in REPL-style shorthand."""
@@ -109,14 +114,23 @@ def coerce_tool_output_for_ptc(value: Any) -> Any:
     if isinstance(value, Command):
         return coerce_tool_output_for_ptc(_extract_command_content(value))
     if isinstance(value, ToolMessage):
-        return coerce_tool_output_for_ptc(value.content)
+        return _coerce_for_marshal(_message_value(value))
     if isinstance(value, list):
         for entry in reversed(value):
             if isinstance(entry, ToolMessage):
-                return coerce_tool_output_for_ptc(entry.content)
+                return _coerce_for_marshal(_message_value(entry))
             if isinstance(entry, Command):
                 return coerce_tool_output_for_ptc(_extract_command_content(entry))
     return _coerce_for_marshal(value)
+
+
+def _message_value(message: ToolMessage) -> Any:
+    """Return a `ToolMessage`'s content, parsed when it is marked `JSON_CONTENT`."""
+    if message.response_metadata.get(JSON_CONTENT) is True and isinstance(
+        message.content, str
+    ):
+        return json.loads(message.content)
+    return message.content
 
 
 def ptc_tool_error(value: Any) -> str | None:
@@ -167,6 +181,8 @@ def _extract_command_content(command: Command) -> Any:
         messages = update.get("messages")
         if isinstance(messages, list):
             for entry in reversed(messages):
+                if isinstance(entry, ToolMessage):
+                    return _message_value(entry)
                 content = getattr(entry, "content", None)
                 if content is not None:
                     return content

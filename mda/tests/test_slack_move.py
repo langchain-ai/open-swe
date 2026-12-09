@@ -10,6 +10,9 @@ import rt.slack_move as slack_move
 from langchain.tools import ToolRuntime
 from langchain_core.messages import AIMessage, HumanMessage, ToolCall, ToolMessage
 from langchain_core.tools import StructuredTool
+from langchain_quickjs._format import (
+    coerce_tool_output_for_ptc,  # noqa: PLC2701 - what code mode reads
+)
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from managed_deepagents import SlackChannelAddress
 from pydantic import BaseModel
@@ -284,7 +287,8 @@ def test_a_move_from_code_mode_goes_through_mda_as_the_models_own_call(
     result = _from_code(code_tool, message="Moved here", destination="C1")
 
     assert isinstance(result, ToolMessage)
-    assert json.loads(cast(str, result.content)) == _MOVED
+    # Code mode reads the move's answer as an object.
+    assert coerce_tool_output_for_ptc(result) == _MOVED
     assert channel.posts == [
         (
             {"type": "content", "content": "Moved here"},
@@ -304,7 +308,7 @@ def test_a_move_from_code_mode_mda_doesnt_hold_is_the_backends(
     result = _from_code(code_tool, message="Moved here", destination="C1")
 
     assert isinstance(result, ToolMessage)
-    assert result.content == "backend moved it"
+    assert coerce_tool_output_for_ptc(result) == "backend moved it"
     assert channel.posts == []
 
 

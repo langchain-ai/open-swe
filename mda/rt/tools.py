@@ -20,7 +20,7 @@ from uuid import uuid4
 from langchain.tools import ToolRuntime
 from langchain_core.messages import BaseMessage, ToolMessage, messages_to_dict
 from langchain_core.tools import StructuredTool
-from langchain_quickjs import UnresolvedToolError
+from langchain_quickjs import JSON_CONTENT, UnresolvedToolError
 from langgraph.config import get_config
 from langgraph.errors import GraphBubbleUp
 from langgraph.types import Command
@@ -158,6 +158,7 @@ def _result(answer: OperationResult, tool_call_id: str, name: str) -> ToolMessag
         tool_call_id=tool_call_id,
         name=name,
         id=answer.message_id,
+        response_metadata={JSON_CONTENT: True} if answer.json_content else {},
     )
     if not answer.state:
         return message

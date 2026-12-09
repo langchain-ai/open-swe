@@ -13,6 +13,9 @@ import pytest
 from deepagents.backends.local_shell import LocalShellBackend
 from langchain.tools import ToolRuntime
 from langchain_core.messages import ToolMessage
+from langchain_quickjs._format import (
+    coerce_tool_output_for_ptc,  # noqa: PLC2701 - what code mode reads
+)
 from langgraph.types import Command
 from pydantic import BaseModel, JsonValue
 from rt import public_http
@@ -306,7 +309,9 @@ async def test_a_large_response_goes_to_the_sandbox(
 
     assert isinstance(result, ToolMessage)
     assert asked == []
-    answer = json.loads(result.text)
+    # Code mode reads the tool's dict as an object.
+    answer = coerce_tool_output_for_ptc(result)
+    assert isinstance(answer, dict)
     path = answer.pop("response_path")
     assert answer == {
         "success": True,

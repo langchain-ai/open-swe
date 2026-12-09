@@ -240,14 +240,15 @@ def _rejection(spec: ToolSpec, arguments: Mapping[str, JsonValue]) -> str | None
     )
 
 
-def _text(content: _Content) -> str:
-    """``content`` as a tool's result carries it, as LangChain writes a tool's own."""
+def _text(content: _Content) -> tuple[str, bool]:
+    """``content`` as a tool's result carries it, as LangChain writes a tool's own, and
+    whether that is the JSON text of a dict."""
     if isinstance(content, str):
-        return content
+        return content, False
     try:
-        return json.dumps(content, ensure_ascii=False)
+        return json.dumps(content, ensure_ascii=False), True
     except TypeError, ValueError:
-        return str(content)
+        return str(content), False
 
 
 async def run_locally(
@@ -273,6 +274,9 @@ async def run_locally(
         }
         return OperationResult(content=json.dumps(failure), status="error")
     content, state = answer if isinstance(answer, tuple) else (answer, {})
+    text, json_content = _text(content)
     return OperationResult(
-        content=_text(content), state=cast(dict[str, JsonValue], _json.validate_python(state))
+        content=text,
+        json_content=json_content,
+        state=cast(dict[str, JsonValue], _json.validate_python(state)),
     )

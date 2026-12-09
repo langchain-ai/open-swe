@@ -467,6 +467,9 @@ def render_tools_namespace(*, resolves: bool = False) -> str:
     whether a `ToolResolver` finds it, and calls it if so. `then` and `toJSON`
     are never resolved, so `await tools` is not taken for a promise and
     `JSON.stringify(tools)` calls no tool.
+
+    An object or array a call resolves with stringifies to its JSON text, so
+    code that still runs `JSON.parse` on a result gets the same value back.
     """
     call = json.dumps(TOOLS_CALL)
     names = json.dumps(TOOLS_NAMES)
@@ -478,7 +481,9 @@ def render_tools_namespace(*, resolves: bool = False) -> str:
         " const own = (key) => Object.prototype.hasOwnProperty.call(result, key);"
         f" if (own({unresolved})) throw new TypeError(result[{unresolved}]);"
         f" if (own({failed})) throw Object.assign(new Error(result[{failed}]),"
-        " { toJSON() { return this.message; } }); }"
+        " { toJSON() { return this.message; } });"
+        " if (!own('toString')) Object.defineProperty(result, 'toString',"
+        " { value() { return JSON.stringify(this); } }); }"
         " return result; });"
     )
     if resolves:
