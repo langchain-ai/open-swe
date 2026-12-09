@@ -170,6 +170,7 @@ async def test_assess_classifies_required_failures_on_a_pr_waiting_for_approval(
 
     assert result is not None
     assert result.blockers == blockers
+    assert result.snapshot.in_merge_queue is None
     assert result.ready == (not blockers)
     assert result.snapshot.checks_finished_at == (
         datetime.fromisoformat(status_time)

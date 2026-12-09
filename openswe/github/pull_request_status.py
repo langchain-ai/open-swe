@@ -70,6 +70,7 @@ query PullRequestMergeability($owner: String!, $repo: String!, $number: Int!) {
     pullRequest(number: $number) {
       mergeable
       mergeStateStatus
+      isInMergeQueue
     }
   }
 }
@@ -662,21 +663,23 @@ def _thread_reply(comment: dict[str, Any]) -> dict[str, Any]:
 
 @dataclass(frozen=True, slots=True)
 class Mergeability:
-    """GitHub's verdict on whether a pull request can merge."""
+    """GitHub's mergeability verdict and merge queue membership."""
 
     mergeable: bool | None
     merge_state: str
+    in_merge_queue: bool | None = None
 
     @classmethod
     def of(cls, pull: Mapping[str, object]) -> Self:
-        """From a GraphQL pull request's ``mergeable`` and ``mergeStateStatus``."""
         mergeable = pull.get("mergeable")
         merge_state = pull.get("mergeStateStatus")
+        queued = pull.get("isInMergeQueue")
         return cls(
             mergeable={"MERGEABLE": True, "CONFLICTING": False}.get(
                 mergeable if isinstance(mergeable, str) else ""
             ),
             merge_state=merge_state.lower() if isinstance(merge_state, str) else "",
+            in_merge_queue=queued if isinstance(queued, bool) else None,
         )
 
     @property

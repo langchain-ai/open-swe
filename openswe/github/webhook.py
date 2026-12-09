@@ -2626,7 +2626,11 @@ async def settle_human_reviews(payload: dict[str, Any]) -> None:
     for number in event.numbers:
         if payload.get("action") in ("enqueued", "dequeued"):
             request = await HumanReviewRequest.active_for(owner, repo, number)
-            if request is not None and request.kind == "standard" and request.slack_message_ts:
+            if request is None:
+                continue
+            if request.kind == "posted":
+                await SettleTarget.queue(owner, repo, number)
+            elif request.kind == "standard" and request.slack_message_ts:
                 await ReviewCard(request).refresh()
         else:
             await SettleTarget.queue(owner, repo, number)

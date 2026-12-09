@@ -41,6 +41,7 @@ from openswe.github.http import (
     GitHubError,
     RepoClient,
     or_none,
+    read_result,
 )
 from openswe.github.org_membership import OPEN_SWE_GITHUB_LOGINS
 from openswe.github.pull_request_status import PullRequestClient
@@ -1184,7 +1185,7 @@ async def _posted_deadline(request: HumanReviewRequest) -> str | None:
 async def settle(request: HumanReviewRequest) -> bool:
     """Re-read the pull request and move the request on: react, publish or update the card, or merge.
 
-    ``False`` only when GitHub could not be read, so nothing is known to have changed.
+    ``False`` when the review could not be settled and should be retried.
     """
     if request.kind == "posted" and skip_on_preview("settle_posted"):
         return True
@@ -1229,6 +1230,10 @@ async def _auto_merge_hold(request: HumanReviewRequest) -> str | None:
 async def _settle(request: HumanReviewRequest, pull: PullRequestClient) -> bool:
     readiness = await Readiness.assess(pull)
     if readiness is None:
+        if request.kind == "posted":
+            queue_status = (await read_result(pull.in_merge_queue())).value
+            if queue_status is not None:
+                await ReviewCard(request).update_post_reactions(in_merge_queue=queue_status)
         return False
     snapshot = readiness.snapshot
     author_allowed = await _review_author_allowed(snapshot.author, pull.repo.owner, pull.repo.name)

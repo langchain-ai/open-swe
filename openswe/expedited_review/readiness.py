@@ -44,6 +44,7 @@ class PullRequestSnapshot:
     approved_review_ids: frozenset[int] = frozenset()
     # The latest time any check or status on the head finished.
     checks_finished_at: datetime | None = None
+    in_merge_queue: bool | None = None
 
     @property
     def green(self) -> bool:
@@ -142,6 +143,7 @@ class Readiness:
                 if parsed.state == "APPROVED" and parsed.id is not None
             ),
             checks_finished_at=_checks_finished_at(checks.runs, checks.statuses),
+            in_merge_queue=mergeability.in_merge_queue if mergeability is not None else None,
         )
         if _only_required_checks_block(snapshot):
             # Nothing re-settles a request just because the cached rules expire, so a check

@@ -80,7 +80,23 @@ async def test_blocked_reactions_track_an_approved_posts_current_head(
         unresolved_threads=0,
         review_states={"grace": "APPROVED"},
     )
-    monkeypatch.setattr(Readiness, "assess", AsyncMock(return_value=Readiness(snapshot, [])))
+    assess = AsyncMock(return_value=None)
+    monkeypatch.setattr(Readiness, "assess", assess)
+    queue_status = AsyncMock(return_value=True)
+    monkeypatch.setattr(PullRequestClient, "in_merge_queue", queue_status)
+
+    assert not await standard.settle(request)
+    assert any(
+        method == "reactions.add" and params["name"] == "pr-queued"
+        for method, params in slack_api.calls
+    )
+    queue_status.return_value = False
+    assert not await standard.settle(request)
+    assert any(
+        method == "reactions.remove" and params["name"] == "pr-queued"
+        for method, params in slack_api.calls
+    )
+    assess.return_value = Readiness(snapshot, [])
 
     async def settle_with_reactions(expected: set[str]) -> None:
         start = len(slack_api.calls)
@@ -96,7 +112,7 @@ async def test_blocked_reactions_track_an_approved_posts_current_head(
             for method, params in slack_api.calls[start:]
             if method == "reactions.remove"
         }
-        assert removed == ({"warning", "construction", "pencil2"} - expected) | {
+        assert removed == ({"warning", "construction", "pencil2", "pr-queued"} - expected) | {
             "x",
             "white_check_mark",
         }
@@ -225,6 +241,26 @@ async def test_multiple_prs_clear_approval_reactions_but_keep_blockers(
     assert "pencil2" in reactions
     await second.update_blocked_reactions(snapshot)
     assert "pencil2" not in reactions
+
+    snapshot.in_merge_queue = True
+    await first.update_blocked_reactions(snapshot)
+    assert "pr-queued" not in reactions
+    await second.update_blocked_reactions(snapshot)
+    assert "pr-queued" in reactions
+
+    snapshot.in_merge_queue = None
+    await second.update_blocked_reactions(snapshot)
+    assert "pr-queued" in reactions
+
+    snapshot.in_merge_queue = False
+    await second.update_blocked_reactions(snapshot)
+    assert "pr-queued" not in reactions
+    snapshot.in_merge_queue = True
+    await second.update_blocked_reactions(snapshot)
+    await first.mark_merged()
+    assert "pr-queued" in reactions and "merged" not in reactions
+    await second.mark_merged()
+    assert "pr-queued" not in reactions and "merged" in reactions
 
 
 @pytest.mark.parametrize("skip", ["external_author", "already_watched"])

@@ -917,11 +917,13 @@ class ReviewCard:
         if skip_on_preview("update_blocked_reactions"):
             return
         request = self.request
-        if request.kind != "posted" or not request.slack_channel_id or not request.slack_message_ts:
+        if request.kind != "posted":
             return
         await self.update_post_reactions(snapshot)
 
-    async def update_post_reactions(self, snapshot: PullRequestSnapshot | None = None) -> None:
+    async def update_post_reactions(
+        self, snapshot: PullRequestSnapshot | None = None, *, in_merge_queue: bool | None = None
+    ) -> None:
         """Positive reactions need every linked PR; any active PR can supply a blocker.
 
         The post's lock keeps reaction writes in order, so a stale update can't undo a newer one.
@@ -930,6 +932,8 @@ class ReviewCard:
             return
         request = self.request
         channel_id, message_ts = request.slack_channel_id, request.slack_message_ts
+        if not channel_id or not message_ts:
+            return
         async with HumanReviewRequest.locked_post(channel_id, message_ts) as rows:
             row = next((row for row in rows if row.id == request.id), None)
             if row is None:
@@ -941,6 +945,9 @@ class ReviewCard:
                     "posted_conflicted": snapshot.mergeable is False
                     or snapshot.mergeable_state == "dirty",
                 }
+                in_merge_queue = snapshot.in_merge_queue
+            if in_merge_queue is not None and row.state == "open":
+                row.run_config = {**row.run_config, "posted_queued": in_merge_queue}
             active = [row for row in rows if row.state == "open"]
             expected = row.run_config.get("posted_pr_urls")
             complete = not isinstance(expected, list) or set(expected) == {
@@ -950,6 +957,9 @@ class ReviewCard:
                 "warning": False,
                 "construction": any(row.run_config.get("posted_conflicted") for row in active),
                 "pencil2": any(row.run_config.get("posted_draft") for row in active),
+                "pr-queued": complete
+                and bool(active)
+                and all(row.run_config.get("posted_queued") is True for row in active),
                 "white_check_mark": False,
             }
             if complete and all(row.state == "merged" for row in rows):
