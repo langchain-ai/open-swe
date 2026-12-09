@@ -548,7 +548,8 @@ async def prepare_durable_run(
     run_config = prepare_run_config(config, run_metadata, source=source, origin=origin)
     if execution_user_id is None and not system_billing:
         configurable = run_config["configurable"]
-        if isinstance(configurable, dict):
+        # Without GitHub, user_id is the thread's only identity; the run still acts as no one.
+        if isinstance(configurable, dict) and not RunConfig.unlinked(configurable):
             configurable.pop("user_id", None)
     return run_config
 

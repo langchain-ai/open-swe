@@ -360,6 +360,27 @@ async def test_run_metadata_uses_users_id_across_slack_and_github(
     assert ACTING_USER_KEY not in attributed["metadata"]
     assert SENDER_USER_KEY not in attributed["metadata"]
 
+    # Without GitHub, the thread's user_id is all MDA can authorize the run by.
+    await dispatch.create_durable_run(
+        "thread-1",
+        "agent",
+        input={"messages": []},
+        source="dashboard",
+        thread_title=None,
+        config={
+            "configurable": {
+                "background_task_completion": True,
+                "background_billed_user_id": str(user_id),
+                "github_linked": False,
+                "user_id": str(user_id),
+            }
+        },
+        client=client,
+    )
+    unlinked = client.runs.created[-1]
+    assert unlinked["config"]["configurable"]["user_id"] == str(user_id)
+    assert ACTING_USER_KEY not in unlinked["metadata"]
+
 
 @pytest.mark.parametrize("channel", [None, "slack"])
 async def test_billing_survives_service_principal_and_failed_run(
