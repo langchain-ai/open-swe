@@ -12,6 +12,7 @@ from openswe.database import postgres
 from openswe.database.notifications import LISTENER
 from openswe.plugins.records import DocumentScope
 from openswe.routing.store import INTEGRATIONS
+from openswe.tasks.service import workers_changed
 from openswe.ui_invalidations import Topic, outbox
 from openswe.ui_invalidations.hub import HUB, Stream
 from openswe.ui_invalidations.routes import _stream
@@ -180,6 +181,30 @@ async def test_private_activity_only_reaches_its_owner(
     assert await Topic.audible(
         {"sub": "alice", "user_id": str(owner), "provider": "langsmith"}, topics
     ) == {Topic.THREADS.keyed(str(owner))}
+
+
+async def test_a_coordinators_workers_changing_reaches_its_owners_thread_lists(
+    registry_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = uuid7()
+
+    async def user(self: object) -> SimpleNamespace:
+        return SimpleNamespace(id=owner)
+
+    async def get(self: object, thread_id: str) -> SimpleNamespace:
+        return SimpleNamespace(metadata={"visibility": "private", "owner_login": "alice"})
+
+    monkeypatch.setattr("openswe.threads.identity.ThreadIdentity.user", user)
+    monkeypatch.setattr("openswe.threads.store.ThreadStore.get", get)
+    await workers_changed("coordinator")
+    topics = {
+        Topic.TASK_WORKERS.keyed("coordinator"),
+        Topic.THREADS.keyed(str(owner)),
+        Topic.THREADS.keyed("public"),
+    }
+    assert await outbox.invalidated_since(dict.fromkeys(topics, 60)) == topics - {
+        Topic.THREADS.keyed("public")
+    }
 
 
 async def test_a_global_settings_write_reaches_an_open_stream(registry_db: None) -> None:

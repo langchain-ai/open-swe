@@ -580,6 +580,7 @@ async def test_subscription_delivery_waiting_on_worker_cancel_cannot_launch(
     from openswe.webhooks.event_log import LoggedEvent
     from openswe.webhooks.event_matches import EventMatch
     from openswe.webhooks.event_subscriptions import EventSubscription, EventSummary
+    from tests.conftest import serve_threads_from
 
     task, delegation = await store.Task.reserve_worker(
         _COORDINATOR,
@@ -624,6 +625,7 @@ async def test_subscription_delivery_waiting_on_worker_cancel_cannot_launch(
     dispatch = AsyncMock()
     monkeypatch.setattr(event_matches.EventAudience, "allows", AsyncMock(return_value=True))
     monkeypatch.setattr(event_matches, "dispatch_client", dispatch_client)
+    serve_threads_from(monkeypatch, client.threads.get)
     monkeypatch.setattr(event_matches, "create_durable_run", dispatch)
     monkeypatch.setattr(service, "owned_worker", AsyncMock(return_value=(task, delegation)))
     monkeypatch.setattr(service, "live_runs", live_runs)

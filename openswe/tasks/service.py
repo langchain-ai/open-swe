@@ -35,6 +35,7 @@ from openswe.threads.identity import ThreadIdentity
 from openswe.threads.index import MDA_TENANT_KEY
 from openswe.threads.runtimes import RUNTIMES, MdaRuntime
 from openswe.threads.status import refresh_thread_status
+from openswe.threads.store import THREADS
 from openswe.threads.summary import assert_thread_postable, assert_thread_readable
 from openswe.tools.schedule_thread_wakeup import cancel_thread_wakeups
 from openswe.tools.threads import resolve_thread_actor
@@ -538,7 +539,7 @@ class Delegation:
             effort=self.effort,
             launch_request_id=request_id,
         )
-        await Topic.TASK_WORKERS.invalidate(key=self.actor.thread_id)
+        await workers_changed(self.actor.thread_id)
         return reserved
 
     async def launched_by(self, request_id: str) -> tuple[store.Task, store.TaskDelegation] | None:
@@ -789,7 +790,13 @@ async def cancel_worker(worker_thread_id: str, *, silently: bool = False) -> Non
         await TaskMessage.withdraw(coordinator_thread_id, sender_thread_id=worker_thread_id)
     await cancel_thread_wakeups(worker_thread_id)
     if coordinator_thread_id is not None:
-        await Topic.TASK_WORKERS.invalidate(key=coordinator_thread_id)
+        await workers_changed(coordinator_thread_id)
+
+
+async def workers_changed(coordinator_thread_id: str) -> None:
+    await Topic.TASK_WORKERS.invalidate(key=coordinator_thread_id)
+    if (coordinator := await THREADS.get(coordinator_thread_id)) is not None:
+        await Topic.THREADS.activity(None, coordinator.metadata)
 
 
 async def control_worker(

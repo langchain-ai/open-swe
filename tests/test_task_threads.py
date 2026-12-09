@@ -294,6 +294,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     client.runs.list = AsyncMock(side_effect=list_runs)
     client.runs.cancel_many = AsyncMock(side_effect=cancel_many)
     monkeypatch.setattr(service, "langgraph_client", lambda: client)
+    serve_threads_from(monkeypatch, client.threads.get)
     monkeypatch.setattr(presentation, "langgraph_client", lambda: client)
     monkeypatch.setattr(event_matches, "dispatch_client", lambda: client)
     monkeypatch.setattr(task_messages, "dispatch_client", lambda: client)

@@ -277,7 +277,7 @@ class KeyedTopic[K: str](BaseTopic):
 
 
 class ThreadListsTopic(KeyedTopic[str]):
-    async def activity(self, conn: Connection, metadata: Mapping[str, JsonValue]) -> None:
+    async def activity(self, conn: Connection | None, metadata: Mapping[str, JsonValue]) -> None:
         from openswe.threads.summary import thread_is_private
 
         topics = [] if thread_is_private(metadata) else [self.keyed("public")]
