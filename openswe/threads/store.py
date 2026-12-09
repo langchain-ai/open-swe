@@ -13,6 +13,7 @@ import asyncio
 import base64
 import json
 import logging
+import time
 from collections.abc import Awaitable, Callable, Mapping, MutableMapping, Sequence
 from contextlib import nullcontext
 from typing import Final, NamedTuple
@@ -50,6 +51,12 @@ from openswe.utils.thread_pr_state import agent_thread_pr_state_lock
 from openswe.utils.timing import phase
 
 logger = logging.getLogger(__name__)
+
+# How long a trace link reuses a thread's trace project, as its latest run recorded it.
+# Links may trail a routing change by this long; in exchange the dashboard thread list stops
+# asking the runtime for every thread's latest run on every load.
+_TRACE_PROJECT_TTL_SECONDS: Final = 300.0
+_TRACE_PROJECT_CACHE_SIZE: Final = 10_000
 
 BLOB_REF_KEY: Final = "deepagents_blob"
 """Where an image block MDA moved out of thread state keeps its digest: under the block's
@@ -169,6 +176,8 @@ class ThreadStore:
 
     def __init__(self) -> None:
         self.copies = _MetadataCopies()
+        # Thread id to (expiry on the monotonic clock, trace project), oldest first.
+        self._trace_projects: dict[str, tuple[float, str]] = {}
 
     async def search(self, query: index.ThreadSearch) -> list[IndexedThread]:
         return await query.run()
@@ -514,9 +523,17 @@ class ThreadStore:
             return await self.with_latest_run(thread)
         return thread
 
-    async def trace_project(self, thread_id: str) -> str:
+    async def trace_project(self, thread_id: str, *, reuse: bool = False) -> str:
         """The project the thread's latest run traced into, as its start recorded it, so
-        links follow a routed thread even after its owner's groups or the routing change."""
+        links follow a routed thread even after its owner's groups or the routing change.
+
+        With ``reuse``, for a best-effort link, an answer read from a run is reused for
+        ``_TRACE_PROJECT_TTL_SECONDS``. Without it, as for writes such as feedback, it is
+        read afresh. A failed read, or a thread with no run yet, is never reused.
+        """
+        cached = self._trace_projects.get(thread_id) if reuse else None
+        if cached is not None and time.monotonic() < cached[0]:
+            return cached[1]
         try:
             thread = await self.get(thread_id)
             run = (
@@ -526,8 +543,15 @@ class ThreadStore:
             )
         except Exception:  # noqa: BLE001
             logger.debug("Could not read the latest trace project", exc_info=True)
-            run = None
-        return self.trace_project_of(run)
+            return self.trace_project_of(None)
+        project = self.trace_project_of(run)
+        if run is None:
+            return project
+        self._trace_projects.pop(thread_id, None)
+        if len(self._trace_projects) >= _TRACE_PROJECT_CACHE_SIZE:
+            del self._trace_projects[next(iter(self._trace_projects))]
+        self._trace_projects[thread_id] = (time.monotonic() + _TRACE_PROJECT_TTL_SECONDS, project)
+        return project
 
     @staticmethod
     def trace_project_of(run: MdaRun | None) -> str:

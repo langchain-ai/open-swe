@@ -499,6 +499,14 @@ def _offline(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_cached_trace_projects(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test reads its threads' trace projects afresh."""
+    from openswe.threads.store import THREADS
+
+    monkeypatch.setattr(THREADS, "_trace_projects", {})
+
+
+@pytest.fixture(autouse=True)
 def _default_github_login_allowlist(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ALLOWED_GITHUB_USERS", "test-user,trusted-user,reviewer")
 

@@ -302,7 +302,7 @@ async def get_langsmith_trace_url(thread_id: str, project_name: str | None = Non
     from openswe.threads.store import THREADS
 
     project_url = await _compose_langsmith_project_url(
-        project_name or await THREADS.trace_project(thread_id)
+        project_name or await THREADS.trace_project(thread_id, reuse=True)
     )
     return f"{project_url}/t/{thread_id}" if project_url else None
 

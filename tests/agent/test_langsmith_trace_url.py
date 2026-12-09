@@ -10,6 +10,7 @@ from openswe.threads import store
 from openswe.threads.store import THREADS
 from openswe.trace_metadata import TRACE_PROJECT_KEY
 from openswe.utils import langsmith as ls_utils
+from openswe.utils.tracing import default_trace_project
 
 _REAL_DISCOVER_TENANT_ID = ls_utils._discover_tenant_id
 
@@ -302,3 +303,67 @@ async def test_trace_link_uses_the_recorded_project_even_after_configuration_is_
     assert (await ls_utils.get_langsmith_trace_url("thread-1") or "").endswith(
         "/o/workspace/projects/p/project-id/t/thread-1"
     )
+
+
+async def test_trace_links_reuse_the_latest_runs_answer_until_it_expires(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = [1000.0]
+    monkeypatch.setattr(store.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(THREADS, "get", AsyncMock(return_value=SimpleNamespace(runtime="mda")))
+    latest = AsyncMock(return_value=SimpleNamespace(metadata={TRACE_PROJECT_KEY: "restricted"}))
+    monkeypatch.setattr(
+        store.RUNTIMES, "runs_on", lambda _runtime: SimpleNamespace(latest_run=latest)
+    )
+
+    assert await THREADS.trace_project("thread-1", reuse=True) == "restricted"
+    assert await THREADS.trace_project("thread-1", reuse=True) == "restricted"
+    assert latest.await_count == 1
+    # Once it expires, a routing change shows up on the next read.
+    latest.return_value = SimpleNamespace(metadata={})
+    clock[0] += store._TRACE_PROJECT_TTL_SECONDS
+    assert await THREADS.trace_project("thread-1", reuse=True) == default_trace_project()
+    assert latest.await_count == 2
+
+
+async def test_feedback_reads_the_trace_project_afresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(THREADS, "get", AsyncMock(return_value=SimpleNamespace(runtime="mda")))
+    latest = AsyncMock(return_value=SimpleNamespace(metadata={TRACE_PROJECT_KEY: "old"}))
+    monkeypatch.setattr(
+        store.RUNTIMES, "runs_on", lambda _runtime: SimpleNamespace(latest_run=latest)
+    )
+    assert await THREADS.trace_project("thread-1", reuse=True) == "old"
+
+    latest.return_value = SimpleNamespace(metadata={TRACE_PROJECT_KEY: "restricted"})
+    assert await THREADS.trace_project("thread-1") == "restricted"
+
+
+async def test_a_thread_with_no_run_yet_is_not_reused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A link built before a routed thread's first run must not keep the default project."""
+    monkeypatch.setattr(THREADS, "get", AsyncMock(return_value=SimpleNamespace(runtime="mda")))
+    latest = AsyncMock(return_value=None)
+    monkeypatch.setattr(
+        store.RUNTIMES, "runs_on", lambda _runtime: SimpleNamespace(latest_run=latest)
+    )
+    assert await THREADS.trace_project("thread-1", reuse=True) == default_trace_project()
+
+    latest.return_value = SimpleNamespace(metadata={TRACE_PROJECT_KEY: "restricted"})
+    assert await THREADS.trace_project("thread-1", reuse=True) == "restricted"
+
+
+async def test_trace_project_reads_again_after_a_failed_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(THREADS, "get", AsyncMock(return_value=SimpleNamespace(runtime="mda")))
+    latest = AsyncMock(
+        side_effect=[
+            RuntimeError("runtime down"),
+            SimpleNamespace(metadata={TRACE_PROJECT_KEY: "restricted"}),
+        ]
+    )
+    monkeypatch.setattr(
+        store.RUNTIMES, "runs_on", lambda _runtime: SimpleNamespace(latest_run=latest)
+    )
+
+    assert await THREADS.trace_project("thread-1", reuse=True) == default_trace_project()
+    assert await THREADS.trace_project("thread-1", reuse=True) == "restricted"
