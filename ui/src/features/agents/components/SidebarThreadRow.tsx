@@ -538,6 +538,7 @@ export function SidebarThreadRow({
   }, [item.title, titleDraft, renameThread.isError])
   const [contextMenuOpen, setContextMenuOpen] = useState(false)
   const [moreMenuOpen, setMoreMenuOpen] = useState(false)
+  const menuOpen = contextMenuOpen || moreMenuOpen
   const menuNavigated = useRef(false)
   const activeSubagentId =
     useSearch({
@@ -609,7 +610,7 @@ export function SidebarThreadRow({
   const startStateRead = (event: React.PointerEvent<HTMLAnchorElement>) => {
     if (event.pointerType !== "mouse" || event.button !== 0) return
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-    if (isActive || contextMenuOpen || moreMenuOpen) return
+    if (isActive || menuOpen) return
     if (window.openSweDesktop?.openThreadTab) return
     const control =
       event.target instanceof Element &&
@@ -625,7 +626,7 @@ export function SidebarThreadRow({
   }
 
   const handleNavigate = (event: React.MouseEvent<HTMLAnchorElement>) => {
-    if (contextMenuOpen || moreMenuOpen) {
+    if (menuOpen) {
       event.preventDefault()
       return
     }
@@ -905,6 +906,7 @@ export function SidebarThreadRow({
           >
             <RowHoverCard
               trigger={link}
+              disabled={menuOpen}
               card={
                 <ThreadHoverCard item={item} live={live} failure={failure} />
               }
@@ -1110,13 +1112,16 @@ function RowHoverCard({
   trigger,
   card,
   children,
+  disabled = false,
 }: {
   trigger: React.ReactElement
   card: React.ReactNode
   children?: React.ReactNode
+  disabled?: boolean
 }) {
   return (
     <SidebarRowHoverCard
+      disabled={disabled}
       trigger={
         <div>
           {trigger}

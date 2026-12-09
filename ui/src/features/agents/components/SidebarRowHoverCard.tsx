@@ -65,12 +65,14 @@ export function SidebarRowHoverCard({
   className,
   openDelay = 500,
   openOnEnter,
+  disabled = false,
 }: {
   trigger: ReactElement
   card: ReactNode
   className: string
   openDelay?: number
   openOnEnter?: (row: HTMLElement) => boolean
+  disabled?: boolean
 }) {
   const id = useId()
   const { activeCardId, dragging, onOpenChange } =
@@ -79,11 +81,17 @@ export function SidebarRowHoverCard({
   const safeAreaRef = useRef<SVGSVGElement>(null)
   const triangleRef = useRef<SVGPolygonElement>(null)
   const dismissedUntilPointerLeave = useRef(false)
+  const canOpen = !dragging && !disabled
+  const open = canOpen && activeCardId === id
 
   useEffect(() => () => onOpenChange(id, false), [id, onOpenChange])
 
   useEffect(() => {
-    if (activeCardId !== id) return
+    if (disabled) onOpenChange(id, false)
+  }, [disabled, id, onOpenChange])
+
+  useEffect(() => {
+    if (!open) return
     const abort = new AbortController()
     const dismiss = () => onOpenChange(id, false)
     document.addEventListener("scroll", dismiss, {
@@ -93,11 +101,11 @@ export function SidebarRowHoverCard({
     window.addEventListener("resize", dismiss, { signal: abort.signal })
     window.addEventListener("blur", dismiss, { signal: abort.signal })
     return () => abort.abort()
-  }, [activeCardId, id, onOpenChange])
+  }, [open, id, onOpenChange])
 
   const onPointerLeave = (event: React.PointerEvent) => {
     dismissedUntilPointerLeave.current = false
-    if (activeCardId !== id || event.pointerType === "touch") return
+    if (!open || event.pointerType === "touch") return
 
     const cardNode = cardRef.current?.getBoundingClientRect()
     const svgNode = safeAreaRef.current?.getBoundingClientRect()
@@ -126,23 +134,26 @@ export function SidebarRowHoverCard({
 
   return (
     <HoverCard
-      open={!dragging && activeCardId === id}
+      open={open}
       openDelay={activeCardId === null ? openDelay : 0}
       closeDelay={100}
-      onOpenChange={(open) =>
-        onOpenChange(id, open && !dismissedUntilPointerLeave.current)
+      onOpenChange={(nextOpen) =>
+        onOpenChange(
+          id,
+          nextOpen && canOpen && !dismissedUntilPointerLeave.current
+        )
       }
     >
       <HoverCardTrigger
         asChild
-        data-hover-preview={activeCardId === id ? "open" : "closed"}
+        data-hover-preview={open ? "open" : "closed"}
         onClickCapture={(event) => {
           dismissedUntilPointerLeave.current = event.detail > 0
           onOpenChange(id, false)
         }}
         onPointerEnter={(event) => {
           if (
-            dragging ||
+            !canOpen ||
             dismissedUntilPointerLeave.current ||
             event.pointerType === "touch"
           )
