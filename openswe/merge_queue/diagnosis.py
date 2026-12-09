@@ -295,6 +295,11 @@ class QueueRecovery:
                 "A required review conversation is unresolved.",
                 "Address and resolve the review conversation",
             ),
+            "draft": (
+                "This PR was converted to a draft while queued. Robin only batches ready PRs, "
+                "so a draft blocks every PR queued behind it.",
+                "Mark the PR ready for review",
+            ),
         }[request.reason]
         if result.forbidden:
             text = (

@@ -46,6 +46,7 @@ class ConflictRemoval(RecoveryMember):
         "review_required",
         "changes_requested",
         "unresolved_threads",
+        "draft",
     ] = Field(default="conflict", exclude_if=lambda value: value == "conflict")
     candidate_sha: SHA | None = Field(default=None, exclude_if=lambda value: value is None)
 

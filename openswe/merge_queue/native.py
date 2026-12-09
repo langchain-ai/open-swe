@@ -683,7 +683,8 @@ class NativeQueueRuntime:
                 not unmergeable
                 and not stale_head
                 and (
-                    pull.branch != queue.target_branch
+                    # A stacked draft still blocks batch selection, so match it by its stack target.
+                    (pull.target_branch if pull.draft else pull.branch) != queue.target_branch
                     or (pull.repository or "").lower() != snapshot.repository.lower()
                 )
             ):
@@ -694,6 +695,8 @@ class NativeQueueRuntime:
                 reason = "stale_head"
             elif stale_head:
                 reason = "unproven_squash"
+            elif pull.draft:
+                reason = "draft"
             elif pull.mergeable == "CONFLICTING":
                 reason = "conflict"
             elif pull.review_decision == "REVIEW_REQUIRED":

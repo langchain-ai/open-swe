@@ -111,6 +111,28 @@ async def test_native_squash_proves_head_without_waiting_for_tail(monkeypatch, p
     assert (tail in attempted) is (prefix is None)
 
 
+@pytest.mark.parametrize("stacked", [False, True])
+async def test_native_draft_entry_is_scheduled_for_removal(monkeypatch, stacked):
+    from openswe.jobs import queue as jobs
+
+    response = native_response((1, 2))
+    pull = response["mergeQueue"]["entries"]["nodes"][0]["pullRequest"]
+    pull["isDraft"] = True
+    if stacked:
+        pull.update(baseRefName="lower-pr", stack={"baseRefName": "main"})
+    queue = MagicMock(
+        spec=MergeQueue, id=uuid7(), bound_routing_id=uuid7(), paused=False, target_branch="main"
+    )
+    schedule = AsyncMock()
+    monkeypatch.setattr(jobs, "schedule", schedule)
+    worker = NativeQueueRuntime(queue.id, 42, Mock())
+
+    await worker._schedule_conflict(queue, NativeQueueSnapshot.model_validate(response), Mock())
+
+    requests = [QueueJob.model_validate(call.args[1]).conflict for call in schedule.await_args_list]
+    assert [(request.number, request.reason) for request in requests] == [(1, "draft")]
+
+
 @pytest.mark.parametrize("unresolved,more", [(False, False), (True, False), (False, True)])
 @pytest.mark.parametrize("head", ["main", "stack", "fork"])
 @pytest.mark.parametrize("blocked", ["unmergeable", "stale_head", "unproven_squash"])
