@@ -631,24 +631,26 @@ class NativeQueueRuntime:
             )
         return True
 
-    async def _reconcile_checks(self, queue: MergeQueue, repo: RepoClient, lease: Lease) -> None:
+    async def _reconcile_checks(
+        self, queue: MergeQueue, repo: RepoClient, snapshot: NativeQueueSnapshot, lease: Lease
+    ) -> None:
+        """Move stale checks forward from this pass's snapshot; the update bounds the report."""
         assert self.dispatcher is not None
-        snapshot = await self._snapshot(repo, queue)
-        if snapshot.repository_id != self.repository_id:
-            raise ValueError("Native queue repository identity changed")
-        history = await queue.native_validation_history(lease)
-        main_advance = (
-            await self._validation_advance_from(repo, snapshot, history[0].batch)
-            if history
-            else None
-        )
+        async with asyncio.timeout(8):
+            history = await queue.native_validation_history(lease)
+            main_advance = (
+                await self._validation_advance_from(repo, snapshot, history[0].batch)
+                if history
+                else None
+            )
+            equivalent = await self._equivalent_candidates(
+                repo, snapshot, history[0] if history else None, main_advance
+            )
         async with queue.native_check_update(
             snapshot,
             lease,
             main_advance_from=main_advance,
-            equivalent_candidates=await self._equivalent_candidates(
-                repo, snapshot, history[0] if history else None, main_advance
-            ),
+            equivalent_candidates=equivalent,
         ) as update:
             if update is None:
                 return
@@ -817,8 +819,7 @@ class NativeQueueRuntime:
                             await self._validate(queue, repo, snapshot, lease)
                     finally:
                         try:
-                            async with asyncio.timeout(8):
-                                await self._reconcile_checks(queue, repo, lease)
+                            await self._reconcile_checks(queue, repo, snapshot, lease)
                         except LeaseLost:
                             logger.info(
                                 "Native check cleanup lost its lease",
