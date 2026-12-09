@@ -2,11 +2,11 @@ import asyncio
 import base64
 import contextlib
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Literal, cast
+from typing import Literal, NamedTuple, cast
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid7
 
@@ -14,8 +14,10 @@ import httpx
 import httpx2
 import pytest
 from fastapi import FastAPI, HTTPException
+from langgraph_sdk import get_client
 from langgraph_sdk.errors import APIStatusError
 from pydantic import JsonValue
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from openswe.agent_api.connections import ACTING_USER_KEY, SENDER_USER_KEY
@@ -25,6 +27,7 @@ from openswe.dashboard.settings import (
     SettingsUpdate,
     upsert_instance_settings,
 )
+from openswe.database import postgres
 from openswe.input_messages import dynamic_context_hash, person_introduction
 from openswe.sandboxes.errors import SandboxDeletedError
 from openswe.tasks.store import SidebarTaskMembership
@@ -42,7 +45,7 @@ from openswe.threads.principals import STARTED_BY_ID, Principal, require_princip
 from openswe.threads.runtimes import RUNTIMES, MdaRun
 from openswe.threads.start_request import RunRefused, SentRun, StartRequest
 from openswe.threads.store import SANDBOX_DELETED
-from openswe.trace_metadata import RunOrigin
+from openswe.trace_metadata import TRACE_PROJECT_KEY, RunOrigin
 from openswe.users import User
 from openswe.users.models import UserIdentity
 from tests.conftest import LangSmithUsers, ThreadStoreOverClient, patch_thread_module
@@ -1951,6 +1954,122 @@ async def test_list_dashboard_threads_page_pages_beyond_first_search_batch(monke
     assert all(item["resolved"] is False for item in result["items"])
     assert page_size in {search.offset for search in searches}
     assert run_list_calls == 0
+
+
+class _PageCost(NamedTuple):
+    runtime_calls: int
+    statements: int
+
+
+def _count_runtime_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every request to an agent runtime, MDA's or this deployment's Agent Server; each
+    thread has one finished run, traced into a routed project."""
+    calls: list[str] = []
+
+    def runs(path: str) -> list[dict[str, JsonValue]] | None:
+        parts = path.strip("/").split("/")
+        if len(parts) != 3 or parts[0] != "threads" or parts[2] != "runs":
+            return None
+        return [
+            {
+                "run_id": f"run-{parts[1]}",
+                "thread_id": parts[1],
+                "status": "success",
+                "created_at": "2026-12-01T00:00:00Z",
+                "metadata": {TRACE_PROJECT_KEY: "routed-traces"},
+            }
+        ]
+
+    def mda(request: httpx2.Request) -> httpx2.Response:
+        calls.append(f"{request.method} {request.url.path}")
+        found = runs(request.url.path)
+        return httpx2.Response(404) if found is None else httpx2.Response(200, json=found)
+
+    def agent_server(request: httpx.Request) -> httpx.Response:
+        calls.append(f"{request.method} {request.url.path}")
+        found = runs(request.url.path)
+        return httpx.Response(404) if found is None else httpx.Response(200, json=found)
+
+    for pool in ("http", "read_http", "stream_http"):
+        monkeypatch.setattr(
+            runtimes.MdaRuntime,
+            pool,
+            property(
+                lambda self: httpx2.AsyncClient(
+                    base_url="http://mda.test", transport=httpx2.MockTransport(mda)
+                )
+            ),
+        )
+    mda_runtime = runtimes.MdaRuntime("http://mda.test")
+    monkeypatch.setattr(runtimes.Runtimes, "mda_runtime", property(lambda _: mda_runtime))
+    client = get_client(url="http://agent-server.test")
+    monkeypatch.setattr(
+        client.http,
+        "client",
+        httpx.AsyncClient(
+            base_url="http://agent-server.test", transport=httpx.MockTransport(agent_server)
+        ),
+    )
+    monkeypatch.setattr(
+        runtimes.Runtimes, "local", property(lambda _: runtimes._SdkThreads(client))
+    )
+    patch_thread_module(monkeypatch, "langgraph_client", lambda: client)
+    return calls
+
+
+@contextlib.contextmanager
+def _counted_statements() -> Generator[list[str]]:
+    """The SQL statements Postgres runs while the block runs."""
+    statements: list[str] = []
+
+    def executed(conn: object, cursor: object, statement: str, *args: object) -> None:
+        statements.append(statement)
+
+    engine = postgres.engine().sync_engine
+    event.listen(engine, "before_cursor_execute", executed)
+    try:
+        yield statements
+    finally:
+        event.remove(engine, "before_cursor_execute", executed)
+
+
+async def _thread_list_costs(monkeypatch: pytest.MonkeyPatch) -> dict[int, _PageCost]:
+    """What one thread-list page of 5, and one of 20, settled threads costs to serve, after a
+    first load has had the chance to fill any cache."""
+    threads = _make_threads(20, resolved_before=0)
+    for thread in threads:
+        # A thread whose run may still be live rightly asks the runtime how it is doing.
+        cast(dict[str, object], thread["metadata"])["latest_run_status"] = "success"
+    await _index_threads(threads)
+    calls = _count_runtime_calls(monkeypatch)
+    await thread_listing.list_dashboard_threads_page("octocat", email=None, limit=20)
+
+    costs: dict[int, _PageCost] = {}
+    for limit in (5, 20):
+        calls.clear()
+        with _counted_statements() as statements:
+            page = await thread_listing.list_dashboard_threads_page(
+                "octocat", email=None, limit=limit
+            )
+        assert len(page["items"]) == limit
+        costs[limit] = _PageCost(len(calls), len(statements))
+    return costs
+
+
+async def test_thread_list_queries_postgres_the_same_for_any_page_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    costs = await _thread_list_costs(monkeypatch)
+
+    assert costs[20].statements == costs[5].statements
+
+
+async def test_thread_list_calls_the_agent_runtime_the_same_for_any_page_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    costs = await _thread_list_costs(monkeypatch)
+
+    assert costs[20].runtime_calls == costs[5].runtime_calls
 
 
 async def test_task_hierarchy_opt_in_visibility_and_idle_refresh(
