@@ -9,7 +9,7 @@ import {
   DropdownMenuTrigger,
 } from "@langchain/macaw-components/DropdownMenu"
 import { LockIcon } from "@phosphor-icons/react/dist/ssr/Lock"
-import { CopyIcon } from "@phosphor-icons/react/dist/ssr/Copy"
+import { LinkIcon } from "@phosphor-icons/react/dist/ssr/Link"
 import { ShareNetworkIcon } from "@phosphor-icons/react/dist/ssr/ShareNetwork"
 
 import { DropdownMenuItem } from "@/components/MenuItem"
@@ -120,7 +120,12 @@ export function ThreadVisibilityMenu({
                 onSelect={onCopyLink}
                 className="h-6 min-h-0 gap-1.5 rounded-sm border border-transparent bg-elevated-hover/80 px-space-2 text-xs text-secondary hover:bg-elevated-hover focus:bg-elevated-hover dark:bg-elevated-hover/40 dark:hover:bg-elevated-hover/80 dark:focus:bg-elevated-hover/80"
               >
-                <CopyIcon size={14} className="text-icon-secondary" />
+                <LinkIcon
+                  aria-hidden
+                  size={14}
+                  weight="regular"
+                  className="text-icon-secondary"
+                />
                 Copy thread link
               </DropdownMenuItem>
             </div>
