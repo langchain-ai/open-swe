@@ -91,6 +91,20 @@ class QueuedMessage(Base):
             return list(await session.scalars(cls.for_thread_select(thread_id)))
 
     @classmethod
+    async def queued_threads(
+        cls, thread_ids: Collection[str], *, session: AsyncSession | None = None
+    ) -> set[str]:
+        """Which of ``thread_ids`` have a message queued."""
+        if not thread_ids:
+            return set()
+        async with postgres.session(session) as session:
+            return set(
+                await session.scalars(
+                    select(cls.thread_id).where(cls.thread_id.in_(thread_ids)).distinct()
+                )
+            )
+
+    @classmethod
     def for_thread_select(cls, thread_id: str) -> Select[Self]:
         """The query ``for_thread`` runs, for a caller reading it alongside others."""
         return select(cls).where(cls.thread_id == thread_id).order_by(cls.seq)

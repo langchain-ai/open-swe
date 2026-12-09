@@ -61,6 +61,46 @@ class Handoff(BaseModel):
         return owed
 
 
+class KnownWork:
+    """What one batch read already knows about some threads' routed work.
+
+    A covered thread's record, unconsumed messages and workers come from here instead of a
+    read per thread; any other thread is read on demand.
+    """
+
+    def __init__(
+        self,
+        threads: Mapping[str, IndexedThread],
+        *,
+        pending: Collection[str],
+        queued: Collection[str],
+        workers: Mapping[str, Sequence[SidebarTaskMembership]],
+    ) -> None:
+        self.threads = threads
+        self.pending = set(pending)
+        self.queued = set(queued)
+        self.workers = workers
+
+    @classmethod
+    async def read(cls, thread_ids: Sequence[str]) -> Self:
+        """The records, messages and workers of ``thread_ids``, with their workers' messages."""
+        threads = await THREADS.get_many(thread_ids)
+        covered = list(threads)
+        if not covered:
+            return cls(threads, pending=(), queued=(), workers={})
+        async with postgres.session() as session:
+            found = await sidebar_memberships(covered, workers_of=True, session=session)
+            pending = await TaskMessage.pending_threads([*covered, *found], session=session)
+            queued = await QueuedMessage.queued_threads(covered, session=session)
+        workers: dict[str, list[SidebarTaskMembership]] = {thread_id: [] for thread_id in covered}
+        for worker in found.values():
+            workers[worker.coordinator_thread_id].append(worker)
+        return cls(threads, pending=pending, queued=queued, workers=workers)
+
+    def covers(self, thread_id: str) -> bool:
+        return thread_id in self.threads
+
+
 class RoutedWork:
     def __init__(self, thread_id: str) -> None:
         self.thread_id = thread_id
@@ -186,16 +226,23 @@ class RoutedWork:
                 extra={"thread_id": self.thread_id, "run_id": run_id},
             )
 
-    async def active(self) -> bool:
+    async def active(self, known: KnownWork | None = None) -> bool:
+        if known is not None and known.covers(self.thread_id):
+            return await self._active(known.threads[self.thread_id], known)
         thread = await THREADS.get(self.thread_id)
         if thread is None:
             return False
+        return await self._active(thread, None)
+
+    async def _active(self, thread: IndexedThread, known: KnownWork | None) -> bool:
         run = await RUNTIMES.runs_on(thread.runtime).latest_run(self.thread_id)
         if run is not None and run.active:
             return True
         answered = run is not None and thread.metadata.get(ANSWERED_RUN_KEY) == run.run_id
         if thread.metadata.get(RUNNING_BACKGROUND_TASKS_KEY) and not answered:
             return True
+        if known is not None:
+            return self.thread_id in known.pending or self.thread_id in known.queued
         async with postgres.session() as session:
             if await TaskMessage.pending_threads([self.thread_id], session=session):
                 return True
@@ -217,6 +264,13 @@ class RoutedWork:
         by_parent: dict[str, list[SidebarTaskMembership]] = {}
         for child in children.values():
             by_parent.setdefault(child.coordinator_thread_id, []).append(child)
+        known = await KnownWork.read(
+            [
+                child.thread_id
+                for child in children.values()
+                if not child.cancelled and not child.launch_error
+            ]
+        )
         reads = asyncio.Semaphore(_WORKER_READS)
         active: dict[str, bool] = {}
         for offset in range(0, len(thread_ids), 8):
@@ -231,6 +285,7 @@ class RoutedWork:
                         workers=by_parent.get(thread_id, []),
                         pending=pending,
                         reads=reads,
+                        known=known,
                     )
                     for thread_id in batch
                 ),
@@ -259,6 +314,7 @@ class RoutedWork:
         workers: Sequence[SidebarTaskMembership] | None = None,
         pending: Collection[str] | None = None,
         reads: asyncio.Semaphore | None = None,
+        known: KnownWork | None = None,
     ) -> bool:
         """Whether work this thread handed off is still going.
 
@@ -268,6 +324,10 @@ class RoutedWork:
         if self.thread_id in visited:
             return False
         visited = visited | {self.thread_id}
+        if known is not None and known.covers(self.thread_id):
+            workers = known.workers[self.thread_id]
+            pending = known.pending if pending is None else {*pending, *known.pending}
+            metadata = known.threads[self.thread_id].metadata if metadata is None else metadata
         if workers is None or pending is None:
             async with postgres.session() as session:
                 if pending is None:
@@ -294,7 +354,7 @@ class RoutedWork:
         reads = reads or asyncio.Semaphore(_WORKER_READS)
         checks = await asyncio.gather(
             *(
-                RoutedWork(worker).busy(reads, visited=visited, prune=prune)
+                RoutedWork(worker).busy(reads, visited=visited, prune=prune, known=known)
                 for worker in worker_ids
             ),
             return_exceptions=True,
@@ -316,11 +376,20 @@ class RoutedWork:
             raise errors[0][1]
         return await self.routed_active(visited=visited, prune=prune, metadata=metadata)
 
-    async def busy(self, reads: asyncio.Semaphore, *, visited: frozenset[str], prune: bool) -> bool:
+    async def busy(
+        self,
+        reads: asyncio.Semaphore,
+        *,
+        visited: frozenset[str],
+        prune: bool,
+        known: KnownWork | None = None,
+    ) -> bool:
         # Its own workers get a bound of their own: under ``reads`` they would
         # wait for permits this check holds.
         async with reads:
-            return await self.active() or await self.delegated_active(visited=visited, prune=prune)
+            return await self.active(known) or await self.delegated_active(
+                visited=visited, prune=prune, known=known
+            )
 
     async def routed_active(
         self,

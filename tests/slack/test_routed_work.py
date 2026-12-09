@@ -68,6 +68,38 @@ async def test_delegated_work_reads_every_worker_run_at_once(
     assert ("Could not check a delegated worker" in caplog.text) == bool(unreadable)
 
 
+@pytest.mark.parametrize("queued", [False, True])
+async def test_the_sidebar_sees_a_worker_waiting_on_a_queued_message(
+    monkeypatch: pytest.MonkeyPatch, queued: bool
+) -> None:
+    from openswe.message_queue import QueuedMessage
+    from openswe.threads import index
+
+    coordinator, worker = str(uuid4()), str(uuid4())
+    for thread_id in (coordinator, worker):
+        await index.create(thread_id, runtime="mda", metadata={})
+    if queued:
+        await QueuedMessage.put(worker, "Also update the changelog")
+    workers = {worker: SidebarTaskMembership(worker, "task", "worker", coordinator)}
+
+    async def memberships(
+        thread_ids: list[str], *, workers_of: bool = False, session: AsyncSession | None = None
+    ) -> dict[str, SidebarTaskMembership]:
+        return workers if workers_of and coordinator in thread_ids else {}
+
+    async def latest_run(thread_id: str) -> SimpleNamespace:
+        return SimpleNamespace(run_id=f"{thread_id}-run", active=False)
+
+    monkeypatch.setattr(routed_work, "sidebar_memberships", memberships)
+    monkeypatch.setattr(
+        type(routed_work.RUNTIMES),
+        "runs_on",
+        lambda _self, _runtime: SimpleNamespace(latest_run=latest_run),
+    )
+
+    assert await RoutedWork.delegated_active_for([coordinator]) == {coordinator: queued}
+
+
 _ORIGIN = "0193a6f0-0000-7000-8000-000000000001"
 _DESTINATION = "0193a6f0-0000-7000-8000-000000000002"
 _ANSWER = "Fixed the flaky test in <https://github.com/acme/widgets/pull/7>"
