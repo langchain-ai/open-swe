@@ -49,14 +49,21 @@ def _providers() -> tuple[_Provider, ...]:
 
 
 async def background_task(
-    action: Literal["status", "list", "stop"], task_id: str | None = None
+    action: Literal["status", "list", "stop"],
+    task_id: str | None = None,
+    include_finished: bool = False,
 ) -> dict[str, Any]:
     """Implement the `background_task` tool."""
     if action in {"status", "stop"} and not task_id:
         return {"success": False, "error": f"task_id is required for {action}"}
     try:
         if action == "list":
-            return {"success": True, "tasks": await _list_all()}
+            tasks = await _list_all()
+            if not include_finished:
+                # Finished commands stay listed for days, and a caller acting on each
+                # listed task would pay one call per stale entry.
+                tasks = [task for task in tasks if task.get("finished_at") is None]
+            return {"success": True, "tasks": tasks}
         assert task_id is not None
         provider = next(p for p in _providers() if p.owns(task_id))
         if provider.admin_only and (await resolve_access()).mode(_PRIVATE_IMAGE_TASKS) is None:

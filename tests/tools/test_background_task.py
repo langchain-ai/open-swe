@@ -181,3 +181,31 @@ async def test_a_non_admin_lists_only_their_own_commands(member: Any) -> None:
 
     assert result["success"] is True
     assert [task["kind"] for task in result["tasks"]] == ["sandbox_command"]
+
+
+def _listing(*tasks: dict[str, Any]) -> Any:
+    return patch(
+        "openswe.tools.background_execute.task_list",
+        new_callable=AsyncMock,
+        return_value=[{"kind": "sandbox_command", **task} for task in tasks],
+    )
+
+
+_RUNNING = {"task_id": "cmd-live", "status": "running", "finished_at": None}
+_DONE = {"task_id": "cmd-done", "status": "completed", "finished_at": 1796400000.0}
+
+
+@pytest.mark.asyncio
+async def test_a_listing_leaves_out_finished_commands(member: Any) -> None:
+    with _state(_running()), _listing(_RUNNING, _DONE):
+        result = await background_task("list")
+
+    assert [task["task_id"] for task in result["tasks"]] == ["cmd-live"]
+
+
+@pytest.mark.asyncio
+async def test_a_listing_includes_finished_commands_on_request(member: Any) -> None:
+    with _state(_running()), _listing(_RUNNING, _DONE):
+        result = await background_task("list", include_finished=True)
+
+    assert [task["task_id"] for task in result["tasks"]] == ["cmd-live", "cmd-done"]
