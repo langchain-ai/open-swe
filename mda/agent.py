@@ -43,7 +43,7 @@ from managed_deepagents import (
 from managed_deepagents.sandbox import SandboxDefinition
 from pydantic import BaseModel, ConfigDict
 from rt.backend import OpenSweBackend, RunContext
-from rt.browser import ReportedBrowserMiddleware
+from rt.browser import AgentBrowserMiddleware, ReportedBrowserMiddleware, ReviewBrowserMiddleware
 from rt.call_tool import CallToolMiddleware
 from rt.factory_timing import FactoryTiming
 from rt.file_tools import FILE_TOOLS, FileToolsMiddleware
@@ -113,6 +113,12 @@ _SUBAGENTS: Final[dict[Graph, str]] = {
     "agent": "general-purpose",
     "reviewer": "reviewer",
     "review-scout": "general-purpose",
+}
+# A LangSmith browser per thread the dashboard shows, for the graphs that browse; the
+# deployment's workspace needs the LangSmith browser beta.
+_BROWSERS: Final[dict[Graph, type[ReportedBrowserMiddleware]]] = {
+    "agent": AgentBrowserMiddleware,
+    "reviewer": ReviewBrowserMiddleware,
 }
 # Callable from the reviewer's code mode, so large results can be filtered or written
 # to files without passing through the model. ``publish_review`` stays out: only a
@@ -299,7 +305,7 @@ def _parts(graph: Graph) -> _Parts:
             RunToolsMiddleware(toolsets, backend_tools=backend_tools),
             _code_mode(graph, toolsets, files, backend_tools),
             DescribedToolsMiddleware(backend),
-            *([ReportedBrowserMiddleware(backend, graph=graph)] if graph == "reviewer" else []),
+            *([browser(backend)] if (browser := _BROWSERS.get(graph)) else []),
             # The system prompt in the order of how many runs share each part, for the
             # provider's prompt cache (``rt.run_prompt``).
             RunPromptMiddleware(),

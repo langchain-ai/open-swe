@@ -1,6 +1,7 @@
 import asyncio
 import gc
 import json
+import logging
 import re
 import threading
 import weakref
@@ -78,6 +79,7 @@ from rt.managed_sandbox import (
     opened_sandbox,
 )
 from rt.outbox import Outbox
+from rt.prompts import prompt
 from rt.run_tools import ModelHandler, RunCodeInterpreter
 from rt.sandbox_setup import SandboxUnavailableError
 from runtime_api.catalog import (
@@ -2281,18 +2283,40 @@ async def test_a_cached_agent_builds_once_per_inputs_and_never_sees_the_run(
     assert other.nodes["model"] is not first.nodes["model"]
 
 
-async def test_only_app_requested_reviews_receive_browser_tools_and_instructions(
+class _Tab:
+    """A page in the fake browser's window, which goes wherever it is sent."""
+
+    def __init__(self, url: str) -> None:
+        self.at = url
+
+    async def url(self) -> str:
+        return self.at
+
+    async def goto(self, url: str) -> None:
+        self.at = url
+
+
+def _stagehand(*tabs: _Tab) -> MagicMock:
+    """Stagehand on a browser window that shows ``tabs``."""
+    stagehand = MagicMock()
+    stagehand.browser.context.pages = AsyncMock(return_value=list(tabs))
+    return stagehand
+
+
+async def test_the_coding_agent_and_a_review_that_asks_browse_but_never_hand_the_browser_over(
     monkeypatch: pytest.MonkeyPatch, backend_calls: BackendCalls, browsers: Browsers, tmp_path: Path
 ) -> None:
-    """Only app-requested reviews get browser tools and instructions."""
-    offered: dict[str, set[str]] = {}
+    """The coding agent gets the browser's tools and instructions but no browser_handoff,
+    and its first browse reports the browser it named when the run started; a review has
+    the browser only when its catalog asks for it, and only a review signs it in."""
+    offered: dict[str, dict[str, BaseTool]] = {}
     instructed: dict[str, bool] = {}
     refused: set[str] = set()
 
     def bind(
         model: GenericFakeChatModel, tools: list[BaseTool], **kwargs: object
     ) -> GenericFakeChatModel:
-        offered[current_run().bearer or ""] = {tool.name for tool in tools}
+        offered[current_run().bearer or ""] = {tool.name: tool for tool in tools}
         return model
 
     async def generate(
@@ -2316,7 +2340,8 @@ async def test_only_app_requested_reviews_receive_browser_tools_and_instructions
     async def open_browser(key: str, window: str, idle_ttl_seconds: int) -> mda_browser._Session:
         tools = MagicMock(snapshot=AsyncMock(return_value="a page"))
         name = mda_browser._browser_name(key)
-        return mda_browser._Session(window, MagicMock(), tools, str(tmp_path), name)
+        stagehand = _stagehand(_Tab("http://localhost:5173/"))
+        return mda_browser._Session(window, stagehand, tools, str(tmp_path), name)
 
     monkeypatch.setattr(GenericFakeChatModel, "bind_tools", bind)
     monkeypatch.setattr(GenericFakeChatModel, "_agenerate", generate)
@@ -2335,15 +2360,178 @@ async def test_only_app_requested_reviews_receive_browser_tools_and_instructions
     await _run(store, "browsed", _context("agent", "agent", _catalog("lookup", "grant")))
     await asyncio.sleep(0)
 
-    tools = {"browser_run", "browser_snapshot", "browser_screenshot"}
-    assert tools <= offered["capturing"] and "browser_handoff" not in offered["capturing"]
-    assert offered["offering"] == offered["capturing"]
-    for run in ("agent", "reviewer"):
-        assert not {name for name in offered[run] if name.startswith("browser_")}
-    assert instructed == {"agent": False, "capturing": True, "offering": True, "reviewer": False}
+    tools = {"browser_run", "browser_snapshot", "browser_screenshot", "browser_record"}
+    for run in ("agent", "capturing"):
+        assert tools <= offered[run].keys() and "browser_handoff" not in offered[run]
+    assert offered["offering"].keys() == offered["capturing"].keys()
+    assert not {name for name in offered["reviewer"] if name.startswith("browser_")}
+    assert instructed == {"agent": True, "capturing": True, "offering": True, "reviewer": False}
     assert refused == {"offering"}
+    assert "session_handle" in offered["capturing"]["browser_run"].args
+    assert "session_handle" not in offered["agent"]["browser_run"].args
+    browsed = mda_browser._browser_name("thread:browsed")
     captured = mda_browser._browser_name("thread:captured")
-    assert sorted(browsers) == sorted([(captured, False), (captured, True)])
+    assert sorted(browsers) == sorted(
+        [(captured, False), (captured, True), (browsed, False), (browsed, True)]
+    )
+
+
+async def test_the_coding_agents_browser_refuses_the_sites_it_reaches_through_its_integrations(
+    monkeypatch: pytest.MonkeyPatch,
+    backend_calls: BackendCalls,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A browser call that leaves a page on a blocked site, even run code that throws after
+    it opened one, answers with a refusal naming the site by host alone and blanks the page,
+    before a call side by side runs; nothing the page showed reaches the model or the trace.
+    A call on the sandbox's servers or a public site returns as is, and one that fails opens
+    no browser."""
+    # Where each piece of run code leaves the tab, and what each page shows.
+    opens = {
+        "leave": "https://smith.langchain.com/o/1/projects?token=s3cret",
+        "stay": "http://localhost:5173/",
+        "public": "https://example.com/docs",
+        "throw": "https://eu.smith.langchain.com/o/1/settings",
+    }
+    shows = {
+        "about:blank": "",
+        opens["leave"]: "Signed in as ada@example.com",
+        opens["stay"]: "Dashboard: 3 projects",
+        opens["public"]: "Docs: getting started",
+        opens["throw"]: "Signed in as ada@example.com",
+    }
+    turns = [
+        [
+            ToolCall(name="browser_run", args={"code": "leave"}, id="leave"),
+            ToolCall(name="browser_snapshot", args={}, id="look"),
+        ],
+        [ToolCall(name="browser_run", args={"code": "stay"}, id="stay")],
+        [ToolCall(name="browser_run", args={"code": "public"}, id="public")],
+        [ToolCall(name="browser_run", args={"code": "throw"}, id="throw")],
+        [ToolCall(name="browser_run", args={"code": "fail"}, id="fail")],
+    ]
+    tab = _Tab("about:blank")
+    shown: list[str] = []
+    answers: dict[str, ToolMessage] = {}
+    opened: list[str] = []
+    opened_by_turn: list[int] = []
+
+    async def generate(
+        model: GenericFakeChatModel, messages: list[BaseMessage], **kwargs: object
+    ) -> ChatResult:
+        shown.append(tab.at)
+        opened_by_turn.append(len(opened))
+        answers.update((m.tool_call_id, m) for m in messages if isinstance(m, ToolMessage))
+        turn = len(shown) - 1
+        reply = AIMessage(content="", tool_calls=turns[turn] if turn < len(turns) else [])
+        return ChatResult(generations=[ChatGeneration(message=reply)])
+
+    async def run(code: str, actions: object = None) -> str:
+        if code == "fail":
+            raise ConnectionError("the browser's connection dropped")
+        tab.at = opens[code]
+        if code == "throw":
+            raise mda_browser.StagehandFacadeExecutionError(
+                "Error", f"No button on: {shows[tab.at]}"
+            )
+        return shows[tab.at]
+
+    async def snapshot(include_iframes: bool = True) -> str:
+        return shows[tab.at]
+
+    async def open_browser(key: str, window: str, browser: object) -> mda_browser._Session:
+        opened.append(key)
+        name = mda_browser._browser_name(key)
+        tools = MagicMock(run=run, snapshot=snapshot)
+        return mda_browser._Session(window, _stagehand(tab), tools, str(tmp_path), name, "box-1")
+
+    monkeypatch.setattr(GenericFakeChatModel, "bind_tools", lambda self, *a, **k: self)
+    monkeypatch.setattr(GenericFakeChatModel, "_agenerate", generate)
+    monkeypatch.setattr(agent, "_DEFAULT_MODEL", _calling())
+    monkeypatch.setattr(mda_browser, "_open", open_browser)
+    monkeypatch.setattr(mda_browser, "_RELEASE_AFTER_S", 0)
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    monkeypatch.setenv("LANGSMITH_API_KEY", "test")
+    created, updated = MagicMock(), MagicMock()
+    monkeypatch.setattr(Client, "create_run", created)
+    monkeypatch.setattr(Client, "update_run", updated)
+
+    context = _context("agent", "agent", _catalog("lookup", "grant"))
+    with tracing_context(enabled=True), caplog.at_level(logging.INFO, logger="rt.browser"):
+        await _run(InMemoryStore(), "browsing", context)
+
+    def refusal(hosts: str) -> str:
+        return "error: " + prompt("tools/browser-blocked-site", hosts=hosts)
+
+    assert answers.keys() == {"leave", "look", "stay", "public", "throw", "fail"}
+    assert answers["leave"].text == refusal("smith.langchain.com")
+    assert answers["throw"].text == refusal("eu.smith.langchain.com")
+    assert json.loads(answers["stay"].text) == "Dashboard: 3 projects"
+    assert json.loads(answers["public"].text) == "Docs: getting started"
+    assert "connection dropped" in answers["fail"].text
+    # What the tab showed each time the model was asked.
+    assert shown == [
+        "about:blank",
+        "about:blank",
+        "http://localhost:5173/",
+        "https://example.com/docs",
+        "about:blank",
+        "about:blank",
+    ]
+    # The failed call opened the browser for itself alone: nothing reopened it to check.
+    assert opened_by_turn[5] - opened_by_turn[4] == 1
+    payloads = [str(call) for call in [*created.call_args_list, *updated.call_args_list]]
+    for secret in ("ada@example.com", "s3cret"):
+        assert not any(secret in answer.text for answer in answers.values())
+        assert not any(secret in payload for payload in payloads)
+    assert [
+        (getattr(record, "hosts", None), getattr(record, "tool", None))
+        for record in caplog.records
+        if record.getMessage() == "browser_blocked_site"
+    ] == [
+        (["smith.langchain.com"], "browser_run"),
+        (["eu.smith.langchain.com"], "browser_run"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("url", "blocked"),
+    [
+        ("https://smith.langchain.com/o/1/projects?token=s3cret", "smith.langchain.com"),
+        ("https://eu.smith.langchain.com/o/1", "eu.smith.langchain.com"),
+        ("https://pr-123-fe.review.smith.langchain.com/", "pr-123-fe.review.smith.langchain.com"),
+        ("https://robin.langchain.dev/agents/thread-1", "robin.langchain.dev"),
+        ("https://preview.robin.langchain.dev/", "preview.robin.langchain.dev"),
+        ("https://openswe.langchain.dev/agents/1", "openswe.langchain.dev"),
+        ("https://l-abc.smithbox.dev/", "l-abc.smithbox.dev"),
+        ("view-source:https://smith.langchain.com/o/1", "smith.langchain.com"),
+        ("https://datadoghq.com/", "datadoghq.com"),
+        ("https://app.datadoghq.com/logs", "app.datadoghq.com"),
+        ("https://datadoghq.eu/", "datadoghq.eu"),
+        ("https://app.datadoghq.eu/apm", "app.datadoghq.eu"),
+        # A blob is where the page that made it is.
+        ("blob:https://smith.langchain.com/1f0c", "smith.langchain.com"),
+        ("blob:http://localhost:5173/1f0c", None),
+        ("https://example.com/docs", None),
+        ("https://github.com/langchain-ai", None),
+        ("http://localhost:5173/settings", None),
+        ("http://sb-xyz.localhost:3000/", None),
+        ("about:blank", None),
+        ("data:text/html,<p>hi</p>", None),
+        ("file:///x", None),
+        ("http://[bad", None),
+        ("https://smith.langchain.com.evil.com/", None),
+        ("https://notsmith.langchain.com/", None),
+        ("view-source:https://example.com/", None),
+    ],
+)
+def test_the_coding_agents_browser_blocks_only_the_listed_sites_and_their_subdomains(
+    url: str, blocked: str | None
+) -> None:
+    from rt.browser import AgentBrowserMiddleware
+
+    assert AgentBrowserMiddleware._blocked(url) == blocked
 
 
 async def test_a_review_installs_sign_in_sessions_only_for_its_own_domains(
@@ -2389,7 +2577,7 @@ async def test_a_review_installs_sign_in_sessions_only_for_its_own_domains(
 
 @pytest.mark.parametrize("empty_window", [False, True])
 async def test_sign_in_uses_the_threads_tab_without_chrome_focus(empty_window: bool) -> None:
-    from rt.browser import ReportedBrowserMiddleware
+    from rt.browser import ReviewBrowserMiddleware
 
     page = MagicMock(goto=AsyncMock(), evaluate=AsyncMock())
     context = MagicMock(
@@ -2399,7 +2587,7 @@ async def test_sign_in_uses_the_threads_tab_without_chrome_focus(empty_window: b
     )
     session = MagicMock()
     session.stagehand.browser.context = context
-    middleware = ReportedBrowserMiddleware(MagicMock(), graph="agent")
+    middleware = ReviewBrowserMiddleware(MagicMock())
 
     result = await middleware._install(
         "beta.smith.langchain.com", "sb-test-auth-token", {"access_token": "test-token"}, session

@@ -31,8 +31,9 @@ Every call is authenticated with the run token.
   Nothing replaces an MDA-owned sandbox, neither the backend nor MDA: a thread and its sandbox are one, so a bound sandbox that is gone (`SandboxMissingError`) leaves the thread unable to run, and the backend tells the person to start a new thread.
   A tool MDA runs that finds the sandbox unreachable ends the run, and the backend tells the person through `sandbox_unreachable`.
   Threads the backend gave a sandbox keep it; a task worker works in its coordinator's MDA sandbox once the backend has attached it there.
-- **Browser:** only app-requested reviews get Stagehand's `browser_run`, `browser_snapshot` and `browser_screenshot` tools on one LangSmith browser per thread (`managed_deepagents.browser`), isolated from the review's sandbox.
-  Regular agent runs and async workers do not get browser tools.
+- **Browser:** the coding agent (`agent`) gets Stagehand's `browser_run`, `browser_snapshot` and `browser_screenshot` tools, and MDA's `browser_record`, on one LangSmith browser per thread (`managed_deepagents.browser`), which shares the thread's sandbox's `localhost` and opens any site but LangSmith, Robin and Datadog, which the agent reaches through its integrations and the browser has no session for.
+  A call that leaves a page on one of those answers with an error instead of what it returned, and blanks the page.
+  An app-requested review gets the same tools on a browser isolated from the review's sandbox.
   The deployment's workspace needs the LangSmith browser beta.
   It has no `browser_handoff`: MDA's watcher run would start the run that wakes the agent when the user hands the browser back, and Robin runs only what its backend signs (`rt/browser.py`).
 - **`catalog`:** the run's operations, subagents, models, sandbox and loop rules (`runtime_api.catalog.Catalog`), in every run's context: dispatch does not start a run it cannot plan.

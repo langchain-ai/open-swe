@@ -12,7 +12,8 @@ For custom web UIs, follow the viewer's system light/dark preference with
 The link carries no credential and never expires: whoever opens it signs in with their own LangSmith session, and any member of this sandbox's LangSmith workspace gets through.
 
 You cannot open the URL yourself: it is behind the LangSmith login, so the bot has no session for it.
-Verify the service from inside the sandbox instead: `curl -fsS http://localhost:{{ port }}/` for liveness, or `agent-browser open http://localhost:{{ port }}/` followed by `agent-browser snapshot` or `agent-browser screenshot <path>` for visual checks.
+Verify the service from inside the sandbox instead: `curl -fsS http://localhost:{{ port }}/` for liveness.
+For visual checks, open `http://localhost:{{ port }}/` with `browser_run` and look with `browser_snapshot` or `browser_screenshot` when you have those tools; otherwise use `agent-browser open http://localhost:{{ port }}/` followed by `agent-browser snapshot` or `agent-browser screenshot <path>`.
 Never go through the shared service URL.
 
 Every request reaches the service with the viewer's identity.
