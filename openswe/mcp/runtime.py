@@ -240,8 +240,8 @@ async def _discover_tools(record: MCPConnection) -> list[Tool]:
                 break
         else:
             raise MCPDiscoveryError("MCP server returned too many pages of tools")
-    unusable = await record.unusable_tools()
-    tools = [tool for tool in tools if tool.name not in unusable]
+    keep = await record.tool_filter()
+    tools = [tool for tool in tools if keep(tool.name)]
     if len({tool.name for tool in tools}) != len(tools):
         raise MCPDiscoveryError("MCP server returned duplicate tool names")
     return tools

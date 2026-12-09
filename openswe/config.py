@@ -475,21 +475,6 @@ ENV.var(
     "runs outside private threads.",
 )
 ENV.var(
-    "LMT_BOT_ALERT_ONLY_TOOLS",
-    "Comma-separated prefixes of LMT_BOT_KIT_ID tool names, server name first "
-    "(homebase_dev_data_planes_recover), whose tools load only in a run LMT_BOT_ALERT_TRIGGERS "
-    "names. They act as Robin, so anyone who can mention Robin could otherwise use them.",
-    default=(
-        "homebase_bot_data_planes_,homebase_dev_data_planes_bump_capacity,"
-        "homebase_dev_data_planes_get_config,homebase_dev_data_planes_recover"
-    ),
-)
-ENV.var(
-    "LMT_BOT_ALERT_TRIGGERS",
-    "Comma-separated <channel_id>:<bot_id> pairs: an allowed Slack bot's own thread in that "
-    "channel, with no person in the run, may use LMT_BOT_ALERT_ONLY_TOOLS. Unset, no run may.",
-)
-ENV.var(
     "LMT_TENANT_ID",
     "Optional LangSmith workspace to pin Managed Tools to. Unset uses the workspace each "
     "person chose when connecting LangSmith.",

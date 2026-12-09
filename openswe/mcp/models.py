@@ -1,5 +1,6 @@
 """MCP servers as the runtime connects to them, whichever source names them."""
 
+from collections.abc import Callable
 from typing import Literal
 
 import httpx2
@@ -45,9 +46,9 @@ class MCPConnection(BaseModel):
         """Raise for a response the MCP transport would reduce to a bare protocol error."""
         return
 
-    async def unusable_tools(self) -> set[str]:
-        """Tools the server lists that the caller cannot use, left out of discovery."""
-        return set()
+    async def tool_filter(self) -> Callable[[str], bool]:
+        """Which of the tools the server lists, by name, discovery keeps."""
+        return lambda _name: True
 
     @property
     def offers_tools(self) -> bool:

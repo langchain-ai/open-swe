@@ -93,7 +93,6 @@ from openswe.input_messages import (
 )
 from openswe.mcp import load_mcp_tools
 from openswe.mcp.managed import (
-    AlertRequesterTools,
     BotTools,
     PersonalTools,
     managed_tools_configured,
@@ -910,8 +909,7 @@ async def integration_tools(
     else:
         tools = await _run_mcp_tools(cfg.thread_id or "", login)
         _keep_integrations(login, {tool.name: tool for tool in tools})
-    usable = await AlertRequesterTools.add_to(await BotTools.for_run(tools, cfg), config)
-    return {tool.name: tool for tool in usable}
+    return {tool.name: tool for tool in tools}
 
 
 async def _mcp_tools_for(
@@ -962,9 +960,6 @@ class AgentMcpCatalog:
             return MCPTools()
         tools = await _run_mcp_tools(
             thread_id, login, listing_wait=listing_wait, connectable=connectable
-        )
-        tools = await AlertRequesterTools.add_to(
-            await BotTools.for_run(tools, cfg), config, listing_wait=listing_wait
         )
         return tools.without("status_page_update") if cfg.source == "incidents_agent" else tools
 
