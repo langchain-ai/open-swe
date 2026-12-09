@@ -558,12 +558,14 @@ async function listPersonalSkills() {
 async function listOrganizationSkills() {
   const items: Array<Skill> = []
   let cursor: string | null = null
+  let readOnly: boolean | undefined
   do {
     const page = await api.listOrganizationSkills(cursor)
     items.push(...page.items)
     cursor = page.next_cursor
+    readOnly = page.read_only
   } while (cursor)
-  return items
+  return { items, readOnly }
 }
 
 export function usePersonalAgentSkills(enabled = true) {
@@ -590,7 +592,7 @@ export function useAgentSkills(options: { enabled?: boolean } = {}) {
   const organization = useOrganizationAgentSkills(enabled)
   return {
     personal: personal.data ?? [],
-    organization: organization.data ?? [],
+    organization: organization.data?.items ?? [],
     refetch: async () => {
       const [personalResult, organizationResult] = await Promise.all([
         personal.refetch(),
@@ -600,7 +602,7 @@ export function useAgentSkills(options: { enabled?: boolean } = {}) {
       if (organizationResult.error) throw organizationResult.error
       return {
         personal: personalResult.data ?? [],
-        organization: organizationResult.data ?? [],
+        organization: organizationResult.data?.items ?? [],
       }
     },
     data: [
@@ -608,7 +610,7 @@ export function useAgentSkills(options: { enabled?: boolean } = {}) {
         [
           ...BUNDLED_SKILLS,
           ...(personal.data ?? []),
-          ...(organization.data ?? []),
+          ...(organization.data?.items ?? []),
         ].map((skill) => [skill.name, skill])
       ).values(),
     ],

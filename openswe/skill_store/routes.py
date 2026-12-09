@@ -84,6 +84,7 @@ async def api_list_organization_skills(
     page = found[:limit]
     return {
         "items": list[JsonValue](page),
+        "read_only": skills.read_only,
         "next_cursor": page[-1]["name"] if len(found) > limit else None,
     }
 

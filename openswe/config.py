@@ -223,6 +223,12 @@ ENV.var(
     "Repositories are private to the LangSmith workspace, not each person.",
 )
 ENV.var(
+    "ROBIN_ORG_SKILLS_HUB_PREFIX",
+    "Overrides the Context Hub repository prefix for organization skills only; defaults to "
+    "the prefix resolved from ROBIN_SKILLS_HUB_PREFIX and OPENSWE_ENV. Robin treats an "
+    "overridden organization skills repository as read-only outside production.",
+)
+ENV.var(
     "MDA_DEPLOYMENT_ID",
     "LangSmith deployment id of the deployment at MDA_RUNTIME_URL (its "
     "LANGSMITH_HOST_PROJECT_ID, shown as Deployment ID in the Deploy MDA workflow summary). "

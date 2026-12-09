@@ -920,6 +920,7 @@ export interface SkillsPage {
 
 export interface OrganizationSkillsPage {
   items: Array<Skill>
+  read_only: boolean
   next_cursor: string | null
 }
 

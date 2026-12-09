@@ -7,6 +7,7 @@ from deepagents.backends import FilesystemBackend
 from deepagents.backends.protocol import FileUploadResponse
 from fastapi import HTTPException
 
+from openswe.skill_store.routes import api_list_organization_skills
 from openswe.skill_store.store import (
     HubSkills,
     SkillCreate,
@@ -22,6 +23,7 @@ from openswe.users import User
 
 @pytest.fixture
 def hub(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    monkeypatch.delenv("ROBIN_ORG_SKILLS_HUB_PREFIX", raising=False)
     monkeypatch.delenv("ROBIN_SKILLS_HUB_PREFIX", raising=False)
     monkeypatch.setenv("OPENSWE_ENV", "production")
     monkeypatch.setenv("LANGSMITH_API_KEY", "test-key")
@@ -59,13 +61,23 @@ async def test_skill_crud_is_scoped_to_its_owner_and_preserves_support_files(
     async with HubSkills.open() as skills:
         await skills.save(body, create=True)
     assert (hub / "robin-skills" / "review" / "SKILL.md").is_file()
-    # Staging shares production's workspace but never its skills.
+    assert (await api_list_organization_skills(limit=100, cursor=None))["read_only"] is False
     monkeypatch.setenv("OPENSWE_ENV", "staging")
     async with HubSkills.open() as skills:
-        with pytest.raises(HTTPException) as caught:
+        assert await skills.get("review") is None
+    monkeypatch.setenv("ROBIN_ORG_SKILLS_HUB_PREFIX", "robin-skills")
+    assert (await api_list_organization_skills(limit=100, cursor=None))["read_only"] is True
+    async with HubSkills.open() as skills:
+        assert (await skills.get("review"))["description"] == "Review changes"
+        with pytest.raises(HTTPException) as edit:
+            await skills.save(body.model_copy(update={"description": "Changed"}), create=False)
+        assert edit.value.status_code == 403
+        with pytest.raises(HTTPException) as delete:
             await skills.delete("review")
-    assert caught.value.status_code == 404
-    assert (hub / "robin-skills" / "review" / "SKILL.md").is_file()
+        assert delete.value.status_code == 403
+        assert (await skills.get("review"))["description"] == "Review changes"
+    await create_skill("owner", body, user=owner)
+    assert (hub / f"robin-skills-staging-user-{owner.id}" / "review" / "SKILL.md").is_file()
 
 
 async def test_skill_files_are_written_beside_skill_md_and_stay_inside_its_folder(

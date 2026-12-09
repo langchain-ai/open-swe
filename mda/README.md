@@ -211,7 +211,13 @@ Manage skills in Context Hub for richer workflows.
 
 On the **backend** only:
 
-- `ROBIN_SKILLS_HUB_PREFIX` (optional): repository prefix overriding the per-environment default, at most 40 lowercase letters/numbers/hyphens, starting with a letter.
+- `ROBIN_SKILLS_HUB_PREFIX` (optional): repository prefix overriding the per-environment default.
+- `ROBIN_ORG_SKILLS_HUB_PREFIX` (optional): overrides that prefix for organization skills only.
+  Robin's hosted staging and preview backends set it to `robin-skills` to share production's org repository.
+  Outside production, an organization skills repository selected by this override is read-only through Robin; personal skills remain separate and writable.
+  Existing staging and preview org repositories are not migrated.
+
+Both prefixes must start with a lowercase letter and contain at most 40 lowercase letters, numbers, or hyphens.
 
 On **backend and runtime**, for the same workspace:
 

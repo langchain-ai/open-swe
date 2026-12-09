@@ -31,6 +31,9 @@ export function SkillsPage() {
   const personalSkills = usePersonalAgentSkills()
   const organizationSkills = useOrganizationAgentSkills()
   const skills = organization ? organizationSkills : personalSkills
+  const items = organization
+    ? organizationSkills.data?.items
+    : personalSkills.data
   const create = useCreateAgentSkill(organization)
   const update = useUpdateAgentSkill(organization)
   const remove = useDeleteAgentSkill(organization)
@@ -38,8 +41,12 @@ export function SkillsPage() {
   const [newName, setNewName] = useState("")
   const [draft, setDraft] = useState(EMPTY_DRAFT)
   const [error, setError] = useState<string | null>(null)
-  const selected = skills.data?.find((skill) => skill.name === selectedName)
-  const canEdit = !organization || session.data?.is_admin === true
+  const selected = items?.find((skill) => skill.name === selectedName)
+  const readOnly = organization && organizationSkills.data?.readOnly === true
+  const canEdit =
+    !organization ||
+    (session.data?.is_admin === true &&
+      organizationSkills.data?.readOnly === false)
 
   useEffect(() => {
     if (selected) {
@@ -116,6 +123,11 @@ export function SkillsPage() {
           {error && (
             <span className="text-xs text-error-secondary">{error}</span>
           )}
+          {readOnly && (
+            <span className="text-xs text-secondary">
+              Shared organization skills can only be edited in production.
+            </span>
+          )}
           {dirty && (
             <span className="text-xs text-secondary">Unsaved changes</span>
           )}
@@ -173,7 +185,7 @@ export function SkillsPage() {
                 lineClassName="h-8 rounded-md"
               />
             )}
-            {(skills.data ?? []).map((skill) => (
+            {(items ?? []).map((skill) => (
               <Button
                 color="secondary"
                 variant="plain"
@@ -199,7 +211,7 @@ export function SkillsPage() {
                 </span>
               </Button>
             ))}
-            {skills.data?.length === 0 && (
+            {items?.length === 0 && (
               <p className="px-space-2 py-space-4 text-xs text-secondary">
                 No skills yet.
               </p>
