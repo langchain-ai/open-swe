@@ -107,7 +107,7 @@ class LangSmithModelAccess:
     )
 
     LANGSMITH_UNREACHABLE = (
-        "Robin couldn't get {person}'s LangSmith login from LangSmith just now, so it "
+        "Robin couldn't get {person} LangSmith login from LangSmith just now, so it "
         "stopped rather than call models on another account. Retry in a few minutes."
     )
 

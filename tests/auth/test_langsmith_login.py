@@ -1293,6 +1293,28 @@ async def test_backend_model_calls_use_the_explicit_gateway_key_locally(
     assert await access.credential() == GatewayCredential(token="person-token")
 
 
+async def test_langsmith_failing_to_hand_over_the_senders_login_tells_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(langsmith_oauth, "langsmith_oauth_configured", lambda: True)
+    monkeypatch.setattr(langsmith_oauth, "OAUTH_RETRY_DELAYS", ())
+
+    async def access_token(_login: str) -> str | None:
+        raise langsmith_oauth.LangSmithOAuthError(503, "unavailable")
+
+    monkeypatch.setattr(langsmith_oauth, "langsmith_access_token", access_token)
+    monkeypatch.setattr(User, "key_id", lambda _key: uuid4())
+    sent: RunnableConfig = {"metadata": {SENDER_USER_KEY: "octocat"}}
+
+    credential = await langsmith_oauth.LangSmithModelAccess.for_run(sent).credential()
+
+    assert credential.token is None
+    assert credential.unavailable == (
+        "Robin couldn't get your LangSmith login from LangSmith just now, so it stopped "
+        "rather than call models on another account. Retry in a few minutes."
+    )
+
+
 @pytest.mark.parametrize("case", ["never_linked", "lapsed", "langsmith_down", "langsmith_blip"])
 async def test_a_billed_run_without_a_usable_login(
     monkeypatch: pytest.MonkeyPatch, case: str
@@ -1347,7 +1369,7 @@ async def test_a_billed_run_without_a_usable_login(
         assert "octocat" in credential.unavailable
         if case == "langsmith_down":
             assert len(asked) == 3
-            assert "Retry in a few minutes" in credential.unavailable
+            assert credential.unavailable.startswith("Robin couldn't get octocat's LangSmith login")
         else:
             assert "sign in to Robin again" in credential.unavailable
     # Only a lapsed login is theirs to fix, so only then are they told.
