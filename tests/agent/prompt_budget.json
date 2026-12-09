@@ -3,12 +3,12 @@
   "headroom_chars": 200,
   "scenarios": {
     "non_admin": {
-      "total": 117063,
+      "total": 89719,
       "groups": {
-        "system": 62997,
-        "context": 18220,
-        "code_tools": 20565,
-        "native_tools": 15281
+        "system": 52103,
+        "context": 9044,
+        "code_tools": 20659,
+        "native_tools": 7913
       },
       "sections": {
         "system": {
@@ -21,8 +21,7 @@
           "Concise Style": 1015,
           "Custom Instructions": 25,
           "Dashboard Context": 197,
-          "Dashboard UI Map": 11405,
-          "Default Prompt": 180,
+          "Default Prompt": 691,
           "Dependencies": 2110,
           "External Untrusted Comments": 365,
           "General-Purpose and Software Work": 2811,
@@ -41,13 +40,13 @@
         },
         "context": {
           "environment/(envelope)": 77,
-          "environment/Large File Sharing": 5974,
+          "environment/Generated files": 693,
           "environment/Working Environment": 2759,
           "source/(envelope)": 72,
           "source/Repository Modification Scope": 1173,
           "source/Source Context": 2220,
           "task-role/(envelope)": 75,
-          "task-role/Task coordination": 5870
+          "task-role/Task coordination": 1975
         },
         "code_tools": {
           "(preamble)": 3074,
@@ -55,7 +54,7 @@
           "tools.assignHumanReviewer": 213,
           "tools.autoAssignHumanReviewer": 255,
           "tools.backgroundExecute": 179,
-          "tools.backgroundTask": 209,
+          "tools.backgroundTask": 239,
           "tools.createAutomation": 918,
           "tools.createProject": 149,
           "tools.createSandboxFileDownloadUrl": 288,
@@ -99,7 +98,7 @@
           "tools.saveUserInstructions": 158,
           "tools.saveUserSettings": 228,
           "tools.saveUserSkill": 218,
-          "tools.scheduleThreadWakeup": 184,
+          "tools.scheduleThreadWakeup": 248,
           "tools.searchPullRequests": 320,
           "tools.shareProject": 187,
           "tools.slackReadChannelMessages": 176,
@@ -116,22 +115,22 @@
           "tools.updateProject": 271
         },
         "native_tools": {
-          "connect_managed_tools": 1983,
+          "connect_managed_tools": 1285,
           "control_worker": 959,
           "message_task_thread": 1335,
-          "slack_no_reply_needed": 1565,
-          "slack_reply": 8401,
+          "slack_no_reply_needed": 999,
+          "slack_reply": 2297,
           "switch_to_performance_model": 1038
         }
       }
     },
     "admin": {
-      "total": 126167,
+      "total": 98823,
       "groups": {
-        "system": 66379,
-        "context": 18220,
-        "code_tools": 26287,
-        "native_tools": 15281
+        "system": 55485,
+        "context": 9044,
+        "code_tools": 26381,
+        "native_tools": 7913
       },
       "sections": {
         "system": {
@@ -145,8 +144,7 @@
           "Concise Style": 1015,
           "Custom Instructions": 25,
           "Dashboard Context": 197,
-          "Dashboard UI Map": 11405,
-          "Default Prompt": 180,
+          "Default Prompt": 691,
           "Dependencies": 2110,
           "External Untrusted Comments": 365,
           "General-Purpose and Software Work": 2811,
@@ -165,13 +163,13 @@
         },
         "context": {
           "environment/(envelope)": 77,
-          "environment/Large File Sharing": 5974,
+          "environment/Generated files": 693,
           "environment/Working Environment": 2759,
           "source/(envelope)": 72,
           "source/Repository Modification Scope": 1173,
           "source/Source Context": 2220,
           "task-role/(envelope)": 75,
-          "task-role/Task coordination": 5870
+          "task-role/Task coordination": 1975
         },
         "code_tools": {
           "(preamble)": 3074,
@@ -180,7 +178,7 @@
           "tools.assignHumanReviewer": 213,
           "tools.autoAssignHumanReviewer": 255,
           "tools.backgroundExecute": 179,
-          "tools.backgroundTask": 209,
+          "tools.backgroundTask": 239,
           "tools.bindRepository": 120,
           "tools.bindSlackChannel": 174,
           "tools.bindSlackChannelPrefix": 224,
@@ -245,7 +243,7 @@
           "tools.saveUserInstructions": 158,
           "tools.saveUserSettings": 228,
           "tools.saveUserSkill": 218,
-          "tools.scheduleThreadWakeup": 184,
+          "tools.scheduleThreadWakeup": 248,
           "tools.searchPullRequests": 320,
           "tools.sendAnnouncement": 208,
           "tools.shareProject": 187,
@@ -268,11 +266,11 @@
           "tools.upgradeAppInstalls": 214
         },
         "native_tools": {
-          "connect_managed_tools": 1983,
+          "connect_managed_tools": 1285,
           "control_worker": 959,
           "message_task_thread": 1335,
-          "slack_no_reply_needed": 1565,
-          "slack_reply": 8401,
+          "slack_no_reply_needed": 999,
+          "slack_reply": 2297,
           "switch_to_performance_model": 1038
         }
       }
