@@ -857,6 +857,17 @@ class ThreadRecord:
         )
         return (model_id, effort) if model_id and effort else None
 
+    def model_selection_metadata(
+        self, pin: tuple[str, str | None] | None, *, pinning: bool
+    ) -> JsonObject | None:
+        """What a message records of the thread's model: the pin it makes, or Auto when
+        nothing was selected yet, so the web picker keeps the thread on Auto."""
+        if pinning and pin:
+            return {"model_selection": "explicit", "model": pin[0], "effort": pin[1]}
+        if pin is None and self.metadata.get("model_selection") not in {"auto", "explicit"}:
+            return {"model_selection": "auto"}
+        return None
+
     @property
     def repo(self) -> dict[str, str] | None:
         """The repository the thread works in, as its last run recorded it."""

@@ -1507,15 +1507,10 @@ async def _process_slack_mention_impl(
         unlisted=request.unlisted,
         public_only=signed_out_ask,
         # The thread's pin, as the dashboard and ``switch_to_performance_model`` record it, so
-        # later turns run on it as picked (``ThreadRecord.model_choice``).
-        extra_metadata=(
-            {
-                "model_selection": "explicit",
-                "model": thread_model_choice[0],
-                "effort": thread_model_choice[1],
-            }
-            if performance_command and thread_model_choice
-            else None
+        # later turns run on it as picked (``ThreadRecord.model_choice``), or Auto on a
+        # thread nothing pinned.
+        extra_metadata=thread_record.model_selection_metadata(
+            thread_model_choice, pinning=bool(performance_command)
         ),
     )
     if (visibility == "private" or allowed_bot is not None or signed_out_ask) and not persisted:

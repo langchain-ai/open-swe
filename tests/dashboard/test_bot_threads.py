@@ -139,7 +139,8 @@ async def test_only_admin_decides_bot_thread_workflow_push(
         ("default", "explicit", "explicit"),
         (None, "explicit", "explicit"),
         (None, "auto", "auto"),
-        (None, None, None),
+        ("default", None, "auto"),
+        (None, None, "auto"),
     ],
 )
 async def test_summary_reports_effective_model_selection(

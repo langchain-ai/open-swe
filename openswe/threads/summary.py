@@ -654,6 +654,9 @@ async def _thread_summary(
             else (
                 metadata.get("model_selection")
                 if metadata.get("model_selection") in {"auto", "explicit"}
+                # Slack threads recorded no selection before they recorded Auto.
+                else "auto"
+                if SourceContext.from_metadata(metadata).slack_thread
                 else None
             )
         ),

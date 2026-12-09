@@ -2108,3 +2108,6 @@ async def test_performance_directive_switches_unless_quoted(
     assert webhook_common.ThreadRecord(exists=True, metadata=pin or {}).model_choice == (
         (TestModels.ALT, "low") if switches else None
     )
+    # Without a pick the thread stays on Auto, so the web picker keeps it there.
+    if not switches:
+        assert pin == {"model_selection": "auto"}
