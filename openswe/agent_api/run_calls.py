@@ -26,6 +26,7 @@ calls, so its tool calls and replies land under the subagent.
 
 import asyncio
 import logging
+import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from functools import partial
 from typing import Final, cast
@@ -88,7 +89,7 @@ from runtime_api.loop import (
     ToolCallReport,
     ToolResultReport,
 )
-from runtime_api.model_errors import LAST_MODEL_ERROR_KEY
+from runtime_api.model_errors import LAST_MODEL_ERROR_KEY, model_failure_kind
 from runtime_api.operations import (
     CHECK_SHELL,
     OPERATION,
@@ -123,6 +124,7 @@ from runtime_api.tool_search import (
 )
 
 from openswe.agent_api.caller_trace import traced_under
+from openswe.agent_api.connections import SENDER_USER_KEY
 from openswe.agent_api.operations import Operation
 from openswe.agent_api.report_receipts import (
     Claim,
@@ -168,6 +170,7 @@ from openswe.sandboxes.lifecycle import take_stale_boot
 from openswe.sandboxes.tool_runtime import ToolSurface
 from openswe.schedules.delivery_outcomes import AutomationRunDelivery
 from openswe.server import AgentMcpCatalog, code_name
+from openswe.slack.blocks import block_payload, section
 from openswe.slack.channel_moves import prepare_channel_move, record_channel_move
 from openswe.slack.run_timing import REPLY_TOOL, SlackRunTimeline
 from openswe.slack.tools.reply import send_slack_reply
@@ -178,6 +181,8 @@ from openswe.threads.interjections import RunInterjections
 from openswe.threads.read_state import THREAD_READ_STATES
 from openswe.threads.store import THREADS
 from openswe.threads.subagents import ThreadSubagents
+from openswe.trace_metadata import RunOrigin
+from openswe.users.models import User
 from openswe.utils.model_usage_metrics import ModelUsageMetrics
 from openswe.utils.thread_reads import shared_thread_reads
 
@@ -768,12 +773,50 @@ class TokenRun:
         )
         return credential
 
+    async def _slack_sign_in_notice(self, text: str, last: object) -> str | None:
+        if text != LangSmithModelAccess.SIGN_IN_AGAIN or model_failure_kind(last) != "model_access":
+            return None
+        cfg = RunConfig.from_config(self.config)
+        if cfg.origin != RunOrigin.SLACK or cfg.slack_thread is None:
+            return None
+        slack_id = cfg.slack_thread.triggering_user_id
+        sender = (self.config.get("metadata") or {}).get(SENDER_USER_KEY)
+        if not re.fullmatch(r"[UW][A-Z0-9]+", slack_id) or not isinstance(sender, str):
+            return None
+        if (user_id := User.key_id(f"user:{sender}")) is None:
+            return None
+        try:
+            person = await User.get(user_id)
+        except Exception:
+            logger.warning(
+                "Could not verify the Slack sender for the sign-in notice", exc_info=True
+            )
+            return None
+        if person is None or not any(
+            identity.provider == "slack" and identity.external_id == slack_id
+            for identity in person.identities
+        ):
+            return None
+        return (
+            f"<@{slack_id}>, I couldn't answer because your LangSmith login expired or was revoked. "
+            "Please sign in to Robin again, then retry."
+        )
+
     async def reply_on_behalf(self, request: ReplyOnBehalf) -> Done:
         """Post the model's final answer for it, after it ignored the reply tool."""
         state = await asyncio.to_thread(call_state, request, self.kind.restore)
 
         async def post() -> None:
-            result = await send_slack_reply(request.text, "final", state=state)
+            messages = as_list(state.get("messages"))
+            notice = await self._slack_sign_in_notice(
+                request.text, messages[-1] if messages else None
+            )
+            result = await send_slack_reply(
+                notice or request.text,
+                "final",
+                blocks=block_payload([section(notice)]) if notice else None,
+                state=state,
+            )
             logger.warning(
                 "Posted the model's final message on its behalf after it ignored the reply tool",
                 extra={"reply_fallback_result": result},

@@ -6,13 +6,20 @@ from typing import Any, Literal
 from unittest.mock import AsyncMock
 
 import pytest
+from langchain_core.messages import AIMessage, message_to_dict
+from runtime_api.loop import ReplyOnBehalf
+from runtime_api.model_errors import MODEL_FAILURE_REPLY_KEY
 
+from openswe.agent_api import run_calls
+from openswe.agent_api.connections import SENDER_USER_KEY
+from openswe.dashboard.langsmith_oauth import LangSmithModelAccess
 from openswe.schedules import delivery
 from openswe.schedules import store as schedules
 from openswe.slack import orphan
 from openswe.slack.client import SLACK_DETACHED_AT_KEY
 from openswe.slack.http import SlackRequestError
 from openswe.slack.records import SlackThread
+from openswe.users.models import User, UserIdentity
 
 slack_reply_tool = importlib.import_module("openswe.slack.tools.reply")
 
@@ -37,6 +44,59 @@ def _config() -> dict[str, Any]:
             }
         }
     }
+
+
+@pytest.mark.parametrize(
+    ("origin", "slack_id", "failure_kind", "lookup_error", "tagged"),
+    [
+        pytest.param("slack", "USENDER", "model_access", None, True, id="slack-sender"),
+        pytest.param("slack", "UOTHER", "model_access", None, False, id="different-slack-user"),
+        pytest.param("slack", None, "model_access", None, False, id="missing-slack-user"),
+        pytest.param(
+            "slack", "USENDER", "model_access", TimeoutError, False, id="user-lookup-timeout"
+        ),
+        pytest.param("dashboard", "USENDER", "model_access", None, False, id="dashboard-followup"),
+        pytest.param("slack", "USENDER", None, None, False, id="model-authored"),
+    ],
+)
+async def test_reply_on_behalf_tags_only_the_expired_login_owner(
+    monkeypatch: pytest.MonkeyPatch,
+    origin: str,
+    slack_id: str | None,
+    failure_kind: str | None,
+    lookup_error: type[Exception] | None,
+    tagged: bool,
+) -> None:
+    person = User(identities=[UserIdentity(provider="slack", external_id="USENDER")])
+    monkeypatch.setattr(User, "get", AsyncMock(return_value=person, side_effect=lookup_error))
+    post = AsyncMock()
+    monkeypatch.setattr(run_calls, "send_slack_reply", post)
+    run = run_calls.TokenRun.__new__(run_calls.TokenRun)
+    run.config = _config()
+    run.config["configurable"].update(origin=origin, source="slack")
+    if slack_id is not None:
+        run.config["configurable"]["slack_thread"]["triggering_user_id"] = slack_id
+    run.config["metadata"] = {SENDER_USER_KEY: str(person.id)}
+    monkeypatch.setattr(run, "kind", SimpleNamespace(restore=None), raising=False)
+
+    async def in_run(_name, work):
+        return await work()
+
+    monkeypatch.setattr(run, "in_run", in_run)
+    text = LangSmithModelAccess.SIGN_IN_AGAIN
+    message = AIMessage(content=text, response_metadata={MODEL_FAILURE_REPLY_KEY: failure_kind})
+    await run.reply_on_behalf(ReplyOnBehalf(text=text, messages=[message_to_dict(message)]))
+
+    post.assert_awaited_once()
+    posted, response_type = post.await_args.args
+    assert response_type == "final"
+    if tagged:
+        assert posted.startswith("<@USENDER>, I couldn't answer")
+        assert "sign in to Robin again, then retry" in posted
+        assert post.await_args.kwargs["blocks"][0]["text"] == {"type": "mrkdwn", "text": posted}
+    else:
+        assert posted == text
+        assert post.await_args.kwargs["blocks"] is None
 
 
 @pytest.mark.usefixtures("registry_db")
