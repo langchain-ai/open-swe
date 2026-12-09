@@ -807,7 +807,7 @@ requests = [
 
 [[package]]
 name = "google-genai"
-version = "3.3.0"
+version = "3.8.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -821,9 +821,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/3c/8f/f1d323f57e2eedf3900beb46f428d0fe219e93d42344a8d94fcfe6ec809b/google_genai-3.3.0.tar.gz", hash = "sha256:c0ab7bfbf13d4a24a5798ec9e4200773b2fa150eb620317db337f751a9c9576c", size = 828244, upload-time = "2026-11-12T19:57:01.02Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/81/5b/e9e07fad52abe12ee9dd6c5e94bf4b949c64c720cba9dd8153c1a6f142c1/google_genai-3.8.0.tar.gz", hash = "sha256:4dcf2b04489dd6ca44f5fad56adc0596400e64dfe9ee3350cb659573ec1e1e90", size = 921134, upload-time = "2026-12-08T03:14:17.93Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ae/e4/619de4d0f985cfafc7a420339796279716aba5c6cac362ab4f97b856279f/google_genai-3.3.0-py3-none-any.whl", hash = "sha256:86bd1830fec4b12e474237414fa52383aa0f49458910f6c9c938c207715559b5", size = 1365721, upload-time = "2026-11-12T19:56:59.174Z" },
+    { url = "https://files.pythonhosted.org/packages/7a/57/801f7c995ec4e10dbbdef160b37d9fb107d987a6fdc29ce9d2f6afeee98b/google_genai-3.8.0-py3-none-any.whl", hash = "sha256:64ec53a556dfb0640c426385a69dfbe9d4b2a23910e1e93a4c98eac57959de46", size = 1533289, upload-time = "2026-12-08T03:14:16.056Z" },
 ]
 
 [[package]]
@@ -1194,7 +1194,7 @@ wheels = [
 
 [[package]]
 name = "langchain-core"
-version = "1.9.1"
+version = "1.9.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -1210,9 +1210,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "uuid-utils" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a7/3b/bcc53ad5e7856c81f91c3ade8ec096141a1d48c14020ce222f5ce9aa074d/langchain_core-1.9.1.tar.gz", hash = "sha256:7b830cf7df69d154789e3b478d1218499fe13d330962121bbe8401551ddebc77", size = 1034139, upload-time = "2026-12-04T21:00:03.85Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4e/fb/2dcac350b7613ddb3f48ab1b7078d5de1ab89380d87a34ec9ccb43e26328/langchain_core-1.9.2.tar.gz", hash = "sha256:52d852ce8265d81841e1daf577a641fd39a622f681035f22ce15c76997f17064", size = 1036845, upload-time = "2026-12-07T02:05:18.657Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/1c/4f/19105ec2f6afac175bec529503dd190f0d4c7fe1bf9204a07d503e792721/langchain_core-1.9.1-py3-none-any.whl", hash = "sha256:e23990cb49cc5c0a608e635b69c9580f6a8f99dfe3d27e2722fac3e1afe65ff5", size = 595159, upload-time = "2026-12-04T21:00:01.991Z" },
+    { url = "https://files.pythonhosted.org/packages/08/c5/48edcefcb3139daf02d2758940b9705748c7142d25e93e752399080ae53c/langchain_core-1.9.2-py3-none-any.whl", hash = "sha256:db029a1725c307cc2f525d03329e1fccec32f347e0293d9ec5afb58b2f123717", size = 595724, upload-time = "2026-12-07T02:05:16.701Z" },
 ]
 
 [[package]]
@@ -1233,7 +1233,7 @@ wheels = [
 
 [[package]]
 name = "langchain-google-genai"
-version = "4.5.4"
+version = "4.6.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "filetype" },
@@ -1241,9 +1241,9 @@ dependencies = [
     { name = "langchain-core" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/9e/6a/9eba89298dc1468eaacb1abf385b2bf4c8e069a10b9d25535621731c766f/langchain_google_genai-4.5.4.tar.gz", hash = "sha256:ec2c904a57c008aedac60ed0ebec48f0b5f7fd8a016fb421f45777d673cc98b8", size = 378636, upload-time = "2026-12-01T21:26:23.576Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/66/bc/2cd365e649a52d4d515f59b87ba457c770e7a1cd0b3b3474936d2623045b/langchain_google_genai-4.6.0.tar.gz", hash = "sha256:dafaa7bef5bdf0f2ae2467c9f4c5338b6afabf67c2c6381145580bc5c66f840b", size = 551344, upload-time = "2026-12-08T14:46:07.618Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b2/9e/8509423ff0be62af66528e79a6ecd771924b5c5fcb4e4feb69d328bef38a/langchain_google_genai-4.5.4-py3-none-any.whl", hash = "sha256:18987b368abd1999cc757961ae60318dbe3ef92d78d5fdb1bebed20dfeaefc58", size = 92853, upload-time = "2026-12-01T21:26:22.219Z" },
+    { url = "https://files.pythonhosted.org/packages/07/ae/4afe4f896c117619b750184c15d4cb173498817784943e9925ed3b7ecb0e/langchain_google_genai-4.6.0-py3-none-any.whl", hash = "sha256:f675cbdb5c82151a97e52126bdcd52ef133ad777993cf3f7327b68d997d698b1", size = 185735, upload-time = "2026-12-08T14:46:06.616Z" },
 ]
 
 [[package]]
@@ -1370,7 +1370,7 @@ wheels = [
 
 [[package]]
 name = "langsmith"
-version = "0.16.9"
+version = "0.16.10"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -1388,9 +1388,9 @@ dependencies = [
     { name = "xxhash" },
     { name = "zstandard" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/0c/5d/3adedec3b57b85bdaeec0a0e0733e3da8a89862e842b059e0e56c2a8b9fc/langsmith-0.16.9.tar.gz", hash = "sha256:b6ad9fc5a779f53fcdaea525822f533a4f146f00e2749abf52074a6dd78d63fb", size = 5211861, upload-time = "2026-12-06T10:26:27.449Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/eb/b2/68ed260c4dd3304edac8b9075e30f93a458d7d8005c915bb61c33b38687b/langsmith-0.16.10.tar.gz", hash = "sha256:7058a4a338d97f8a52b1f55e4c8478b1568e6aff5158caaf0497df73f8b64173", size = 5203386, upload-time = "2026-12-08T10:15:56.767Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4b/5f/b522f08f4e039d17facdb7d35ab5c55cb7facefbfc8d12c080c0ae3f2d81/langsmith-0.16.9-py3-none-any.whl", hash = "sha256:1395bd6d9e84aec6746d78ad39a1dd48f4ce3ac405f0fd39ebc012e07bd074fe", size = 1104255, upload-time = "2026-12-06T10:26:25.37Z" },
+    { url = "https://files.pythonhosted.org/packages/7a/0e/6be67a37b9ab730f87fd46850c72d622092d4139d0e7903c911229c9869d/langsmith-0.16.10-py3-none-any.whl", hash = "sha256:16c659a6cb2a22d070f5b9c39c2c2b034f478e9effbbafaae47025d842a4ab6b", size = 1104967, upload-time = "2026-12-08T10:15:54.172Z" },
 ]
 
 [[package]]
@@ -1737,10 +1737,10 @@ requires-dist = [
     { name = "langchain", extras = ["mcp"], specifier = ">=1.5.3" },
     { name = "langchain-anthropic", specifier = ">=1.9.0" },
     { name = "langchain-fireworks", specifier = ">=1.8.0,<2.0.0" },
-    { name = "langchain-google-genai", specifier = ">=4.5.4" },
+    { name = "langchain-google-genai", specifier = ">=4.6.0" },
     { name = "langchain-openai", specifier = ">=1.8.8,<2.0.0" },
     { name = "langchain-quickjs", editable = "../vendor/langchain-quickjs" },
-    { name = "langsmith", specifier = ">=0.16.9" },
+    { name = "langsmith", specifier = ">=0.16.10" },
     { name = "managed-deepagents", editable = "../../sdks/managed-deepagents/packages/pypi" },
     { name = "markdownify", specifier = "==1.2.3" },
     { name = "mcp", specifier = ">=2.2.0" },

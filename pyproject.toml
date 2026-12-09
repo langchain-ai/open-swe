@@ -26,13 +26,13 @@ dependencies = [
     "markdownify>=1.2.3",
     "markdown-it-py==4.3.0",
     "langchain-anthropic>=1.9.0",
-    "langsmith[sandbox-auth]>=0.16.9",
+    "langsmith[sandbox-auth]>=0.16.10",
     "langchain-openai>=1.8.8,<2.0.0",
     "openai>=3.10.0",
     "langchain-fireworks>=1.8.0",
     # langchain-fireworks 1.4.2 pins a pre-release fireworks-ai; opt in explicitly so uv resolves it.
     "fireworks-ai>=1.2.9",
-    "langchain-google-genai>=4.5.4",
+    "langchain-google-genai>=4.6.0",
     "websockets>=16.1.1",
     "slack-sdk>=3.44.1",
     "aiohttp>=3.14.3",
@@ -53,7 +53,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-    "langgraph-cli[inmem]>=0.4.45",
+    "langgraph-cli[inmem]>=0.5.0",
     "ty==0.0.95",
     "pytest>=9.1.1",
     "pytest-asyncio>=1.4.0",
