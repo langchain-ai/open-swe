@@ -858,11 +858,7 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
             answering = fell_back if on_fallback_now else None
             model_id = fallback.model_id if on_fallback_now and fallback else planned_model_id
             with _ON_FALLBACK.set(answering), _REPLY_MODEL_ID.set(model_id):
-                response = await RUN_GATEWAY.call(
-                    attempt_request,
-                    handler=handler,
-                    run=self._backend.run,
-                )
+                response = await handler(attempt_request)
             if answering is not None:
                 trace.record_fallback(answering["planned"], answering["answered"])
             return response
@@ -870,12 +866,15 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
         # As the in-process graph did: another provider, and this one again, before
         # failing the run. Without a fallback the call is made once, but still through
         # here, which first checks the run may call models as whoever it acts for.
-        return await call_with_fallback(
-            request,
-            attempt,
-            None if fallback is None else lambda: build_model(fallback),
-            attempting=attempting,
-        )
+        async def call_planned(planned_request: ModelRequest) -> ModelResponse:
+            return await call_with_fallback(
+                planned_request,
+                attempt,
+                None if fallback is None else lambda: build_model(fallback),
+                attempting=attempting,
+            )
+
+        return await RUN_GATEWAY.call(request, call_planned, run=self._backend.run)
 
     async def _report_failure(self, exc: Exception) -> None:
         """Tell the backend why the model call failed the run, before the run fails.

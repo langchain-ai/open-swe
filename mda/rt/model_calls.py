@@ -54,7 +54,7 @@ from langgraph.runtime import Runtime
 from pydantic import BaseModel, ValidationError
 from runtime_api.gateway_auth import GatewayFailure
 from runtime_api.model_errors import MODEL_FAILURE_REPLY_KEY, classify_exception, exception_fields
-from runtime_api.models import MODEL_CALL_BUDGET
+from runtime_api.models import MODEL_CALL_BUDGET, GatewayModelRoute
 from runtime_api.provenance import Provenance
 
 from rt.backend import harness_message
@@ -185,7 +185,21 @@ class GatewayPolicyBlock(BaseModel):
             ]
         return block.model_copy(update={"blocking_policies": spend_caps})
 
-    def message(self) -> str:
+    def own_limit(self) -> bool:
+        """Whether the gateway reports only user-scoped spend caps."""
+        return bool(self.blocking_policies) and set(self.scopes) == {"user"}
+
+    def message(self, route: GatewayModelRoute) -> str:
+        window = ", ".join(self.limit_windows)
+        if route == "default" and self.own_limit():
+            return (
+                "You've reached your own LangSmith model limit"
+                + (f" for the {window} window" if window else "")
+                + ", which covers threads where you pick a specific model. To keep "
+                "going now, switch this thread to Auto: that bills your separate Robin "
+                "budget instead. Or ask a LangSmith organization admin to raise your "
+                "limit. Sending the same request again will not resolve the limit."
+            )
         details = (
             [
                 "policy "
@@ -353,7 +367,7 @@ def _provider_message(exc: BaseException) -> str:
     return message if isinstance(message, str) and message else str(exc)
 
 
-def model_access_message(exc: BaseException) -> str | None:
+def model_access_message(exc: BaseException, *, route: GatewayModelRoute) -> str | None:
     """What to tell the person when the workspace may not use the call's model."""
     # The login lapsed between the call's check and a request's own auth, which raises
     # inside the provider's client.
@@ -365,7 +379,7 @@ def model_access_message(exc: BaseException) -> str | None:
         visited.add(id(seen))
         seen = seen.__cause__ or seen.__context__
     if (block := GatewayPolicyBlock.of(exc)) is not None:
-        return block.message()
+        return block.message(route)
     if (failure := GatewayFailure.of(exc)) is not None:
         return failure.access_message
     if isinstance(exc, anthropic.BadRequestError):
@@ -453,7 +467,7 @@ async def call_with_fallback(
                 async with asyncio.timeout_at(deadline):
                     return await handler(attempt_request)
         except Exception as exc:
-            if (message := model_access_message(exc)) is not None:
+            if (message := model_access_message(exc, route=await RUN_GATEWAY.route())) is not None:
                 logger.warning(
                     "Model access error surfaced to the person",
                     extra={"model_access_error": {"error_type": type(exc).__name__}},

@@ -1387,6 +1387,44 @@ async def test_ambiguous_gateway_spend_cap_does_not_recommend_switching_models(
 
 
 @pytest.mark.parametrize(
+    ("windows", "expected"),
+    [
+        (["monthly"], "You've reached your own LangSmith model limit for the monthly window, "),
+        ([], "You've reached your own LangSmith model limit, "),
+    ],
+)
+@pytest.mark.parametrize("requested", [True, False], ids=["picked-model", "auto"])
+async def test_a_persons_own_limit_only_suggests_auto_for_a_picked_model(
+    monkeypatch: pytest.MonkeyPatch, windows: list[str], expected: str, requested: bool
+) -> None:
+    monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
+    catalog = Catalog(loop=LoopRules(routing=RoutingRules(mode="auto")))
+    run = Run(RunContext.model_validate({"__catalog": catalog.model_dump(mode="json")}))
+    run.requested = requested
+    attempts = _Attempts(_gateway_spend_block("openai", windows=windows, scopes=["user"]))
+    call = ModelCall(system_prompt="prompt")
+
+    answer = await BackendRunMiddleware(run.backend)._call_planned(
+        ModelRequest(
+            model=_ANTHROPIC,
+            messages=[],
+            state=cast(RunState, {"messages": [], "open_swe_call": call.model_dump()}),
+        ),
+        attempts,
+    )
+
+    text = answer.result[0].text
+    assert is_model_failure_reply(answer.result[0])
+    if requested:
+        assert text.startswith(expected)
+        assert "switch this thread to Auto" in text
+        assert "user-1" not in text
+    else:
+        assert "switch this thread to Auto" not in text
+        assert "Ask a LangSmith organization admin" in text
+
+
+@pytest.mark.parametrize(
     ("policies", "scopes"),
     [
         # The Robin budget and the organization's cap together: another model is
@@ -1408,6 +1446,14 @@ async def test_ambiguous_gateway_spend_cap_does_not_recommend_switching_models(
         ),
         # A per-person cap on Robin for every model, not only Auto.
         ([{"id": "pol-1", "name": "user-1", "policy_type": "spend_cap"}], ["agent", "user"]),
+        # The person's own limit and the organization's: Auto is blocked too.
+        (
+            [
+                {"id": "pol-1", "name": "user-1", "policy_type": "spend_cap"},
+                {"id": "pol-2", "name": "Org cap", "policy_type": "spend_cap"},
+            ],
+            ["organization", "user"],
+        ),
     ],
 )
 async def test_other_caps_on_robin_calls_keep_the_policy_details(
