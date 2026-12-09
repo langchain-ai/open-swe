@@ -17,6 +17,7 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.types import ModelRequest, ModelResponse
 from langchain_core.callbacks import AsyncCallbackHandler, BaseCallbackHandler
 from langchain_core.callbacks.manager import AsyncCallbackManager
+from langchain_core.exceptions import ModelError
 from langchain_core.messages import AIMessageChunk
 from langchain_core.runnables.config import ensure_config, patch_config, var_child_runnable_config
 from langgraph.config import get_stream_writer
@@ -125,6 +126,10 @@ def _transient(error: Exception) -> bool:
         return False
     if (status := _status(error)) is not None:
         return status in (408, 409, 429) or 500 <= status < 600
+    # A ModelError carries no status when nothing failed at the HTTP layer, such as a
+    # stream that ended without a finish signal; it says itself whether to retry.
+    if isinstance(error, ModelError):
+        return error.is_retryable
     # The integrations re-raise the SDK's error as a subclass of their own module.
     return isinstance(error, TimeoutError | httpx.TransportError | httpx2.TransportError) or any(
         cls.__module__.split(".")[0] in {"openai", "anthropic", "fireworks"}

@@ -25,7 +25,7 @@ from langchain_anthropic import ChatAnthropic
 from langchain_anthropic import StreamChunkTimeoutError as AnthropicStreamChunkTimeoutError
 from langchain_anthropic.chat_models import AnthropicConnectionError, AnthropicTimeoutError
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
-from langchain_core.exceptions import ModelRefusalError
+from langchain_core.exceptions import ModelAPIError, ModelRefusalError
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
@@ -1884,6 +1884,8 @@ async def test_streamed_partial_output_is_superseded_on_retry_or_fallback(
         AnthropicTimeoutError(request=httpx2.Request("POST", "https://gateway")),
         # Streams that keep stalling are retried like any other transient failure.
         StreamChunkTimeoutError(120.0, model_name="gpt-6.2-sol", chunks_received=3),
+        # A retryable model error with no HTTP status, like a stream cut off mid-reply.
+        ModelAPIError("stream ended without a finish signal"),
     ],
     ids=type,
 )
