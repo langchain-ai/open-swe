@@ -94,6 +94,14 @@ test("builds dashboard page links on the advertised base URL", () => {
     "https://robin.example/robin/agents/abc",
   );
   assert.equal(
+    page(
+      { dashboard_base_url: "https://smith.example/o/ws/robin" },
+      "https://api.example/",
+      "/o/ws/robin/agents/abc?x=1",
+    ),
+    "https://smith.example/o/ws/robin/agents/abc?x=1",
+  );
+  assert.equal(
     page(null, "https://api.example/mount/", "/agents/abc"),
     "https://api.example/mount/agents/abc",
   );

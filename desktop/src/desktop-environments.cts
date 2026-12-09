@@ -62,7 +62,18 @@ export class DesktopEnvironments {
     base.search = "";
     base.hash = "";
     if (!base.pathname.endsWith("/")) base.pathname += "/";
-    const target = new URL(path.slice(1), base);
+    const prefix = base.pathname.slice(0, -1);
+    const trimmed =
+      prefix &&
+      path.startsWith(prefix) &&
+      (path.length === prefix.length || "/?#".includes(path[prefix.length]))
+        ? path.slice(prefix.length)
+        : path;
+    if (trimmed.startsWith("//")) throw new Error("Invalid dashboard path");
+    const target = new URL(
+      trimmed.startsWith("/") ? trimmed.slice(1) : trimmed,
+      base,
+    );
     if (target.origin !== base.origin)
       throw new Error("Invalid dashboard path");
     return target.toString();

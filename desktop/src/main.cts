@@ -1682,7 +1682,9 @@ async function completeExternalLogin(
         (url.pathname.replace(/\/$/, "") === "/login" ||
           (view === tab &&
             url.href === initiator?.url &&
-            /^\/(agents|my-settings)\/connections\/?$/.test(url.pathname)))
+            /^\/(agents|my-settings)\/connections\/?$/.test(
+              AppTabs.appPath(url.pathname),
+            )))
       )
         void loadApp(view, url.href);
     }

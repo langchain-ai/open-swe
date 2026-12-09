@@ -34,6 +34,7 @@ function isLocalAccessModeState(value) {
 
 contextBridge.exposeInMainWorld("openSweDesktop", {
   isDesktop: true,
+  supportsWorkspaceRoutes: true,
   getLangSmithAccess: () => ipcRenderer.invoke("desktop:langsmith-access"),
   getBackendUrl: () => ipcRenderer.invoke("desktop:backend-url"),
   onCommand: (callback) => {

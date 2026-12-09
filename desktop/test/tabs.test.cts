@@ -274,7 +274,7 @@ test("findThread uses only rendered panes and preserves a requested subagent dur
   const pending = () =>
     "robin://app/o/ws/robin/agents/a?panes=bad%2Fid,a,a,b,c,d";
   const match = tabs.findThread(
-    new URL("robin://app/agents/b?subagent=call-1"),
+    new URL("robin://app/o/ws/robin/agents/b?subagent=call-1"),
     pending,
   );
   assert.equal(match?.tab, tab);
@@ -284,8 +284,17 @@ test("findThread uses only rendered panes and preserves a requested subagent dur
     "/o/ws/robin/agents/b?panes=a%2Cb%2Cc&subagent=call-1",
   );
   assert.equal(
-    tabs.findThread(new URL("robin://app/agents/d"), pending),
+    tabs.findThread(new URL("robin://app/o/ws/robin/agents/d"), pending),
     undefined,
+  );
+  tab.webContents.url = "robin://app/o/ws/robin/agents/a?panes=a,b";
+  assert.equal(
+    tabs.findThread(
+      new URL("robin://app/o/ws/robin/agents/b"),
+      () => undefined,
+      tab,
+    )?.focusHref,
+    "/agents/b?panes=a%2Cb",
   );
   tab.webContents.url = "robin://app/agents/a?panes=a,a";
   assert.equal(
