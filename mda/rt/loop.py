@@ -67,6 +67,8 @@ from rt.backend import (
     harness_message,
     run_call,
 )
+from rt.background_notices import RECORD_TOOLS, SENDER, BackgroundNotice
+from rt.input_messages import input_message_text
 from rt.routing import Route, RouteClassifier
 from rt.tools import STATE_KEY, run_id
 
@@ -287,6 +289,16 @@ class RunLoop:
         held = _held(state)
         if self._stops(held) or self._awaits_client(state):
             return BeforeModel(jump_to="end")
+        if seen := self._seen_notices(_messages(state)):
+            task_ids: list[JsonValue] = [notice.task_id for notice in seen]
+            self._backend.run.trace.update(
+                {"end_reason": "background_notices_seen", "seen_background_tasks": task_ids}
+            )
+            logger.info(
+                "Ended a run whose background notices the agent already read",
+                extra={"task_ids": task_ids},
+            )
+            return BeforeModel(jump_to="end")
         update: dict[str, JsonValue] = {}
         context = self._task_context(held)
         messages = _messages(state)
@@ -376,6 +388,59 @@ class RunLoop:
             if isinstance(message.artifact, dict) and message.artifact.get(CLIENT_CALL_PENDING):
                 return True
         return False
+
+    @staticmethod
+    def _seen_notices(messages: Sequence[AnyMessage]) -> list[BackgroundNotice]:
+        """The background-command completion notices the model has yet to answer, when
+        they are all it has to answer and it already read each command's status record in
+        the same final state, then answered; empty otherwise.
+
+        Everything since the model's last real answer counts as unanswered: an AI message
+        the runtime wrote itself, such as a failure reply, the step-limit marker or a
+        Slack move's notice, answers nothing, so a notice before it was never shown to a
+        model. A real answer is one a model call produced, which carries its usage; with
+        none, nothing is skipped. The record must be in a tool result before that answer:
+        one a run never got to answer, as when it was stopped or its model failed, was
+        never read.
+        """
+        answered = max(
+            (
+                index
+                for index, message in enumerate(messages)
+                if isinstance(message, AIMessage)
+                and message.usage_metadata
+                and not is_model_failure_reply(message)
+                and _LIMIT_MARKER not in content_text(message.content)
+            ),
+            default=-1,
+        )
+        if answered < 0:
+            return []
+        notices: list[BackgroundNotice] = []
+        for message in messages[answered + 1 :]:
+            provenance = Provenance.of(message)
+            if provenance is not None and provenance.kind == "context":
+                continue
+            # A reply, a tool result or the runtime's own AI message is no notice.
+            if provenance is None or provenance.kind != "system" or provenance.sender != SENDER:
+                return []
+            body = input_message_text(message.content)
+            notice = None if body is None else BackgroundNotice.parse(body)
+            if notice is None:
+                return []
+            notices.append(notice)
+        if not notices:
+            return []
+        read = [
+            content_text(message.content)
+            for message in messages[:answered]
+            if isinstance(message, ToolMessage)
+            and message.name in RECORD_TOOLS
+            and message.status != "error"
+        ]
+        if all(any(notice.shown_in(text) for text in read) for notice in notices):
+            return notices
+        return []
 
     def _task_context(self, held: Mapping[str, object]) -> TaskContext:
         """The thread's role and task: the catalog's, or the task it joined since."""

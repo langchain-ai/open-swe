@@ -2,7 +2,7 @@ import asyncio
 import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Final, Literal
 from unittest.mock import MagicMock
 
 import pytest
@@ -918,3 +918,207 @@ async def test_legacy_automation_rules_allow_model_overrides(
     assert result.call is not None
     assert result.call.model == requested
     assert calls == []
+
+
+_TASK = "cmd-d46bc781-44c1-4605-870b-ac37f31a55ae"
+_OTHER_TASK = "cmd-c4d1c033-24f4-4379-9dc9-2a5d1986eae0"
+
+
+def _notice(
+    task_id: str = _TASK,
+    status: str = "completed",
+    exit_code: int | None = 0,
+    *,
+    sender: str = "system:background-task",
+) -> HumanMessage:
+    """A completion notice as the backend sends it (``runs/background-task-completion``)."""
+    body = (
+        "A sandbox background command finished.\n"
+        f"Task: {task_id}\n"
+        f"Status: {status}\n"
+        f"Exit code: {exit_code}\n"
+        "Duration: 8.03s\n"
+        f"Output: /tmp/open-swe-background-tasks/{task_id}/output.log\n"
+        "Use background_task(status, task_id) only if you need the bounded output, then continue."
+    )
+    return HumanMessage(
+        content=f'<input-message sender="{sender}" surface="automation" kind="system">\n'
+        f"{body}\n</input-message>",
+        additional_kwargs=Provenance(kind="system", sender=sender, surface="automation").stamp(),
+    )
+
+
+def _status_read(
+    task_id: str = _TASK,
+    status: str = "completed",
+    exit_code: int | None = 0,
+    *,
+    call_id: str = "call-status",
+    tool: str = "background_task",
+) -> list[BaseMessage]:
+    """The agent polling ``task_id`` and the record the poll showed it."""
+    record = {
+        "success": True,
+        "kind": "sandbox_command",
+        "task_id": task_id,
+        "command": "uv sync --frozen",
+        "status": status,
+        "exit_code": exit_code,
+        "output_path": f"/tmp/open-swe-background-tasks/{task_id}/output.log",
+        "output": "Installed 208 packages",
+    }
+    content = json.dumps(record)
+    if tool == "eval":
+        content = f"<stdout>\n{content}\n</stdout>\n<result>null</result>"
+    return [
+        AIMessage(content="", tool_calls=[{"name": tool, "args": {}, "id": call_id}]),
+        ToolMessage(content=content, tool_call_id=call_id, name=tool),
+    ]
+
+
+_ASKED = HumanMessage(content="Sync the deps", id="human-1")
+_USAGE: Final = {"input_tokens": 100, "output_tokens": 5, "total_tokens": 105}
+# A model's own answer, which carries its usage.
+_DONE = AIMessage(content="Deps are synced.", usage_metadata=_USAGE)
+
+
+@pytest.mark.parametrize(
+    "messages",
+    [
+        # The agent polled the command to its end, answered, and only then heard of it.
+        [_ASKED, *_status_read(), _DONE, _notice()],
+        # Code mode printed the record the poll returned.
+        [_ASKED, *_status_read(tool="eval"), _DONE, _notice()],
+        # A failure the agent read the same way tells it nothing new either.
+        [
+            _ASKED,
+            *_status_read(status="failed", exit_code=2),
+            _DONE,
+            _notice(status="failed", exit_code=2),
+        ],
+        # A listing nests each command's record.
+        [
+            _ASKED,
+            AIMessage(content="", tool_calls=[{"name": "background_task", "args": {}, "id": "c"}]),
+            ToolMessage(
+                content=json.dumps(
+                    {
+                        "success": True,
+                        "tasks": [{"task_id": _TASK, "status": "completed", "exit_code": 0}],
+                    }
+                ),
+                tool_call_id="c",
+                name="background_task",
+            ),
+            _DONE,
+            _notice(),
+        ],
+        # Several notices queued behind one another, each read before.
+        [
+            _ASKED,
+            *_status_read(),
+            *_status_read(_OTHER_TASK, call_id="call-other"),
+            _DONE,
+            _notice(),
+            _notice(_OTHER_TASK),
+        ],
+    ],
+)
+async def test_a_run_for_notices_the_agent_already_read_ends_before_its_model_call(
+    monkeypatch: pytest.MonkeyPatch, messages: list[BaseMessage]
+) -> None:
+    backend, calls = _backend(monkeypatch, {}, LoopRules())
+
+    planned = await RunLoop(backend).before_model(_state(*messages))
+
+    assert planned.jump_to == "end"
+    assert planned.call is None
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "messages",
+    [
+        # Polled while it still ran: how it ended is news.
+        [_ASKED, *_status_read(status="running", exit_code=None), _DONE, _notice()],
+        # The launch's own record says only that it started.
+        [
+            _ASKED,
+            *_status_read(status="running", exit_code=None, tool="background_execute"),
+            _DONE,
+            _notice(),
+        ],
+        # Read as a success, but the notice reports a failure.
+        [_ASKED, *_status_read(), _DONE, _notice(status="failed", exit_code=1)],
+        # Read as failed with another exit code.
+        [
+            _ASKED,
+            *_status_read(status="failed", exit_code=1),
+            _DONE,
+            _notice(status="failed", exit_code=2),
+        ],
+        # Another command's record.
+        [_ASKED, *_status_read(_OTHER_TASK), _DONE, _notice()],
+        # One notice of two was never read.
+        [_ASKED, *_status_read(), _DONE, _notice(), _notice(_OTHER_TASK)],
+        # Code mode printed only part of the record.
+        [
+            _ASKED,
+            AIMessage(content="", tool_calls=[{"name": "eval", "args": {}, "id": "call-eval"}]),
+            ToolMessage(
+                content=f"<stdout>\n{_TASK} completed\n</stdout>",
+                tool_call_id="call-eval",
+                name="eval",
+            ),
+            _DONE,
+            _notice(),
+        ],
+        # The poll's result came back, but the run ended before the model was called on it.
+        [_ASKED, *_status_read(), _notice()],
+        # A person asks something alongside the notice.
+        [_ASKED, *_status_read(), _DONE, _notice(), HumanMessage(content="Now run the tests")],
+        # Another kind of system event, such as a monitored pull request's CI.
+        [_ASKED, *_status_read(), _DONE, _notice(sender="system:baby-sit")],
+        # An unread notice's run failed on the runtime's own reply, then a read one came.
+        [
+            _ASKED,
+            *_status_read(),
+            _DONE,
+            _notice(_OTHER_TASK),
+            AIMessage(
+                content="The model is unavailable.",
+                response_metadata={MODEL_FAILURE_REPLY_KEY: "outage"},
+            ),
+            _notice(),
+        ],
+        # The same after the step-limit marker.
+        [
+            _ASKED,
+            *_status_read(),
+            _DONE,
+            _notice(_OTHER_TASK),
+            AIMessage(content="Model call limits exceeded: run limit (25/25)"),
+            _notice(),
+        ],
+        # The same after any other AI message no model call wrote, such as a Slack move's.
+        [
+            _ASKED,
+            *_status_read(),
+            _DONE,
+            _notice(_OTHER_TASK),
+            AIMessage(content="Continuing on the web."),
+            _notice(),
+        ],
+        # An answer without usage can't be told from the runtime's own.
+        [_ASKED, *_status_read(), AIMessage(content="Deps are synced."), _notice()],
+    ],
+)
+async def test_a_run_with_anything_new_for_the_agent_goes_ahead(
+    monkeypatch: pytest.MonkeyPatch, messages: list[BaseMessage]
+) -> None:
+    backend, _calls = _backend(monkeypatch, {}, LoopRules())
+
+    planned = await RunLoop(backend).before_model(_state(*messages))
+
+    assert planned.jump_to is None
+    assert planned.call is not None
