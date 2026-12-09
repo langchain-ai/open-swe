@@ -2436,12 +2436,24 @@
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Other Usd",
             "type": "string"
+          },
+          "starts_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Starts At"
           }
         },
         "required": [
-          "day",
           "auto_usd",
-          "other_usd"
+          "other_usd",
+          "day"
         ],
         "title": "DailySpend",
         "type": "object"
@@ -3573,6 +3585,13 @@
             "title": "Days",
             "type": "array"
           },
+          "hours": {
+            "items": {
+              "$ref": "#/components/schemas/HourlySpend"
+            },
+            "title": "Hours",
+            "type": "array"
+          },
           "status": {
             "enum": [
               "ready",
@@ -3833,6 +3852,32 @@
           "authored_at"
         ],
         "title": "HistoryEntry",
+        "type": "object"
+      },
+      "HourlySpend": {
+        "properties": {
+          "auto_usd": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Auto Usd",
+            "type": "string"
+          },
+          "hour": {
+            "format": "date-time",
+            "title": "Hour",
+            "type": "string"
+          },
+          "other_usd": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Other Usd",
+            "type": "string"
+          }
+        },
+        "required": [
+          "auto_usd",
+          "other_usd",
+          "hour"
+        ],
+        "title": "HourlySpend",
         "type": "object"
       },
       "HumanReviewAvailability": {
@@ -12086,6 +12131,30 @@
     "/dashboard/api/analytics/gateway-spend/history": {
       "get": {
         "operationId": "api_gateway_spend_history_dashboard_api_analytics_gateway_spend_history_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "period",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "24h",
+                    "7d",
+                    "30d",
+                    "all"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Period"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -12096,6 +12165,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [

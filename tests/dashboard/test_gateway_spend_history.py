@@ -29,7 +29,7 @@ def history(monkeypatch):
     monkeypatch.setattr(
         gateway_history,
         "datetime",
-        Mock(wraps=datetime, now=Mock(return_value=datetime(2026, 12, 7, 15, tzinfo=UTC))),
+        Mock(wraps=datetime, now=Mock(return_value=datetime(2026, 12, 7, 15, 23, tzinfo=UTC))),
     )
     requests: list[httpx2.Request] = []
     return requests
@@ -107,13 +107,60 @@ async def test_daily_robin_spend_splits_auto_from_everything_else(
     assert again == result
     assert [request.url.path for request in history[2:]] == ["/sessions"]
 
+    _serve(
+        monkeypatch,
+        history,
+        points=[_point(TOTAL, "2026-12-07", 2.0)],
+    )
+    different = await GatewaySpendHistory.for_person(
+        gateway.DashboardPrincipal("github", "alice", user.id), "24h"
+    )
+    assert len(different.hours) == 25
+    assert different.hours[-1].hour == datetime(2026, 12, 7, 15, tzinfo=UTC)
+    assert different.hours[9].other_usd == Decimal("2.0")
+    assert not different.days
+    assert json.loads(history[4].content)["bucket_info"] == {
+        "start_time": "2026-12-06T15:23:00+00:00",
+        "end_time": "2026-12-07T15:23:00+00:00",
+        "stride": {"hours": 1},
+    }
+
     # Once LangSmith stops listing the project to them, what was kept is not served.
     _serve(monkeypatch, history, projects=[])
     revoked = await GatewaySpendHistory.for_person(
         gateway.DashboardPrincipal("github", "alice", user.id)
     )
     assert revoked.status == "unavailable"
-    assert [request.url.path for request in history[3:]] == ["/sessions"]
+    assert [request.url.path for request in history[5:]] == ["/sessions"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("period", "start_day", "count"), [("7d", "2026-11-30", 7), ("30d", "2026-11-07", 30)]
+)
+async def test_rolling_daily_buckets_keep_their_start_time(
+    monkeypatch, langsmith_users, history, period, start_day, count
+):
+    user = langsmith_users.add("alice")
+    _serve(
+        monkeypatch,
+        history,
+        points=[{"series_id": TOTAL, "timestamp": "2026-12-06T15:23:00Z", "value": 2.0}],
+    )
+    result = await GatewaySpendHistory.for_person(
+        gateway.DashboardPrincipal("github", "alice", user.id), period
+    )
+
+    bucket_info = json.loads(history[-1].content)["bucket_info"]
+    assert bucket_info == {
+        "start_time": f"{start_day}T15:23:00+00:00",
+        "end_time": "2026-12-07T15:23:00+00:00",
+        "stride": {"days": 1},
+    }
+    assert len(result.days) == count
+    assert result.days[0].starts_at == datetime.fromisoformat(bucket_info["start_time"])
+    assert result.days[-1].starts_at == datetime(2026, 12, 6, 15, 23, tzinfo=UTC)
+    assert result.days[-1].other_usd == Decimal("2.0")
 
 
 @pytest.mark.asyncio
@@ -177,3 +224,24 @@ async def test_no_workspace_to_read_is_unavailable(monkeypatch, langsmith_users,
     )
 
     assert result.status == "unavailable"
+
+
+@pytest.mark.asyncio
+async def test_all_time_includes_spend_before_last_30_days(monkeypatch, langsmith_users, history):
+    user = langsmith_users.add("alice")
+    _serve(
+        monkeypatch,
+        history,
+        projects=[{"id": "project-1", "start_time": "2026-08-01T13:20:00Z"}],
+        points=[_point(TOTAL, "2026-08-01", 3.0), _point(ROUTES, "2026-08-01", 2.0, "auto")],
+    )
+    result = await GatewaySpendHistory.for_person(
+        gateway.DashboardPrincipal("github", "alice", user.id), "all"
+    )
+    assert result.status == "ready"
+    assert result.days[0].auto_usd == Decimal("2.0")
+    assert result.days[0].other_usd == Decimal("1.0")
+    assert len(result.days) <= 30
+    assert (
+        json.loads(history[-1].content)["bucket_info"]["start_time"] == "2026-08-01T00:00:00+00:00"
+    )
