@@ -98,7 +98,7 @@ The backend never runs middleware around a model call; the only middleware objec
   Never add backend code for one plugin; grow that API (storage, GitHub, rooms, people, threads), checking both the installation's grant and the person's own access.
 - Prefer exposing UI write operations as authorized agent tools.
   Whenever adding or changing a setting, add or update its authorized agent tool alongside the UI, reusing the same validation and permission checks.
-  Keep the tool guidance and `openswe/resources/default_prompt.md` dashboard settings map current with those changes.
+  Keep the tool guidance and the dashboard settings map in `mda/skills/dashboard-ui-map/SKILL.md` current with those changes; keep that map out of `openswe/resources/default_prompt.md`.
   Destructive or sensitive actions may stay human-only.
   Prefer existing sandbox CLIs, such as the authenticated `gh`, over new tools.
 - Design new agent tools as fine-grained, Unix-style primitives: each does one thing and returns structured data that code mode can compose.
