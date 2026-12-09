@@ -95,6 +95,31 @@ async def test_thread_reads_and_writes_take_their_own_clients(
     ]
 
 
+async def test_reads_a_channel_owned_run(
+    mda: runtimes.MdaRuntime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if (
+            request.url.path != "/threads/channel-thread/runs/finished-run"
+            or request.headers.get("x-auth-scheme") != "langsmith"
+        ):
+            return httpx2.Response(404)
+        return httpx2.Response(
+            200,
+            json={
+                "run_id": "finished-run",
+                "status": "success",
+                "created_at": "2026-12-06T12:00:00Z",
+            },
+        )
+
+    monkeypatch.setattr(
+        runtimes, "pooled_transport", lambda *args, **kwargs: httpx2.MockTransport(handler)
+    )
+    run = await mda.run("channel-thread", "finished-run")
+    assert run is not None and run.status == "success"
+
+
 async def test_a_tenant_scoped_thread_is_written_in_its_tenant_as_its_sender(
     mda: runtimes.MdaRuntime, monkeypatch: pytest.MonkeyPatch
 ) -> None:

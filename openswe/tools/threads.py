@@ -1142,6 +1142,7 @@ async def _send_message(
     *,
     model_id: str | None,
     effort: str | None,
+    expect_result: bool,
 ) -> dict[str, Any]:
     # The dashboard's own send: a busy thread gets the message as a follow-up run queued
     # behind the live one, which the live run may take into its conversation.
@@ -1179,22 +1180,34 @@ async def _send_message(
     if isinstance(caller_thread_id, str) and caller_thread_id != thread_id:
         from openswe.slack.routed_work import RoutedWork
 
-        work = RoutedWork(caller_thread_id)
         try:
-            await work.track(thread_id)
-            await work.sync_slack_status()
+            # A steerable message reports when its queued run ends. If the live run takes
+            # it instead, the queued run reports nothing, and the live run can't yet be
+            # tied to the message.
+            await RoutedWork(caller_thread_id).hand_off(
+                thread_id, result.run_id if expect_result else None
+            )
         except Exception:
             logger.exception(
                 "Could not track routed thread progress",
                 extra={"origin_thread_id": caller_thread_id, "destination_thread_id": thread_id},
             )
-    return {
+    sent: dict[str, Any] = {
         "success": True,
         "mode": mode,
         "run_id": result.run_id,
         "recipient_thread_id": thread_id,
         "web_url": dashboard_thread_url(thread_id),
     }
+    if result.steered and expect_result:
+        sent["note"] = _STEERED_NOTE
+    return sent
+
+
+_STEERED_NOTE = (
+    "The thread is busy and may take this message into its current run. If it does, "
+    "no result comes back here: check with get_thread before telling the person it is done."
+)
 
 
 class _CommandResult(BaseModel):
@@ -1322,6 +1335,7 @@ async def manage_thread(
     model_id: str | None = None,
     effort: str | None = None,
     title: str | None = None,
+    expect_result: bool = True,
     state: Annotated[dict[str, Any] | None, InjectedState] = None,
 ) -> dict[str, Any]:
     """Implement the `manage_thread` tool."""
@@ -1345,6 +1359,8 @@ async def manage_thread(
     )
     if unexpected:
         return _failure(f"Unexpected arguments for {action}: {', '.join(unexpected)}")
+    if action != "send_message" and not expect_result:
+        return _failure("expect_result is only supported for send_message")
     if action == "admin_cancel" and not actor.admin:
         return _failure("Only workspace admins can cancel another user's thread")
     if action == "send_message":
@@ -1379,6 +1395,7 @@ async def manage_thread(
                 message or "",
                 model_id=model_id,
                 effort=effort,
+                expect_result=expect_result,
             )
         if action == "rename":
             try:
@@ -1508,6 +1525,7 @@ async def start_thread(
             ),
             repos=clean_repos,
             visibility="private" if visibility == "private" else "public",
+            handed_off_from=RunConfig.from_config(_config()).thread_id,
         )
     except HTTPException as exc:
         return _http_failure(exc)

@@ -1311,6 +1311,8 @@ async def test_manage_thread_rechecks_admin_cancel(monkeypatch: pytest.MonkeyPat
 async def test_manage_thread_sends_to_busy_thread_like_the_dashboard(
     monkeypatch: pytest.MonkeyPatch, result: dict[str, object], mode: str
 ) -> None:
+    from openswe.slack.routed_work import RoutedWork
+
     reply = json.dumps({"id": 1, "type": "success", "result": result}).encode()
     proxy = AsyncMock(return_value=(200, reply, "application/json"))
     monkeypatch.setattr(threads_tool, "_actor", AsyncMock(return_value=_actor()))
@@ -1320,6 +1322,13 @@ async def test_manage_thread_sends_to_busy_thread_like_the_dashboard(
         AsyncMock(return_value={"id": "thread-1", "planMode": False}),
     )
     monkeypatch.setattr(threads_tool, "proxy_dashboard_thread_commands", proxy)
+    monkeypatch.setattr(threads_tool, "_config", lambda: {"configurable": {"thread_id": "origin"}})
+    handed_off: list[tuple[str, str, str | None]] = []
+
+    async def hand_off(self: RoutedWork, destination: str, run_id: str | None) -> None:
+        handed_off.append((self.thread_id, destination, run_id))
+
+    monkeypatch.setattr(RoutedWork, "hand_off", hand_off)
 
     sent = await threads_tool.manage_thread("thread-1", "send_message", message="Continue")
 
@@ -1327,6 +1336,9 @@ async def test_manage_thread_sends_to_busy_thread_like_the_dashboard(
     assert sent["mode"] == mode
     assert sent["run_id"] == result["run_id"]
     assert sent["recipient_thread_id"] == "thread-1"
+    # A steerable message may still run on its own, so its queued run owes a report.
+    assert handed_off == [("origin", "thread-1", result["run_id"])]
+    assert ("note" in sent) is (mode == "steered")
 
 
 @pytest.mark.parametrize(
@@ -1539,6 +1551,37 @@ async def test_public_worker_can_only_reply_to_its_owners_relaying_private_threa
             "status_code": 403,
         }
         proxy.assert_not_awaited()
+
+
+async def test_start_thread_hands_its_first_run_off_to_the_calling_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openswe.slack.routed_work import RoutedWork
+    from openswe.threads import runs as thread_runs
+
+    monkeypatch.setattr(threads_tool, "_actor", AsyncMock(return_value=_actor()))
+    monkeypatch.setattr(threads_tool, "_config", lambda: {"configurable": {"thread_id": "origin"}})
+    monkeypatch.setattr(thread_runs, "_ensure_dashboard_github_token", AsyncMock())
+    monkeypatch.setattr(
+        thread_runs,
+        "create_dashboard_thread_record",
+        AsyncMock(return_value={"thread_id": "started", "metadata": {}}),
+    )
+    monkeypatch.setattr(thread_runs, "_build_dashboard_configurable", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        thread_runs, "dispatch_agent_run", AsyncMock(return_value={"run_id": "first-run"})
+    )
+    handed_off: list[tuple[str, str, str | None]] = []
+
+    async def hand_off(self: RoutedWork, destination: str, run_id: str | None) -> None:
+        handed_off.append((self.thread_id, destination, run_id))
+
+    monkeypatch.setattr(RoutedWork, "hand_off", hand_off)
+
+    started = await threads_tool.start_thread("Deflake", "Fix the flaky login test")
+
+    assert started["thread_id"] == "started"
+    assert handed_off == [("origin", "started", "first-run")]
 
 
 @pytest.mark.usefixtures("detail_client")

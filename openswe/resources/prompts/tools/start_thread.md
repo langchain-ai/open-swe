@@ -16,4 +16,4 @@ Dedicated review requests use the review tools instead.
 
 Returns `thread_id` and `dashboard_url`.
 Share the link.
-Check progress later with `get_thread`, and send follow-ups with `manage_thread`.
+When its first run ends, its outcome and final reply come back to this conversation on their own; use `get_thread` only to check progress sooner, and send follow-ups with `manage_thread`.

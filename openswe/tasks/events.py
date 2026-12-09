@@ -25,12 +25,17 @@ def finished_delivery_id(worker_thread_id: str, run_id: str) -> str:
 
 
 async def worker_result(
-    thread_id: str, run_id: str, status: str, payload: Mapping[str, object]
+    thread_id: str,
+    run_id: str,
+    status: str,
+    payload: Mapping[str, object],
+    *,
+    limit: int = _MAX_RESULT_CHARS,
 ) -> str:
     parsed = RunPayload.parse(payload)
     if status != "success":
-        return parsed.failure(status, _MAX_RESULT_CHARS)
-    if parsed.values is not None and (answer := parsed.values.answer(_MAX_RESULT_CHARS)):
+        return parsed.failure(status, limit)
+    if parsed.values is not None and (answer := parsed.values.answer(limit)):
         return answer
     invocation_id = parsed.metadata.invocation() if parsed.metadata is not None else None
     client = langgraph_client()
@@ -44,12 +49,12 @@ async def worker_result(
     )
     if history:
         state = StateSnapshot.model_validate(history[0])
-        if answer := state.values.answer(_MAX_RESULT_CHARS):
+        if answer := state.values.answer(limit):
             return answer
-    return "The invocation completed without a final answer. Inspect the worker thread for details."
+    return "The invocation completed without a final answer. Inspect the thread for details."
 
 
-async def _paused(thread_id: str, run_id: str) -> bool:
+async def paused_for_human(thread_id: str, run_id: str) -> bool:
     """Whether the run stopped for a person, which the server reports as a ``success``."""
     try:
         history = await langgraph_client().threads.get_history(
@@ -58,7 +63,7 @@ async def _paused(thread_id: str, run_id: str) -> bool:
     except Exception:
         # Reporting a paused run as finished beats losing a finished one's hand-off.
         logger.warning(
-            "Could not check whether a worker's run is waiting for a human",
+            "Could not check whether a run is waiting for a human",
             extra={"worker_thread_id": thread_id, "run_id": run_id},
             exc_info=True,
         )
@@ -88,7 +93,7 @@ async def worker_finished(
             extra={"worker_thread_id": thread_id, "run_id": run_id, "run_status": status},
         )
         return True
-    if status == "success" and await _paused(thread_id, run_id):
+    if status == "success" and await paused_for_human(thread_id, run_id):
         # Not finished: the run that resumes it reports, through its own webhook.
         logger.info(
             "A worker's run is waiting for a human",

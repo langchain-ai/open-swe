@@ -819,6 +819,22 @@ class MdaRuntime:
         response.raise_for_status()
         return MdaRun.model_validate(response.json())
 
+    async def run_checkpoint(self, thread_id: str, run_id: str) -> dict[str, JsonValue]:
+        """Read the newest root checkpoint written by this run."""
+        async with self.read_http as client:
+            response = await client.post(
+                f"/threads/{thread_id}/history",
+                json={
+                    "limit": 1,
+                    "metadata": {"run_id": run_id},
+                    "select": ["values.messages", "interrupts", "tasks"],
+                },
+                timeout=10.0,
+            )
+        response.raise_for_status()
+        history = response.json()
+        return _object.validate_python(history[0]) if history else {}
+
     async def recent_runs(
         self, thread_id: str, *, limit: int = 10, offset: int = 0
     ) -> list[MdaRun]:

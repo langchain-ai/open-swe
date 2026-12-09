@@ -43,8 +43,9 @@ from openswe.webhooks.event_log import (
 logger = logging.getLogger(__name__)
 
 type MultitaskStrategy = Literal["enqueue", "interrupt"]
-# ``sandbox`` is output a monitor the thread started in its sandbox emitted.
-type EventSource = WebhookSource | Literal["sandbox", "subscription_timeout"]
+# ``sandbox`` is output a monitor the thread started in its sandbox emitted; ``handoff``
+# reports how a run of another thread this one sent work to ended (``RoutedWork``).
+type EventSource = WebhookSource | Literal["sandbox", "subscription_timeout", "handoff"]
 
 _SYSTEM: SystemIdentity = {
     "id": "system:event-subscription",
@@ -173,7 +174,7 @@ class EventMatch(Base):
         cfg = RunConfig.from_config({"configurable": self.run_config})
         if cfg.thread_id != self.thread_id:
             return False
-        if self.source == "subscription_timeout":
+        if self.source in ("subscription_timeout", "handoff"):
             return True
         try:
             audience = EventAudience.model_validate(self.run_config.get("_event_audience"))
@@ -238,7 +239,7 @@ class EventMatch(Base):
     def sender(self) -> tuple[SystemIdentity, Surface]:
         if self.source == "sandbox":
             return _MONITOR_SYSTEM, "automation"
-        if self.source in ("robin", "human_review", "reviewer", "subscription_timeout"):
+        if self.source in ("robin", "human_review", "reviewer", "subscription_timeout", "handoff"):
             return _SYSTEM, "automation"
         return _SYSTEM, self.source
 

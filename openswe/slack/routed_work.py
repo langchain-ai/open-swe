@@ -1,14 +1,23 @@
 import asyncio
 import logging
 from collections.abc import Collection, Mapping, Sequence
+from typing import Self
+
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from openswe.database import postgres
 from openswe.message_queue import QueuedMessage
+from openswe.prompts import prompt
 from openswe.tasks.messages import TaskMessage
+from openswe.tasks.schemas import RunPayload, StateSnapshot, ThreadMetadata
 from openswe.tasks.store import SidebarTaskMembership, TaskMembership, sidebar_memberships
-from openswe.threads.runtimes import RUNTIMES
+from openswe.threads.index import IndexedThread
+from openswe.threads.runtimes import RUNTIMES, MdaRun
 from openswe.threads.store import THREADS
+from openswe.threads.summary import thread_is_private, thread_is_readable
+from openswe.trace_metadata import RunOrigin
 from openswe.utils.background_task_state import RUNNING_BACKGROUND_TASKS_KEY
+from openswe.utils.dashboard_links import dashboard_thread_url
 from openswe.utils.thread_pr_state import agent_thread_pr_state_lock
 
 logger = logging.getLogger(__name__)
@@ -16,7 +25,40 @@ logger = logging.getLogger(__name__)
 DESTINATIONS_KEY = "routed_work_destinations"
 ORIGINS_KEY = "routed_work_origins"
 ANSWERED_RUN_KEY = "routed_work_answered_run"
+HANDOFFS_KEY = "routed_work_handoffs"
 _WORKER_READS = 8
+# Messages a destination still owes a report on; the oldest give way, as a message whose
+# run never reports (one withdrawn before it started) would otherwise stay forever.
+_MAX_HANDOFFS = 20
+_MAX_REPORTED_CHARS = 4_000
+_MAX_REPORTED_PULL_REQUESTS = 10
+_OUTCOMES = {
+    "success": "succeeded",
+    "error": "failed",
+    "timeout": "timed out",
+    "interrupted": "was cancelled before it finished",
+}
+_WAITING = "stopped to wait for a person's input"
+
+
+class Handoff(BaseModel):
+    """A request owed a report by the run that handles it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    origin: str
+    run_id: str
+
+    @classmethod
+    def owed_by(cls, metadata: Mapping[str, object]) -> list[Self]:
+        raw = metadata.get(HANDOFFS_KEY)
+        owed: list[Self] = []
+        for item in raw if isinstance(raw, list) else []:
+            try:
+                owed.append(cls.model_validate(item))
+            except ValidationError:
+                logger.warning("Dropped an unreadable routed work handoff")
+        return owed
 
 
 class RoutedWork:
@@ -49,6 +91,91 @@ class RoutedWork:
             return
         await RoutedWork(destination).merge(ORIGINS_KEY, add=[self.thread_id])
         await self.merge(DESTINATIONS_KEY, add=[destination])
+
+    async def hand_off(self, destination: str, run_id: str | None) -> None:
+        """Track work this thread sent ``destination``: the run handling it reports back here."""
+        if self.thread_id == destination:
+            return
+        await self.track(destination)
+        if run_id:
+            await RoutedWork(destination).owe(Handoff(origin=self.thread_id, run_id=run_id))
+        await self.sync_slack_status()
+
+    async def owe(self, handoff: Handoff) -> None:
+        async with agent_thread_pr_state_lock(self.thread_id):
+            thread = await THREADS.get(self.thread_id)
+            if thread is None:
+                logger.warning("Routed thread is missing", extra={"thread_id": self.thread_id})
+                return
+            owed = [item for item in Handoff.owed_by(thread.metadata) if item != handoff]
+            owed = [*owed, handoff][-_MAX_HANDOFFS:]
+            await THREADS.update(
+                self.thread_id, metadata={HANDOFFS_KEY: [item.model_dump() for item in owed]}
+            )
+        # A run that ended before its handoff was saved never reports on its own.
+        try:
+            run = await RUNTIMES.mda_runtime.run(self.thread_id, handoff.run_id)
+        except Exception:
+            logger.warning(
+                "Could not check whether a routed run already ended",
+                extra={"destination_thread_id": self.thread_id, "run_id": handoff.run_id},
+                exc_info=True,
+            )
+            return
+        if run is not None and not run.active:
+            await self.report_back(run.run_id, run.status, {})
+
+    async def report_back(self, run_id: str, status: str, payload: Mapping[str, object]) -> None:
+        """Tell each thread that sent work this ended run handled how it ended."""
+        try:
+            thread = await THREADS.get(self.thread_id)
+            owed = Handoff.owed_by(thread.metadata) if thread is not None else []
+            if thread is None or not owed:
+                return
+            ended = _EndedRun(self.thread_id, run_id, status)
+            if await ended.taken():
+                return
+            handled = [handoff for handoff in owed if handoff.run_id == run_id]
+            if not handled:
+                return
+            report = await HandoffReport.of(thread, ended, payload)
+            reported: list[Handoff] = []
+            for handoff in handled:
+                try:
+                    await report.deliver(handoff.origin)
+                except Exception:
+                    # Still owed: a repeated completion webhook reports it again.
+                    logger.exception(
+                        "Could not report routed work to its origin",
+                        extra={
+                            "origin_thread_id": handoff.origin,
+                            "destination_thread_id": self.thread_id,
+                            "run_id": run_id,
+                        },
+                    )
+                else:
+                    reported.append(handoff)
+            await self.settle(reported)
+        except Exception:
+            logger.exception(
+                "Could not report routed work back",
+                extra={"destination_thread_id": self.thread_id, "run_id": run_id},
+            )
+
+    async def settle(self, handoffs: Collection[Handoff]) -> None:
+        if not handoffs:
+            return
+        async with agent_thread_pr_state_lock(self.thread_id):
+            thread = await THREADS.get(self.thread_id)
+            if thread is None:
+                return
+            owed = Handoff.owed_by(thread.metadata)
+            remaining = [item for item in owed if item not in handoffs]
+            if len(remaining) != len(owed):
+                await THREADS.update(
+                    self.thread_id,
+                    metadata={HANDOFFS_KEY: [item.model_dump() for item in remaining]},
+                )
 
     async def answered(self, run_id: str) -> None:
         try:
@@ -249,3 +376,163 @@ class RoutedWork:
                 "Could not settle routed Slack progress",
                 extra={"destination_thread_id": self.thread_id},
             )
+
+
+class _EndedRun:
+    """A destination thread's run that just ended, read from MDA at most once."""
+
+    def __init__(self, thread_id: str, run_id: str, status: str) -> None:
+        self.thread_id = thread_id
+        self.run_id = run_id
+        self.status = status
+        self._read = False
+        self._run: MdaRun | None = None
+
+    async def run(self) -> MdaRun | None:
+        if not self._read:
+            self._run = await RUNTIMES.mda_runtime.run(self.thread_id, self.run_id)
+            self._read = True
+        return self._run
+
+    async def taken(self) -> bool:
+        """Whether a live run took this queued one's message (MDA's steering): it ran nothing."""
+        if self.status != "interrupted":
+            return False
+        run = await self.run()
+        return run is not None and run.taken
+
+
+class HandoffReport:
+    """How a destination's run ended, as each thread that sent it work learns it."""
+
+    def __init__(
+        self,
+        destination: IndexedThread,
+        ended: _EndedRun,
+        outcome: str,
+        result: str,
+        cause: RunOrigin,
+    ) -> None:
+        self.destination = destination
+        self.ended = ended
+        self.outcome = outcome
+        self.result = result
+        self.cause = cause
+
+    @classmethod
+    async def of(
+        cls, destination: IndexedThread, ended: _EndedRun, payload: Mapping[str, object]
+    ) -> Self:
+        thread_id, run_id = destination.thread_id, ended.run_id
+        outcome = _OUTCOMES.get(ended.status, f"ended with status {ended.status}")
+        result = ""
+        try:
+            parsed = RunPayload.parse(payload)
+            if ended.status == "success":
+                result = parsed.values.answer(_MAX_REPORTED_CHARS) if parsed.values else ""
+                checkpoint = StateSnapshot.model_validate(
+                    await RUNTIMES.mda_runtime.run_checkpoint(thread_id, run_id)
+                )
+                if checkpoint.waiting:
+                    outcome = _WAITING
+                result = (
+                    result
+                    or checkpoint.values.answer(_MAX_REPORTED_CHARS)
+                    or (
+                        "The invocation completed without a final answer. Inspect the thread for details."
+                    )
+                )
+            else:
+                result = parsed.failure(ended.status, _MAX_REPORTED_CHARS)
+        except Exception:
+            logger.exception(
+                "Could not read a routed run's final reply",
+                extra={"destination_thread_id": thread_id, "run_id": run_id},
+            )
+            result = result or "Its final reply could not be read. Inspect the thread for details."
+        return cls(destination, ended, outcome, result, RunPayload.origin(payload))
+
+    @property
+    def pull_requests(self) -> list[str]:
+        metadata = self.destination.metadata
+        records = metadata.get("pull_requests")
+        urls = [
+            url
+            for record in (records if isinstance(records, list) else [])
+            if isinstance(record, dict) and isinstance(url := record.get("url"), str) and url
+        ]
+        legacy = metadata.get("pr_url")
+        if not urls and isinstance(legacy, str) and legacy:
+            urls.append(legacy)
+        return list(dict.fromkeys(urls))[-_MAX_REPORTED_PULL_REQUESTS:]
+
+    async def visible_from(self, origin: Mapping[str, object]) -> bool:
+        """Whether the origin may see this thread's work, as ``manage_thread`` would let it.
+
+        Only what the origin's owner may read, and a private thread only from that owner's
+        own private conversation. Owners are the pinned users the origin is woken as
+        (``recipient_config``), never the logins the metadata stores beside them.
+        """
+        origin_metadata = ThreadMetadata.model_validate(origin)
+        owner = await origin_metadata.owner_if_any()
+        destination = self.destination.metadata
+        if thread_is_private(destination):
+            if owner is None or not thread_is_private(origin):
+                return False
+            destination_owner = await ThreadMetadata.model_validate(destination).owner_if_any()
+            return destination_owner is not None and destination_owner.id == owner.id
+        try:
+            login = origin_metadata.owner_subject(owner) if owner is not None else None
+        except PermissionError:
+            return False
+        return thread_is_readable(destination, login)
+
+    async def content(self, origin: Mapping[str, object]) -> str:
+        shared = await self.visible_from(origin)
+        title = self.destination.metadata.get("title")
+        return prompt(
+            "threads/handoff-finished",
+            thread_id=self.destination.thread_id,
+            thread_url=dashboard_thread_url(self.destination.thread_id),
+            run_id=self.ended.run_id,
+            outcome=self.outcome,
+            title=title if shared and isinstance(title, str) else "",
+            pull_requests=self.pull_requests if shared else [],
+            result=self.result if shared else None,
+        )
+
+    async def deliver(self, origin: str) -> None:
+        """Wake ``origin`` with this report, at most once however often it is delivered."""
+        from fastapi import HTTPException
+        from langgraph_sdk.errors import NotFoundError
+
+        from openswe.tasks.service import recipient_config
+        from openswe.webhooks.event_matches import EventMatch
+        from openswe.webhooks.event_subscriptions import EventSubscription
+
+        extra = {
+            "origin_thread_id": origin,
+            "destination_thread_id": self.destination.thread_id,
+            "run_id": self.ended.run_id,
+        }
+        thread = await THREADS.get(origin)
+        if thread is None:
+            logger.info("Routed work origin is gone", extra=extra)
+            return
+        try:
+            config = await recipient_config(origin)
+        except HTTPException, NotFoundError, PermissionError:
+            logger.info("Routed work origin can no longer be woken", extra=extra, exc_info=True)
+            return
+        config["origin"] = self.cause.value
+        match = EventMatch(
+            thread_id=origin,
+            source="handoff",
+            delivery_id=f"handoff:{self.destination.thread_id}:{self.ended.run_id}",
+            content=await self.content(thread.metadata),
+            run_config=config,
+        )
+        async with postgres.session() as session:
+            recorded = await match.record(session)
+        if recorded:
+            await EventSubscription.deliver_to(origin, "enqueue")

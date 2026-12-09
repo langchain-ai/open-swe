@@ -570,11 +570,14 @@ async def start_dashboard_thread(
     systems: list[SystemIdentity] | None = None,
     run_metadata: dict[str, str] | None = None,
     run_configurable: dict[str, Any] | None = None,
+    handed_off_from: str | None = None,
 ) -> str:
     """Start a person's dashboard thread; the first repo is the one its sandbox opens in.
 
     ``context`` sends ``prompt`` as someone other than the person, such as a system.
     ``run_metadata`` and ``run_configurable`` are added to the first run's.
+    ``handed_off_from`` names the agent thread that started it, which its first run
+    reports back to.
     """
     identity = ThreadIdentity(login)
     if identity.user_id is not None and repos:
@@ -601,7 +604,7 @@ async def start_dashboard_thread(
     )
     thread_id = str(thread["thread_id"])
     client = langgraph_client()
-    await dispatch_agent_run(
+    run = await dispatch_agent_run(
         thread_id,
         prompt,
         {
@@ -615,6 +618,16 @@ async def start_dashboard_thread(
         metadata=run_metadata,
         client=client,
     )
+    if handed_off_from:
+        from openswe.slack.routed_work import RoutedWork
+
+        try:
+            await RoutedWork(handed_off_from).hand_off(thread_id, run["run_id"])
+        except Exception:
+            logger.exception(
+                "Could not track a started thread's handoff",
+                extra={"origin_thread_id": handed_off_from, "destination_thread_id": thread_id},
+            )
     return thread_id
 
 

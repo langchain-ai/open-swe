@@ -455,7 +455,10 @@ async def handle_run_completion(payload: dict[str, Any]) -> dict[str, str]:
             await Topic.PULL_REQUESTS.invalidate(key=pull_request)
         await _spend_changed(payload_metadata)
     if status in _TERMINAL_RUN_STATUSES:
-        await RoutedWork(thread_id).settle_origins()
+        routed = RoutedWork(thread_id)
+        if run_id:
+            await routed.report_back(run_id, str(status), payload)
+        await routed.settle_origins()
     if is_worker:
         await refresh_slack_background_status(thread_id)
         if status in _TERMINAL_FAILURE_STATUSES:
