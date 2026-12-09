@@ -261,7 +261,7 @@ class AppTabs {
         !route.searchParams.has("subagent") &&
         route.searchParams.get("draftFocused") !== "true" &&
         /^\/agents\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/?$/i.test(
-          route.pathname,
+          AppTabs.appPath(route.pathname),
         )
       ) {
         items.push({
@@ -289,7 +289,7 @@ class AppTabs {
     preferred?: Tab,
     standaloneOnly = false,
   ) {
-    const pathname = target.pathname.replace(/\/$/, "");
+    const pathname = AppTabs.appPath(target.pathname).replace(/\/$/, "");
     const id = AppTabs.threadId(pathname);
     if (!id) return undefined;
     const priority = [preferred, this.active, ...this.tabs];
@@ -332,7 +332,11 @@ class AppTabs {
         route.searchParams.get("draftFocused") !== "true"
       )
         return { tab };
-      route.pathname = pathname;
+      // A tab still loading navigates to focusHref, so it keeps its workspace prefix.
+      const prefix = loaded
+        ? ""
+        : route.pathname.slice(0, -AppTabs.appPath(route.pathname).length);
+      route.pathname = prefix + pathname;
       if (panes.length) route.searchParams.set("panes", panes.join(","));
       else route.searchParams.delete("panes");
       route.searchParams.delete("draftFocused");
@@ -347,8 +351,15 @@ class AppTabs {
     }
   }
 
+  /** `pathname` without the `/o/<workspace>/robin` prefix of workspace-scoped pages. */
+  static appPath(pathname: string): string {
+    return pathname.replace(/^\/o\/[^/]+\/robin(?=\/)/, "");
+  }
+
   static threadId(pathname: string): string | undefined {
-    const id = /^\/agents\/([a-z0-9_-]+)\/?$/i.exec(pathname)?.[1];
+    const id = /^\/agents\/([a-z0-9_-]+)\/?$/i.exec(
+      AppTabs.appPath(pathname),
+    )?.[1];
     if (
       id &&
       ![

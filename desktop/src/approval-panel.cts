@@ -1,5 +1,6 @@
 import path from "node:path";
 import { type View, type WebContents, WebContentsView } from "electron";
+import { AppTabs } from "./tabs.cjs";
 
 type Decision = "deny" | "once" | "grant";
 
@@ -222,7 +223,9 @@ class ApprovalPanel {
         !this.scope
       )
         return false;
-      const match = route.pathname.match(/^\/agents\/([^/]+)\/?$/);
+      const match = AppTabs.appPath(route.pathname).match(
+        /^\/agents\/([^/]+)\/?$/,
+      );
       return Boolean(
         match && decodeURIComponent(match[1]) === request.threadId,
       );

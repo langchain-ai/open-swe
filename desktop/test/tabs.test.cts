@@ -271,14 +271,18 @@ test("finding a thread prefers an existing split and keeps its layout on focus",
 test("findThread uses only rendered panes and preserves a requested subagent during load", () => {
   const { tabs } = harness();
   const tab = tabs.add();
-  const pending = () => "robin://app/agents/a?panes=bad%2Fid,a,a,b,c,d";
+  const pending = () =>
+    "robin://app/o/ws/robin/agents/a?panes=bad%2Fid,a,a,b,c,d";
   const match = tabs.findThread(
     new URL("robin://app/agents/b?subagent=call-1"),
     pending,
   );
   assert.equal(match?.tab, tab);
   assert.equal(match?.loaded, false);
-  assert.equal(match?.focusHref, "/agents/b?panes=a%2Cb%2Cc&subagent=call-1");
+  assert.equal(
+    match?.focusHref,
+    "/o/ws/robin/agents/b?panes=a%2Cb%2Cc&subagent=call-1",
+  );
   assert.equal(
     tabs.findThread(new URL("robin://app/agents/d"), pending),
     undefined,

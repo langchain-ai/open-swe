@@ -85,7 +85,9 @@ class PanelHarness {
         __dirname: __dirname + "/../build",
         URL,
         require: (name: string) =>
-          name === "electron" ? { WebContentsView: PanelView } : require(name),
+          name === "electron"
+            ? { WebContentsView: PanelView }
+            : require(name.replace(/^\.\//, "../build/")),
       },
     );
     const { ApprovalPanel } = module.exports as {
@@ -315,12 +317,14 @@ test("exact encoded thread routes gate display; Later and expiry preserve queue 
     "/agents/thread%20name/plan",
     "/agents/settings",
     "/agents/thread%ZZname",
+    "/o/ws/robin/agents/thread%20name/plan",
   ]) {
     harness.window.url = "open-swe://app" + url;
     harness.panel.setThread("thread name", harness.bounds);
     assert.equal(harness.window.views.size, 0);
   }
-  harness.window.url = "open-swe://app/agents/thread%20name?view=chat";
+  harness.window.url =
+    "open-swe://app/o/ws/robin/agents/thread%20name?view=chat";
   harness.panel.sync();
   harness.window.current().webContents.choose(request.id, "later");
   assert.equal(harness.window.views.size, 0);
