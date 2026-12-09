@@ -213,6 +213,9 @@ class ValidationEvidence:
             "run_attempt": run_attempt,
             "tested_sha": request.candidate_sha,
         }
-        if await self.repo.artifact_json(artifact.id, "result.json") != expected:
+        result = await self.repo.artifact_json(artifact.id, "result.json")
+        if request.coverage_source_attempt_id is not None and not result.pop("exempt_suites", None):
+            raise InvalidValidation("Missing coverage dispatch evidence")
+        if result != expected:
             raise InvalidValidation("Validation artifact does not match the candidate and attempt")
         return {**expected, "artifact_id": artifact.id, "job_ids": [job.id for job in jobs]}

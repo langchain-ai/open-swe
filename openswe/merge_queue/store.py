@@ -199,6 +199,7 @@ class NativeWork:
         if (
             not self.members
             or self.test_exception is not None
+            or self.request.coverage_source_attempt_id is not None
             or self.attempt.state not in {"running", "succeeded"}
         ):
             return None
@@ -613,6 +614,7 @@ class MergeQueue(Record):
         main_advance_from: str | None = None,
         equivalent_candidates: tuple[str, str] | None = None,
         recovery_enabled: bool = False,
+        allow_test_exceptions: bool = False,
     ) -> NativeWork | None:
         configured = policy
         async with self._locked(lease) as (session, queue, now):
@@ -836,6 +838,36 @@ class MergeQueue(Record):
                 return None
             validation = policy.validation
             assert validation is not None
+            coverage_source_attempt_id = None
+            if (
+                attempts
+                and attempts[-1].state == "failed"
+                and allow_test_exceptions
+                and members
+                and validation.suite == "services"
+            ):
+                previous = await session.scalar(
+                    select(Evidence.reference).where(
+                        Evidence.attempt_id == attempts[-1].id, Evidence.key == "native-request"
+                    )
+                )
+                if (
+                    previous is not None
+                    and previous.get("coverage_source_attempt_id") is None
+                    and await session.scalar(
+                        select(Decision.id)
+                        .where(
+                            Decision.batch_id == batch.id,
+                            Decision.plan["kind"].astext == "native-recovery",
+                            Decision.plan["status"].astext == "applied",
+                            Decision.plan["proposal"]["action"].astext == "defer",
+                            Decision.plan["proposal"]["attempt_id"].astext == str(attempts[-1].id),
+                        )
+                        .limit(1)
+                    )
+                    is not None
+                ):
+                    coverage_source_attempt_id = attempts[-1].id
             batch.base_sha = snapshot.main_sha
             if attempts:
                 batch.policy = {**batch.policy, "superseded_attempts": attempts[-1].number}
@@ -859,6 +891,7 @@ class MergeQueue(Record):
                 candidate_sha=candidate.head_sha,
                 workflow_sha=batch.base_sha,
                 dispatch_actor_id=validation.dispatch_actor_id,
+                coverage_source_attempt_id=coverage_source_attempt_id,
             )
             await self._save_evidence(
                 session, attempt, "native-request", request.model_dump(mode="json")
@@ -1013,6 +1046,37 @@ class MergeQueue(Record):
             if not await self._unbound_running(session, batch, attempt):
                 return False
             await session.delete(attempt)
+            return True
+
+    async def fallback_to_full_validation(
+        self, work: NativeWork, lease: Lease, *, status: int
+    ) -> bool:
+        async with self._locked(lease) as (session, _, _):
+            attempt = await self._attempt(session, work.attempt.id)
+            batch = await self._batch(session, attempt.batch_id)
+            if not await self._unbound_running(session, batch, attempt):
+                return False
+            request = await session.scalar(
+                select(Evidence).where(
+                    Evidence.attempt_id == attempt.id, Evidence.key == "native-request"
+                )
+            )
+            if (
+                work.request.coverage_source_attempt_id is None
+                or request is None
+                or request.reference != work.request.model_dump(mode="json")
+            ):
+                return False
+            await self._save_evidence(
+                session,
+                attempt,
+                "coverage-refused",
+                {"status": status, "request": request.reference},
+            )
+            request.reference = work.request.model_copy(
+                update={"coverage_source_attempt_id": None}
+            ).model_dump(mode="json")
+            await self._save_evidence(session, attempt, "dispatch-policy-deferred", {})
             return True
 
     async def retire_outdated_run_attempt(self, work: NativeWork, lease: Lease) -> bool:
@@ -2279,6 +2343,13 @@ class MergeQueue(Record):
                     raise ValueError(
                         "Workflow exceptions require enabled policy and a failed attempt"
                     )
+                request = await session.scalar(
+                    select(Evidence.reference).where(
+                        Evidence.attempt_id == attempt.id, Evidence.key == "native-request"
+                    )
+                )
+                if request and request.get("coverage_source_attempt_id"):
+                    raise ValueError("A replacement with coverage exceptions must pass validation")
                 run = await session.scalar(
                     select(Evidence).where(
                         Evidence.attempt_id == attempt.id, Evidence.key == "validation-run"
@@ -2393,10 +2464,12 @@ class MergeQueue(Record):
             }
             survivors = [entry for entry in entries if entry.id in original]
             if error is None:
+                cutoff = max((entry.position for entry in survivors), default=0)
                 target = [
                     entry
                     for entry in entries
-                    if entry.id in removed_ids or entry.pull.number in removed_numbers
+                    if entry.id in removed_ids
+                    or (entry.position <= cutoff and entry.pull.number in removed_numbers)
                 ]
                 if (
                     saved.status != "applying"

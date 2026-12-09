@@ -290,7 +290,7 @@ class DispatchGateway:
                     retry_signature.encode(),
                     response.headers.get("X-Merge-Queue-Retry-Signature", "").encode(),
                 ):
-                    if delivery == 2:
+                    if contract.coverage_source_attempt_id is not None or delivery == 2:
                         raise DispatchRejected(503)
                     await asyncio.sleep(1)
                     continue

@@ -155,6 +155,7 @@ class NativeQueueRuntime:
                 repo, snapshot, previous, main_advance
             ),
             recovery_enabled=config.recovery is not None,
+            allow_test_exceptions=config.allow_test_exceptions,
         )
         if work is None:
             return
@@ -194,6 +195,12 @@ class NativeQueueRuntime:
             except DispatchRejected as exc:
                 if work.rerun:
                     await queue.abandon_rerun(work, lease)
+                    return
+                if (
+                    work.request.coverage_source_attempt_id is not None
+                    and exc.status in {422, 503}
+                    and await queue.fallback_to_full_validation(work, lease, status=exc.status)
+                ):
                     return
                 if exc.status == 409 and await self._discard_outdated_dispatch(
                     queue, repo, work, lease
@@ -244,7 +251,12 @@ class NativeQueueRuntime:
                     work,
                     {
                         "error": str(exc),
-                        **({"rerunnable": True} if isinstance(exc, FailedValidation) else {}),
+                        **(
+                            {"rerunnable": True}
+                            if isinstance(exc, FailedValidation)
+                            and work.request.coverage_source_attempt_id is None
+                            else {}
+                        ),
                     },
                     lease,
                     succeeded=False,

@@ -2993,8 +2993,13 @@ class TestNativeRecovery:
         bind: bool = True,
         allow_main_advance: bool = False,
         rerunnable: bool = False,
+        coverage: bool = False,
     ) -> tuple[QueuePolicy, Lease, User, NativeQueueSnapshot, NativeWork, RecoveryProposal]:
         policy, lease, operator = await enable_native_validation(queue)
+        if coverage:
+            policy = policy.model_copy(
+                update={"validation": ValidationPolicy(dispatch_actor_id=123, suite="services")}
+            )
         snapshot = native_snapshot((1, 2, 3, 4, 5, 6))
         work = await queue.prepare_native_validation(
             snapshot,
@@ -3730,10 +3735,20 @@ class TestNativeRecovery:
 
     @pytest.mark.parametrize(
         "outcome",
-        ["removed", "still_present", "deadline", "requeued", "survivor_changed", "timeout"],
+        [
+            "removed",
+            "still_present",
+            "deadline",
+            "requeued",
+            "requeued_inside",
+            "survivor_changed",
+            "timeout",
+        ],
     )
     async def test_crashed_deferral_reconciles_without_removing_twice(self, queue, outcome):
-        policy, lease, _, snapshot, work, proposal = await self.failed(queue)
+        policy, lease, _, snapshot, work, proposal = await self.failed(
+            queue, coverage=outcome == "removed", allow_main_advance=outcome == "removed"
+        )
         proposal = proposal.model_copy(
             update={
                 "action": "defer",
@@ -3747,11 +3762,13 @@ class TestNativeRecovery:
         after = native_snapshot((1, 3, 4, 5, 6))
         if outcome in {"still_present", "deadline"}:
             after = snapshot
-        elif outcome == "requeued":
-            after = native_snapshot((1, 3, 4, 5, 6, 2))
+        elif outcome.startswith("requeued"):
+            numbers = (1, 3, 4, 5, 6, 2) if outcome == "requeued" else (1, 2, 3, 4, 5, 6)
+            after = native_snapshot(numbers)
             assert after.queue is not None
             nodes = list(after.queue.entries.nodes)
-            nodes[-1] = nodes[-1].model_copy(update={"id": "new-entry-2"})
+            index = numbers.index(2)
+            nodes[index] = nodes[index].model_copy(update={"id": "new-entry-2"})
             after = after.model_copy(
                 update={
                     "queue": after.queue.model_copy(
@@ -3808,14 +3825,37 @@ class TestNativeRecovery:
         status = history.decisions[0].plan["status"]
         if outcome == "removed":
             assert status == "applied"
-            replacement = await restarted.prepare_native_validation(
-                after, 600, lease, policy=policy, trust="trusted-policy"
+            runner.config = Mock(
+                spec=QueueConfiguration,
+                native_trust="trusted-policy",
+                policy=policy,
+                sync_workflow_policy=False,
+                allow_main_advance=True,
+                allow_test_exceptions=True,
+                workflow_digest=None,
+                recovery=None,
             )
-            assert replacement is not None and replacement.dispatch
-            assert replacement.batch.id == work.batch.id
+            runner.dispatcher = Mock(spec=DispatchGateway)
+            runner.dispatcher.dispatch.side_effect = [DispatchRejected(503), None]
+            runner._timeout = AsyncMock(return_value=600)
+            repo.validation_source_digest = AsyncMock(return_value="digest")
+            repo.merge_base = AsyncMock(return_value=snapshot.main_sha)
+            after = native_snapshot((1, 3, 4, 5, 6), main="d" * 40)
+            await runner._validate(restarted, repo, after, lease)
+            await runner._validate(restarted, repo, after, lease)
+            coverage, full = (call.args[0] for call in runner.dispatcher.dispatch.await_args_list)
+            assert coverage.coverage_source_attempt_id == work.attempt.id
+            assert full == coverage.model_copy(update={"coverage_source_attempt_id": None})
+            replacement = (await restarted.native_validation_history(lease))[0]
+            assert replacement.request == full
             assert replacement.batch.deadline == work.batch.deadline
-            assert replacement.request.candidate_sha == list(after.candidates)[1]
-            assert replacement.request.attempt_id != work.request.attempt_id
+            history = await restarted.history(work.batch.id)
+            assert next(
+                row.reference for row in history.evidence if row.key == "coverage-refused"
+            ) == {
+                "status": 503,
+                "request": coverage.model_dump(mode="json"),
+            }
             await restarted.finish_native_validation(
                 replacement, {"error": "second failure"}, lease, succeeded=False
             )
@@ -3831,15 +3871,23 @@ class TestNativeRecovery:
                 second, "recovery-thread", after, lease, trust="trusted-policy"
             )
             await restarted.start_native_deferral(decision, after, lease)
-            remaining = native_snapshot((1, 4, 5, 6))
+            remaining = native_snapshot((1, 4, 5, 6), main=after.main_sha)
             assert (
                 await restarted.settle_native_deferral(decision, remaining, lease)
             ).status == "applied"
             final = await restarted.prepare_native_validation(
-                remaining, 600, lease, policy=policy, trust="trusted-policy"
+                remaining,
+                600,
+                lease,
+                policy=policy,
+                trust="trusted-policy",
+                allow_main_advance=True,
+                main_advance_from=after.main_sha,
             )
             assert final is not None and final.attempt.number == 3
             assert final.batch.deadline == work.batch.deadline
+        elif outcome == "requeued":
+            assert status == "applied"
         else:
             assert status == "escalated"
             assert (await restarted.snapshot(limit=1))[0]

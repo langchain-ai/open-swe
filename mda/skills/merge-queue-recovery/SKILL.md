@@ -18,12 +18,16 @@ When a validation run fails, investigate (below), then take the first row that m
 
 | Failure | Action |
 | --- | --- |
-| The batch caused it: a code regression, a test a batch PR added or changed, or a build, lint, typecheck or migration failure from batch code | Dequeue the culprit PRs (`defer`). The survivors get a new full run. |
+| The batch caused it: a code regression, a test a batch PR added or changed, or a build, lint, typecheck or migration failure from batch code | Dequeue the culprit PRs (`defer`). The survivors get a fresh run. Where coverage exceptions are enabled and the old run shows a suite had successful jobs and no unsuccessful outcomes, the check may list that suite as not rerun. |
 | A pre-existing test failed (flaky or already broken on main), no batch PR touched the test or the code it covers, and it is the only failure | Quarantine the test, then `retry` to rerun the failed suite. |
 | Transient infrastructure with no test identity, such as a runner, network, registry or quota error | `retry` once. |
 | Anything else | Greenlight the batch (`except_tests`), stating what failed and what did not run. |
 
 A passing workflow needs nothing; the batch merges on its own.
+
+If a replacement with coverage exceptions fails, `retry` starts a fresh full validation run; it cannot rerun just the failed suite.
+Do not use `except_tests` on the coverage replacement.
+Only reconsider greenlighting after a full run fails and policy allows it.
 
 `retry` reruns only the failed suite in the same GitHub run when the members are unchanged, the candidate and base are unchanged or followed a compatible advance of main (same PRs and heads, unchanged validation sources), and every failed job belongs to one rerun-eligible suite with smoke passing.
 Otherwise, or if the gateway refuses the rerun, the controller starts a new run within the attempt budget and original deadline.
@@ -35,7 +39,8 @@ Investigate the new failure:
 
 - If the quarantined test failed again, check whether the attempt's quarantine snapshot included it and report any mismatch.
 - If the new failure shows the batch caused it, dequeue the culprit.
-- Otherwise greenlight.
+- Otherwise greenlight only if the failed run was full validation and policy allows it.
+  If `except_tests` is unavailable and no safe recovery action remains, escalate.
 
 If a high-confidence pre-existing flake is not the only failure, still quarantine it, then decide the remaining failures with the table.
 

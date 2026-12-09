@@ -19,7 +19,11 @@ from openswe.merge_queue.dispatch import (
     WorkflowPolicyMismatch,
 )
 from openswe.merge_queue.recovery import RecoveryMember, RecoverySettings
-from openswe.merge_queue.validation_contract import ValidationPolicy, ValidationRequest
+from openswe.merge_queue.validation_contract import (
+    SERVICE_JOBS,
+    ValidationPolicy,
+    ValidationRequest,
+)
 
 
 @pytest.mark.parametrize("fault", [None, "signature", "replay"])
@@ -74,9 +78,9 @@ async def test_workflow_policy_requires_fresh_authenticated_response(monkeypatch
         (503, "always"),
     ],
 )
-@pytest.mark.parametrize("rerun", [False, True])
+@pytest.mark.parametrize("kind", ["full", "rerun", "coverage"])
 async def test_dispatch_retries_only_authenticated_preflight_failures(
-    monkeypatch: pytest.MonkeyPatch, status: int, retry: str, rerun: bool
+    monkeypatch: pytest.MonkeyPatch, status: int, retry: str, kind: str
 ) -> None:
     sent: list[httpx2.Request] = []
     secret = "s" * 32
@@ -88,6 +92,19 @@ async def test_dispatch_retries_only_authenticated_preflight_failures(
         workflow_sha="b" * 40,
         dispatch_actor_id=123,
     )
+    rerun = kind == "rerun"
+    if kind == "coverage":
+        if retry == "once":
+            retry = "always"
+        contract = ValidationRequest.model_validate(
+            {
+                **contract.model_dump(),
+                "version": 2,
+                "base_sha": contract.workflow_sha,
+                "expected_jobs": SERVICE_JOBS,
+                "coverage_source_attempt_id": uuid7(),
+            }
+        )
     deadline = datetime.now(UTC) + timedelta(minutes=5)
 
     def handle(request: httpx2.Request) -> httpx2.Response:
@@ -130,7 +147,7 @@ async def test_dispatch_retries_only_authenticated_preflight_failures(
             else RuntimeError
         ):
             await gateway.dispatch(contract, deadline, rerun=rerun)
-    assert len(sent) == {"once": 2, "always": 3}.get(retry, 1)
+    assert len(sent) == (1 if kind == "coverage" else {"once": 2, "always": 3}.get(retry, 1))
     assert all(request.content == sent[0].content for request in sent)
 
 
