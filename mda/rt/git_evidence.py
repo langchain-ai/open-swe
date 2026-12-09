@@ -22,8 +22,8 @@ Nothing waits for a fingerprint but a tool that may change a checkout, and only 
 
 A turn whose work names no repo, nor started in just one checkout, is labeled with what
 the thread's latest turn that did name one worked on (``GIT_KEY`` in the run's state),
-so a follow-up's cost counts toward that turn's pull request; failing that, the catalog's
-repo labels it. The run's end gathers the turn's final evidence once (``TurnGit.finish``),
+so a follow-up's cost counts toward that turn's pull request; failing that, the trace
+names no repo, unless the run reviews a pull request, whose repo the catalog names. The run's end gathers the turn's final evidence once (``TurnGit.finish``),
 for both its trace and that record, and waits for it at most ``FINISH_WAIT``.
 """
 

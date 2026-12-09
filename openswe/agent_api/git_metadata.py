@@ -21,11 +21,15 @@ _pull_requests: ContextVar[list[PullRequestHead] | None] = ContextVar(
 )
 
 
-def trace_actor(config: RunnableConfig) -> dict[str, JsonValue]:
-    """Who the turn's git work is credited to, plus the thread's repo until the turn's
-    own work, or failing that the thread's latest turn with git work, names one."""
+def trace_actor(config: RunnableConfig, *, reviews: bool) -> dict[str, JsonValue]:
+    """Who the turn's git work is credited to, plus, for a run that ``reviews`` a pull
+    request, that pull request's repo until the turn's own work names one.
+
+    Any other run's repo is only where the thread was routed, which says nothing of what
+    the turn worked on, so its trace names a repo only once the turn's git work, or the
+    thread's latest turn with git work, does."""
     metadata: dict[str, JsonValue] = {"ls_repo_provider": "github"}
-    if repo := RunConfig.from_config(config).repo_full_name:
+    if reviews and (repo := RunConfig.from_config(config).repo_full_name):
         metadata["ls_git_repo"] = repo
     for key in BILLING_FIELDS:
         value = config.get("metadata", {}).get(key)

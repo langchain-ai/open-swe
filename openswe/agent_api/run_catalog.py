@@ -422,7 +422,7 @@ class RunCatalog:
         return catalog.model_copy(
             update={
                 "trace_metadata": {
-                    **trace_actor(self.config),
+                    **trace_actor(self.config, reviews=self.kind.reviews),
                     **({"feature_flags": self.feature_flags} if self.feature_flags else {}),
                     "origin": RunOrigin.resolve(
                         metadata.get("origin"),

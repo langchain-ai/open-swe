@@ -147,7 +147,7 @@ async def test_a_turn_without_git_work_carries_the_threads_latest_work(
         state.update(await git.carried_update())
         return found
 
-    # A thread with no git work yet leaves the catalog's repo alone.
+    # A thread with no git work yet names no repo.
     assert await turn() == {}
     worked = await turn(
         PullRequestHead(repo="org/first", branch="first/head"),

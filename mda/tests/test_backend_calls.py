@@ -2389,6 +2389,76 @@ async def test_a_turn_without_git_work_carries_the_pair_a_late_scan_gave_the_las
     assert saved.values["open_swe_git"] == {"repo": "org/actual", "branch": "feature"}
 
 
+async def test_a_turn_with_no_git_evidence_names_no_repo_until_one_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
+    monkeypatch.setattr("rt.middleware.run_id", lambda: "run-1")
+    # An agent run's catalog names who the work is credited to, never a repo.
+    backend = _run_backend(
+        invocation_id="turn",
+        catalog=Catalog(inbox=_INBOX, trace_metadata={"ls_repo_provider": "github"}),
+    )
+    metadata = TurnGit.metadata
+    found: list[PullRequestHead] = []
+
+    async def opened(self: TurnGit) -> dict[str, JsonValue]:
+        self.found_pull_requests(found, 1)
+        return await metadata(self)
+
+    monkeypatch.setattr(TurnGit, "metadata", opened)
+
+    async def phase(name: str, body: dict[str, JsonValue]) -> BaseModel:
+        return Inbox() if name == "inbox" else PhaseResult()
+
+    _answering(monkeypatch, backend, phase)
+    client = MagicMock(spec=Client)
+    labeled: dict[object, Mapping[str, object]] = {}
+
+    def update(run_id: object, **kwargs: object) -> None:
+        labeled[run_id] = _run_metadata(kwargs)
+
+    client.update_run.side_effect = update
+    graph = create_agent(
+        model=FakeListChatModel(responses=["hi", "done", "noted"]),
+        middleware=[BackendRunMiddleware(backend)],
+        checkpointer=InMemorySaver(),
+    )
+    config: RunnableConfig = {
+        "configurable": {"thread_id": "no-guess"},
+        "callbacks": [LangChainTracer(client=client, project_name="test")],
+        "metadata": {"invocation_id": "turn"},
+    }
+    turns: list[tuple[set[object], set[tuple[object, object]]]] = []
+    for message, heads in [
+        ("hello", []),
+        ("open a pull request", [PullRequestHead(repo="org/actual", branch="feature")]),
+        ("thanks", []),
+    ]:
+        found[:] = heads
+        labeled.clear()
+        with tracing_context(enabled=True):
+            await graph.ainvoke({"messages": [("user", message)]}, config)
+        await backend.run.trace.ended()
+        turns.append(
+            (
+                {sent.get("ls_repo_provider") for sent in labeled.values()},
+                {
+                    (sent["ls_git_repo"], sent.get("ls_git_branch"))
+                    for sent in labeled.values()
+                    if "ls_git_repo" in sent
+                },
+            )
+        )
+
+    assert turns == [
+        ({"github"}, set()),
+        ({"github"}, {("org/actual", "feature")}),
+        # The thread's latest git work still labels a follow-up without any.
+        ({"github"}, {("org/actual", "feature")}),
+    ]
+
+
 async def test_an_operation_code_mode_calls_is_reported_under_its_eval_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

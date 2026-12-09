@@ -1447,7 +1447,7 @@ async def test_mda_catalog_leaves_integrations_and_code_mode_to_mda(
     assert metadata["feature_flags"]["instance"]["model_routing_enabled"] is True
     assert metadata["feature_flags"]["instance"]["model_routing_split"] is False
     assert "personal" not in metadata["feature_flags"]
-    assert metadata["ls_git_repo"] == "acme/widgets"
+    assert "ls_git_repo" not in metadata
     # Traces split by the thread's visibility.
     assert metadata["visibility"] == "private"
     # The trace records the model its person picked, and the experiment's tier.
