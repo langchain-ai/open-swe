@@ -163,7 +163,7 @@ async def test_title_persistence_failure_is_bounded_and_logged(
             cancelled.set()
 
     monkeypatch.setattr(threads, "update", fail_update)
-    monkeypatch.setattr("openswe.thread_title.TITLE_GENERATION_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr("openswe.thread_title.TITLE_PERSISTENCE_TIMEOUT_SECONDS", 0.01)
     await asyncio.wait_for(
         generate_and_store_thread_title(
             thread_id="thread-123",

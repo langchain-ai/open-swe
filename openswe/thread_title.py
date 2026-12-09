@@ -28,7 +28,9 @@ logger = logging.getLogger(__name__)
 MAX_TITLE_INPUT_CHARS = 8_000
 TITLE_GENERATION_MAX_TOKENS = 256
 ANTHROPIC_TITLE_GENERATION_MAX_TOKENS = 1024
-TITLE_GENERATION_TIMEOUT_SECONDS = 10
+TITLE_REQUEST_TIMEOUT_SECONDS = 60.0
+TITLE_REQUEST_MAX_RETRIES = 1
+TITLE_PERSISTENCE_TIMEOUT_SECONDS = 10
 _background_tasks: set[asyncio.Task[None]] = set()
 _inflight_thread_ids: set[str] = set()
 
@@ -138,35 +140,32 @@ async def generate_and_store_thread_title(
         "run_name": "thread-title",
         "metadata": {"thread_id": thread_id},
     }
-    async with asyncio.timeout(TITLE_GENERATION_TIMEOUT_SECONDS):
-        try:
-            structured = model.with_structured_output(_ThreadTitle)
-            result = await structured.ainvoke(messages, config=config)
-        except OutputParserException, ValidationError:
-            logger.warning(
-                "Thread title extraction failed; retrying as text",
-                extra={"thread_id": thread_id},
-                exc_info=True,
-            )
-            response = await model.ainvoke(
-                [
-                    SystemMessage(
-                        content=style.system_prompt + "\n\n" + prompt("thread-title-plain")
-                    ),
-                    HumanMessage(content=title_input),
-                ],
-                config=config,
-            )
-            title = style.normalize(response.text)
-        else:
-            if not isinstance(result, _ThreadTitle):
-                return
-            title = style.normalize(result.title)
+    try:
+        structured = model.with_structured_output(_ThreadTitle)
+        result = await structured.ainvoke(messages, config=config)
+    except OutputParserException, ValidationError:
+        logger.warning(
+            "Thread title extraction failed; retrying as text",
+            extra={"thread_id": thread_id},
+            exc_info=True,
+        )
+        response = await model.ainvoke(
+            [
+                SystemMessage(content=style.system_prompt + "\n\n" + prompt("thread-title-plain")),
+                HumanMessage(content=title_input),
+            ],
+            config=config,
+        )
+        title = style.normalize(response.text)
+    else:
+        if not isinstance(result, _ThreadTitle):
+            return
+        title = style.normalize(result.title)
     if not title:
         return
 
     try:
-        async with asyncio.timeout(TITLE_GENERATION_TIMEOUT_SECONDS):
+        async with asyncio.timeout(TITLE_PERSISTENCE_TIMEOUT_SECONDS):
             latest = await client.threads.get(thread_id=thread_id)
             latest_metadata = _thread_metadata(latest)
             if (

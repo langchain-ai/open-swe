@@ -167,6 +167,8 @@ from openswe.tasks.store import Task
 from openswe.thread_title import (
     ANTHROPIC_TITLE_GENERATION_MAX_TOKENS,
     TITLE_GENERATION_MAX_TOKENS,
+    TITLE_REQUEST_MAX_RETRIES,
+    TITLE_REQUEST_TIMEOUT_SECONDS,
     schedule_thread_title_generation,
 )
 from openswe.threads.recent_context import RecentContextAudience, recent_thread_context_section
@@ -1202,6 +1204,7 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
                 ANTHROPIC_TITLE_GENERATION_MAX_TOKENS if anthropic else TITLE_GENERATION_MAX_TOKENS
             ),
         )
+        kwargs.update(timeout=TITLE_REQUEST_TIMEOUT_SECONDS, max_retries=TITLE_REQUEST_MAX_RETRIES)
         if anthropic:
             kwargs.pop("thinking", None)
         return _make_model_or_defer(
