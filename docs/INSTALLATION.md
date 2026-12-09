@@ -254,7 +254,9 @@ Go to **GitHub Settings → Developer settings → [GitHub Apps](https://github.
   - Metadata: Read-only
 - **Organization permissions**: Members: Read-only — verifies org membership for dashboard login and LangSmith trace-tool access when `ALLOWED_GITHUB_ORGS` is set.
   Without it that check fails closed.
-- **Subscribe to events**: Issue comment, Pull request review, Pull request review comment, Check run, Check suite, Workflow run (the last three give `/baby-sit` immediate failure detection), and Status (optional; legacy commit-status integrations).
+- **Subscribe to events**: Issues, Issue comment, Pull request, Pull request review, Pull request review comment, Pull request review thread, and Push.
+  Add Merge group only if Robin runs the repository's merge queue; it also needs the Merge queues: Read-only permission.
+  Leave Check run, Check suite, Workflow run, and Status off: at CI volume they exhausted the backend's database pool, so the backend drops them by default (`DROPPED_EVENTS` in `openswe/webhooks/event_log.py`) and the dashboard polls CI instead.
 
 Click **Create GitHub App**, then collect from its settings page:
 
