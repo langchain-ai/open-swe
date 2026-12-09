@@ -126,6 +126,7 @@ async def test_a_reply_counts_its_uncached_input_apart_from_the_cache(
             "invocation_id": "invocation-1",
             "output_tokens": 10,
             "billed_robin_user_id": "user-1",
+            "model_failure": None,
         }.items()
     )
     assert observed[1].__dict__["cost_usd"] == pytest.approx(
@@ -249,3 +250,27 @@ async def test_a_model_langsmith_does_not_price_logs_no_cost(
     (observed,) = [r for r in caplog.records if r.message == "Model usage observed"]
     assert observed.__dict__["cost_usd"] is None
     assert observed.__dict__["billed_robin_user_id"] is None
+
+
+async def test_a_reply_robin_stopped_before_calling_a_model_logs_why(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Robin's own message for a run it stopped carries no usage; the log says why."""
+    caplog.set_level(logging.INFO, logger="openswe.utils.model_usage_metrics")
+    reply = AIMessage(
+        content="Robin couldn't get your LangSmith login from LangSmith just now.",
+        response_metadata={"open_swe_model_failure": "model_access"},
+    )
+
+    await ModelUsageMetrics.record([reply], position="followup", thread_id="thread-1")
+
+    (observed,) = [r for r in caplog.records if r.message == "Model usage observed"]
+    assert (
+        observed.__dict__.items()
+        >= {
+            "model_failure": "model_access",
+            "model": "unknown",
+            "usage_present": False,
+            "cost_usd": None,
+        }.items()
+    )

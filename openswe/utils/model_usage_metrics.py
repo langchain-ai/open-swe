@@ -26,6 +26,7 @@ from typing import ClassVar, Final, Literal
 from urllib.parse import urlsplit
 
 from langchain_core.messages import AIMessage, BaseMessage
+from runtime_api.model_errors import MODEL_FAILURE_REPLY_KEY
 
 from openswe.config import ENV
 from openswe.utils.model_prices import ModelPrices
@@ -118,6 +119,9 @@ class ModelUsageMetrics:
                 "thread_id": thread_id,
                 "reply_id": reply.id,
                 "invocation_id": metadata.get("open_swe_invocation_id"),
+                # Set on the reply the runtime wrote for a model call it could not make
+                # (``outage``, ``model_access``) or the provider refused (``refusal``).
+                "model_failure": metadata.get(MODEL_FAILURE_REPLY_KEY),
                 "usage_present": bool(reply.usage_metadata),
                 "input_tokens": usage.get("input_tokens", 0),
                 "uncached_input_tokens": counts["input"],
