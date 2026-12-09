@@ -994,6 +994,7 @@ async def test_async_subagent_becomes_one_ordinary_worker_of_its_coordinators_ta
 ) -> None:
     from openswe.agent_api.client import MDA_GRAPH_METADATA_KEY, MDA_WORKER_GRAPH_ID
     from openswe.tasks.events import worker_finished
+    from openswe.threads.index import MDA_TENANT_KEY
 
     actor = service.Actor(COORDINATOR, OWNER)
     monkeypatch.setattr(service, "model_choice", AsyncMock(return_value=(MODEL, "low")))
@@ -1006,7 +1007,13 @@ async def test_async_subagent_becomes_one_ordinary_worker_of_its_coordinators_ta
 
     async def mda_thread(thread_id: str) -> dict[str, object] | None:
         parent = launched.get(thread_id)
-        return {"metadata": {"subagent_name": "general-purpose", "parent_thread_id": parent}}
+        return {
+            "metadata": {
+                "subagent_name": "general-purpose",
+                "parent_thread_id": parent,
+                "ls_mda_tenant_id": "ws-robin",
+            }
+        }
 
     runtimes = MagicMock()
     runtimes.mda.get = AsyncMock(side_effect=mda_thread)
@@ -1040,6 +1047,8 @@ async def test_async_subagent_becomes_one_ordinary_worker_of_its_coordinators_ta
     assert metadata["sandbox_id"] == "shared-sandbox"
     assert metadata["owner_login"] == OWNER
     assert metadata[MDA_GRAPH_METADATA_KEY] == MDA_WORKER_GRAPH_ID
+    # Written in the tenant MDA launched the thread in, which may not be Robin's default.
+    assert metadata[MDA_TENANT_KEY] == "ws-robin"
     # MDA started the assignment; Open SWE queued nothing to start it again.
     assert client.created_runs == []
     assert await TaskMessage.owed(worker) == []

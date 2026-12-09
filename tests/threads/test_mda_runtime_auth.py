@@ -11,6 +11,7 @@ import pytest
 from httpcore2._async import http11
 from pydantic import JsonValue
 
+from openswe.agent_api.client import MDA_GRAPH_METADATA_KEY, MDA_WORKER_GRAPH_ID
 from openswe.agent_api.connections import TENANT_RUN_KEY
 from openswe.dashboard.langsmith_login import LANGSMITH_ORG_DISCOVERY
 from openswe.dispatch import CHANNEL_METADATA_KEY
@@ -181,6 +182,19 @@ async def test_a_new_thread_is_created_in_its_callers_tenant(
     # MDA scopes a channel's thread to its conversation instead.
     channel = {CHANNEL_METADATA_KEY: "slack", MDA_TENANT_KEY: "ws-caller"}
     assert MDA_TENANT_KEY not in await runtimes.MdaRuntime.new_thread_metadata(channel)
+    # MDA created an async worker's thread where its coordinator's run launched it: the
+    # index keeps that scope, owner-scoped included, whatever the flag says.
+    worker = {MDA_GRAPH_METADATA_KEY: MDA_WORKER_GRAPH_ID}
+    assert MDA_TENANT_KEY not in await runtimes.MdaRuntime.new_thread_metadata(worker)
+    launched_in = {**worker, MDA_TENANT_KEY: "ws-robin"}
+    assert (await runtimes.MdaRuntime.new_thread_metadata(launched_in))[
+        MDA_TENANT_KEY
+    ] == "ws-robin"
+    monkeypatch.setenv("MDA_TENANT_SCOPED_THREADS", "false")
+    assert (await runtimes.MdaRuntime.new_thread_metadata(launched_in))[
+        MDA_TENANT_KEY
+    ] == "ws-robin"
+    monkeypatch.setenv("MDA_TENANT_SCOPED_THREADS", "true")
     # MDA keeps its own tenant key, never the index's.
     assert MDA_TENANT_KEY not in for_mda({MDA_TENANT_KEY: "ws-caller"})
     monkeypatch.delenv("MDA_SERVICE_SECRET")

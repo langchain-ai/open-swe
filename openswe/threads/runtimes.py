@@ -45,7 +45,9 @@ from runtime_api.provenance import Provenance
 from openswe import dispatch
 from openswe.agent_api.client import (
     MDA_GRAPH_ID,
+    MDA_GRAPH_METADATA_KEY,
     MDA_STUDIO_READ_HEADERS,
+    MDA_WORKER_GRAPH_ID,
     mda_runtime_api_key,
     mda_runtime_url,
     remote_run_context,
@@ -636,10 +638,16 @@ class MdaRuntime:
         """
         if write.tenant is None:
             return
-        metadata = thread.get("metadata")
-        scoped = metadata.get(_TENANT_METADATA) if isinstance(metadata, Mapping) else None
-        if scoped != write.tenant:
+        if self.scoped_tenant(thread) != write.tenant:
             raise ChannelThreadError("MDA did not scope a new thread to its tenant")
+
+    @staticmethod
+    def scoped_tenant(thread: Mapping[str, object] | None) -> str | None:
+        """The tenant MDA scoped ``thread``, as it serves it, to; ``None`` when it scoped it by
+        owner."""
+        metadata = (thread or {}).get("metadata")
+        tenant = metadata.get(_TENANT_METADATA) if isinstance(metadata, Mapping) else None
+        return tenant if isinstance(tenant, str) and tenant else None
 
     def forget_thread(self, thread_id: str) -> None:
         """Drop what is kept of a thread MDA deleted."""
@@ -713,12 +721,18 @@ class MdaRuntime:
         The tenant is the one the server code that built ``metadata`` named (the caller's
         authorized workspace), else Robin's sign-in workspace. None while
         ``MDA_TENANT_SCOPED_THREADS`` is off, and none on a channel's thread, which MDA
-        scopes to its conversation. Raises ``ChannelThreadError`` with the flag on but no
+        scopes to its conversation. An async worker's thread, which MDA created itself where
+        the coordinator's run launched it, keeps the tenant MDA scoped it to, which the caller
+        names, or none, whatever the flag. Raises ``ChannelThreadError`` with the flag on but no
         ingress secret or sign-in workspace, or for a tenant that is not the MDA deployment's
         workspace, where Agent Auth resolves its people's principals.
         """
         values = dict(metadata)
         named = values.pop(MDA_TENANT_KEY, None)
+        if values.get(MDA_GRAPH_METADATA_KEY) == MDA_WORKER_GRAPH_ID:
+            if isinstance(named, str) and named:
+                values[MDA_TENANT_KEY] = named
+            return values
         if not ENV.MDA_TENANT_SCOPED_THREADS.get_bool() or dispatch.channel_of(values) is not None:
             return values
         if not ENV.MDA_SERVICE_SECRET.optional():
