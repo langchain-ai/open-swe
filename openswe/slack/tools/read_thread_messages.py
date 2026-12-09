@@ -9,7 +9,7 @@ from openswe.slack.client import (
     slack_message_bot_id,
 )
 from openswe.slack.http import SLACK_REQUEST_ERRORS, slack_error
-from openswe.slack.tools.read_channel_messages import ChannelNotReadable, readable_public_channel
+from openswe.slack.tools.read_channel_messages import ChannelNotReadable, readable_channel
 from openswe.tools import access as tool_access
 
 
@@ -76,7 +76,7 @@ async def slack_read_thread_messages(channel_id: str, message_ts: str) -> dict[s
         return {"success": False, "error": "message_ts is required"}
     channel_id = channel_id.strip()
     try:
-        await readable_public_channel(channel_id, await tool_access.resolve_access())
+        await readable_channel(channel_id, await tool_access.resolve_access())
     except ChannelNotReadable as exc:
         return {"success": False, "error": str(exc)}
 

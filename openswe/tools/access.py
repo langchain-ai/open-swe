@@ -114,6 +114,14 @@ class Policy:
 
 
 @dataclass(frozen=True)
+class SlackOwnDM:
+    """A one-to-one bot DM and the Slack user on its other side, from the run's own event."""
+
+    channel_id: str
+    user_id: str
+
+
+@dataclass(frozen=True)
 class Access:
     """What the current run's actor may do in the current thread."""
 
@@ -127,6 +135,8 @@ class Access:
     # A system thread a bot or a channel rule started reads only its own channel.
     slack_own_channel: str | None = None
     slack_public_channel: str | None = None
+    # The person's own one-to-one DM with the bot, when they started this run in it.
+    slack_own_dm: SlackOwnDM | None = None
     # The run was started from a Slack thread; the bot's own reach applies there.
     slack_context: bool = False
 
@@ -315,9 +325,30 @@ async def resolve_access(cfg: RunConfig | None = None, *, login: str | None = No
         )
         else None
     )
+    owner = private_owner_login(cfg, metadata) is not None
+    slack_own_dm = (
+        SlackOwnDM(current_slack.channel_id, current_slack.triggering_user_id)
+        if (
+            private
+            and owner
+            and scope.owner_type in (None, "user")
+            and cfg.source == "slack"
+            and direct_user_run(cfg)
+            and slack is not None
+            and slack.is_dm
+            and current_slack is not None
+            and current_slack.is_dm
+            and bool(current_slack.channel_id)
+            and current_slack.channel_id == slack.channel_id
+            and current_slack.team_id == slack.team_id
+            and bool(current_slack.triggering_user_id)
+            and not current_slack.triggering_bot_id
+        )
+        else None
+    )
     return Access(
         private=private,
-        owner=private_owner_login(cfg, metadata) is not None,
+        owner=owner,
         admin=admin,
         admin_thread=admin and cfg.admin_thread is True and (private or scope.admin_thread is True),
         admin_surface=admin and private and is_private_admin_surface(cfg),
@@ -325,6 +356,7 @@ async def resolve_access(cfg: RunConfig | None = None, *, login: str | None = No
         direct=direct_user_run(cfg),
         slack_own_channel=slack_own_channel,
         slack_public_channel=slack_public_channel,
+        slack_own_dm=slack_own_dm,
         slack_context=cfg.slack_context,
     )
 

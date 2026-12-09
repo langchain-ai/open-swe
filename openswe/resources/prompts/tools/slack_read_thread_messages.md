@@ -8,6 +8,7 @@ If you encounter a Slack message URL like https://workspace.slack.com/archives/C
 This follows the same audience rules as `slack_read_channel_messages`.
 It reads verified public, internal channels only, with the workspace bot's own access.
 Private channels, DMs, and channels shared with another organization are refused, including when the run started in Slack.
+The one exception is the person's own one-to-one DM with Robin, when they messaged you there: threads in that same DM can be read.
 
 Forwarded message text and a source link do not grant Robin access to the source channel or its original files.
 When a read fails because the source channel is inaccessible, explain this limitation clearly to the person, including the reported Slack error, rather than only saying the attachment is missing.

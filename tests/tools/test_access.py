@@ -294,3 +294,53 @@ async def test_shared_history_access_is_revoked_when_source_changes(
     metadata["source_context"] = {"slack_thread": {**_SLACK, "channel_id": "C3"}}
     assert (await slack_read_channel_messages("C2"))["success"] is False
     assert not slack_api.calls
+
+
+_DM = {
+    "channel_id": "D1",
+    "thread_ts": "1.0",
+    "team_id": "T1",
+    "triggering_user_id": "UA",
+    "channel_context": {"id": "D1", "is_im": True},
+}
+
+
+@pytest.fixture
+def own_dm(metadata: dict[str, object]) -> dict[str, object]:
+    metadata.update(
+        visibility="private",
+        owner_type="user",
+        owner_login="alice",
+        source="slack",
+        source_context={"slack_thread": _DM},
+    )
+    return metadata
+
+
+async def test_own_dm_run_may_read_its_dm(own_dm: dict[str, object]) -> None:
+    resolved = await resolve_access(_cfg(source="slack", slack_thread=_DM))
+    assert resolved.slack_own_dm == tool_access.SlackOwnDM("D1", "UA")
+
+
+@pytest.mark.parametrize(
+    "scope, run_fields",
+    [
+        ({"visibility": "public"}, {}),
+        ({"owner_login": "bob"}, {}),
+        ({"owner_type": "system"}, {}),
+        ({"source_context": {"slack_thread": {**_DM, "channel_id": "D2"}}}, {}),
+        ({}, {"source": "dashboard"}),
+        ({}, {"schedule_id": "s-1"}),
+        ({}, {"slack_thread": {**_DM, "channel_id": "C1", "channel_context": {"id": "C1"}}}),
+        ({}, {"slack_thread": {**_DM, "team_id": "OTHER"}}),
+        ({}, {"slack_thread": {**_DM, "triggering_user_id": ""}}),
+        ({}, {"slack_thread": {**_DM, "triggering_bot_id": "B1"}}),
+        ({}, {"github_login": "bob"}),
+    ],
+)
+async def test_own_dm_requires_the_owner_starting_a_run_in_that_dm(
+    own_dm: dict[str, object], scope: dict[str, object], run_fields: dict[str, object]
+) -> None:
+    own_dm.update(scope)
+    cfg = _cfg(**{"source": "slack", "slack_thread": _DM, **run_fields})
+    assert (await resolve_access(cfg)).slack_own_dm is None

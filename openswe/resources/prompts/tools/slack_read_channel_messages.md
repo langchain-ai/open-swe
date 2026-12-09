@@ -8,6 +8,8 @@ Bot-triggered Slack runs can read only their current public channel.
 Use recent alerts to locate earlier investigations before investigating a repeated failure.
 
 Public channels only: this reads with the workspace bot's own access rather than the asker's, so a private channel, a DM, or a channel shared with another organization is refused.
+One exception: when the person messaged you in their own one-to-one DM with Robin, you can read that same DM's earlier messages by passing its channel_id.
+No other DM can be read.
 Ask the person for what you need instead.
 
 Channel history does not contain thread replies.

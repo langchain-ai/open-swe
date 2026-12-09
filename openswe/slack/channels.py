@@ -457,16 +457,25 @@ class SlackChannel(Base):
             self.id, text, unfurl_links=False, unfurl_media=False, blocks=blocks
         )
 
-    async def messages(self, limit: int = 30) -> list[SlackMessage]:
+    def is_dm_with(self, slack_user_id: str) -> bool:
+        """Whether Slack reports this as the bot's one-to-one DM with ``slack_user_id``."""
+        return (
+            bool(slack_user_id)
+            and self.payload.get("is_im") is True
+            and self.payload.get("user") == slack_user_id
+        )
+
+    async def messages(self, limit: int = 30, *, dm_with: str = "") -> list[SlackMessage]:
         """The most recent top-level messages, oldest first.
 
         Empty when the channel may not be read this way, when the fetch failed,
         and when the channel is simply quiet; a caller that has to tell those
         apart checks ``public`` first. Thread replies are not in channel history,
         so a message that has any carries its ``reply_count`` and ``thread_ts``
-        for ``slack_read_thread_messages`` to follow.
+        for ``slack_read_thread_messages`` to follow. ``dm_with`` also allows the
+        bot's one-to-one DM with that Slack user, for a run that person started there.
         """
-        if not self.public:
+        if not (self.public or (dm_with and self.is_dm_with(dm_with))):
             logger.info(
                 "Refused to read history for a non-public Slack channel",
                 extra={"slack_channel": self.id},

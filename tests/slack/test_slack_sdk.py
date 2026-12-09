@@ -227,6 +227,70 @@ async def test_read_thread_tool_requires_verified_public_source_in_slack(
     assert slack_api.calls == [("conversations.info", {"channel": channel_id})]
 
 
+_OWN_DM = {"ok": True, "channel": {"id": "D1", "is_im": True, "user": "U1"}}
+
+
+async def test_read_thread_tool_reads_the_askers_own_dm(
+    slack_api: SlackAPI, grant_tool_access
+) -> None:  # noqa: ANN001
+    from openswe.slack.tools.read_thread_messages import slack_read_thread_messages
+    from openswe.tools.access import SlackOwnDM
+
+    grant_tool_access(private=True, slack_context=True, slack_own_dm=SlackOwnDM("D1", "U1"))
+    slack_api.respond(_OWN_DM)
+    slack_api.respond({"ok": True, "messages": [{"ts": "1.0", "text": "Earlier ask"}]})
+
+    result = await slack_read_thread_messages("D1", "1.0")
+
+    assert result["success"] is True
+    assert "Earlier ask" in result["formatted"]
+    assert slack_api.calls[0] == ("conversations.info", {"channel": "D1"})
+
+
+async def test_read_channel_tool_reads_the_askers_own_dm(
+    slack_api: SlackAPI, grant_tool_access
+) -> None:  # noqa: ANN001
+    from openswe.slack.tools.read_channel_messages import slack_read_channel_messages
+    from openswe.tools.access import SlackOwnDM
+
+    grant_tool_access(private=True, slack_context=True, slack_own_dm=SlackOwnDM("D1", "U1"))
+    slack_api.respond(_OWN_DM)
+    slack_api.respond({"ok": True, "messages": [{"ts": "0.5", "text": "Earlier ask"}]})
+
+    assert (await slack_read_channel_messages("D1"))["success"] is True
+
+
+@pytest.mark.parametrize(
+    ("channel_id", "metadata"),
+    [
+        # Another person's DM with the bot: the exception covers only the run's own DM.
+        ("D2", {"ok": True, "channel": {"id": "D2", "is_im": True, "user": "U2"}}),
+        # Slack says someone else is on the other side of the run's DM.
+        ("D1", {"ok": True, "channel": {"id": "D1", "is_im": True, "user": "U2"}}),
+        # Not a one-to-one DM.
+        ("D1", {"ok": True, "channel": {"id": "D1", "is_mpim": True, "user": "U1"}}),
+        ("D1", {"ok": False, "error": "channel_not_found"}),
+    ],
+)
+async def test_own_dm_exception_refuses_before_reading(
+    slack_api: SlackAPI,
+    grant_tool_access,
+    channel_id: str,
+    metadata: dict[str, object],  # noqa: ANN001
+) -> None:
+    from openswe.slack.tools.read_channel_messages import slack_read_channel_messages
+    from openswe.slack.tools.read_thread_messages import slack_read_thread_messages
+    from openswe.tools.access import SlackOwnDM
+
+    grant_tool_access(private=True, slack_context=True, slack_own_dm=SlackOwnDM("D1", "U1"))
+    slack_api.respond(metadata)
+    assert (await slack_read_thread_messages(channel_id, "1.0"))["success"] is False
+    slack_api.respond(metadata)
+    assert (await slack_read_channel_messages(channel_id))["success"] is False
+
+    assert {call[0] for call in slack_api.calls} == {"conversations.info"}
+
+
 async def test_read_thread_tool_outside_slack_reads_public_channels_only(
     slack_api, grant_tool_access
 ):  # noqa: ANN001
