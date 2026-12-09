@@ -1368,22 +1368,48 @@ def _gateway_spend_block(
     "scopes",
     [
         ["agent", "user", "custom_header"],
+        # Production's policy also matches the agent's environment.
         ["agent", "agent_environment", "user", "custom_header"],
+        # A gateway that reports the route-header matcher by name.
+        ["agent", "agent_environment", "user", "model_route"],
     ],
 )
-async def test_ambiguous_gateway_spend_cap_does_not_recommend_switching_models(
-    provider: str, scopes: list[str]
+@pytest.mark.parametrize(
+    ("windows", "expected"),
+    [
+        (["monthly"], "You've reached your Robin budget for the monthly window, "),
+        ([], "You've reached your Robin budget, "),
+    ],
+)
+async def test_a_robin_budget_limit_says_so_and_how_to_keep_going(
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    scopes: list[str],
+    windows: list[str],
+    expected: str,
 ) -> None:
-    attempts = _Attempts(_gateway_spend_block(provider, windows=["monthly"], scopes=scopes))
+    monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
+    catalog = Catalog(loop=LoopRules(routing=RoutingRules(mode="auto")))
+    run = Run(RunContext.model_validate({"__catalog": catalog.model_dump(mode="json")}))
+    run.requested = False
+    attempts = _Attempts(_gateway_spend_block(provider, windows=windows, scopes=scopes))
+    call = ModelCall(system_prompt="prompt")
 
-    answer = await _fallback_call(attempts)
+    answer = await BackendRunMiddleware(run.backend)._call_planned(
+        ModelRequest(
+            model=_ANTHROPIC,
+            messages=[],
+            state=cast(RunState, {"messages": [], "open_swe_call": call.model_dump()}),
+        ),
+        attempts,
+    )
 
     text = answer.result[0].text
-    assert "(ID pol-1); monthly window" in text
-    assert "Ask a LangSmith organization admin" in text
-    assert "pick a specific model" not in text
+    assert text.startswith(expected)
+    assert "pick a specific model" in text
+    # The policy is named after the person's user ID, which means nothing to them.
+    assert "user-1" not in text
     assert is_model_failure_reply(answer.result[0])
-    assert attempts.models == [_ANTHROPIC]
 
 
 async def test_a_policy_named_after_a_person_goes_by_its_id() -> None:
@@ -1447,6 +1473,18 @@ async def test_a_persons_own_limit_only_suggests_auto_for_a_picked_model(
         assert "Ask a LangSmith organization admin" in text
 
 
+async def test_a_robin_budget_block_on_a_picked_model_keeps_the_policy_details() -> None:
+    # The Robin budget only covers Auto calls, so a call on a picked model with the same
+    # scopes was blocked by some other per-person cap.
+    attempts = _Attempts(_gateway_spend_block("openai", windows=["monthly"]))
+
+    answer = await _fallback_call(attempts)
+
+    text = answer.result[0].text
+    assert "Robin budget" not in text
+    assert "spending limit was reached: policy `user-1` (ID pol-1)" in text
+
+
 @pytest.mark.parametrize(
     ("policies", "scopes"),
     [
@@ -1469,6 +1507,14 @@ async def test_a_persons_own_limit_only_suggests_auto_for_a_picked_model(
         ),
         # A per-person cap on Robin for every model, not only Auto.
         ([{"id": "pol-1", "name": "user-1", "policy_type": "spend_cap"}], ["agent", "user"]),
+        # The Robin budget and a model restriction: picking the model is blocked too.
+        (
+            [
+                {"id": "pol-1", "name": "user-1", "policy_type": "spend_cap"},
+                {"id": "pol-2", "name": "Allowed models", "policy_type": "model_access"},
+            ],
+            ["agent", "user", "custom_header"],
+        ),
         # The person's own limit and the organization's: Auto is blocked too.
         (
             [
@@ -1486,7 +1532,12 @@ async def test_other_caps_on_robin_calls_keep_the_policy_details(
         _gateway_spend_block("openai", windows=["monthly"], policies=policies, scopes=scopes)
     )
 
-    answer = await _fallback_call(attempts)
+    # On Auto, where the Robin budget applies.
+    route = RUN_GATEWAY._route.set("auto")
+    try:
+        answer = await _fallback_call(attempts)
+    finally:
+        RUN_GATEWAY._route.reset(route)
 
     text = answer.result[0].text
     assert "Robin budget" not in text

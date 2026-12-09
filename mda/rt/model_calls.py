@@ -51,7 +51,7 @@ from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolMes
 from langchain_fireworks import ChatFireworks
 from langchain_openai import ChatOpenAI
 from langgraph.runtime import Runtime
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from runtime_api.gateway_auth import GatewayFailure
 from runtime_api.model_errors import MODEL_FAILURE_REPLY_KEY, classify_exception, exception_fields
 from runtime_api.models import MODEL_CALL_BUDGET, GatewayModelRoute
@@ -158,6 +158,9 @@ class GatewayPolicyBlock(BaseModel):
     blocking_policies: list[_BlockingPolicy] = []
     limit_windows: list[str] = []
     scopes: list[str] = []
+    # How many policies of any kind blocked the call; ``blocking_policies`` keeps only
+    # the spend caps.
+    blocked_by: int = Field(default=0, exclude=True)
 
     @classmethod
     def of(cls, exc: BaseException) -> GatewayPolicyBlock | None:
@@ -196,7 +199,32 @@ class GatewayPolicyBlock(BaseModel):
                 for name in names.split(",")
                 if name.strip()
             ]
-        return block.model_copy(update={"blocking_policies": spend_caps})
+        return block.model_copy(
+            update={
+                "blocking_policies": spend_caps,
+                "blocked_by": len(block.blocking_policies),
+            }
+        )
+
+    def robin_budget(self) -> bool:
+        """Whether the person's Robin budget alone blocked the call.
+
+        Its per-person policy matches Robin's agent, the person it acts for, and the
+        Auto route header (``X-Gateway-Model-Route: auto``), and may also match the
+        agent's environment. Any other policy blocking too, such as an organization's
+        cap or a model restriction, means picking a model may not get past it, so that
+        is not this case.
+
+        A gateway that names the route-header matcher reports it as ``model_route``;
+        otherwise it is ``custom_header``, as any custom-header matcher is. Then a
+        per-person cap on Robin's ``X-Gateway-Service`` header would look the same, a
+        policy nobody has set up.
+        """
+        scopes = set(self.scopes) - {"agent_environment"}
+        return self.blocked_by == len(self.blocking_policies) == 1 and scopes in (
+            {"agent", "user", "model_route"},
+            {"agent", "user", "custom_header"},
+        )
 
     def own_limit(self) -> bool:
         """Whether the gateway reports only user-scoped spend caps."""
@@ -204,6 +232,15 @@ class GatewayPolicyBlock(BaseModel):
 
     def message(self, route: GatewayModelRoute) -> str:
         window = ", ".join(self.limit_windows)
+        if route == "auto" and self.robin_budget():
+            return (
+                "You've reached your Robin budget"
+                + (f" for the {window} window" if window else "")
+                + ", which covers threads on Auto. To keep going now, pick a specific "
+                "model for this thread: that bills your own LangSmith model limit "
+                "instead. Or ask a LangSmith organization admin to raise your Robin "
+                "budget. Sending the same request again will not resolve the limit."
+            )
         if route == "default" and self.own_limit():
             return (
                 "You've reached your own LangSmith model limit"
