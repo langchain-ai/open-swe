@@ -477,14 +477,22 @@ async def test_a_runs_task_context_is_worked_out_as_it_starts_and_a_cancelled_wo
         assert coordination is not None
         return coordination.task_context()
 
+    # Outside a task, a thread is told how to delegate; the rules for what other task
+    # threads write wait for the run to join a task or receive a task's message.
+    fence = "<untrusted-worker-output>"
     absent = await task_context()
     assert absent.message is None
+    assert absent.instructions is not None and "start_async_task" in absent.instructions
+    assert fence not in absent.instructions
+    assert fence in str(absent.joined_instructions)
 
+    # A thread in a task, such as a worker, is told them from its run's start.
     membership.return_value = context
     joined = await task_context()
     assert str(task.id) in str(joined.message)
     assert task.title in str(joined.message)
-    assert joined.instructions != absent.instructions
+    assert fence in str(joined.instructions)
+    assert joined.joined_instructions is None
 
     # Planning a cancelled worker's run refuses to start it; its live runs are cancelled
     # with it (``tasks.service.cancel_worker``).

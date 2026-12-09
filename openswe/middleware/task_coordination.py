@@ -13,12 +13,19 @@ class TaskCoordinationMiddleware(OpenSWEMiddleware):
         self.thread_id = thread_id
         self.context = context
         # The thread's role, told in the conversation so the system prompt never changes.
-        self.instructions = run_context(
+        # Outside a task it is only how to delegate; the rest, with the rules for what other
+        # task threads write, is told once the thread joins one (``joined_instructions``).
+        self.instructions = self._role(joined=context is not None)
+        self.joined_instructions = None if context is not None else self._role(joined=True)
+
+    def _role(self, *, joined: bool) -> str:
+        return run_context(
             "task-role",
             prompt(
                 "tasks/role",
-                role=context.membership.role if context else "coordinator",
+                role=self.context.membership.role if self.context else "coordinator",
                 delegation_enabled=self.can_delegate,
+                joined=joined,
             ),
         )
 
@@ -48,7 +55,11 @@ class TaskCoordinationMiddleware(OpenSWEMiddleware):
 
     def task_context(self) -> LoopTaskContext:
         """The thread's role and task, as an MDA run's loop tells the model them."""
-        return LoopTaskContext(instructions=self.instructions, message=self.context_message())
+        return LoopTaskContext(
+            instructions=self.instructions,
+            joined_instructions=self.joined_instructions,
+            message=self.context_message(),
+        )
 
     def context_message(self) -> str | None:
         """The task's context, as the model is told it."""

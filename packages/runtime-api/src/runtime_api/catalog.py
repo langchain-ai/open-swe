@@ -344,6 +344,9 @@ class TaskContext(BaseModel):
     # The thread's role in the task, added to the conversation when it differs from the
     # role the model last saw there.
     instructions: str | None = None
+    # The role in full, rules for task-originated content included, for a thread not yet
+    # in a task: in force once it joins one or a task message reaches it during the run.
+    joined_instructions: str | None = None
     # The task's context, added to the conversation where the model no longer sees it.
     message: str | None = None
 

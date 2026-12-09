@@ -82,6 +82,11 @@ _SHADOWED: Final = "jev_shadowed"
 _json_dicts = TypeAdapter(list[dict[str, JsonValue]])
 # Starts the id of each message that tells the model its role in the thread's task.
 _ROLE: Final = "task-role:"
+# What only a task message carries: the fence around another task thread's words, and
+# the display metadata repeating them.
+_TASK_CONTENT_MARKERS: Final = ("untrusted-worker-output", "untrusted-task-message", "task_event=")
+# What only a role told in full names: the fence for a worker's words.
+_TOLD_IN_FULL: Final = "<untrusted-worker-output>"
 # Starts the id of the message holding what the backend worked out for this run.
 _RUN_CONTEXT: Final = "run-context:"
 # The trace key for why Robin ended a run. Not ``end_reason``: the SDK's turn tracer
@@ -303,9 +308,9 @@ class RunLoop:
             )
             return BeforeModel(jump_to="end")
         update: dict[str, JsonValue] = {}
-        context = self._task_context(held)
         messages = _messages(state)
         visible = visible_messages(state)
+        context = self._task_context(held, messages, latest_with_id(visible, _ROLE))
         guidance = self._guidance.get(self._backend.run)
         visible_guidance = guidance.latest(visible)
         added: list[BaseMessage] = [
@@ -445,13 +450,37 @@ class RunLoop:
             return notices
         return []
 
-    def _task_context(self, held: Mapping[str, object]) -> TaskContext:
-        """The thread's role and task: the catalog's, or the task it joined since."""
+    def _task_context(
+        self, held: Mapping[str, object], messages: Sequence[AnyMessage], told: str | None
+    ) -> TaskContext:
+        """The thread's role and task: the catalog's, or the task it joined since.
+
+        A thread planned outside any task is told its role in full, with the rules for
+        content from other task threads, once it joins one or a task's message reaches it.
+        One the model already sees told in full (``told``) keeps that role rather than have
+        the shorter one added beside it.
+        """
         context = self.rules.task_context or TaskContext()
+        update: dict[str, str] = {}
         joined = held.get(JOINED_TASK_CONTEXT)
         if isinstance(joined, str) and joined:
-            return context.model_copy(update={"message": joined})
-        return context
+            update["message"] = joined
+        if context.joined_instructions:
+            if update or any(self._from_task(message) for message in messages):
+                update["instructions"] = context.joined_instructions
+            elif told is not None and _TOLD_IN_FULL in told:
+                update["instructions"] = told
+        return context.model_copy(update=update) if update else context
+
+    @staticmethod
+    def _from_task(message: AnyMessage) -> bool:
+        """Whether ``message`` is a system input delivering what another task thread wrote.
+        The role this loop adds names the same fences, but as context, never system input."""
+        provenance = Provenance.of(message)
+        if provenance is None or provenance.kind != "system":
+            return False
+        text = content_text(message.content)
+        return any(marker in text for marker in _TASK_CONTENT_MARKERS)
 
     def classify_ahead(self, state: Mapping[str, object]) -> asyncio.Task[Route] | None:
         """Start classifying the turn's route while the run prepares, where the thread's
