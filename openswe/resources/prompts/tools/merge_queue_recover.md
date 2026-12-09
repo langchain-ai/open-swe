@@ -21,4 +21,5 @@ Quarantine high-confidence pre-existing flakes promptly under the bundled skill'
 Do not delay an exception to gather more quarantine evidence or to retry.
 With exceptions disabled, validation must pass; defer proven faulty batch PRs or report deterministic pre-existing defects for correction.
 If the controller rejects the action, report the concrete blocker; do not bypass its authority, identity, budget, deadline, or operator-pause guards.
+If main advanced and the controller has not verified the rebuilt candidate, let the automatic wake bring you back; retry the same proposal and key only if the failed attempt is still current.
 No action force-merges or extends deadlines.

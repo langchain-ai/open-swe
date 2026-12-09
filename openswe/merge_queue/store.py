@@ -63,6 +63,10 @@ class QueueItemNotFound(ValueError):
     """The requested item does not exist in this queue."""
 
 
+class RecoveryMainAdvancePending(ValueError):
+    """The controller has not verified the rebuilt candidate on the new main."""
+
+
 @dataclass(frozen=True)
 class QueueEntry:
     request: MergeRequest
@@ -790,6 +794,8 @@ class MergeQueue(Record):
                     and members
                     and work.members == members
                 ):
+                    if attempt is attempts[-1] and snapshot.main_sha != work.request.workflow_sha:
+                        batch.policy = {**batch.policy, "recovery_main_sha": snapshot.main_sha}
                     return None
                 reusable = (
                     attempt.state in {"running", "succeeded"}
@@ -2190,7 +2196,8 @@ class MergeQueue(Record):
             .order_by(Attempt.number.desc())
             .limit(1)
         )
-        candidate = NativeSelection.model_validate(batch.candidate).candidate(snapshot)
+        selection = NativeSelection.model_validate(batch.candidate)
+        candidate = selection.candidate(snapshot)
         reference = await session.scalar(
             select(Evidence).where(
                 Evidence.attempt_id == proposal.attempt_id, Evidence.key == "native-request"
@@ -2202,24 +2209,20 @@ class MergeQueue(Record):
                 Evidence.attempt_id == proposal.attempt_id, Evidence.key == "native-members"
             )
         )
-        compatible_advance = (
+        compatible_rebuild = (
             batch.policy.get("allow_main_advance") is True
-            and batch.policy.get("observed_main_sha") == snapshot.main_sha
+            and candidate is not None
             and members is not None
             and members.reference.get("members")
-            == [
-                member.model_dump(mode="json")
-                for member in await NativeSelection.model_validate(batch.candidate).members(
-                    snapshot
-                )
-            ]
-            and candidate is not None
+            == [member.model_dump(mode="json") for member in await selection.members(snapshot)]
         )
+        observed = batch.policy.get("observed_main_sha") == snapshot.main_sha
+        advanced = snapshot.main_sha != batch.base_sha
+        pending_advance = advanced and compatible_rebuild and not observed
         if (
             batch.state != "active"
             or batch.deadline <= now
             or snapshot.branch != self.target_branch
-            or (snapshot.main_sha != batch.base_sha and not compatible_advance)
             or latest is None
             or latest.id != proposal.attempt_id
             or latest.state not in {"failed", "timed_out"}
@@ -2229,18 +2232,25 @@ class MergeQueue(Record):
             or reference.reference.get("repository") != snapshot.repository
             or reference.reference.get("candidate_sha") != proposal.candidate_sha
             or candidate is None
-            or (candidate.head_sha != proposal.candidate_sha and not compatible_advance)
+            or (
+                (advanced or candidate.head_sha != proposal.candidate_sha)
+                and not (compatible_rebuild and (observed or pending_advance))
+            )
         ):
             raise ValueError("Recovery does not match the current failed candidate")
         if proposal.action in {"retry", "defer"} and latest.number >= batch.max_attempts:
             raise ValueError("Validation attempt budget exhausted")
         for member in await proposal.targets():
-            selected = NativeSelection.model_validate(batch.candidate)
             current = snapshot.queue.entries.nodes if snapshot.queue else ()
-            if not any([await member.matches(entry) for entry in selected.entries]) or not any(
+            if not any([await member.matches(entry) for entry in selection.entries]) or not any(
                 [await member.matches(entry) for entry in current]
             ):
                 raise ValueError("Deferral does not match a current selected PR head")
+        if pending_advance:
+            raise RecoveryMainAdvancePending(
+                "Main advanced; the controller has not verified the rebuilt candidate yet. "
+                "Retry shortly."
+            )
         return batch, latest
 
     @staticmethod
@@ -2307,8 +2317,8 @@ class MergeQueue(Record):
                 raise ValueError("Queue is paused; operator resumption is required")
             if batch.policy.get("trust") != trust:
                 raise ValueError("Recovery policy changed")
-            batch, attempt = await self._recovery_attempt(session, proposal, snapshot, now)
             await self.require_recovery_budget(batch, decisions)
+            batch, attempt = await self._recovery_attempt(session, proposal, snapshot, now)
             selected_ids = {
                 entry.id for entry in NativeSelection.model_validate(batch.candidate).entries
             }

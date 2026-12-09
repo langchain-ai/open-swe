@@ -47,7 +47,13 @@ from openswe.merge_queue.recovery import RecoveryMember, RecoveryProposal, Recov
 from openswe.merge_queue.routes import PauseChange, QueueAccess, set_paused
 from openswe.merge_queue.runtime import QueueJob, QueueRuntime
 from openswe.merge_queue.scheduler import BatchScheduler
-from openswe.merge_queue.store import LeaseLost, MergeQueue, NativeSelection, NativeWork
+from openswe.merge_queue.store import (
+    LeaseLost,
+    MergeQueue,
+    NativeSelection,
+    NativeWork,
+    RecoveryMainAdvancePending,
+)
 from openswe.merge_queue.validation_contract import ValidationPolicy
 from openswe.routing.store import INTEGRATIONS, RepositoryBinding
 from openswe.users.models import User
@@ -3124,11 +3130,39 @@ class TestNativeRecovery:
 
     @pytest.mark.parametrize("main_advanced", [False, True])
     async def test_retry_is_fresh_idempotent_and_keeps_budgets(self, queue, main_advanced):
-        policy, lease, _, snapshot, work, proposal = await self.failed(
-            queue, allow_main_advance=main_advanced
+        from openswe.jobs import queue as jobs
+
+        policy, lease, operator, snapshot, work, proposal = await self.failed(
+            queue, bind=not main_advanced, allow_main_advance=main_advanced
         )
+        thread_id = "recovery-thread"
         if main_advanced:
+            settings = RecoverySettings(channel_id="C123456", operator_id=operator.id)
+            state = await queue.ensure_recovery_thread(work.batch.id, settings, lease)
+            thread_id = state.thread_id
+            service = QueueRecovery(Mock(recovery=settings), queue)
+            history = await queue.history(work.batch.id)
+            await queue.update_recovery_thread(
+                work.batch.id,
+                state.model_copy(update={"delivered": await service.fingerprint(history)}),
+                lease,
+            )
+            await service.schedule(work.batch.id, minutes=5)
             snapshot = native_snapshot((1, 2, 3, 4, 5, 6), main="d" * 40)
+            incompatible = native_snapshot((1, 3, 4, 5, 6), main=snapshot.main_sha)
+            with pytest.raises(ValueError, match="does not match the current failed candidate"):
+                await queue.decide_native_recovery(
+                    proposal, thread_id, incompatible, lease, trust="trusted-policy"
+                )
+            with pytest.raises(RecoveryMainAdvancePending):
+                await queue.decide_native_recovery(
+                    proposal, thread_id, snapshot, lease, trust="trusted-policy"
+                )
+            with pytest.raises(RecoveryMainAdvancePending):
+                await queue.check_native_retry(
+                    proposal, thread_id, snapshot, lease, trust="trusted-policy"
+                )
+            assert not (await queue.history(work.batch.id)).decisions
         assert (
             await queue.prepare_native_validation(
                 snapshot,
@@ -3142,8 +3176,12 @@ class TestNativeRecovery:
             )
             is None
         )
+        if main_advanced:
+            await service.reconcile(lease)
+            wakeup = await jobs.get(f"{RECOVERY_JOB}:{work.batch.id}")
+            assert wakeup is not None and wakeup.due_at <= datetime.now(UTC)
         saved = await queue.decide_native_recovery(
-            proposal, "recovery-thread", snapshot, lease, trust="trusted-policy"
+            proposal, thread_id, snapshot, lease, trust="trusted-policy"
         )
         with pytest.raises(ValueError, match="bound-thread"):
             await queue.record_plan(work.batch.id, "forged", saved.model_dump(mode="json"), lease)
@@ -3169,7 +3207,7 @@ class TestNativeRecovery:
         assert retry.batch.max_plans == work.batch.max_plans
         assert (
             await restarted.decide_native_recovery(
-                proposal, "recovery-thread", snapshot, lease, trust="trusted-policy"
+                proposal, thread_id, snapshot, lease, trust="trusted-policy"
             )
             == saved
         )
@@ -3178,7 +3216,7 @@ class TestNativeRecovery:
         with pytest.raises(ValueError, match="different input"):
             await restarted.decide_native_recovery(
                 proposal.model_copy(update={"reason": "changed"}),
-                "recovery-thread",
+                thread_id,
                 snapshot,
                 lease,
                 trust="trusted-policy",
@@ -3186,7 +3224,7 @@ class TestNativeRecovery:
         with pytest.raises(ValueError, match="current failed"):
             await restarted.decide_native_recovery(
                 proposal.model_copy(update={"request_key": uuid7()}),
-                "recovery-thread",
+                thread_id,
                 snapshot,
                 lease,
                 trust="trusted-policy",
@@ -3323,6 +3361,10 @@ class TestNativeRecovery:
             assert greenlit.test_exception is not None
             return
         if outcome == "failed_again":
+            service = QueueRecovery(Mock(), restarted)
+            delivered = await service.fingerprint(history)
+            history.batch.policy = {**history.batch.policy, "recovery_main_sha": "d" * 40}
+            assert await service.fingerprint(history) != delivered
             await restarted.decide_native_recovery(
                 proposal.model_copy(update={"request_key": uuid7()}),
                 "recovery-thread",

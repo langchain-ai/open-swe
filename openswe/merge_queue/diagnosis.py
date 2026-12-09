@@ -37,12 +37,14 @@ from openswe.merge_queue.recovery import (
     RecoveryThread,
     ValidationCancellation,
 )
+from openswe.merge_queue.runtime import QueueJob
 from openswe.merge_queue.store import (
     BatchHistory,
     LeaseLost,
     MergeQueue,
     NativeSelection,
     NativeWork,
+    RecoveryMainAdvancePending,
 )
 from openswe.prompts import prompt
 from openswe.run_config import RunConfig
@@ -217,6 +219,20 @@ class QueueRecovery:
             "owns_pause": self.queue.recovery_pause_id in {d.id for d in history.decisions},
             "resumed": history.batch.policy.get("recovery_resumes"),
         }
+        if (
+            history.batch.state == "active"
+            and (main := history.batch.policy.get("recovery_main_sha"))
+            and history.attempts
+            and (latest := history.attempts[-1]).state in {"failed", "timed_out"}
+            and latest.finished_at is not None
+            and not any(
+                isinstance(proposal := decision.plan.get("proposal"), dict)
+                and proposal.get("attempt_id") == str(latest.id)
+                and decision.created_at >= latest.finished_at
+                for decision in history.decisions
+            )
+        ):
+            content["recovery_main_sha"] = main
         return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
 
     async def schedule(
@@ -822,12 +838,24 @@ class QueueRecovery:
             )
         return {"cancellation_requested": True, "run_id": request.run_id}
 
+    @asynccontextmanager
+    async def awaiting_main_advance(self) -> AsyncIterator[None]:
+        """Reconcile soon when an action waits on the controller to verify a main advance."""
+        try:
+            yield
+        except RecoveryMainAdvancePending:
+            await QueueJob(
+                queue_id=self.queue.id, routing_id=self.queue.bound_routing_id
+            ).retry_soon()
+            raise
+
     async def quarantine(self, request: RecoveryQuarantine) -> dict[str, JsonValue]:
         from openswe.merge_queue.controller import QueueController
 
         if self.config.repository != "langchain-ai/langchainplus":
             raise PermissionError("Test quarantine is not configured for this queue")
         async with (
+            self.awaiting_main_advance(),
             self.leased() as lease,
             QueueController(self.config).open_repo(self.queue) as repo,
         ):
@@ -900,6 +928,7 @@ class QueueRecovery:
         from openswe.merge_queue.controller import QueueController
 
         async with (
+            self.awaiting_main_advance(),
             self.leased() as lease,
             QueueController(self.config).open_repo(self.queue) as repo,
         ):
