@@ -1056,11 +1056,17 @@ class MdaRuntime:
                 **trace_access,
                 "created_by": None,
             }
+        from openswe.dashboard.ttft import DashboardRunTimeline
+        from openswe.threads.runs import QUEUED_BY_KEY
+
+        token_metadata = {k: run_metadata[k] for k in _TOKEN_METADATA_KEYS if k in run_metadata}
+        if isinstance(run_metadata.get(QUEUED_BY_KEY), str):
+            token_metadata[DashboardRunTimeline.QUEUED_KEY] = True
         context = dict(
             await remote_run_context(
                 configurable,
                 metadata={
-                    **{k: run_metadata[k] for k in _TOKEN_METADATA_KEYS if k in run_metadata},
+                    **token_metadata,
                     # Where the run traces, for the backend's own calls for it to trace there
                     # too: empty for the default project, absent when routing is off.
                     **(

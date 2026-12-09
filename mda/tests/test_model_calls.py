@@ -963,6 +963,7 @@ async def test_agent_recovers_from_empty_gemini_max_tokens_turn(
 
     backend = MagicMock()
     backend.run.catalog.model_call_limit = limit
+    backend.run.started_at_ms = 1_767_225_600_000
     backend.invocation_id = "run-1"
     backend.run.catalog.loop = LoopRules()
     graph = create_agent(

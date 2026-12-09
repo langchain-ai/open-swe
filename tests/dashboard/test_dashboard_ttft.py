@@ -13,10 +13,12 @@ from runtime_api.loop import (
     MODEL_SELECTION_KEY,
     REPLY_MODEL_ID_KEY,
     RUN_ATTEMPT_KEY,
+    RUN_STARTED_AT_KEY,
 )
 
 from openswe.dashboard import ttft
 from openswe.dashboard.langsmith_login import LangSmithLogin
+from openswe.threads import runtimes
 from openswe.threads.identity import ThreadIdentity
 from openswe.threads.store import THREADS
 from openswe.trace_metadata import TRACE_PROJECT_KEY, RunOrigin
@@ -25,7 +27,7 @@ SENT_AT = 1_767_225_600_000  # 2026-01-01T00:00:00Z
 
 
 def _reply(
-    content: str, *, output_at: int, text_at: int | None = None, **model_stamps: str
+    content: str, *, output_at: int, text_at: int | None = None, **model_stamps: int | str
 ) -> dict[str, object]:
     stamps: dict[str, int | str] = {FIRST_OUTPUT_AT_KEY: output_at, **model_stamps}
     if text_at is not None:
@@ -574,6 +576,48 @@ async def test_each_mark_goes_to_its_histogram_labelled_by_client_reply_model_an
             {**labels, "model": "claude-opus-5-5", "model_selection": "auto", "resumed": "true"},
         ),
     ]
+
+
+@pytest.mark.parametrize(("queued_by", "first_generation"), [("alice", 2.0), (None, 302.0)])
+async def test_a_send_queued_behind_a_live_run_is_timed_from_its_own_runs_start(
+    monkeypatch: pytest.MonkeyPatch, queued_by: str | None, first_generation: float
+) -> None:
+    recorded = _Recorded(monkeypatch)
+    context = AsyncMock(return_value={})
+    monkeypatch.setattr(runtimes, "remote_run_context", context)
+    monkeypatch.setattr(runtimes.MdaRuntime, "trace_access", AsyncMock(return_value=({}, None)))
+    run = await runtimes.MdaRuntime("http://mda.test").run_payload(
+        "thread-1",
+        {
+            "assistant_id": "agent",
+            "metadata": {
+                "dashboard_ttft_started_at_ms": SENT_AT,
+                **({"queued_by": queued_by} if queued_by else {}),
+            },
+        },
+        thread_metadata={},
+    )
+    reply = _reply("", output_at=SENT_AT + 302_000, **{RUN_STARTED_AT_KEY: SENT_AT + 300_000})
+    await ttft.DashboardRunTimeline.replied(
+        context.call_args.kwargs["metadata"],
+        [reply],
+        thread_id="thread-1",
+        run_id="run-1",
+        first=True,
+    )
+    assert recorded.histograms == [{"first_generation": first_generation}]
+
+    metadata = run["metadata"]
+    assert isinstance(metadata, dict)
+    timeline = ttft.DashboardRunTimeline.of_send(metadata, run_id="run-1")
+    assert timeline is not None
+    timeline.read(
+        [
+            _reply("Earlier", output_at=SENT_AT - 1_000, **{RUN_STARTED_AT_KEY: SENT_AT - 9_000}),
+            reply,
+        ]
+    )
+    assert timeline.seconds()["first_generation"] == first_generation
 
 
 def test_each_send_is_counted_as_it_arrives_labelled_by_client(

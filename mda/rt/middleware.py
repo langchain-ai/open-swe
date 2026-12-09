@@ -80,6 +80,7 @@ from runtime_api.loop import (
     REPLY_MODEL_ID_KEY,
     RUN_ATTEMPT_KEY,
     RUN_STARTED,
+    RUN_STARTED_AT_KEY,
     Inbox,
     InboxRead,
     InboxReceipt,
@@ -1000,6 +1001,7 @@ class ReportRepliesMiddleware(AgentMiddleware):
                     **({REPLY_MODEL_ID_KEY: model_id} if model_id else {}),
                     **({MODEL_SELECTION_KEY: selection} if selection is not None else {}),
                     **({RUN_ATTEMPT_KEY: attempt} if attempt is not None else {}),
+                    **({} if inside else {RUN_STARTED_AT_KEY: self._backend.run.started_at_ms}),
                     **({"open_swe_model_route": route} if route else {}),
                     **(
                         {

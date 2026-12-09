@@ -47,6 +47,7 @@ from runtime_api.loop import (
     MODEL_SELECTION_KEY,
     REPLY_MODEL_ID_KEY,
     RUN_ATTEMPT_KEY,
+    RUN_STARTED_AT_KEY,
 )
 from runtime_api.model_catalog import SUPPORTED_MODEL_IDS
 
@@ -538,6 +539,7 @@ class DashboardRunTimeline:
     RECEIVED_AT_KEY: Final = "dashboard_ttft_started_at_ms"
     SUBMITTED_AT_KEY: Final = "dashboard_submitted_at_ms"
     CLIENT_KEY: Final = "dashboard_client"
+    QUEUED_KEY: Final = "queued_behind_run"
     # The thread metadata naming the run each of the thread's latest sends started, by the
     # send's receipt time. Later runs on the thread, a queued follow-up's or a pickup's,
     # inherit a send's run metadata; a later send may start before an earlier run's
@@ -580,8 +582,13 @@ class DashboardRunTimeline:
         submitted_at_ms: int | None = None,
         accepted_at_ms: int | None = None,
         trace: DashboardSendTrace | None = None,
+        queued: bool = False,
     ) -> None:
         self.received_at_ms = received_at_ms
+        # Whether the send was queued behind a run live on its thread when it arrived.
+        self.queued = queued
+        # When the run the send started began, as its replies say.
+        self.run_started_at_ms: int | None = None
         self.run_id = run_id
         self.client = client
         self.submitted_at_ms = submitted_at_ms
@@ -616,6 +623,7 @@ class DashboardRunTimeline:
         if received is None:
             return None
         from openswe.slack.run_timing import TRIGGER_TS_KEY, SlackRunTimeline
+        from openswe.threads.runs import QUEUED_BY_KEY
 
         posted = SlackRunTimeline.ts_ms(metadata.get(TRIGGER_TS_KEY))
         if posted is not None and posted > received:
@@ -628,6 +636,8 @@ class DashboardRunTimeline:
             if client in DashboardClient._value2member_map_
             else DashboardClient.OTHER,
             submitted_at_ms=cls.epoch_ms(metadata.get(cls.SUBMITTED_AT_KEY)),
+            queued=metadata.get(cls.QUEUED_KEY) is True
+            or isinstance(metadata.get(QUEUED_BY_KEY), str),
         )
 
     @classmethod
@@ -688,6 +698,27 @@ class DashboardRunTimeline:
             if name not in self.marks or at < self.marks[name]:
                 self.marks[name] = at
                 self._models[name] = model
+        for message in messages:
+            stamps = (
+                self.message_field(message, "response_metadata")
+                if isinstance(message, Mapping)
+                else None
+            )
+            started = (
+                self.epoch_ms(stamps.get(RUN_STARTED_AT_KEY))
+                if isinstance(stamps, Mapping)
+                else None
+            )
+            if started is not None and started >= self.received_at_ms:
+                self.run_started_at_ms = min(started, self.run_started_at_ms or started)
+
+    @property
+    def clock_started_at_ms(self) -> int:
+        """Where the send's marks are timed from: its receipt, or, for a send queued behind
+        a live run, its own run's start, since waiting for that run is not startup."""
+        if self.queued and self.run_started_at_ms is not None:
+            return self.run_started_at_ms
+        return self.received_at_ms
 
     @classmethod
     def output_marks(
@@ -828,8 +859,10 @@ class DashboardRunTimeline:
         return thread.metadata if thread is not None else {}
 
     def seconds(self) -> dict[str, float]:
-        """Each mark the run reached, in seconds after the send."""
-        return {name: (at - self.received_at_ms) / 1000 for name, at in self.marks.items()}
+        """Each mark the run reached, in seconds after the send, or after the run's start
+        for a send queued behind a live run (:attr:`clock_started_at_ms`)."""
+        started = self.clock_started_at_ms
+        return {name: max(at - started, 0) / 1000 for name, at in self.marks.items()}
 
     def trace_stages(self) -> None:
         """Span each stage of the send on its trace, even when the run gave no output."""
@@ -865,6 +898,7 @@ class DashboardRunTimeline:
                     "agent_thread_id": thread_id,
                     "run_id": run_id,
                     "dashboard_client": self.client.value,
+                    **({self.QUEUED_KEY: True} if self.queued else {}),
                     **model.attributes(),
                     **{f"{name}_ms": round(value * 1000) for name, value in timings.items()},
                 },

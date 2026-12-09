@@ -52,6 +52,9 @@ MODEL_SELECTION_KEY: Final = "open_swe_model_selection"
 # Server starts a run again when a deploy drains it or its worker is lost, so a first
 # reply from a later attempt waited through that restart, not the run's startup.
 RUN_ATTEMPT_KEY: Final = "open_swe_run_attempt"
+# Where an agent's reply says when its run's attempt began, in epoch ms: a follow-up queued
+# behind a live run is timed from here, since its wait for that run is not its own startup.
+RUN_STARTED_AT_KEY: Final = "open_swe_run_started_at_ms"
 
 
 class RunCall(RunRequest):

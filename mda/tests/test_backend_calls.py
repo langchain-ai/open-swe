@@ -118,6 +118,7 @@ from runtime_api.loop import (
     PREPARE,
     REPLY_MODEL_ID_KEY,
     RUN_ATTEMPT_KEY,
+    RUN_STARTED_AT_KEY,
     Done,
     GatewayCredential,
     Inbox,
@@ -1351,6 +1352,7 @@ async def test_a_stalled_model_call_goes_to_the_fallback_model(
     assert reply.response_metadata[REPLY_MODEL_ID_KEY] == "anthropic:claude-sonnet-5-5"
     assert reply.response_metadata[MODEL_SELECTION_KEY] == "explicit"
     assert reply.response_metadata[RUN_ATTEMPT_KEY] == 2
+    assert reply.response_metadata[RUN_STARTED_AT_KEY] == backend.run.started_at_ms
 
 
 async def test_a_run_whose_login_lapsed_answers_why_even_without_a_fallback(

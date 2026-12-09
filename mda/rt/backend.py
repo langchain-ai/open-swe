@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import socket
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -279,6 +280,9 @@ class Run:
         # Dispatch sends the catalog it planned the run with in every run's context.
         self._carried = context.catalog
         self._token = context.run_token
+        # When this attempt of the run began, which its replies carry for the backend to
+        # time a follow-up that waited behind a live run from.
+        self.started_at_ms = time.time_ns() // 1_000_000
         self._worker_grant = context.worker_grant if context.run_token is None else None
         # The run's invocation, which its usage counts its replies by; a worker learns
         # its own when it adopts a run token.
