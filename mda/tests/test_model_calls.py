@@ -444,6 +444,209 @@ async def test_model_timeout_retry_policy(
     assert models == [model] * attempts
 
 
+_STREAMED_OPENAI = ChatOpenAI(
+    model="gpt-6.2-sol",
+    api_key=SecretStr("test"),
+    max_retries=0,
+    streaming=True,
+    use_responses_api=True,
+    output_version="responses/v1",
+)
+_STREAMED: dict[str, AIMessageChunk] = {
+    "text": AIMessageChunk(content=[{"type": "text", "text": "more", "index": 0}]),
+    "reasoning": AIMessageChunk(
+        content=[
+            {
+                "type": "reasoning",
+                "summary": [{"index": 0, "type": "summary_text", "text": "thinking"}],
+                "index": 0,
+            }
+        ]
+    ),
+    "tool_call": AIMessageChunk(
+        content=[],
+        tool_call_chunks=[{"name": None, "args": '{"a"', "id": None, "index": 0}],
+    ),
+    # What a Responses `in_progress` or empty `content_part.added` event becomes.
+    "empty": AIMessageChunk(content=[]),
+}
+
+
+def _streaming(
+    monkeypatch: pytest.MonkeyPatch, script: Callable[[int], AsyncIterator[str]]
+) -> list[object]:
+    """Stream each OpenAI attempt from ``script`` (called with its attempt number); any
+    other model answers at once. Returns the models called, in order."""
+    models: list[object] = []
+
+    async def stream(
+        self: ChatOpenAI,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: AsyncCallbackManagerForLLMRun | None = None,
+        **kwargs: object,
+    ) -> AsyncIterator[ChatGenerationChunk]:
+        async for kind in script(len(models)):
+            yield ChatGenerationChunk(message=_STREAMED[kind].model_copy(deep=True))
+
+    monkeypatch.setattr(ChatOpenAI, "_astream", stream)
+    monkeypatch.setattr("rt.model_retries.random.uniform", lambda *args: 0.0)
+    monkeypatch.setattr("rt.model_retries.get_stream_writer", lambda: lambda event: None)
+    return models
+
+
+def _guarded_call(
+    models: list[object], no_output_seconds: float, first_output_seconds: float = 0.6
+) -> Awaitable[ModelResponse]:
+    attempt = OpenAIAttemptTimeoutMiddleware(
+        timeout_seconds=5.0,
+        no_output_seconds=no_output_seconds,
+        first_output_seconds=first_output_seconds,
+    )
+
+    async def provider(request: ModelRequest) -> ModelResponse:
+        models.append(request.model)
+        if request.model is not _STREAMED_OPENAI:
+            return ModelResponse(result=[AIMessage(content="fallback answered")])
+        return ModelResponse(result=[await request.model.ainvoke(request.messages)])
+
+    return call_with_fallback(
+        ModelRequest(model=_STREAMED_OPENAI, messages=[HumanMessage(content="go")]),
+        lambda request: ModelRetriesMiddleware().awrap_model_call(
+            request, lambda retried: attempt.awrap_model_call(retried, provider)
+        ),
+        lambda: _ANTHROPIC,
+        backoff_schedule=(0.0,),
+    )
+
+
+def _cuts(caplog: pytest.LogCaptureFixture) -> list[dict[str, object]]:
+    """The ``model_attempt_cut`` log fields of every attempt cut."""
+    return [
+        cast(dict[str, object], record.__dict__["model_attempt_cut"])
+        for record in caplog.records
+        if "model_attempt_cut" in record.__dict__
+    ]
+
+
+@pytest.mark.parametrize("after", ["empty", "quiet"])
+async def test_a_stream_that_stops_delivering_output_is_retried_then_falls_back(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, after: str
+) -> None:
+    async def script(_attempt: int) -> AsyncIterator[str]:
+        yield "text"
+        while True:
+            # Events that keep the integration's chunk timeout from firing, or silence.
+            if after == "empty":
+                yield "empty"
+            await asyncio.sleep(0.02)
+
+    models = _streaming(monkeypatch, script)
+
+    with caplog.at_level("WARNING", logger="rt.model_calls"):
+        response = await _guarded_call(models, no_output_seconds=0.15)
+
+    assert response.result[0].content == "fallback answered"
+    # Cut once, retried once on the same model, cut again, then the fallback.
+    assert models == [_STREAMED_OPENAI, _STREAMED_OPENAI, _ANTHROPIC]
+    cuts = _cuts(caplog)
+    assert len(cuts) == 2
+    for cut in cuts:
+        assert cut["reason"] == "no_output"
+        callbacks = cast(dict[str, int], cut["callbacks"])
+        assert callbacks["start"] == 1
+        assert callbacks["text"] == 1
+        assert (callbacks.get("empty", 0) > 0) is (after == "empty")
+        assert cast(float, cut["seconds_since_output"]) >= 0.1
+
+
+async def test_the_attempt_deadline_still_cuts_a_stream_that_keeps_delivering(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def script(_attempt: int) -> AsyncIterator[str]:
+        while True:
+            yield "text"
+            await asyncio.sleep(0.02)
+
+    _streaming(monkeypatch, script)
+    attempt = OpenAIAttemptTimeoutMiddleware(timeout_seconds=0.2, no_output_seconds=0.15)
+
+    async def provider(request: ModelRequest) -> ModelResponse:
+        return ModelResponse(result=[await request.model.ainvoke(request.messages)])
+
+    with caplog.at_level("WARNING", logger="rt.model_calls"), pytest.raises(ModelCallTimeoutError):
+        await attempt.awrap_model_call(
+            ModelRequest(model=_STREAMED_OPENAI, messages=[HumanMessage(content="go")]), provider
+        )
+    (cut,) = _cuts(caplog)
+    assert cut["reason"] == "deadline"
+    assert cast(dict[str, int], cut["callbacks"])["text"] > 1
+
+
+async def test_a_slow_first_output_gets_the_longer_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def script(_attempt: int) -> AsyncIterator[str]:
+        # Responses `created`, then prefill and hidden reasoning past the window between
+        # outputs but inside the one for the first.
+        yield "empty"
+        await asyncio.sleep(0.3)
+        yield "text"
+
+    models = _streaming(monkeypatch, script)
+
+    response = await _guarded_call(models, no_output_seconds=0.15, first_output_seconds=0.6)
+
+    assert models == [_STREAMED_OPENAI]
+    assert response.result[0].text == "more"
+
+
+async def test_a_stream_that_never_delivers_output_is_cut_at_the_first_output_window(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def script(_attempt: int) -> AsyncIterator[str]:
+        while True:
+            yield "empty"
+            await asyncio.sleep(0.02)
+
+    models = _streaming(monkeypatch, script)
+
+    with caplog.at_level("WARNING", logger="rt.model_calls"):
+        response = await _guarded_call(models, no_output_seconds=0.15, first_output_seconds=0.3)
+
+    assert response.result[0].content == "fallback answered"
+    assert models == [_STREAMED_OPENAI, _STREAMED_OPENAI, _ANTHROPIC]
+    for cut in _cuts(caplog):
+        assert cut["reason"] == "no_output"
+        assert cut["seconds_since_output"] is None
+        assert cast(float, cut["seconds_since_chunk"]) < 0.15
+        assert cast(float, cut["seconds_elapsed"]) >= 0.25
+
+
+@pytest.mark.parametrize("kind", ["text", "reasoning", "tool_call"])
+async def test_a_slow_stream_that_keeps_delivering_output_is_not_cut(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    async def script(_attempt: int) -> AsyncIterator[str]:
+        # Twice the window in all, never a window without output.
+        for _ in range(6):
+            yield kind
+            yield "empty"
+            await asyncio.sleep(0.05)
+
+    models = _streaming(monkeypatch, script)
+
+    response = await _guarded_call(models, no_output_seconds=0.15)
+
+    assert models == [_STREAMED_OPENAI]
+    reply = response.result[0]
+    assert isinstance(reply, AIMessage)
+    if kind == "tool_call":
+        assert reply.invalid_tool_calls or reply.tool_calls
+    elif kind == "text":
+        assert reply.text == "more" * 6
+
+
 @pytest.mark.parametrize(
     "metadata",
     [

@@ -105,8 +105,8 @@ Every call is authenticated with the run token.
 - **MDA-native behaviour:** model-call shaping stays MDA's own: retries, the fallback model the backend names, call limits, caching, and automatic summarization.
   Innermost around every model call, subagents' included, `rt/model_calls.py` sends a history the provider accepts on replay (parallel tool results in call order, no empty Anthropic thinking blocks, no unresolvable OpenAI reasoning ids, no legacy Fireworks `function_call`) and fails an attempt that outlives 15 minutes, its retries included, with `ModelCallTimeoutError`.
   `rt/model_retries.py` owns up to five transient-error retries for OpenAI, Anthropic, Fireworks and Google GenAI; `rt/models.py` disables their SDK retries (Google counts total attempts, so receives one).
-  A main-agent attempt on OpenAI that outlives 5 minutes fails with `ModelCallTimeoutError`.
-  A streaming OpenAI or Anthropic attempt that sends nothing back within 120 seconds fails with the integration's `StreamChunkTimeoutError` (`stream_chunk_timeout`).
+  A main-agent attempt on OpenAI that outlives 5 minutes, or whose stream goes 90 seconds without text, a reasoning summary or a tool call (`OPENAI_ATTEMPT_NO_OUTPUT_SECONDS`; 180 seconds before the first one, `OPENAI_ATTEMPT_FIRST_OUTPUT_SECONDS`), fails with `ModelCallTimeoutError` and logs what its callbacks delivered (`model_attempt_cut`).
+  A streaming OpenAI or Anthropic attempt that sends no events at all for 120 seconds fails with the integration's `StreamChunkTimeoutError` (`stream_chunk_timeout`); any provider event restarts that clock, including ones the integration drops without output, so it does not end a stream that keeps sending events but no output.
   Either is retried once; a second such attempt goes to the fallback.
   Other integrations keep SDK ownership and receive no extra middleware retries.
   Backoff uses jitter and honors `Retry-After`, with at most 60 seconds of total retry sleep per provider call; an excessive hint fails rather than retrying before the provider permits it.

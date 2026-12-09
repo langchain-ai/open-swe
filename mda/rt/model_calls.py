@@ -4,8 +4,10 @@ happens when the provider fails it.
 A thread's history is replayed to the provider on every call, and to whichever
 provider routing or the fallback picks, so a block one provider wrote can break
 every later call on another. A provider stall that never raises would park the
-run with nothing for the retry or the fallback to react to; langchain-openai and
-langchain-anthropic's ``stream_chunk_timeout`` ends a stream that sends nothing back.
+run with nothing for the retry or the fallback to react to. langchain-openai and
+langchain-anthropic's ``stream_chunk_timeout`` ends only a stream that sends no events at
+all: any provider event restarts it, even one the integration drops without output. A
+main-agent OpenAI attempt is also cut once its stream stops delivering output.
 Anthropic's prompt cache is marked here too, where the call's real model is known.
 
 A call the provider fails transiently goes again, alternating between the call's
@@ -29,7 +31,7 @@ import logging
 import random
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import timedelta
 from typing import Any, Final
 
@@ -61,7 +63,13 @@ from rt.backend import harness_message
 from rt.gateway import RUN_GATEWAY, GatewaySignInRequired
 from rt.input_messages import Fields
 from rt.message_times import MessageTimesMiddleware
-from rt.model_retries import ModelCallTimeoutError, ModelOutput, ModelRetriesMiddleware
+from rt.model_retries import (
+    ModelCallTimeoutError,
+    ModelOutput,
+    ModelProgress,
+    ModelRetriesMiddleware,
+    watching,
+)
 from rt.models import calls_openai
 from rt.prompts import prompt
 from rt.tracing import MIDDLEWARE_TRACE_POLICY, TurnTrace
@@ -75,6 +83,17 @@ MODEL_CALL_TIMEOUT_SECONDS: Final = 900.0
 # and the gateway would end it at ten minutes. Other providers' long replies are real,
 # so their attempts have no deadline of their own.
 OPENAI_ATTEMPT_TIMEOUT_SECONDS: Final = 300.0
+# How long such an attempt's stream may go without text, a reasoning summary or a tool
+# call before it is cut, within that deadline. A stream can keep sending events that
+# carry none (Responses ``in_progress``, raw reasoning deltas langchain-openai drops),
+# which keeps ``stream_chunk_timeout`` from firing while nothing reaches the run. A
+# healthy reply streams its reasoning summary, then text or tool calls; the window
+# leaves room for the silent stretches between summary parts at high effort.
+OPENAI_ATTEMPT_NO_OUTPUT_SECONDS: Final = 90.0
+# How long the stream may take from its first chunk to its first output. That chunk is
+# usually Responses ``created``, sent before prefill and hidden reasoning, which on a
+# long thread at high effort can outlast the window between outputs.
+OPENAI_ATTEMPT_FIRST_OUTPUT_SECONDS: Final = 180.0
 # As the in-process graphs': a tool call can outlast the 5m default between model calls.
 PROMPT_CACHE_TTL: Final = "1h"
 # Bindings nest a few deep at most; the bound stops a self-referencing chain.
@@ -872,10 +891,23 @@ class OutputLimitContinuationMiddleware(_ModelCallGuard):
 
 
 class OpenAIAttemptTimeoutMiddleware(ModelCallTimeoutMiddleware):
-    """Fail an attempt on OpenAI past its deadline, so the retry around it tries OpenAI again."""
+    """Fail an attempt on OpenAI past its deadline, or once its stream stops delivering
+    output, so the retry around it tries OpenAI again.
 
-    def __init__(self, timeout_seconds: float = OPENAI_ATTEMPT_TIMEOUT_SECONDS) -> None:
+    From the stream's first chunk, its first text, reasoning or tool call may take
+    ``first_output_seconds``; after that, each next one ``no_output_seconds``. Either cut
+    logs what the attempt's callbacks delivered.
+    """
+
+    def __init__(
+        self,
+        timeout_seconds: float = OPENAI_ATTEMPT_TIMEOUT_SECONDS,
+        no_output_seconds: float = OPENAI_ATTEMPT_NO_OUTPUT_SECONDS,
+        first_output_seconds: float = OPENAI_ATTEMPT_FIRST_OUTPUT_SECONDS,
+    ) -> None:
         super().__init__(timeout_seconds)
+        self._no_output_seconds = no_output_seconds
+        self._first_output_seconds = first_output_seconds
 
     async def awrap_model_call(
         self,
@@ -884,7 +916,47 @@ class OpenAIAttemptTimeoutMiddleware(ModelCallTimeoutMiddleware):
     ) -> ModelResponse:
         if not calls_openai(_chat_model(request.model)):
             return await handler(request)
-        return await super().awrap_model_call(request, handler)
+        loop = asyncio.get_running_loop()
+        stall = asyncio.timeout(None)
+
+        def window() -> float:
+            return self._no_output_seconds if progress.delivered else self._first_output_seconds
+
+        def restart() -> None:
+            # A callback can land after the attempt's window closed.
+            with suppress(RuntimeError):
+                stall.reschedule(loop.time() + window())
+
+        progress = ModelProgress(restart)
+        cut = "deadline"
+        try:
+            async with self.deadline():
+                try:
+                    async with stall:
+                        with watching(progress):
+                            return await handler(request)
+                except TimeoutError as exc:
+                    if not stall.expired():
+                        raise
+                    cut = "no_output"
+                    raise ModelCallTimeoutError(
+                        f"Model call sent no new output for {window()}s"
+                    ) from exc
+        except ModelCallTimeoutError:
+            logger.warning(
+                "OpenAI model attempt cut",
+                extra={
+                    "model_attempt_cut": {
+                        "reason": cut,
+                        "model": getattr(_chat_model(request.model), "model_name", None),
+                        "timeout_seconds": self._timeout_seconds,
+                        "no_output_seconds": self._no_output_seconds,
+                        "first_output_seconds": self._first_output_seconds,
+                        **progress.report(),
+                    }
+                },
+            )
+            raise
 
 
 class _RunPromptCaching(AnthropicPromptCachingMiddleware):
