@@ -171,6 +171,22 @@ async def test_as_app_names_the_installation_only_for_an_installation_token(
 
 
 @pytest.mark.asyncio
+async def test_a_bare_minted_token_still_names_its_installation(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    MeteredTransport.remember_installation("ghs_minted", 456)
+    transport = MeteredTransport(httpx2.MockTransport(lambda _request: httpx2.Response(200)))
+    caplog.set_level(logging.INFO, logger="openswe.github.metering")
+    async with httpx2.AsyncClient(
+        transport=transport, headers={"Authorization": "Bearer ghs_minted"}
+    ) as http:
+        await http.get("https://api.github.com/repos/acme/app/pulls")
+
+    (record,) = _records(caplog)
+    assert record.github_installation_id == 456
+
+
+@pytest.mark.asyncio
 async def test_a_transport_error_is_logged_and_raised(caplog: pytest.LogCaptureFixture) -> None:
     def fail(request: httpx2.Request) -> httpx2.Response:
         raise httpx2.ConnectError("private-detail", request=request)

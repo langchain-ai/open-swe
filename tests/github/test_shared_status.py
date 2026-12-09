@@ -499,3 +499,41 @@ async def test_a_status_checked_within_a_minute_is_served_as_is(
     assert (await SharedPullRequestStatus.read(_pull())) == _read()
     load.assert_not_awaited()
     rest.assert_not_awaited()
+
+
+@pytest.mark.parametrize("topic", [Topic.PULL_REQUEST_CHECKS, Topic.PULL_REQUESTS])
+async def test_review_checks_are_reread_once_their_topics_fire(
+    registry_db: None,
+    shared_cache: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    topic: object,
+) -> None:
+    from openswe.github.pull_request_status import PullRequestCI
+    from openswe.review.reviews import ReviewCheck
+
+    def head(status: str) -> PullRequestCI:
+        conclusion = "success" if status == "completed" else None
+        runs = [{"name": "test", "status": status, "conclusion": conclusion}]
+        return PullRequestCI(
+            state="open",
+            merged=False,
+            head_sha="a" * 40,
+            head_ref="",
+            base_ref="main",
+            checks=CommitCI(runs, []),
+        )
+
+    ci = AsyncMock(return_value=head("in_progress"))
+    monkeypatch.setattr(PullRequestClient, "ci", ci)
+    assert [c.status for c in await ReviewCheck.on_head(_pull())] == ["in_progress"]
+
+    # Another tab refetching before anything changes shares that read.
+    assert [c.status for c in await ReviewCheck.on_head(_pull())] == ["in_progress"]
+    assert ci.await_count == 1
+
+    # The last check finishing fires the topic well inside the shared read's lifetime;
+    # the refetch it causes must see the change, since nothing else will ask again.
+    ci.return_value = head("completed")
+    await topic.invalidate(key=_KEY)  # type: ignore[attr-defined]
+    assert [c.status for c in await ReviewCheck.on_head(_pull())] == ["completed"]
+    assert ci.await_count == 2

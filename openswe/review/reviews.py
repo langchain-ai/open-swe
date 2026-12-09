@@ -12,6 +12,8 @@ import logging
 import re
 import socket
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from html.parser import HTMLParser
 from typing import Any, Literal, Self
 from urllib.parse import parse_qs, urljoin, urlparse
@@ -33,6 +35,7 @@ from openswe.github.pull_request_diff import (
     pull_request_patches,
     resolve_merge_base,
 )
+from openswe.github.pull_request_key import PullRequestKey
 from openswe.github.pull_request_status import PullRequestClient
 from openswe.github.webhook import trigger_pr_review_from_ref
 from openswe.review.assessment_feedback import PublishedAssessment
@@ -51,6 +54,7 @@ from openswe.thread_ids import reviewer_thread_id
 from openswe.threads import index
 from openswe.threads.status import thread_run_error
 from openswe.threads.succession import SUCCEEDED_BY_KEY
+from openswe.ui_invalidations.topics import Topic
 from openswe.utils import ttl_cache
 from openswe.utils.http_pool import pooled_transport
 from openswe.utils.json_types import ThreadLike, thread_metadata
@@ -61,6 +65,7 @@ from openswe.walkthrough.record import WalkthroughView
 logger = logging.getLogger(__name__)
 
 _GITHUB_TIMEOUT = httpx2.Timeout(15.0, connect=5.0)
+_CHECKS_SHARED_FOR = timedelta(seconds=15)
 
 
 async def _require_app_token() -> str:
@@ -393,6 +398,24 @@ def _serialize_pr_details(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+@dataclass(frozen=True, slots=True)
+class _KeptChecks:
+    """A shared read of a pull request's checks, and when it began by the database's clock."""
+
+    read_at: datetime
+    checks: list[object]
+
+    @classmethod
+    def parse(cls, raw: object) -> Self | None:
+        if (
+            not isinstance(raw, Mapping)
+            or not isinstance(read_at := raw.get("read_at"), str)
+            or not isinstance(checks := raw.get("checks"), list)
+        ):
+            return None
+        return cls(datetime.fromisoformat(read_at), checks)
+
+
 class ReviewCheck(BaseModel):
     """A check run on the pull request's head, as the review page lists it."""
 
@@ -406,9 +429,53 @@ class ReviewCheck(BaseModel):
         """The checks on ``pull``'s head; none when GitHub cannot list them.
 
         Read apart from the review page's detail: a busy branch's check runs take
-        several slow pages, which held the whole page back.
+        several slow pages, which held the whole page back. Every open review page
+        refetches them each time the pull request or its checks topic fires, so viewers
+        of one pull request share a read begun since either topic last fired, for at most
+        ``_CHECKS_SHARED_FOR``. A read from before the latest firing is never served: that
+        firing is what made the page ask, and the page asks nothing more until the next.
         """
-        ci = await or_none(pull.ci())
+        from langgraph_api.cache import cache_get, cache_set
+
+        pr = PullRequestKey.of(pull.repo.owner, pull.repo.name, pull.number)
+        key = f"openswe:review-checks:v2:{pr}"
+        try:
+            changed_at, started_at = await Topic.last_changed(
+                Topic.PULL_REQUESTS.keyed(pr), Topic.PULL_REQUEST_CHECKS.keyed(pr)
+            )
+            kept = _KeptChecks.parse(await cache_get(key))
+        except Exception:
+            logger.warning("Review checks cache read failed", exc_info=True)
+            return await cls._read_or_none(pull) or []
+        if kept is not None and (changed_at is None or kept.read_at >= changed_at):
+            return [cls.model_validate(check) for check in kept.checks]
+        checks = await cls._read_or_none(pull)
+        if checks is None:
+            return []
+        try:
+            await cache_set(
+                key,
+                {
+                    "read_at": started_at.isoformat(),
+                    "checks": [check.model_dump() for check in checks],
+                },
+                _CHECKS_SHARED_FOR,
+            )
+        except Exception:
+            logger.warning("Review checks cache write failed", exc_info=True)
+        return checks
+
+    @classmethod
+    async def _read_or_none(cls, pull: PullRequestClient) -> list[Self] | None:
+        try:
+            return await cls._read(pull)
+        except httpx2.HTTPError, ValueError:
+            logger.info("Review checks unavailable", extra={"pr_number": pull.number})
+            return None
+
+    @classmethod
+    async def _read(cls, pull: PullRequestClient) -> list[Self]:
+        ci = await pull.ci()
         return [
             cls(
                 name=run.get("name") or "",
@@ -416,7 +483,7 @@ class ReviewCheck(BaseModel):
                 conclusion=run.get("conclusion"),
                 url=run.get("html_url"),
             )
-            for run in (ci.checks.runs if ci else [])
+            for run in ci.checks.runs
             if run.get("name") != APPROVAL_CHECK_RUN_NAME
         ]
 

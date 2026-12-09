@@ -17,6 +17,7 @@ from pydantic import TypeAdapter
 
 from openswe.config import ENV
 from openswe.github.http import GitHubAppUnavailable
+from openswe.github.metering import MeteredTransport
 from openswe.github.sdk import GITHUB_API_VERSION, github_sdk
 from openswe.run_config import RunConfig
 from openswe.utils import ttl_cache
@@ -297,6 +298,8 @@ async def get_github_app_installation_token_with_expiry(
                 newer = _cached_token(key, now=datetime.now(UTC), min_lifetime=min_lifetime)
                 if newer is not None:
                     return newer
+            if isinstance(token, str) and token:
+                MeteredTransport.remember_installation(token, int(resolved_installation_id))
             if isinstance(token, str) and token and parsed is not None:
                 _TOKEN_CACHE[key] = (token, expires_at, parsed)
             return token, expires_at

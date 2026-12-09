@@ -15,10 +15,13 @@ and one the quota gate refused itself, while the installation's quota is spent, 
 logged as held.
 """
 
+import hashlib
 import inspect
 import logging
 import re
+import threading
 import time
+from collections import OrderedDict
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -69,6 +72,8 @@ _SHA: Final = re.compile(r"(?:(?<=/)|(?<=\.\.\.))[0-9a-f]{40}(?=/|$|\.\.\.)")
 _NUMBER: Final = re.compile(r"/\d+(?=/|$)")
 # The caller captured where the client layer fans out into tasks, whose stacks start there.
 _CALLER: ContextVar[str | None] = ContextVar("github_caller", default=None)
+# Installation tokens remembered at once; each lives an hour.
+_MINTED_TOKENS: Final = 1024
 
 
 class MeteredTransport(httpx2.AsyncBaseTransport):
@@ -78,8 +83,33 @@ class MeteredTransport(httpx2.AsyncBaseTransport):
     GitHub doesn't count those against the quota.
     """
 
+    # Digests of the installation tokens this process minted, by installation, so a client
+    # opened from a bare token (``github_client(token=...)``) still names its installation.
+    _minted: OrderedDict[str, int] = OrderedDict()
+    _minted_lock = threading.Lock()
+
     def __init__(self, inner: httpx2.AsyncBaseTransport) -> None:
         self.inner = inner
+
+    @classmethod
+    def remember_installation(cls, token: str, installation_id: int) -> None:
+        """Name ``installation_id`` on every later request that sends ``token``."""
+        digest = cls._digest(token)
+        with cls._minted_lock:
+            cls._minted[digest] = installation_id
+            cls._minted.move_to_end(digest)
+            while len(cls._minted) > _MINTED_TOKENS:
+                cls._minted.popitem(last=False)
+
+    @classmethod
+    def _minted_installation(cls, authorization: str | None) -> int | None:
+        _, _, token = (authorization or "").partition(" ")
+        with cls._minted_lock:
+            return cls._minted.get(cls._digest(token)) if token else None
+
+    @staticmethod
+    def _digest(token: str) -> str:
+        return hashlib.sha256(token.encode()).hexdigest()
 
     async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
         if request.url.host != _GITHUB_API_HOST:
@@ -222,6 +252,8 @@ class MeteredTransport(httpx2.AsyncBaseTransport):
         # Only an installation token spends an installation's quota; a local ``gh`` token
         # standing in for an unconfigured App is a person's, whatever the client was opened as.
         installation = request.extensions.get(INSTALLATION)
+        if token_kind == "installation" and not isinstance(installation, int):
+            installation = cls._minted_installation(request.headers.get("Authorization"))
         if token_kind == "installation" and isinstance(installation, int):
             fields["github_installation_id"] = installation
         if response is None:
