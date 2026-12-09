@@ -138,6 +138,19 @@ class _BlockingPolicy(BaseModel):
     name: str
     policy_type: str = ""
 
+    def label(self) -> str:
+        """How the reply names the policy.
+
+        A policy the gateway creates for each person, such as a per-person Robin
+        budget, is named after that person's id, which tells nobody anything, so it
+        goes by its own ID alone.
+        """
+        try:
+            uuid.UUID(self.name)
+        except ValueError:
+            return f"`{self.name}` (ID {self.id})" if self.id else f"`{self.name}`"
+        return f"ID {self.id}" if self.id else "unnamed"
+
 
 class GatewayPolicyBlock(BaseModel):
     """Which gateway spend caps blocked a call, as the gateway's 402 names them."""
@@ -201,13 +214,7 @@ class GatewayPolicyBlock(BaseModel):
                 "limit. Sending the same request again will not resolve the limit."
             )
         details = (
-            [
-                "policy "
-                + ", ".join(
-                    f"`{p.name}` (ID {p.id})" if p.id else f"`{p.name}`"
-                    for p in self.blocking_policies
-                )
-            ]
+            ["policy " + ", ".join(p.label() for p in self.blocking_policies)]
             if self.blocking_policies
             else []
         )

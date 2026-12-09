@@ -1386,6 +1386,29 @@ async def test_ambiguous_gateway_spend_cap_does_not_recommend_switching_models(
     assert attempts.models == [_ANTHROPIC]
 
 
+async def test_a_policy_named_after_a_person_goes_by_its_id() -> None:
+    # The gateway names each person's materialized policy after their user id.
+    policy = {
+        "id": "09d6469d-5709-42b2-ae31-9e546f889ceb",
+        "name": "3aadcd97-3355-48c6-a291-d0ae0dcc8904",
+        "policy_type": "spend_cap",
+    }
+    attempts = _Attempts(
+        _gateway_spend_block(
+            "openai",
+            windows=["monthly"],
+            policies=[policy],
+            scopes=["agent", "agent_environment", "user", "custom_header"],
+        )
+    )
+
+    answer = await _fallback_call(attempts)
+
+    text = answer.result[0].text
+    assert "policy ID 09d6469d-5709-42b2-ae31-9e546f889ceb; monthly window" in text
+    assert "3aadcd97" not in text
+
+
 @pytest.mark.parametrize(
     ("windows", "expected"),
     [
