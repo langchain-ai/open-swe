@@ -79,10 +79,10 @@ logger = logging.getLogger(__name__)
 # One attempt on one model, its own retries and reasoning included.
 MODEL_CALL_TIMEOUT_SECONDS: Final = 900.0
 # Each main-agent attempt on OpenAI within that. Its replies finish well inside it; one
-# still streaming past it has run away (another model answers the same turn in seconds),
-# and the gateway would end it at ten minutes. Other providers' long replies are real,
-# so their attempts have no deadline of their own.
-OPENAI_ATTEMPT_TIMEOUT_SECONDS: Final = 300.0
+# still streaming past it has run away (the same request, retried, answers in seconds).
+# Its output keeps arriving, so ``stream_chunk_timeout`` never ends it; this does.
+# Other providers' long replies are real, so their attempts have no deadline of their own.
+OPENAI_ATTEMPT_TIMEOUT_SECONDS: Final = 150.0
 # How long such an attempt's stream may go without text, a reasoning summary or a tool
 # call before it is cut, within that deadline. A stream can keep sending events that
 # carry none (Responses ``in_progress``, raw reasoning deltas langchain-openai drops),

@@ -647,6 +647,109 @@ async def test_a_slow_stream_that_keeps_delivering_output_is_not_cut(
         assert reply.text == "more" * 6
 
 
+_RESPONSE = {"id": "resp_1", "object": "response", "created_at": 0, "status": "in_progress",
+             "model": "gpt-test", "output": [], "parallel_tool_calls": True, "tool_choice": "auto",
+             "tools": []}  # fmt: skip
+
+
+def _sse(kind: str, **fields: object) -> bytes:
+    return f"event: {kind}\ndata: {json.dumps({'type': kind, **fields})}\n\n".encode()
+
+
+def _answer(text: str, index: int = 0) -> list[bytes]:
+    item = {"id": "msg_1", "type": "message", "role": "assistant", "status": "completed",
+            "content": [{"type": "output_text", "text": text, "annotations": []}]}  # fmt: skip
+    usage = {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2,
+             "input_tokens_details": {"cached_tokens": 0},
+             "output_tokens_details": {"reasoning_tokens": 0}}  # fmt: skip
+    return [
+        _sse("response.output_item.added", output_index=index, item={**item, "content": []}),
+        _sse("response.output_text.delta", item_id="msg_1", output_index=index, content_index=0,
+             delta=text),
+        _sse("response.completed",
+             response={**_RESPONSE, "status": "completed", "output": [item], "usage": usage}),
+    ]  # fmt: skip
+
+
+_REASONING = [
+    _sse("response.output_item.added", output_index=0,
+         item={"id": "rs_1", "type": "reasoning", "summary": []}),
+    *[_sse("response.reasoning_summary_text.delta", item_id="rs_1", output_index=0,
+           summary_index=0, delta="thinking ")] * 8,
+]  # fmt: skip
+_RUNAWAY = [
+    _sse("response.output_item.added", output_index=0,
+         item={"id": "msg_1", "type": "message", "role": "assistant", "content": []}),
+    *[_sse("response.output_text.delta", item_id="msg_1", output_index=0, content_index=0,
+           delta="again ")] * 40,
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("first_stream", "requests"),
+    [
+        # Output keeps arriving, so `stream_chunk_timeout` never fires; only the attempt
+        # deadline ends this reply.
+        (_RUNAWAY, 2),
+        (_REASONING + _answer("answered", index=1), 1),
+    ],
+    ids=["runaway-reply-is-retried", "reply-within-deadline-is-not-cut"],
+)
+async def test_openai_attempt_deadline_ends_a_reply_that_keeps_streaming(
+    monkeypatch: pytest.MonkeyPatch, first_stream: list[bytes], requests: int
+) -> None:
+    monkeypatch.setattr("rt.model_retries.random.uniform", lambda *args: 0.0)
+    monkeypatch.setattr("rt.model_retries.get_stream_writer", lambda: lambda event: None)
+    served: list[int] = []
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        head = await reader.readuntil(b"\r\n\r\n")
+        length = next(
+            int(line.split(b":")[1]) for line in head.split(b"\r\n")
+            if line.lower().startswith(b"content-length")
+        )  # fmt: skip
+        await reader.readexactly(length)
+        served.append(len(served))
+        writer.write(
+            b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n"
+        )
+        writer.write(_sse("response.created", response=_RESPONSE))
+        try:
+            for event in first_stream if len(served) == 1 else _answer("answered"):
+                await asyncio.sleep(0.05)
+                writer.write(event)
+                await writer.drain()
+        except ConnectionError:
+            pass
+        finally:
+            writer.close()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    model = ChatOpenAI(
+        model="gpt-test",
+        api_key=SecretStr("test"),
+        base_url=f"http://127.0.0.1:{port}/openai/v1",
+        use_responses_api=True,
+        streaming=True,
+        stream_chunk_timeout=0.3,
+        max_retries=0,
+    )
+
+    async def provider(request: ModelRequest) -> ModelResponse:
+        return ModelResponse(result=[await request.model.ainvoke(request.messages)])
+
+    attempt = OpenAIAttemptTimeoutMiddleware(timeout_seconds=1.0)
+    async with server:
+        reply = await ModelRetriesMiddleware().awrap_model_call(
+            ModelRequest(model=model, messages=[HumanMessage(content="go")]),
+            lambda request: attempt.awrap_model_call(request, provider),
+        )
+
+    assert reply.result[0].text == "answered"
+    assert len(served) == requests
+
+
 @pytest.mark.parametrize(
     "metadata",
     [
