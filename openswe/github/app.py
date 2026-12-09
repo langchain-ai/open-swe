@@ -1,6 +1,8 @@
 """GitHub App installation token generation."""
 
+import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -37,8 +39,23 @@ PermissionMap = Mapping[str, str]
 PermissionKey = tuple[tuple[str, str], ...]
 ScopeKey = tuple[str, tuple[int, ...], tuple[str, ...], PermissionKey]
 
-# scope key -> (token, expires_at, parsed expiry). In-process only; never persisted.
+# scope key -> (token, expires_at, parsed expiry).
 _TOKEN_CACHE: dict[ScopeKey, tuple[str, str | None, datetime]] = {}
+# Installation-wide tokens minted only because a caller needed more life than the shared
+# one had left. Kept apart so they never replace the token replicas share.
+_LONGER_LIVED: dict[ScopeKey, tuple[str, str | None, datetime]] = {}
+
+# GitHub ETags vary by token, so replicas that each mint their own installation token
+# never revalidate one another's cached responses. Installation-wide tokens are shared,
+# encrypted, through the cache every replica reads; narrowed tokens stay in-process.
+_SHARED_TOKEN_PREFIX = "openswe:github-app-token:v1:"
+_SHARED_TOKEN_READ_TIMEOUT = 0.25
+_SHARED_TOKEN_WRITE_TIMEOUT = 2.0
+# Replicas reach the refresh margin together and each mints; the last write wins. Each
+# replica re-reads the shared token this often and adopts it, so they converge again.
+_SHARED_TOKEN_RECHECK_SECONDS = 60.0
+# scope key -> monotonic time this replica last read the shared token.
+_SHARED_TOKEN_CHECKED: dict[ScopeKey, float] = {}
 
 
 def normalize_permissions(permissions: PermissionMap | None) -> PermissionKey:
@@ -77,22 +94,82 @@ def _parse_expiry(expires_at: object) -> datetime | None:
 
 
 def _cached_token(
-    key: ScopeKey, *, now: datetime, min_lifetime: timedelta
+    key: ScopeKey,
+    *,
+    now: datetime,
+    min_lifetime: timedelta,
+    kept: dict[ScopeKey, tuple[str, str | None, datetime]] = _TOKEN_CACHE,
 ) -> tuple[str, str | None] | None:
-    cached = _TOKEN_CACHE.get(key)
+    cached = kept.get(key)
     if cached is None:
         return None
     token, expires_at, expires = cached
     if now + min_lifetime < expires:
         return token, expires_at
     if now + _TOKEN_CACHE_MARGIN >= expires:
-        _TOKEN_CACHE.pop(key, None)
+        kept.pop(key, None)
     return None
+
+
+def _shares(key: ScopeKey) -> bool:
+    """Whether the token for ``key`` is installation-wide, so every replica can use it."""
+    _, ids, names, permissions = key
+    return not ids and not names and not permissions
+
+
+async def _shared_token(
+    key: ScopeKey, *, min_lifetime: timedelta
+) -> tuple[str, str | None, datetime] | None:
+    """An installation token another replica minted, if it has ``min_lifetime`` left."""
+    from langgraph_api.cache import cache_get
+
+    from openswe.encryption import decrypt_token
+
+    try:
+        async with asyncio.timeout(_SHARED_TOKEN_READ_TIMEOUT):
+            value: object = await cache_get(_SHARED_TOKEN_PREFIX + key[0])
+    except Exception:
+        logger.warning("Shared GitHub App token read failed", exc_info=True)
+        return None
+    if not isinstance(value, dict):
+        return None
+    sealed, expires_at = value.get("token"), value.get("expires_at")
+    expires = _parse_expiry(expires_at)
+    if not isinstance(sealed, str) or not isinstance(expires_at, str) or expires is None:
+        return None
+    if datetime.now(UTC) + min_lifetime >= expires:
+        return None
+    token = decrypt_token(sealed)
+    return (token, expires_at, expires) if token else None
+
+
+async def _share_token(key: ScopeKey, token: str, expires_at: str, expires: datetime) -> None:
+    """Offer a freshly minted installation token to the other replicas until it expires."""
+    from langgraph_api.cache import cache_set
+
+    from openswe.encryption import EncryptionKeyMissingError, encrypt_token
+
+    ttl = expires - datetime.now(UTC) - _TOKEN_CACHE_MARGIN
+    if ttl <= timedelta(0):
+        return
+    try:
+        sealed = encrypt_token(token)
+    except EncryptionKeyMissingError:
+        return
+    try:
+        async with asyncio.timeout(_SHARED_TOKEN_WRITE_TIMEOUT):
+            await cache_set(
+                _SHARED_TOKEN_PREFIX + key[0], {"token": sealed, "expires_at": expires_at}, ttl
+            )
+    except Exception:
+        logger.warning("Shared GitHub App token write failed", exc_info=True)
 
 
 def clear_app_token_cache() -> None:
     """Drop all cached installation tokens (test/maintenance hook)."""
     _TOKEN_CACHE.clear()
+    _LONGER_LIVED.clear()
+    _SHARED_TOKEN_CHECKED.clear()
 
 
 def _app_auth() -> AppAuthStrategy:
@@ -270,11 +347,33 @@ async def get_github_app_installation_token_with_expiry(
 
     key = _scope_key(resolved_installation_id, repository_ids, repositories, permissions)
     now = datetime.now(UTC)
-    previous = _TOKEN_CACHE.get(key)
+    longer_lived = _shares(key) and min_lifetime > _TOKEN_CACHE_MARGIN and not force_refresh
+    kept = _LONGER_LIVED if longer_lived else _TOKEN_CACHE
+    previous = kept.get(key)
     if not force_refresh:
+        checked = False
+        if (
+            _shares(key)
+            and not longer_lived
+            and time.monotonic()
+            >= _SHARED_TOKEN_CHECKED.get(key, 0.0) + _SHARED_TOKEN_RECHECK_SECONDS
+        ):
+            checked = True
+            _SHARED_TOKEN_CHECKED[key] = time.monotonic()
+            if shared := await _shared_token(key, min_lifetime=min_lifetime):
+                _TOKEN_CACHE[key] = shared
         cached = _cached_token(key, now=now, min_lifetime=min_lifetime)
+        if cached is None and longer_lived:
+            cached = _cached_token(key, now=now, min_lifetime=min_lifetime, kept=_LONGER_LIVED)
         if cached is not None:
             return cached
+        if (
+            _shares(key)
+            and not checked
+            and (shared := await _shared_token(key, min_lifetime=min_lifetime))
+        ):
+            _TOKEN_CACHE[key] = shared
+            return shared[0], shared[1]
 
     body: AppInstallationsInstallationIdAccessTokensPostBodyType = {}
     if repository_ids:
@@ -294,14 +393,21 @@ async def get_github_app_installation_token_with_expiry(
             data = response.json()
             token, expires_at = data.get("token"), data.get("expires_at")
             parsed = _parse_expiry(expires_at)
-            if _TOKEN_CACHE.get(key) is not previous:
-                newer = _cached_token(key, now=datetime.now(UTC), min_lifetime=min_lifetime)
+            if kept.get(key) is not previous:
+                newer = _cached_token(
+                    key, now=datetime.now(UTC), min_lifetime=min_lifetime, kept=kept
+                )
                 if newer is not None:
                     return newer
             if isinstance(token, str) and token:
                 MeteredTransport.remember_installation(token, int(resolved_installation_id))
             if isinstance(token, str) and token and parsed is not None:
-                _TOKEN_CACHE[key] = (token, expires_at, parsed)
+                kept[key] = (token, expires_at, parsed)
+                # Replacing the shared token early would split replicas across two tokens,
+                # and so two sets of ETags, until the older one aged out.
+                if _shares(key) and not longer_lived and isinstance(expires_at, str):
+                    await _share_token(key, token, expires_at, parsed)
+                    _SHARED_TOKEN_CHECKED[key] = time.monotonic()
             return token, expires_at
     except Exception as exc:
         if log_errors:

@@ -255,3 +255,125 @@ async def test_forced_refresh_keeps_a_concurrently_minted_token(
     refreshed, _ = await refreshing
     assert refreshed == newer == "token-3"
     assert await github_app.get_github_app_installation_token() == "token-3"
+
+
+def _minting(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
+    """GitHub minting ``token-N`` for an hour, recording each request body."""
+    expires_at = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    scopes: list[dict[str, object]] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        scopes.append(json.loads(request.content))
+        return httpx2.Response(
+            201, json={"token": f"token-{len(scopes)}", "expires_at": expires_at}
+        )
+
+    mock_github_sdk(monkeypatch, handle)
+    return scopes
+
+
+async def test_another_replica_reuses_an_installation_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from langgraph_api import cache
+
+    minted = _minting(monkeypatch)
+    assert await github_app.get_github_app_installation_token() == "token-1"
+    # Another replica starts with nothing kept in-process.
+    github_app.clear_app_token_cache()
+    assert await github_app.get_github_app_installation_token() == "token-1"
+    assert len(minted) == 1
+    assert "token-1" not in repr(cache._CACHE)
+    # Another installation's token is its own.
+    assert await github_app.get_github_app_installation_token(installation_id=3) == "token-2"
+
+
+async def test_a_narrowed_token_stays_in_its_replica(monkeypatch: pytest.MonkeyPatch) -> None:
+    minted = _minting(monkeypatch)
+    for _ in range(2):
+        github_app.clear_app_token_cache()
+        assert await github_app.get_github_app_installation_token(
+            repositories=["api"], permissions={"contents": "read"}
+        )
+    assert len(minted) == 2
+
+
+async def test_a_forced_refresh_replaces_the_shared_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    _minting(monkeypatch)
+    await github_app.get_github_app_installation_token()
+    refreshed, _ = await github_app.get_github_app_installation_token_with_expiry(
+        force_refresh=True
+    )
+    assert refreshed == "token-2"
+    github_app.clear_app_token_cache()
+    assert await github_app.get_github_app_installation_token() == "token-2"
+
+
+async def test_a_longer_lived_token_does_not_replace_the_shared_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    minted: list[httpx2.Request] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        minted.append(request)
+        # The shared token is part-way through its hour; later ones are fresh.
+        left = timedelta(minutes=45 if len(minted) == 1 else 60)
+        expires_at = (datetime.now(UTC) + left).isoformat()
+        return httpx2.Response(
+            201, json={"token": f"token-{len(minted)}", "expires_at": expires_at}
+        )
+
+    mock_github_sdk(monkeypatch, handle)
+    assert await github_app.get_github_app_installation_token() == "token-1"
+    # A sandbox needs more life than the shared token has left.
+    for _ in range(2):
+        longer, _ = await github_app.get_github_app_installation_token_with_expiry(
+            min_lifetime=timedelta(minutes=50)
+        )
+        assert longer == "token-2"
+    assert await github_app.get_github_app_installation_token() == "token-1"
+    github_app.clear_app_token_cache()
+    assert await github_app.get_github_app_installation_token() == "token-1"
+    assert len(minted) == 2
+
+
+async def test_replicas_converge_on_the_last_shared_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    minted = _minting(monkeypatch)
+    assert await github_app.get_github_app_installation_token() == "token-1"
+    # Another replica minted at the same rotation and wrote last.
+    key = github_app._scope_key("2", None, None)
+    expires = datetime.now(UTC) + timedelta(hours=1)
+    await github_app._share_token(key, "token-other", expires.isoformat(), expires)
+    assert await github_app.get_github_app_installation_token() == "token-1"
+    monkeypatch.setitem(github_app._SHARED_TOKEN_CHECKED, key, 0.0)
+    assert await github_app.get_github_app_installation_token() == "token-other"
+    assert len(minted) == 1
+
+
+async def _unreachable(*_args: object) -> None:
+    raise ConnectionError("cache down")
+
+
+async def test_an_unavailable_shared_cache_mints_per_replica(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    minted = _minting(monkeypatch)
+    monkeypatch.setattr("langgraph_api.cache.cache_get", _unreachable)
+    monkeypatch.setattr("langgraph_api.cache.cache_set", _unreachable)
+    assert await github_app.get_github_app_installation_token() == "token-1"
+    github_app.clear_app_token_cache()
+    assert await github_app.get_github_app_installation_token() == "token-2"
+    assert len(minted) == 2
+
+
+async def test_without_an_encryption_key_tokens_are_not_shared(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    minted = _minting(monkeypatch)
+    monkeypatch.delenv("TOKEN_ENCRYPTION_KEY")
+    await github_app.get_github_app_installation_token()
+    github_app.clear_app_token_cache()
+    await github_app.get_github_app_installation_token()
+    assert len(minted) == 2
