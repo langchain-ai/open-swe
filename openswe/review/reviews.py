@@ -791,10 +791,11 @@ async def get_review(owner: str, repo: str, pr_number: int) -> dict[str, Any]:
     """
     async with GitHubClient.as_app(owner, repo) as github:
         repository = github.repo(owner, repo)
-        pr_payload, thread = await asyncio.gather(
-            repository.pull_request(pr_number).pull(rendered_body=True),
-            _reviewer_thread_for(owner, repo, pr_number),
-        )
+        with MeteredTransport.attributed():
+            pr_payload, thread = await asyncio.gather(
+                repository.pull_request(pr_number).pull(rendered_body=True),
+                _reviewer_thread_for(owner, repo, pr_number),
+            )
         details = _serialize_pr_details(pr_payload)
         details["description_pull_requests"] = DescriptionReferences(
             pr_payload.get("body_html") or ""

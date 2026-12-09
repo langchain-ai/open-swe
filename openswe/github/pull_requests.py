@@ -59,6 +59,7 @@ from openswe.database import postgres
 from openswe.database.orm import NOW, Base
 from openswe.github.comments import PrState, derive_pr_state
 from openswe.github.http import or_none
+from openswe.github.metering import MeteredTransport
 from openswe.github.org_membership import INTERNAL_BOT_LOGINS, OPEN_SWE_GITHUB_LOGINS
 from openswe.github.pull_request_key import PullRequestKey
 from openswe.github.pull_request_status import PullRequestClient, pull_request_identity
@@ -870,9 +871,10 @@ class ReviewActivity(BaseModel):
 
     @classmethod
     async def read(cls, pull: PullRequestClient, opened_for: tuple[set[str], set[int]]) -> Self:
-        inline, conversation, reviews = await asyncio.gather(
-            pull.review_comments(), pull.issue_comments(), pull.reviews()
-        )
+        with MeteredTransport.attributed():
+            inline, conversation, reviews = await asyncio.gather(
+                pull.review_comments(), pull.issue_comments(), pull.reviews()
+            )
         comments = Counter(
             cls.author(item.get("user"), opened_for) for item in inline + conversation
         )
