@@ -313,7 +313,7 @@ from openswe.utils.authorship import (
 )
 from openswe.utils.dashboard_links import DashboardLinks, dashboard_plan_url
 from openswe.utils.deferred_model import make_deferred_error_model
-from openswe.utils.json_types import as_json_object, thread_metadata
+from openswe.utils.json_types import JsonObject, as_json_object, thread_metadata
 from openswe.utils.startup_trace import aphase
 from openswe.utils.thread_participants import PARTICIPANT_LOGINS_KEY, participant_logins
 from openswe.utils.thread_reads import read_thread
@@ -1480,38 +1480,88 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
             client=client,
             user_id=self._turn.profile_user_id,
         )
-        # Whose token the run works with is the same whatever model it asked for, so it is
-        # resolved while a thread's first turn classifies that.
-        resolving_token = asyncio.create_task(self._github_token())
-        try:
-            requested_model, requested_effort = await self._requested_model(state, decision)
-        except BaseException:
-            resolving_token.cancel()
-            [unread] = await asyncio.gather(resolving_token, return_exceptions=True)
-            if isinstance(unread, Exception):
-                logger.warning(
-                    "Resolving the run's GitHub token failed unread",
-                    extra={"agent_thread_id": self._thread_id},
-                    exc_info=unread,
-                )
-            raise
         configurable = (self._config or {}).get("configurable") or {}
         configurable["draft_prs"] = self._draft_prs
         cfg = RunConfig.parse(configurable)
-        execution = ExecutionProfile.current()
         kept_prompt = SystemPrompt.from_state(state)
-        github_token = await resolving_token
+        # What the run reads about its thread and its sender is the same whatever model it
+        # asked for, so a thread's first turn reads it while it classifies that.
+        resolving_token = asyncio.create_task(self._github_token())
         triggering_user_identity_task = asyncio.create_task(
-            resolve_triggering_user_identity(as_json_object(self._config), github_token)
+            self._triggering_user_identity(as_json_object(self._config), resolving_token)
         )
-        bound = await get_sandbox_metadata(self._thread_id)
-        sandbox_meta = bound
-        if (
-            bound.get("sandbox_owner") != "external"
-            and bound.get("task_id") is not None
-            and isinstance(bound.get("sandbox_host_thread_id"), str)
-        ):
-            sandbox_meta = await get_sandbox_metadata(bound["sandbox_host_thread_id"])
+        sandbox_metadata = asyncio.create_task(self._sandbox_metadata())
+        participants = asyncio.create_task(
+            self._sender_participants(state, cfg, triggering_user_identity_task)
+        )
+        rendered_prompt = (
+            asyncio.create_task(self._render_system_prompt_for(cfg, sandbox_metadata))
+            if kept_prompt is None
+            else None
+        )
+        recent_threads = asyncio.create_task(self._recent_threads(cfg))
+        defaults_task = asyncio.create_task(cached_settings())
+        reads: list[asyncio.Task[object]] = [
+            resolving_token,
+            triggering_user_identity_task,
+            sandbox_metadata,
+            participants,
+            *([rendered_prompt] if rendered_prompt is not None else []),
+            recent_threads,
+            defaults_task,
+        ]
+        try:
+            return await self._prepared(
+                state,
+                decision,
+                cfg,
+                configurable,
+                resolving_token=resolving_token,
+                triggering_user_identity_task=triggering_user_identity_task,
+                sandbox_metadata=sandbox_metadata,
+                participants=participants,
+                rendered_prompt=rendered_prompt,
+                kept_prompt=kept_prompt,
+                recent_threads=recent_threads,
+                defaults_task=defaults_task,
+            )
+        except BaseException as exc:
+            for read in reads:
+                read.cancel()
+            for unread in await asyncio.gather(*reads, return_exceptions=True):
+                if isinstance(unread, Exception) and unread is not exc:
+                    logger.warning(
+                        "A read preparing the run failed unread",
+                        extra={"agent_thread_id": self._thread_id},
+                        exc_info=unread,
+                    )
+            raise
+
+    async def _prepared(
+        self,
+        state: PrepareRunState,
+        decision: ModelSelectionDecision,
+        cfg: RunConfig,
+        configurable: dict[str, object],
+        *,
+        resolving_token: asyncio.Task[str],
+        triggering_user_identity_task: asyncio.Task[CollaboratorIdentity | None],
+        sandbox_metadata: asyncio.Task[tuple[Mapping[str, object], Mapping[str, object]]],
+        participants: asyncio.Task[list[ThreadParticipant]],
+        rendered_prompt: asyncio.Task[SystemPrompt] | None,
+        kept_prompt: SystemPrompt | None,
+        recent_threads: asyncio.Task[str],
+        defaults_task: asyncio.Task[Settings],
+    ) -> dict[str, object]:
+        """The turn's preparation from the reads ``_prepare_with_decision`` started.
+
+        They are awaited in the order they were once made, after the model the turn asked for,
+        so whichever fails first raises as before.
+        """
+        requested_model, requested_effort = await self._requested_model(state, decision)
+        execution = ExecutionProfile.current()
+        await resolving_token
+        bound, sandbox_meta = await sandbox_metadata
         external_sandbox = sandbox_meta.get("sandbox_owner") == "external"
         raw_work_dir = sandbox_meta.get("sandbox_work_dir")
         external_work_dir = raw_work_dir if isinstance(raw_work_dir, str) else ""
@@ -1519,16 +1569,16 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
         # preparation where MDA opened the sandbox first, or by ``bind_sandbox`` where MDA
         # opens it behind preparation.
         if external_sandbox and not slack_files_pending(bound):
-            triggering_user_identity = await triggering_user_identity_task
+            await triggering_user_identity_task
             work_dir = external_work_dir
         elif not external_sandbox and (
             self._sandbox_pending
             or (self._sandbox_id is not None and not slack_files_pending(bound))
         ):
-            triggering_user_identity = await triggering_user_identity_task
+            await triggering_user_identity_task
             work_dir = sandbox_setup.WORK_DIR
         else:
-            triggering_user_identity, sandbox_backend = await self._attach_sandbox(
+            _identity, sandbox_backend = await self._attach_sandbox(
                 triggering_user_identity_task, bound
             )
             if not external_sandbox and isinstance(sandbox_backend, TimeoutLangSmithSandbox):
@@ -1542,17 +1592,8 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
             else:
                 async with aphase(self._thread_id, "prepare.work_dir"):
                     work_dir = await resolve_sandbox_work_dir(sandbox_backend)
-        del github_token
         if stale_execution := take_stale_boot(self._thread_id):
             await StaleExecutionReporter.report(self._thread_id, stale_execution)
-        rendered_prompt = (
-            asyncio.create_task(self._render_system_prompt(cfg, external_sandbox=external_sandbox))
-            if kept_prompt is None
-            else None
-        )
-        # Reads only who the run is for, so it runs alongside participants.
-        recent_threads = asyncio.create_task(self._recent_threads(cfg))
-        defaults_task = asyncio.create_task(cached_settings())
         # A dashboard switched back to Auto drops the route the thread kept.
         reroute = (
             not requested_model
@@ -1560,38 +1601,12 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
             and cfg.model_selection == "auto"
             and cfg.model_selection_changed
         )
-        async with aphase(self._thread_id, "prepare.participants"):
-            attribution_model_id, attribution_effort = self._routing_defaults.get(
-                "default", (self._model_id, self._effort)
-            )
-            configurable["resolved_agent_model_id"] = attribution_model_id
-            configurable["resolved_agent_effort"] = attribution_effort
-            bot_id = (
-                cfg.slack_thread.triggering_bot_id
-                if self._source == "slack" and cfg.slack_thread
-                else ""
-            )
-            subject_id = self._sender_subject_id(
-                state, f"system:slack-bot-{bot_id}" if bot_id else None
-            )
-            sender_messages: list[Any] = []
-            if subject_id is not None:
-                participants = await _thread_participants(
-                    self._thread_id,
-                    self._config or {},
-                    triggering_user_identity,
-                    sender_person_id=subject_id,
-                    sender_display_name=(
-                        cfg.slack_thread.triggering_user_name if cfg.slack_thread else ""
-                    ),
-                    sender_timezone=(
-                        cfg.slack_thread.triggering_user_timezone if cfg.slack_thread else ""
-                    ),
-                    sender_slack_user_id=(
-                        cfg.slack_thread.triggering_user_id if cfg.slack_thread else ""
-                    ),
-                )
-                sender_messages = self._participants_messages(state, participants)
+        attribution_model_id, attribution_effort = self._routing_defaults.get(
+            "default", (self._model_id, self._effort)
+        )
+        configurable["resolved_agent_model_id"] = attribution_model_id
+        configurable["resolved_agent_effort"] = attribution_effort
+        sender_messages = self._participants_messages(state, await participants)
         defaults = await defaults_task
         system_prompt_now = await rendered_prompt if rendered_prompt is not None else kept_prompt
         prompt_repo_guidance = system_prompt_now is None or system_prompt_now.repo_guidance
@@ -1661,6 +1676,57 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
             ),
         }
 
+    async def _triggering_user_identity(
+        self, config: JsonObject, token: asyncio.Task[str]
+    ) -> CollaboratorIdentity | None:
+        return await resolve_triggering_user_identity(config, await token)
+
+    async def _sandbox_metadata(self) -> tuple[Mapping[str, object], Mapping[str, object]]:
+        """The thread's sandbox metadata, and that of the thread hosting its sandbox."""
+        bound = await get_sandbox_metadata(self._thread_id)
+        if (
+            bound.get("sandbox_owner") != "external"
+            and bound.get("task_id") is not None
+            and isinstance(host_thread_id := bound.get("sandbox_host_thread_id"), str)
+        ):
+            return bound, await get_sandbox_metadata(host_thread_id)
+        return bound, bound
+
+    async def _sender_participants(
+        self,
+        state: PrepareRunState,
+        cfg: RunConfig,
+        identity: asyncio.Task[CollaboratorIdentity | None],
+    ) -> list[ThreadParticipant]:
+        """The thread's participants, when the turn has a sender to describe them to."""
+        bot_id = (
+            cfg.slack_thread.triggering_bot_id
+            if self._source == "slack" and cfg.slack_thread
+            else ""
+        )
+        subject_id = self._sender_subject_id(
+            state, f"system:slack-bot-{bot_id}" if bot_id else None
+        )
+        if subject_id is None:
+            return []
+        triggering_user_identity = await identity
+        async with aphase(self._thread_id, "prepare.participants"):
+            return await _thread_participants(
+                self._thread_id,
+                self._config or {},
+                triggering_user_identity,
+                sender_person_id=subject_id,
+                sender_display_name=(
+                    cfg.slack_thread.triggering_user_name if cfg.slack_thread else ""
+                ),
+                sender_timezone=(
+                    cfg.slack_thread.triggering_user_timezone if cfg.slack_thread else ""
+                ),
+                sender_slack_user_id=(
+                    cfg.slack_thread.triggering_user_id if cfg.slack_thread else ""
+                ),
+            )
+
     async def _recent_threads(self, cfg: RunConfig) -> str:
         audience = self._recent_context_audience(cfg)
         if audience is None:
@@ -1674,6 +1740,17 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
                 slack_team_id=(cfg.slack_thread.team_id if cfg.slack_thread else None),
                 slack_channel_id=(cfg.slack_thread.channel_id if cfg.slack_thread else None),
             )
+
+    async def _render_system_prompt_for(
+        self,
+        cfg: RunConfig,
+        sandbox_metadata: asyncio.Task[tuple[Mapping[str, object], Mapping[str, object]]],
+    ) -> SystemPrompt:
+        """The thread's system prompt, once its sandbox metadata says whose sandbox it is."""
+        _bound, sandbox_meta = await sandbox_metadata
+        return await self._render_system_prompt(
+            cfg, external_sandbox=sandbox_meta.get("sandbox_owner") == "external"
+        )
 
     async def _render_system_prompt(
         self, cfg: RunConfig, *, external_sandbox: bool
