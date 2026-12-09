@@ -1,24 +1,39 @@
-"""Immutable pull-request file snapshots shared across callers and event loops."""
+"""Immutable pull-request file snapshots shared across callers, event loops and replicas.
+
+A file list is fixed by its base and head commits, so once one replica confirms a list it
+is kept, compressed, in the cache every replica shares, and another replica reading the
+same pull request at the same tips skips the paged REST listing.
+"""
 
 import asyncio
+import base64
 import logging
 import threading
 import time
+import zlib
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Sequence
 from concurrent.futures import Future
 from dataclasses import dataclass
+from datetime import timedelta
 from urllib.parse import parse_qs, urlparse
 
-from pydantic import JsonValue, TypeAdapter
+from pydantic import JsonValue, TypeAdapter, ValidationError
 
 type FileList = list[dict[str, JsonValue]]
-type CacheKey = tuple[str, int, str, str]
+type CacheKey = tuple[str, str, int, str, str]
 
 logger = logging.getLogger(__name__)
 
 _FILES = TypeAdapter(FileList)
 _PAGE_SIZE = 100
+_SHARED_PREFIX = "openswe:changed-files:v1:"
+# Replicas re-list the same tips within minutes. The shared cache is Redis without
+# eviction, so its footprint is bounded by entry size times distinct tips in this window.
+_SHARED_FOR = timedelta(hours=1)
+# A slow shared cache must cost less than the GitHub pages it would save.
+_SHARED_READ_TIMEOUT = 0.25
+_SHARED_WRITE_TIMEOUT = 2.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +78,10 @@ class _Kept:
         files = _FILES.validate_json(self.payload)
         return files if max_pages is None else files[: max_pages * _PAGE_SIZE]
 
+    def serves(self, max_pages: int | None) -> bool:
+        """Whether this snapshot holds every page a read of ``max_pages`` asks for."""
+        return self.max_pages is None or (max_pages is not None and max_pages <= self.max_pages)
+
 
 class ChangedFilesCache:
     """An LRU cache bounded by serialized payload bytes, excluding Python overhead."""
@@ -73,10 +92,13 @@ class ChangedFilesCache:
         max_payload_bytes: int = 64 * 1024 * 1024,
         max_entry_payload_bytes: int = 8 * 1024 * 1024,
         ttl_seconds: float = 6 * 60 * 60,
+        max_shared_entry_bytes: int = 256 * 1024,
     ) -> None:
         self.max_payload_bytes = max_payload_bytes
         self.max_entry_payload_bytes = max_entry_payload_bytes
         self.ttl_seconds = ttl_seconds
+        # Compressed; a larger list stays in the replica that read it.
+        self.max_shared_entry_bytes = max_shared_entry_bytes
         self._kept: OrderedDict[CacheKey, _Kept] = OrderedDict()
         self._payload_bytes = 0
         self._inflight: dict[tuple[CacheKey, int | None], Future[_Kept]] = {}
@@ -86,6 +108,7 @@ class ChangedFilesCache:
 
     async def read(
         self,
+        credential: str,
         full_name: str,
         number: int,
         tips: PullRequestTips,
@@ -98,17 +121,18 @@ class ChangedFilesCache:
         A fresh list is kept only when ``confirm`` reads the same tips after it was
         listed: its ``contents_url`` proves the head, but nothing in it proves the base.
         The caller gets the list without waiting for that confirmation.
+        ``credential`` is whose access the caller reads with, so no list is reused
+        across authorizations.
         """
-        key = (full_name.lower(), number, tips.base_sha, tips.head_sha)
+        key = (credential, full_name.lower(), number, tips.base_sha, tips.head_sha)
         read_key = (key, max_pages)
         with self._lock:
             kept = self._kept.get(key)
             if kept is not None and kept.expires_at <= time.monotonic():
                 self._payload_bytes -= len(self._kept.pop(key).payload)
                 kept = None
-            if kept is not None and kept.max_pages is not None:
-                if max_pages is None or max_pages > kept.max_pages:
-                    kept = None
+            if kept is not None and not kept.serves(max_pages):
+                kept = None
             if kept is not None:
                 self._kept.move_to_end(key)
             future = self._inflight.get(read_key)
@@ -127,7 +151,9 @@ class ChangedFilesCache:
                 if task is not None and task.cancelling():
                     raise
                 # The task that was reading for everyone was cancelled; read again.
-                return await self.read(full_name, number, tips, max_pages, loader, confirm)
+                return await self.read(
+                    credential, full_name, number, tips, max_pages, loader, confirm
+                )
             except Exception:
                 logger.debug(
                     "Shared file read failed; fetching with the caller's loader", exc_info=True
@@ -135,12 +161,16 @@ class ChangedFilesCache:
                 return await loader()
             return await snapshot.files(max_pages)
         try:
-            files = await loader()
-            snapshot = _Kept(
-                _FILES.dump_json(files),
-                None if max_pages is None or len(files) < max_pages * _PAGE_SIZE else max_pages,
-                time.monotonic() + self.ttl_seconds,
-            )
+            shared = await self._read_shared(key, max_pages)
+            if shared is not None:
+                snapshot, files = shared
+            else:
+                files = await loader()
+                snapshot = _Kept(
+                    _FILES.dump_json(files),
+                    None if max_pages is None or len(files) < max_pages * _PAGE_SIZE else max_pages,
+                    time.monotonic() + self.ttl_seconds,
+                )
         except BaseException as exc:
             # Leave first, so a waiter that reads again starts a new read rather than this one.
             with self._lock:
@@ -148,6 +178,13 @@ class ChangedFilesCache:
             if not future.done():
                 future.set_exception(exc)
             raise
+        if shared is not None:
+            # Another replica confirmed these tips before keeping the list.
+            self._put(key, snapshot)
+            future.set_result(snapshot)
+            with self._lock:
+                self._inflight.pop(read_key, None)
+            return files
         # The list is answered now; whether to keep it is settled after. The read stays
         # in flight until then, so a caller arriving meanwhile shares it instead of
         # listing the files again.
@@ -174,19 +211,8 @@ class ChangedFilesCache:
                 or await confirm() != tips
             ):
                 return
-            with self._lock:
-                previous = self._kept.get(key)
-                if previous is None or (
-                    previous.max_pages is not None
-                    and (snapshot.max_pages is None or snapshot.max_pages >= previous.max_pages)
-                ):
-                    if previous is not None:
-                        self._payload_bytes -= len(self._kept.pop(key).payload)
-                    self._kept[key] = snapshot
-                    self._payload_bytes += len(snapshot.payload)
-                    while self._payload_bytes > self.max_payload_bytes and self._kept:
-                        _, evicted = self._kept.popitem(last=False)
-                        self._payload_bytes -= len(evicted.payload)
+            self._put(key, snapshot)
+            await self._keep_shared(key, snapshot)
         except Exception:
             # Not keeping it only costs the next read a trip to GitHub.
             logger.warning(
@@ -197,6 +223,76 @@ class ChangedFilesCache:
         finally:
             with self._lock:
                 self._inflight.pop(read_key, None)
+
+    def _put(self, key: CacheKey, snapshot: _Kept) -> None:
+        """Keep ``snapshot`` unless a fuller one for the same tips is already kept."""
+        with self._lock:
+            previous = self._kept.get(key)
+            if previous is not None and not (
+                previous.max_pages is not None
+                and (snapshot.max_pages is None or snapshot.max_pages >= previous.max_pages)
+            ):
+                return
+            if previous is not None:
+                self._payload_bytes -= len(self._kept.pop(key).payload)
+            self._kept[key] = snapshot
+            self._payload_bytes += len(snapshot.payload)
+            while self._payload_bytes > self.max_payload_bytes and self._kept:
+                _, evicted = self._kept.popitem(last=False)
+                self._payload_bytes -= len(evicted.payload)
+
+    @staticmethod
+    def _shared_key(key: CacheKey) -> str:
+        credential, full_name, number, base_sha, head_sha = key
+        return f"{_SHARED_PREFIX}{credential}:{full_name}:{number}:{base_sha}:{head_sha}"
+
+    async def _read_shared(
+        self, key: CacheKey, max_pages: int | None
+    ) -> tuple[_Kept, FileList] | None:
+        """A list another replica confirmed at these tips, if it holds the pages asked for.
+
+        An entry this replica can't decode, such as one an older release wrote, is a miss.
+        """
+        from langgraph_api.cache import cache_get
+
+        try:
+            async with asyncio.timeout(_SHARED_READ_TIMEOUT):
+                value: object = await cache_get(self._shared_key(key))
+        except Exception:
+            logger.warning("Shared changed-files cache read failed", exc_info=True)
+            return None
+        if not isinstance(value, dict):
+            return None
+        pages, packed = value.get("max_pages"), value.get("payload")
+        if not isinstance(packed, str) or not (pages is None or isinstance(pages, int)):
+            return None
+        try:
+            payload = zlib.decompress(base64.b64decode(packed, validate=True))
+        except ValueError, zlib.error:
+            return None
+        snapshot = _Kept(payload, pages, time.monotonic() + self.ttl_seconds)
+        if not snapshot.serves(max_pages):
+            return None
+        try:
+            files = await snapshot.files(max_pages)
+        except ValidationError:
+            logger.warning("Shared changed-files cache entry is unreadable", exc_info=True)
+            return None
+        return snapshot, files
+
+    async def _keep_shared(self, key: CacheKey, snapshot: _Kept) -> None:
+        """Share a confirmed list with the other replicas, when small enough."""
+        packed = zlib.compress(snapshot.payload)
+        if len(packed) > self.max_shared_entry_bytes:
+            return
+        from langgraph_api.cache import cache_set
+
+        value = {"max_pages": snapshot.max_pages, "payload": base64.b64encode(packed).decode()}
+        try:
+            async with asyncio.timeout(_SHARED_WRITE_TIMEOUT):
+                await cache_set(self._shared_key(key), value, _SHARED_FOR)
+        except Exception:
+            logger.warning("Shared changed-files cache write failed", exc_info=True)
 
     async def clear(self) -> None:
         """Discard retained snapshots."""

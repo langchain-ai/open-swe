@@ -1,14 +1,20 @@
 """A pull request's file list is read from GitHub once per base and head commit."""
 
 import asyncio
+import base64
 import json
 import threading
+import zlib
+from datetime import timedelta
+from unittest.mock import patch
 
 import httpx2
 import pytest
 
 from openswe.github.changed_files import ChangedFilesCache, FileList, PullRequestTips
 from openswe.github.http import GitHubClient
+
+_CREDENTIAL = "installation:1"
 
 
 class _PullRequest:
@@ -173,11 +179,15 @@ async def test_cancelling_a_waiter_does_not_cancel_another_loops_read() -> None:
 
     loader = _BlockedFiles()
     owner = asyncio.create_task(
-        asyncio.to_thread(asyncio.run, cache.read("acme/app", 7, tips, 1, loader.load, confirm))
+        asyncio.to_thread(
+            asyncio.run, cache.read(_CREDENTIAL, "acme/app", 7, tips, 1, loader.load, confirm)
+        )
     )
     try:
         assert await asyncio.to_thread(loader.started.wait, 5)
-        waiter = asyncio.create_task(cache.read("acme/app", 7, tips, 1, loader.load, confirm))
+        waiter = asyncio.create_task(
+            cache.read(_CREDENTIAL, "acme/app", 7, tips, 1, loader.load, confirm)
+        )
         await asyncio.sleep(0)
         waiter.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -186,7 +196,7 @@ async def test_cancelling_a_waiter_does_not_cancel_another_loops_read() -> None:
     finally:
         loader.release.set()
     assert len(await owner) == 1
-    assert len(await cache.read("acme/app", 7, tips, 1, loader.load, confirm)) == 1
+    assert len(await cache.read(_CREDENTIAL, "acme/app", 7, tips, 1, loader.load, confirm)) == 1
     assert loader.calls == 1
 
 
@@ -198,9 +208,13 @@ async def test_cancelling_the_reading_task_lets_a_waiter_read_for_itself() -> No
     async def confirm() -> PullRequestTips:
         return tips
 
-    owner = asyncio.create_task(cache.read("acme/app", 7, tips, 1, loader.load, confirm))
+    owner = asyncio.create_task(
+        cache.read(_CREDENTIAL, "acme/app", 7, tips, 1, loader.load, confirm)
+    )
     assert await asyncio.to_thread(loader.started.wait, 5)
-    waiter = asyncio.create_task(cache.read("acme/app", 7, tips, 1, loader.load, confirm))
+    waiter = asyncio.create_task(
+        cache.read(_CREDENTIAL, "acme/app", 7, tips, 1, loader.load, confirm)
+    )
     await asyncio.sleep(0)
     owner.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -234,7 +248,9 @@ async def test_the_list_is_answered_before_its_tips_are_confirmed() -> None:
         return tips
 
     async def read() -> FileList:
-        return await asyncio.wait_for(cache.read("acme/app", 7, tips, 1, load, confirm), 1)
+        return await asyncio.wait_for(
+            cache.read(_CREDENTIAL, "acme/app", 7, tips, 1, load, confirm), 1
+        )
 
     assert await read() == listed
     # A read while the confirmation is pending shares the list rather than listing it again.
@@ -245,3 +261,173 @@ async def test_the_list_is_answered_before_its_tips_are_confirmed() -> None:
     assert await read() == listed
 
     assert loads == 1
+
+
+async def _settled(cache: ChangedFilesCache) -> None:
+    """Wait for confirmations, and the shared writes that follow them, still running."""
+    await asyncio.gather(*cache._keeping)
+
+
+def _listed_at(head: str, count: int = 1) -> FileList:
+    return [
+        {
+            "filename": f"src/f{n}.py",
+            "status": "modified",
+            "contents_url": f"https://api.github.com/repos/acme/app/contents/src/f{n}.py?ref={head}",
+        }
+        for n in range(count)
+    ]
+
+
+class _Lister:
+    def __init__(self, files: FileList) -> None:
+        self.files = files
+        self.calls = 0
+
+    async def load(self) -> FileList:
+        self.calls += 1
+        return self.files
+
+
+async def test_another_replica_reuses_a_confirmed_list() -> None:
+    tips = PullRequestTips("b" * 40, "a" * 40)
+
+    async def confirm() -> PullRequestTips:
+        return tips
+
+    first, second = ChangedFilesCache(), ChangedFilesCache()
+    lister = _Lister(_listed_at(tips.head_sha))
+    assert (
+        await first.read(_CREDENTIAL, "acme/app", 7, tips, None, lister.load, confirm)
+        == lister.files
+    )
+    await _settled(first)
+
+    assert (
+        await second.read(_CREDENTIAL, "acme/app", 7, tips, None, lister.load, confirm)
+        == lister.files
+    )
+    assert lister.calls == 1
+    # Other tips are another list.
+    moved = PullRequestTips("b" * 40, "c" * 40)
+    await second.read(_CREDENTIAL, "acme/app", 7, moved, None, lister.load, confirm)
+    assert lister.calls == 2
+
+
+async def test_a_list_is_not_reused_across_credentials() -> None:
+    tips = PullRequestTips("b" * 40, "a" * 40)
+
+    async def confirm() -> PullRequestTips:
+        return tips
+
+    first, second = ChangedFilesCache(), ChangedFilesCache()
+    lister = _Lister(_listed_at(tips.head_sha))
+    await first.read(_CREDENTIAL, "acme/app", 7, tips, None, lister.load, confirm)
+    await _settled(first)
+    await first.read("token:other", "acme/app", 7, tips, None, lister.load, confirm)
+    await second.read("installation:2", "acme/app", 7, tips, None, lister.load, confirm)
+    assert lister.calls == 3
+
+
+async def test_an_unreadable_shared_entry_falls_back_to_github() -> None:
+    from langgraph_api.cache import cache_set
+
+    tips = PullRequestTips("b" * 40, "a" * 40)
+
+    async def confirm() -> PullRequestTips:
+        return tips
+
+    first, second = ChangedFilesCache(), ChangedFilesCache()
+    lister = _Lister(_listed_at(tips.head_sha))
+    await first.read(_CREDENTIAL, "acme/app", 7, tips, None, lister.load, confirm)
+    await _settled(first)
+    # Valid compression and envelope, but not a file list, as a reshaped release might write.
+    unreadable = base64.b64encode(zlib.compress(b'{"files": []}')).decode()
+    await cache_set(
+        ChangedFilesCache._shared_key((_CREDENTIAL, "acme/app", 7, tips.base_sha, tips.head_sha)),
+        {"max_pages": None, "payload": unreadable},
+        timedelta(hours=1),
+    )
+
+    assert await second.read(_CREDENTIAL, "acme/app", 7, tips, None, lister.load, confirm) == (
+        lister.files
+    )
+    assert lister.calls == 2
+
+
+async def test_an_unconfirmed_or_partial_list_is_not_shared() -> None:
+    tips = PullRequestTips("b" * 40, "a" * 40)
+
+    async def moved() -> PullRequestTips:
+        return PullRequestTips("d" * 40, tips.head_sha)
+
+    async def confirm() -> PullRequestTips:
+        return tips
+
+    first, second = ChangedFilesCache(), ChangedFilesCache()
+    lister = _Lister(_listed_at(tips.head_sha))
+    await first.read(_CREDENTIAL, "acme/app", 7, tips, None, lister.load, moved)
+    await _settled(first)
+    await second.read(_CREDENTIAL, "acme/app", 7, tips, None, lister.load, confirm)
+    assert lister.calls == 2
+
+    # One full page may be truncated, so it can't answer a read of every page.
+    paged = _Lister(_listed_at(tips.head_sha, 100))
+    third, fourth = ChangedFilesCache(), ChangedFilesCache()
+    await third.read(_CREDENTIAL, "acme/app", 8, tips, 1, paged.load, confirm)
+    await _settled(third)
+    assert len(await fourth.read(_CREDENTIAL, "acme/app", 8, tips, 1, paged.load, confirm)) == 100
+    assert paged.calls == 1
+    await fourth.read(_CREDENTIAL, "acme/app", 8, tips, None, paged.load, confirm)
+    assert paged.calls == 2
+
+
+async def test_a_list_too_large_to_share_stays_in_its_replica() -> None:
+    tips = PullRequestTips("b" * 40, "a" * 40)
+
+    async def confirm() -> PullRequestTips:
+        return tips
+
+    first, second = ChangedFilesCache(max_shared_entry_bytes=1), ChangedFilesCache()
+    lister = _Lister(_listed_at(tips.head_sha))
+    await first.read(_CREDENTIAL, "acme/app", 7, tips, None, lister.load, confirm)
+    await _settled(first)
+    await first.read(_CREDENTIAL, "acme/app", 7, tips, None, lister.load, confirm)
+    assert lister.calls == 1
+    await second.read(_CREDENTIAL, "acme/app", 7, tips, None, lister.load, confirm)
+    assert lister.calls == 2
+
+
+async def _hang(*_args: object) -> None:
+    await asyncio.Event().wait()
+
+
+async def _unreachable(*_args: object) -> None:
+    raise ConnectionError("cache down")
+
+
+@pytest.mark.parametrize("broken", [_unreachable, _hang], ids=["unreachable", "hanging"])
+async def test_an_unavailable_shared_cache_falls_back_to_github(broken: object) -> None:
+    tips = PullRequestTips("b" * 40, "a" * 40)
+
+    async def confirm() -> PullRequestTips:
+        return tips
+
+    cache = ChangedFilesCache()
+    lister = _Lister(_listed_at(tips.head_sha))
+    with (
+        patch("langgraph_api.cache.cache_get", broken),
+        patch("langgraph_api.cache.cache_set", broken),
+        patch("openswe.github.changed_files._SHARED_WRITE_TIMEOUT", 0.05),
+    ):
+        assert (
+            await cache.read(_CREDENTIAL, "acme/app", 7, tips, None, lister.load, confirm)
+            == lister.files
+        )
+        await _settled(cache)
+        assert (
+            await cache.read(_CREDENTIAL, "acme/app", 7, tips, None, lister.load, confirm)
+            == lister.files
+        )
+    # The replica still keeps its own copy.
+    assert lister.calls == 1

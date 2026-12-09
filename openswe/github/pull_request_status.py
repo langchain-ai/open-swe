@@ -1197,6 +1197,7 @@ class PullRequestClient:
         if tips is None:
             return await self._listed_files(max_pages=max_pages, count=count)
         return await CHANGED_FILES.read(
+            self.repo.github.credential,
             self.repo.full_name,
             self.number,
             tips,
