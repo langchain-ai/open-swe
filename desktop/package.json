@@ -1,6 +1,6 @@
 {
   "name": "open-swe-desktop",
-  "version": "0.3.25",
+  "version": "0.3.26",
   "private": true,
   "description": "Experimental Robin desktop client",
   "main": "build/main.cjs",
