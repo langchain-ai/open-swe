@@ -989,17 +989,27 @@ class OpenAIAttemptTimeoutMiddleware(ModelCallTimeoutMiddleware):
                         f"Model call sent no new output for {window()}s"
                     ) from exc
         except ModelCallTimeoutError:
+            title, reason = "OpenAI model attempt cut", cut
             if whitespace.cut_at is not None:
                 cut = "whitespace_runaway"
+                title = "Model tool call arguments ran away into whitespace"
+                reason = f"{cut} whitespace_chars={whitespace.cut_at}"
+            model = getattr(_chat_model(request.model), "model_name", None)
+            # Deployment logs keep only the message, so it carries the fields too.
             logger.warning(
-                "Model tool call arguments ran away into whitespace"
-                if whitespace.cut_at is not None
-                else "OpenAI model attempt cut",
+                "%s: reason=%s %s model=%s windows=deadline:%ss,first_output:%ss,no_output:%ss",
+                title,
+                reason,
+                progress.summary(),
+                model,
+                self._timeout_seconds,
+                self._first_output_seconds,
+                self._no_output_seconds,
                 extra={
                     "whitespace_chars": whitespace.cut_at,
                     "model_attempt_cut": {
                         "reason": cut,
-                        "model": getattr(_chat_model(request.model), "model_name", None),
+                        "model": model,
                         "timeout_seconds": self._timeout_seconds,
                         "no_output_seconds": self._no_output_seconds,
                         "first_output_seconds": self._first_output_seconds,

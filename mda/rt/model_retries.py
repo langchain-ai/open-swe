@@ -197,6 +197,21 @@ class ModelProgress(AsyncCallbackHandler):
             "seconds_since_output": since(self._last_output),
         }
 
+    def summary(self) -> str:
+        """``report()`` as one line of counts and timings in a fixed order, e.g.
+        ``elapsed=150.0s since_chunk=0.1s since_output=0.4s callbacks=empty:5,text:12``."""
+        report = self.report()
+
+        def seconds(key: str) -> str:
+            value = report[key]
+            return "none" if value is None else f"{value}s"
+
+        callbacks = ",".join(f"{kind}:{self.seen[kind]}" for kind in sorted(self.seen))
+        return (
+            f"elapsed={seconds('seconds_elapsed')} since_chunk={seconds('seconds_since_chunk')}"
+            f" since_output={seconds('seconds_since_output')} callbacks={callbacks or 'none'}"
+        )
+
 
 @contextmanager
 def watching(handler: BaseCallbackHandler) -> Iterator[None]:

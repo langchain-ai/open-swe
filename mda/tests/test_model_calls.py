@@ -522,9 +522,12 @@ def _guarded_call(
 
 
 def _cuts(caplog: pytest.LogCaptureFixture) -> list[dict[str, object]]:
-    """The ``model_attempt_cut`` log fields of every attempt cut."""
+    """The ``model_attempt_cut`` log fields of every attempt cut, each with its message."""
     return [
-        cast(dict[str, object], record.__dict__["model_attempt_cut"])
+        {
+            **cast(dict[str, object], record.__dict__["model_attempt_cut"]),
+            "message": record.getMessage(),
+        }
         for record in caplog.records
         if "model_attempt_cut" in record.__dict__
     ]
@@ -559,6 +562,10 @@ async def test_a_stream_that_stops_delivering_output_is_retried_then_falls_back(
         assert callbacks["text"] == 1
         assert (callbacks.get("empty", 0) > 0) is (after == "empty")
         assert cast(float, cut["seconds_since_output"]) >= 0.1
+        message = cast(str, cut["message"])
+        assert message.startswith("OpenAI model attempt cut: reason=no_output ")
+        assert ("callbacks=empty:" in message) is (after == "empty")
+        assert "start:1,text:1 " in message
 
 
 async def test_the_attempt_deadline_still_cuts_a_stream_that_keeps_delivering(
@@ -581,7 +588,12 @@ async def test_the_attempt_deadline_still_cuts_a_stream_that_keeps_delivering(
         )
     (cut,) = _cuts(caplog)
     assert cut["reason"] == "deadline"
-    assert cast(dict[str, int], cut["callbacks"])["text"] > 1
+    texts = cast(dict[str, int], cut["callbacks"])["text"]
+    assert texts > 1
+    message = cast(str, cut["message"])
+    assert message.startswith("OpenAI model attempt cut: reason=deadline ")
+    assert f"start:1,text:{texts} " in message
+    assert "windows=deadline:0.2s,first_output:" in message
 
 
 async def test_a_slow_first_output_gets_the_longer_window(
@@ -620,6 +632,7 @@ async def test_a_stream_that_never_delivers_output_is_cut_at_the_first_output_wi
     for cut in _cuts(caplog):
         assert cut["reason"] == "no_output"
         assert cut["seconds_since_output"] is None
+        assert " since_output=none " in cast(str, cut["message"])
         assert cast(float, cut["seconds_since_chunk"]) < 0.15
         assert cast(float, cut["seconds_elapsed"]) >= 0.25
 
@@ -792,12 +805,22 @@ async def test_openai_attempt_deadline_ends_a_reply_that_keeps_streaming(
 
 
 @pytest.mark.usefixtures("instant_retries")
-async def test_openai_tool_call_padded_with_whitespace_is_retried_before_the_deadline() -> None:
+async def test_openai_tool_call_padded_with_whitespace_is_retried_before_the_deadline(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     async with _responses_api(_tool_call(_WHITESPACE_RUNAWAY)) as (model, served):
-        reply = await _attempt(model, deadline=30.0)
+        with caplog.at_level("WARNING", logger="rt.model_calls"):
+            reply = await _attempt(model, deadline=30.0)
 
     assert reply.result[0].text == "answered"
     assert len(served) == 2
+    (cut,) = _cuts(caplog)
+    message = cast(str, cut["message"])
+    assert message.startswith(
+        "Model tool call arguments ran away into whitespace: reason=whitespace_runaway"
+        " whitespace_chars=1"
+    )
+    assert ",tool_call:" in message
 
 
 @pytest.mark.usefixtures("instant_retries")
