@@ -15,7 +15,6 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
-from deepagents.middleware.filesystem import NUM_CHARS_PER_TOKEN
 from langchain.agents.middleware import AgentMiddleware, ModelCallLimitMiddleware
 from langchain.agents.middleware.types import AgentState, ModelRequest, ModelResponse
 from langchain_core.language_models import BaseChatModel
@@ -44,6 +43,7 @@ from rt.gateway import RUN_GATEWAY, model_requested
 from rt.loop import latest_with_id, visible_messages
 from rt.mcp import McpTools
 from rt.models import build_model
+from rt.sandbox_use import TOOL_RESULT_INLINE_CHARS
 from rt.search_tools import McpToolsPendingError, resolve_tool, run_tool_index, search_tools_tool
 from rt.slack_move import MOVE_TOOL, SlackMoveMiddleware
 from rt.tools import backend_tool, operation_tool, run_id
@@ -56,16 +56,14 @@ _TASK_TOOL: Final = "task"
 _EVAL_TOOL: Final = "eval"
 # Starts the id of the message listing the tools code mode calls.
 _CODE_TOOLS: Final = "code-tools:"
-# The longest tool result the agent's FilesystemMiddleware keeps in the conversation, at
-# create_deep_agent's default token limit; it writes a longer one, `eval`'s included, to a
-# file whole and leaves a preview and the file's path. It is also the most one read_file
-# returns, and read_file pages only by whole lines, so a longer line's tail is out of its reach.
-_TOOL_RESULT_INLINE_CHARS: Final = NUM_CHARS_PER_TOKEN * 20_000
-# An eval cuts its result, and separately its console output, past this. A fifth of the
-# limit is left for the block's tags, read_file's header and the result's XML escaping
-# (`<` and `>` grow by 3 characters, `&` by 4), so one block alone stays inline, and a result
-# and console output moved to a file together can each be read back whole with read_file.
-EVAL_MAX_RESULT_CHARS: Final = _TOOL_RESULT_INLINE_CHARS * 4 // 5
+# The agent writes a tool result longer than TOOL_RESULT_INLINE_CHARS, `eval`'s included, to a
+# file. That is also the most read_file returns, and read_file pages only by whole lines, so a
+# longer line's tail is out of its reach. An eval cuts its result, and separately its console
+# output, past this. A fifth of the limit is left for the block's tags, read_file's header and
+# the result's XML escaping (`<` and `>` grow by 3 characters, `&` by 4), so one block alone
+# stays inline, and a result and console output moved to a file together can each be read back
+# whole with read_file.
+EVAL_MAX_RESULT_CHARS: Final = TOOL_RESULT_INLINE_CHARS * 4 // 5
 
 ToolHandler = Callable[[ToolCallRequest], Awaitable[ToolMessage | Command]]
 ModelHandler = Callable[[ModelRequest], Awaitable[ModelResponse]]
@@ -203,6 +201,14 @@ class RunToolsets:
         if not held or held[0].catalog is not run.catalog:
             held[:] = [RunTools(run.catalog, self._backend, self._files)]
         return held[0]
+
+    def named(self, name: str) -> BaseTool | None:
+        """The run's own tool called ``name``; None for any other, or before the run has
+        read its tool specs."""
+        try:
+            return self.get().by_name.get(name)
+        except BackendCallError, RuntimeError:
+            return None
 
     async def ready(self, state: Mapping[str, object] | None = None) -> RunTools:
         """The run's tools, once it has read their specs: a run picked up from its

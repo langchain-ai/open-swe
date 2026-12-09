@@ -254,7 +254,7 @@ def _parts(graph: Graph) -> _Parts:
         routes=routes,
     )
     skills = RunSkillsMiddleware(skill_files)
-    managed_sandbox = ManagedSandboxMiddleware()
+    managed_sandbox = ManagedSandboxMiddleware(toolsets.named)
     # Every message carries when it was sent, and the backend's usage sees every reply
     # and every tool call.
     reports: list[AgentMiddleware] = [

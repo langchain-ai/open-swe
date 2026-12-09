@@ -71,7 +71,7 @@ from managed_deepagents import runtime as mda_runtime
 from managed_deepagents.runtime import ManagedRunConfig, compile_managed_agent_async
 from managed_deepagents.sandbox import SandboxDefinition, SandboxMissingError
 from pydantic import BaseModel, JsonValue
-from rt import run_tools, search_tools
+from rt import local_results, run_tools, search_tools
 from rt.backend import OpenSweBackend, Run, current_run
 from rt.managed_sandbox import (
     EXECUTE_TIMEOUT_SECONDS,
@@ -1172,6 +1172,123 @@ async def test_a_sandbox_that_cannot_be_opened_or_bound_behind_the_model_ends_th
     assert unreachable == [reason]
     hooks = [hook for hook, _, _ in backend_calls]
     assert "operation" not in hooks
+    assert sandbox_commands == []
+
+
+def _with_local_tool(catalog: Catalog) -> Catalog:
+    """``catalog``, with ``record_human_input`` as a tool MDA runs itself, which never reaches
+    the sandbox."""
+    local = ToolSpec(
+        name="record_human_input",
+        description="Record what the person said.",
+        parameters={
+            "type": "object",
+            "properties": {"summary": {"type": "string"}},
+            "required": ["summary"],
+        },
+        grant="g2",
+        runtime_runs=True,
+    )
+    return catalog.model_copy(update={"operations": [*catalog.operations, local]})
+
+
+def _recording_then_searching() -> GenericFakeChatModel:
+    """A model that records what the person said, then calls the backend's ``web_search``."""
+    return GenericFakeChatModel(
+        messages=iter(
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        ToolCall(
+                            name="record_human_input", args={"summary": "Fix the flake"}, id="1"
+                        )
+                    ],
+                ),
+                AIMessage(content="", tool_calls=[ToolCall(name="web_search", args={}, id="2")]),
+                AIMessage(content="done"),
+            ]
+        )
+    )
+
+
+def _recording(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
+    """Set once the run's ``record_human_input`` has run."""
+    recorded = threading.Event()
+    record = local_results.record_human_input
+
+    def recording(summary: str) -> tuple[str, str]:
+        recorded.set()
+        return record(summary)
+
+    monkeypatch.setattr(local_results, "record_human_input", recording)
+    return recorded
+
+
+async def test_a_tool_that_never_reaches_the_sandbox_runs_before_the_sandbox_is_open(
+    monkeypatch: pytest.MonkeyPatch,
+    backend_calls: BackendCalls,
+    proxy_writes: list[tuple[str, object]],
+    sandbox_commands: list[str],
+    bound: Bound,
+) -> None:
+    """A tool MDA runs itself without the sandbox answers while the sandbox is still being
+    opened; the next call, one the backend runs, waits for the sandbox to be bound."""
+    recorded = _recording(monkeypatch)
+    opened_after_the_tool: list[bool] = []
+
+    def claim(sandbox: SandboxDefinition, config: ManagedRunConfig | None, *args: object) -> str:
+        # A sandbox that opens only once the sandbox-free tool has run.
+        opened_after_the_tool.append(recorded.wait(timeout=10))
+        return "sandbox-thread-1"
+
+    monkeypatch.setattr(mda_runtime, "_claim_managed_sandbox", claim)
+    monkeypatch.setattr(
+        agent,
+        "_DEFAULT_MODEL",
+        _recording_then_searching(),
+    )
+    catalog = _with_local_tool(_catalog("web_search", "g1", snapshot="a", bind_after_prepare=True))
+
+    await _run(InMemoryStore(), "thread-1", _context("agent", "token-1", catalog))
+
+    assert opened_after_the_tool == [True]
+    assert bound == [("sandbox-thread-1", None)]
+    hooks = [hook for hook, _, _ in backend_calls]
+    assert hooks.index("bind_sandbox") < hooks.index("operation")
+
+
+async def test_a_tool_that_never_reaches_the_sandbox_runs_though_the_sandbox_failed(
+    monkeypatch: pytest.MonkeyPatch,
+    backend_calls: BackendCalls,
+    proxy_writes: list[tuple[str, object]],
+    sandbox_commands: list[str],
+    bound: Bound,
+) -> None:
+    """A sandbox that could not be opened leaves a sandbox-free tool to run; the run ends,
+    as before, at the first call that may reach the sandbox."""
+    recorded = _recording(monkeypatch)
+    monkeypatch.setattr(
+        mda_runtime,
+        "_claim_managed_sandbox",
+        MagicMock(side_effect=SandboxAuthenticationError("Invalid api_key=lsv2-secret")),
+    )
+    # The backend binds the thread to no sandbox, and says why.
+    monkeypatch.setitem(
+        _BIND_ANSWER, "unreachable", "SandboxAuthenticationError: Invalid api_key=[redacted]"
+    )
+    monkeypatch.setattr(
+        agent,
+        "_DEFAULT_MODEL",
+        _recording_then_searching(),
+    )
+    catalog = _with_local_tool(_catalog("web_search", "g1", snapshot="a", bind_after_prepare=True))
+
+    with pytest.raises(SandboxUnavailableError, match="Invalid api_key"):
+        await _run(InMemoryStore(), "thread-1", _context("agent", "token-1", catalog))
+
+    assert recorded.is_set()
+    assert "operation" not in [hook for hook, _, _ in backend_calls]
     assert sandbox_commands == []
 
 

@@ -40,6 +40,7 @@ from runtime_api.mcp_secrets import McpResult, Sessions
 
 from rt.backend import OpenSweBackend
 from rt.public_http import PublicOrigin
+from rt.sandbox_use import SandboxUse
 from rt.session_handoff import HeldSessions
 from rt.tools import _content, called
 
@@ -264,8 +265,14 @@ class McpServer:
         description = definition.description or definition.name
         if self.spec.provenance:
             description = f"{description}\n\n{self.spec.provenance}"
-        return _McpTool.from_function(
-            coroutine=call, name=name, description=description, args_schema=definition.input_schema
+        # It calls the server from this process, never through the sandbox.
+        return SandboxUse.free(
+            _McpTool.from_function(
+                coroutine=call,
+                name=name,
+                description=description,
+                args_schema=definition.input_schema,
+            )
         )
 
 

@@ -3,12 +3,13 @@
 Where the run's catalog lets it (``SandboxSpec.bind_after_prepare``), a run prepares and
 makes its first model call while its sandbox is still being opened. Once it is open the
 backend binds the thread to it (``runtime_api.loop.BIND_SANDBOX``), which only a tool call
-needs. Every tool call waits for that, and for the sandbox's proxy config
-(``rt.managed_sandbox``), as does the sandbox's boot and so everything that
-reaches the sandbox (``rt.sandbox_setup``); a model call never does, and the run's end
-does, so no thread is left with a sandbox it is not bound to. A sandbox that could not be
-opened or bound ends the run at its first tool call, which tells the person why; a run
-that calls no tool ends as it would have.
+needs. Every tool call that may reach the sandbox waits for that, and for the sandbox's
+proxy config (``rt.managed_sandbox``), as does the sandbox's boot and so everything that
+reaches the sandbox (``rt.sandbox_setup``); a model call never does, nor does a tool that
+reaches neither the sandbox nor its binding (``rt.sandbox_use``), and the run's end does, so
+no thread is left with a sandbox it is not bound to. A sandbox that could not be opened or
+bound ends the run at its first tool call that may reach it, which tells the person why; a
+run that calls no such tool ends as it would have.
 """
 
 import asyncio

@@ -32,6 +32,7 @@ from runtime_api.tool_search import (
 
 from rt.backend import BackendCallError, OpenSweBackend, Run, RunLocal
 from rt.prompts import prompt
+from rt.sandbox_use import SandboxUse
 from rt.tools import run_id
 
 logger = logging.getLogger(__name__)
@@ -177,9 +178,12 @@ def search_tools_tool(backend: OpenSweBackend, description: str | None = None) -
             matches.append({"notice": prompt("tools/search-tools-loading")})
         return matches
 
-    return StructuredTool.from_function(
-        coroutine=search_tools,
-        name=SEARCH_TOOLS,
-        # The backend's description, which says how to call what it finds.
-        description=description or "Search the tools available in this run.",
+    # It searches an index in this process and the backend's tool listings, never the sandbox.
+    return SandboxUse.free(
+        StructuredTool.from_function(
+            coroutine=search_tools,
+            name=SEARCH_TOOLS,
+            # The backend's description, which says how to call what it finds.
+            description=description or "Search the tools available in this run.",
+        )
     )
