@@ -608,6 +608,7 @@ async def attach_task_workers(
         [list[ThreadLike], Mapping[str, SidebarTaskMembership]], Awaitable[list[ThreadLike]]
     ]
     | None = None,
+    metadata_by_id: Mapping[str, Mapping[str, object]] | None = None,
 ) -> None:
     """Attach independently readable task children without recursively expanding them."""
     waiting_ids = [
@@ -616,7 +617,7 @@ async def attach_task_workers(
         if summary.get("status") != "running" and isinstance(thread_id := summary.get("id"), str)
     ]
     try:
-        waiting = await RoutedWork.delegated_active_for(waiting_ids)
+        waiting = await RoutedWork.delegated_active_for(waiting_ids, metadata_by_id=metadata_by_id)
     except Exception:
         logger.exception("Could not read delegated work status")
         waiting = {}
@@ -769,6 +770,9 @@ async def _task_hierarchy_page(
         resolved=resolved,
         include_private=include_private,
         filter_workers=filter_workers,
+        metadata_by_id={
+            str(summary["id"]): _thread_metadata(roots[str(summary["id"])]) for summary in items
+        },
     )
     return {
         "items": items,
@@ -1046,7 +1050,15 @@ async def _pinned_thread_summaries(
         minimal_run_update=True,
         viewer_login=login,
     )
-    await attach_task_workers(client, summaries, login, email)
+    await attach_task_workers(
+        client,
+        summaries,
+        login,
+        email,
+        metadata_by_id={
+            thread_id: _thread_metadata(thread) for thread_id, thread in threads_by_id.items()
+        },
+    )
     return summaries
 
 

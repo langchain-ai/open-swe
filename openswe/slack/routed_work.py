@@ -75,7 +75,12 @@ class RoutedWork:
             return bool(await QueuedMessage.for_thread(self.thread_id, session=session))
 
     @classmethod
-    async def delegated_active_for(cls, thread_ids: Sequence[str]) -> dict[str, bool]:
+    async def delegated_active_for(
+        cls,
+        thread_ids: Sequence[str],
+        *,
+        metadata_by_id: Mapping[str, Mapping[str, object]] | None = None,
+    ) -> dict[str, bool]:
         """Batch the sidebar's initial local reads before traversing live routed work."""
         if not thread_ids:
             return {}
@@ -93,6 +98,9 @@ class RoutedWork:
                 *(
                     cls(thread_id).delegated_active(
                         prune=False,
+                        metadata=metadata_by_id.get(thread_id)
+                        if metadata_by_id is not None
+                        else None,
                         workers=by_parent.get(thread_id, []),
                         pending=pending,
                         reads=reads,

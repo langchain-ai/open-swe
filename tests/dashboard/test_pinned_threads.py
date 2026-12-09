@@ -1,6 +1,7 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator, Mapping
+from types import SimpleNamespace
 from typing import cast
 from unittest.mock import ANY, AsyncMock
 
@@ -12,9 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from openswe.dashboard.oauth import require_session
 from openswe.projects.store import PROJECTS
+from openswe.slack import routed_work
 from openswe.tasks.store import SidebarTaskMembership
 from openswe.threads import index as thread_index
 from openswe.threads import listing, pins, routes, summary
+from openswe.threads.runtimes import MdaRun
 from openswe.tools import threads as threads_tool
 from openswe.users.models import User
 
@@ -208,6 +211,39 @@ async def test_latest_run_requests_are_bounded_and_legacy_idle_status_is_refresh
     assert all(item["status"] == "running" for item in result)
     assert thread_api.count("GET", "/runs") == 20
     assert 1 < thread_api.peak_runs <= 8
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+async def test_sidebar_delegated_status_does_not_reread_root_metadata(
+    pinned: bool, thread_api: ThreadAPI, people: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    thread_api.add(
+        "first", participant_logins={"alice": True}, **{routed_work.DESTINATIONS_KEY: ["worker"]}
+    )
+    thread_api.add("second", participant_logins={"alice": True})
+    thread_api.add("worker", owner_login="bob", visibility="private")
+    await thread_api.seed_index()
+    run = MdaRun.model_validate(
+        {"run_id": "run-1", "status": "running", "created_at": "2026-09-02T00:00:00Z"}
+    )
+    runs = SimpleNamespace(latest_run=AsyncMock(return_value=run))
+    monkeypatch.setattr(routed_work, "RUNTIMES", SimpleNamespace(runs_on=lambda runtime: runs))
+    read_thread = AsyncMock(wraps=routed_work.THREADS.get)
+    monkeypatch.setattr(routed_work.THREADS, "get", read_thread)
+
+    if pinned:
+        await pins.pin_thread("alice", "first")
+        await pins.pin_thread("alice", "second")
+        items = await listing.list_dashboard_pinned_threads("alice")
+    else:
+        page = await listing.list_dashboard_threads_page("alice", ownerless=True, hierarchy=True)
+        items = page["items"]
+
+    assert {item["id"]: item["waitingForDelegatedWork"] for item in items} == {
+        "first": True,
+        "second": False,
+    }
+    read_thread.assert_awaited_once_with("worker")
 
 
 async def test_pins_keep_readability(

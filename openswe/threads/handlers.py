@@ -152,7 +152,9 @@ async def get_dashboard_thread(
             thread.as_langgraph(), viewer_login=login, trace_project=THREADS.trace_project_of(run)
         )
     with phase(record, "subagents"):
-        await attach_task_workers(client, [summary], login, email)
+        await attach_task_workers(
+            client, [summary], login, email, metadata_by_id={thread_id: thread.metadata}
+        )
     return summary
 
 

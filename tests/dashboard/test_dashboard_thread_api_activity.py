@@ -9,6 +9,7 @@ from fastapi import FastAPI
 
 from openswe.dashboard.oauth import require_session
 from openswe.database import postgres
+from openswe.slack import routed_work
 from openswe.threads import handlers as thread_api
 from openswe.threads import listing, routes, store
 from openswe.threads.principals import Principal, require_principal
@@ -118,6 +119,9 @@ async def test_detail_records_a_run_that_finished_since_the_index_saw_it(monkeyp
         "success",
     )
     client.serve(monkeypatch)
+    monkeypatch.setattr(routed_work, "THREADS", thread_api.THREADS)
+    read_thread = AsyncMock(wraps=client.threads.get)
+    monkeypatch.setattr(client.threads, "get", read_thread)
 
     latest = AsyncMock(
         return_value=MdaRun.model_validate(
@@ -141,6 +145,7 @@ async def test_detail_records_a_run_that_finished_since_the_index_saw_it(monkeyp
     assert result["status"] == "finished"
     assert result["traceUrl"] == "https://smith.langchain.com/projects/routed/t/tid"
     latest.assert_awaited_once_with("tid")
+    read_thread.assert_awaited_once_with("tid")
     # What the sidebar and the commands proxy read until the next refresh.
     assert client.threads.updates == [{"latest_run_id": "run-1", "latest_run_status": "success"}]
 
