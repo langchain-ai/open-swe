@@ -880,13 +880,14 @@ async def test_a_runs_tool_and_shell_calls_never_plan_it_and_read_its_settings(
     missing = run.model_copy(update={"settings": RunSettings(execution="f" * 64)})
     with pytest.raises(LookupError, match="no longer available"):
         await TokenRun.answer(parts, missing, "check_shell", {"tool": "execute", "command": "ls"})
-    records = SettingsRecords("execution")
-    await records.put(
-        f"run:{digest}",
+    unread_digest = profile.model_copy(update={"instructions": "original"}).digest()
+    changed = run.model_copy(update={"settings": RunSettings(execution=unread_digest)})
+    await SettingsRecords("execution").put(
+        f"run:{unread_digest}",
         profile.model_copy(update={"instructions": "changed"}).model_dump(mode="json"),
     )
     with pytest.raises(ValueError, match="profile has changed"):
-        await TokenRun.answer(parts, run, "check_shell", {"tool": "execute", "command": "ls"})
+        await TokenRun.answer(parts, changed, "check_shell", {"tool": "execute", "command": "ls"})
 
 
 @pytest.mark.parametrize("environment", ["preview", "staging", "production"])

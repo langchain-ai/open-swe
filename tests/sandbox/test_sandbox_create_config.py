@@ -448,14 +448,21 @@ async def test_legacy_run_digest_is_frozen_and_rejects_modified_records(monkeypa
     digest = "7975e5b0861291bee270bce69c31d0d2b80c1a1cef26ba0823153c70558de4cc"
     load = AsyncMock(return_value=record)
     monkeypatch.setattr(execution._records, "get", load)
+    monkeypatch.setattr(execution, "_kept", type(execution._kept)())
     kept = await ExecutionProfile.kept(digest)
     assert kept.create.snapshot_id == "old-snapshot"
     assert kept.digest() == digest
     config = await SandboxCreateConfig.from_profile(kept)
     assert config.proxy_config == {"rules": []}
+    # A process reads each digest once.
+    assert await ExecutionProfile.kept(digest) is kept
+    load.assert_awaited_once()
     record["create"]["extra_fields"] = {"proxy_config": {"rules": ["injected"]}}
+    execution._kept.clear()
     with pytest.raises(ValueError, match="profile has changed"):
         await ExecutionProfile.kept(digest)
+    # A record that fails its digest is not kept.
+    assert not execution._kept
 
 
 @pytest.mark.asyncio
