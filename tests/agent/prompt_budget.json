@@ -3,9 +3,9 @@
   "headroom_chars": 200,
   "scenarios": {
     "non_admin": {
-      "total": 89719,
+      "total": 90525,
       "groups": {
-        "system": 52103,
+        "system": 52909,
         "context": 9044,
         "code_tools": 20659,
         "native_tools": 7913
@@ -25,7 +25,7 @@
           "Dependencies": 2110,
           "External Untrusted Comments": 365,
           "General-Purpose and Software Work": 2811,
-          "Memory": 2765,
+          "Memory": 3571,
           "Operating Principles": 2774,
           "Output": 10,
           "Progress Updates": 1100,
@@ -125,9 +125,9 @@
       }
     },
     "admin": {
-      "total": 98823,
+      "total": 99629,
       "groups": {
-        "system": 55485,
+        "system": 56291,
         "context": 9044,
         "code_tools": 26381,
         "native_tools": 7913
@@ -148,7 +148,7 @@
           "Dependencies": 2110,
           "External Untrusted Comments": 365,
           "General-Purpose and Software Work": 2811,
-          "Memory": 2765,
+          "Memory": 3571,
           "Operating Principles": 2774,
           "Output": 10,
           "Progress Updates": 1100,
