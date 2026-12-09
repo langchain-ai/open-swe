@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
@@ -12,7 +13,7 @@ from openswe import baby_sit
 from openswe.github import app as github_app
 from openswe.github.ci import CheckFailure, CommitChecks, RequiredCheck
 from openswe.github.http import CommitCI, GitHubError, GraphQLError, RepoClient
-from openswe.github.pull_request_status import PullRequestCI, PullRequestClient
+from openswe.github.pull_request_status import PullRequestCI, PullRequestClient, QueueRemoval
 from openswe.human_review.requests import HumanReviewRequest
 from openswe.slack.client import GitHubPrRef
 from openswe.source_context import SourceContext
@@ -587,7 +588,9 @@ async def test_new_head_resets_retry_budget(
     assert watch.retry_count == 0
 
 
-@pytest.mark.parametrize("action", ["synchronize", "closed", "ready_for_review"])
+@pytest.mark.parametrize(
+    "action", ["synchronize", "closed", "ready_for_review", "enqueued", "dequeued"]
+)
 async def test_pull_request_webhooks_make_a_resting_watch_read_github(
     registry_db: None, monkeypatch: pytest.MonkeyPatch, action: str
 ) -> None:
@@ -933,3 +936,105 @@ async def test_a_check_required_since_the_cache_filled_holds_the_ready_wakeup(
     current = {RequiredCheck("tests")}
     assert await baby_sit.evaluate_watch("acme/repo#7") != "pending"
     dispatch.assert_awaited_once()
+
+
+async def test_queue_removal_wakes_a_green_watch_once_and_follows_the_repair(
+    registry_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    watch = await _start_watch()
+    watch.head_moved_at = (datetime.now(UTC) - timedelta(days=4)).isoformat()
+    watch.ready_head_sha = watch.head_sha
+    await baby_sit.WATCHES.save(watch)
+    monkeypatch.setattr(
+        github_app, "get_github_app_installation_token", AsyncMock(return_value="t")
+    )
+    monkeypatch.setattr(HumanReviewRequest, "active_for", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        RequiredCheck, "for_branch", AsyncMock(return_value={RequiredCheck("tests")})
+    )
+    dispatch = AsyncMock(return_value={"run_id": "run-1"})
+    monkeypatch.setattr(baby_sit, "dispatch_agent_run", dispatch)
+    ci = _ci([_check_run(1, "tests", "success")])
+    green = ci.return_value
+    ci.return_value = replace(green, queued=True)
+    monkeypatch.setattr(PullRequestClient, "ci", ci)
+
+    assert await baby_sit.evaluate_watch(watch.key) == "queued"
+    with monkeypatch.context() as resting:
+        resting.setattr(baby_sit, "PENDING_RECHECK", timedelta(minutes=30))
+        assert await baby_sit.evaluate_watch(watch.key) == "resting"
+    denied = GraphQLError([{"type": "FORBIDDEN", "message": "denied"}])
+    ci.side_effect = denied
+    for _ in range(baby_sit.MAX_EVALUATION_ERRORS - 1):
+        assert await baby_sit.evaluate_watch(watch.key) == "error"
+    ci.side_effect = None
+    ci.return_value = replace(green, queued=None)
+    assert await baby_sit.evaluate_watch(watch.key) == "queue_unknown"
+    ci.side_effect = denied
+    assert await baby_sit.evaluate_watch(watch.key) == "error"
+    ci.side_effect = None
+    for _ in range(baby_sit.MAX_EVALUATION_ERRORS - 2):
+        assert await baby_sit.evaluate_watch(watch.key) == "queue_unknown"
+    dispatch.assert_not_awaited()
+    for _ in range(2):
+        assert await baby_sit.evaluate_watch(watch.key) == "queue_unknown"
+    dispatch.assert_awaited_once()
+    assert "cannot verify its merge queue membership" in dispatch.await_args.args[1]
+    dispatch.reset_mock()
+
+    removal = QueueRemoval.model_validate({"id": "RFMQE_1", "createdAt": datetime.now(UTC)})
+    ci.return_value = replace(green, queued=False, queue_removal=removal)
+    assert await baby_sit.evaluate_watch(watch.key) == "dispatched"
+    assert removal.id in dispatch.await_args.args[1]
+    assert await baby_sit.evaluate_watch(watch.key) == "watching"
+    updated = await baby_sit.WATCHES.get(watch.key)
+    assert updated is not None and updated.queue_unknown_reads == 0
+    dispatch.assert_awaited_once()
+
+    ci.return_value = replace(ci.return_value, head_sha="head-2")
+    await baby_sit.wake_watch(watch.owner, watch.repo, watch.pr_number)
+    assert await baby_sit.evaluate_watch(watch.key) == "watching"
+    assert removal.id in dispatch.await_args.args[1]
+    assert "head-2" in dispatch.await_args.args[1]
+    assert dispatch.await_count == 2
+
+    ci.return_value = replace(ci.return_value, queued=True)
+    await baby_sit.wake_watch(watch.owner, watch.repo, watch.pr_number)
+    assert await baby_sit.evaluate_watch(watch.key) == "queued"
+    ci.return_value = replace(ci.return_value, state="closed", merged=True, queued=False)
+    assert await baby_sit.evaluate_watch(watch.key) == "stopped"
+    assert "merged" in dispatch.await_args.args[1]
+    assert await baby_sit.WATCHES.get(watch.key) is None
+
+
+@pytest.mark.parametrize(
+    "checks_at_removal", [[_check_run(1, "tests", None)], [_check_run(2, "lint", "success")]]
+)
+async def test_dequeue_waiting_on_same_head_gets_ready_wakeup(
+    registry_db: None, monkeypatch: pytest.MonkeyPatch, checks_at_removal: list[dict[str, object]]
+) -> None:
+    watch = await _start_watch()
+    watch.ready_head_sha = watch.head_sha
+    await baby_sit.WATCHES.save(watch)
+    monkeypatch.setattr(
+        github_app, "get_github_app_installation_token", AsyncMock(return_value="t")
+    )
+    monkeypatch.setattr(HumanReviewRequest, "active_for", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        RequiredCheck, "for_branch", AsyncMock(return_value={RequiredCheck("tests")})
+    )
+    dispatch = AsyncMock(return_value={"run_id": "run-1"})
+    monkeypatch.setattr(baby_sit, "dispatch_agent_run", dispatch)
+    removal = QueueRemoval.model_validate({"id": "RFMQE_1", "createdAt": datetime.now(UTC)})
+    ci = _ci(checks_at_removal)
+    ci.return_value = replace(ci.return_value, queued=False, queue_removal=removal)
+    monkeypatch.setattr(PullRequestClient, "ci", ci)
+
+    assert await baby_sit.evaluate_watch(watch.key) == "dispatched"
+    ci.return_value = replace(
+        _ci([_check_run(1, "tests", "success")]).return_value, queued=False, queue_removal=removal
+    )
+    assert await baby_sit.evaluate_watch(watch.key) == "watching"
+    assert dispatch.await_count == 2
+    assert "has finished CI without a failure" in dispatch.await_args.args[1]
+    assert removal.id in dispatch.await_args.args[1]

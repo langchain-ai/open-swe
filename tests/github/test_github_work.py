@@ -281,8 +281,8 @@ def _review(action: str = "submitted", body: str = "") -> dict:
                 "pull_request",
                 {"action": action},
                 _FACTS,
-                ("wake_merge_queue", "settle_human_reviews"),
-                id=f"pr-{action}-refreshes-review-card",
+                ("wake_merge_queue", "settle_human_reviews", "update_baby_sit_watch"),
+                id=f"pr-{action}-refreshes-review-card-and-watch",
             )
             for action in ("enqueued", "dequeued")
         ],

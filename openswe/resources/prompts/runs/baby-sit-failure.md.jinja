@@ -14,6 +14,10 @@ When the failure comes from the branch's own changes, fix it on the PR branch, p
 Updating tests to match the change never needs re-review, and the approval carries over.
 Do not post in the Slack thread for a fix you pushed.
 For an ambiguous, external-provider, or permission failure, or one you cannot fix, call `manage_baby_sit` with action `stop` and report the blocker in the originating thread.
+{% elif recovering_queue %}
+This PR is recovering from a queue removal.
+Follow the skill's dequeue steps, including verifying the removal and confirming user authorization before pushing repairs or requeueing.
+Stop and report irrecoverable or ambiguous failures.
 {% else %}
 For a deterministic, ambiguous, external-provider, or permission failure, call `manage_baby_sit` with action `stop` and report the blocker in the originating thread.
 {% endif %}

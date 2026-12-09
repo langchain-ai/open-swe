@@ -86,6 +86,10 @@ query PullRequestCI($owner: String!, $repo: String!, $number: Int!) {
       headRefName
       baseRefName
       commits(last: 1) { nodes { commit { ...CommitCI } } }
+      isInMergeQueue
+      timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {
+        nodes { ... on RemovedFromMergeQueueEvent { id createdAt } }
+      }
     }
   }
 }
@@ -708,12 +712,23 @@ class _CIPullCommits(GraphqlNode):
     nodes: list[_CIPullCommit]
 
 
+class QueueRemoval(GraphqlNode):
+    id: str
+    created_at: datetime
+
+
+class _QueueRemovals(GraphqlNode):
+    nodes: list[QueueRemoval | None]
+
+
 class _CIPull(GraphqlNode):
     state: _GraphqlPullState
     head_ref_oid: str
     head_ref_name: str
     base_ref_name: str
     commits: _CIPullCommits
+    is_in_merge_queue: bool | None = None
+    timeline_items: _QueueRemovals | None = None
 
 
 class _RestPullCI(BaseModel):
@@ -736,6 +751,8 @@ class PullRequestCI:
     head_ref: str
     base_ref: str
     checks: CommitCI
+    queued: bool | None = None
+    queue_removal: QueueRemoval | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1145,6 +1162,7 @@ class PullRequestClient:
             )
         else:
             checks = await self.repo.commit_ci(parsed.head_ref_oid)
+        removals = parsed.timeline_items.nodes if parsed.timeline_items else []
         return PullRequestCI(
             state="open" if parsed.state == "OPEN" else "closed",
             merged=parsed.state == "MERGED",
@@ -1152,6 +1170,8 @@ class PullRequestClient:
             head_ref=parsed.head_ref_name,
             base_ref=parsed.base_ref_name,
             checks=checks,
+            queued=parsed.is_in_merge_queue,
+            queue_removal=removals[-1] if removals else None,
         )
 
     async def merge_base(self, head_sha: str) -> str:

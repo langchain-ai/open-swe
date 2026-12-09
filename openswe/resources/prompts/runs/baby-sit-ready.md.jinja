@@ -1,3 +1,10 @@
+{% if removal_id %}
+/baby-sit --queue-recovery {{ pr_url }}
+
+The PR's current head {{ head_sha }} has finished CI without a failure after queue removal {{ removal_id }}.
+Follow the skill's dequeue steps: verify the latest removal, check that the original cause was resolved, and only then requeue normally.
+Do not use a direct merge.
+{% else %}
 Every check on {{ pr_url }} finished without a failure; the CI watch remains active for future commits.{% if expedited %} This PR has an open expedited review card.{% endif %}
 
 
@@ -11,4 +18,5 @@ After a successful merge, stay silent unless the person explicitly requested con
 Otherwise, post in the Slack thread only for a new blocker that needs a person to act.
 {% else %}
 Tell the originating thread in one short line that checks are green.
+{% endif %}
 {% endif %}

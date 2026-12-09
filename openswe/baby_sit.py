@@ -29,7 +29,7 @@ from openswe.github.ci import (
 )
 from openswe.github.comments import post_github_comment
 from openswe.github.http import GitHubAppUnavailable, GitHubClient, read_result
-from openswe.github.pull_request_status import PullRequestClient
+from openswe.github.pull_request_status import PullRequestCI, PullRequestClient, QueueRemoval
 from openswe.github.pull_requests import PullRequest
 from openswe.github.repositories import Repository
 from openswe.human_review.requests import HumanReviewRequest
@@ -55,6 +55,7 @@ PENDING_RECHECK = timedelta(minutes=30)
 # A pull request nobody pushed to for this long is waiting on people, not CI.
 IDLE_LIMIT = timedelta(days=3)
 MAX_RETRIES_PER_HEAD = 3
+MAX_DEQUEUES_PER_HEAD = 3
 MAX_DELIVERY_IDS = 50
 MAX_ALERT_KEYS = 30
 MAX_EVALUATION_ERRORS = 3
@@ -135,10 +136,14 @@ class BabySitState(BaseModel):
     run_config: dict[str, Any] = Field(default_factory=dict)
     source_context: SourceContext = Field(default_factory=SourceContext)
     retry_count: int = 0
+    queued: bool = False
+    dequeue_id: str = ""
+    dequeue_count: int = 0
     sent_failures: set[str] = Field(default_factory=set)
     delivery_ids: list[str] = Field(default_factory=list)
     alert_keys: list[str] = Field(default_factory=list)
     evaluation_errors: int = 0
+    queue_unknown_reads: int = 0
     cron_id: str | None = None
     created_at: str = ""
     updated_at: str = ""
@@ -182,6 +187,7 @@ class BabySitWatch(BabySitState):
         self.green_at = ""
         self.ready_dispatch_errors = 0
         self.retry_count = 0
+        self.dequeue_count = 0
         self.alert_keys = []
 
     async def stop(self) -> None:
@@ -233,6 +239,51 @@ class BabySitWatch(BabySitState):
         )
         return configurable
 
+    async def dispatch(self, message: str) -> None:
+        configurable = self.dispatch_config()
+        await dispatch_agent_run(
+            self.thread_id,
+            message,
+            configurable,
+            source=str(configurable.get("source") or "github"),
+            origin="github",
+            thread_title=None,
+            context=_WATCHER_CONTEXT,
+            systems=[_WATCHER],
+            metadata={},
+            multitask_strategy="enqueue",
+        )
+
+    def queue_removal(self, ci: PullRequestCI) -> QueueRemoval | None:
+        started = parse_iso(self.created_at)
+        removal = ci.queue_removal
+        if ci.queued is False and removal and started and removal.created_at >= started:
+            return removal
+        return None
+
+    async def recover_dequeue(self, removal: QueueRemoval) -> str:
+        if self.dequeue_count >= MAX_DEQUEUES_PER_HEAD:
+            return await _finish_watch(
+                self,
+                f"*`/baby-sit` stopped:* {self.pr_url} keeps leaving the merge queue on the "
+                f"same head after {MAX_DEQUEUES_PER_HEAD} recovery attempts. Check the latest "
+                "queue removal before requeueing.",
+            )
+        try:
+            await self.dispatch(
+                prompt("runs/baby-sit-dequeued", pr_url=self.pr_url, removal_id=removal.id)
+            )
+        except Exception:
+            logger.warning("Failed to dispatch baby-sit dequeue for %s", self.key, exc_info=True)
+            self.checked_at = ""
+            return await _record_evaluation_error(self, "could not resume after a queue removal")
+        self.dequeue_id = removal.id
+        self.dequeue_count += 1
+        self.dispatched_at = now_iso()
+        self.evaluation_errors = 0
+        await WATCHES.save(self)
+        return "dispatched"
+
     def forget_recovered(self, failures: list[CheckFailure]) -> None:
         if self.sent_head_sha != self.head_sha:
             self.sent_failures = set()
@@ -258,7 +309,9 @@ class BabySitWatch(BabySitState):
         self.sent_head_sha = self.head_sha
         self.dispatched_at = now_iso()
 
-    def failure_prompt(self, failures: list[CheckFailure], *, expedited: bool) -> str:
+    def failure_prompt(
+        self, failures: list[CheckFailure], *, expedited: bool, recovering_queue: bool
+    ) -> str:
         lines = []
         for failure in failures:
             name = _prompt_scalar(failure.name, 200)
@@ -273,6 +326,7 @@ class BabySitWatch(BabySitState):
             max_retries=MAX_RETRIES_PER_HEAD,
             signals="\n".join(lines),
             expedited=expedited,
+            recovering_queue=recovering_queue,
         )
 
 
@@ -442,6 +496,9 @@ async def start_watch(
             sent_head_sha=carried.sent_head_sha if carried else "",
             ready_dispatch_errors=carried.ready_dispatch_errors if carried else 0,
             retry_count=carried.retry_count if carried else 0,
+            queued=existing.queued if existing else False,
+            dequeue_id=existing.dequeue_id if existing else "",
+            dequeue_count=carried.dequeue_count if carried else 0,
             sent_failures=set(carried.sent_failures) if carried else set(),
             delivery_ids=list(carried.delivery_ids) if carried else [],
             alert_keys=list(carried.alert_keys) if carried else [],
@@ -566,7 +623,7 @@ async def _review_card(watch: BabySitWatch) -> HumanReviewRequest | None:
     )
 
 
-async def _finish_ready(watch: BabySitWatch) -> str:
+async def _finish_ready(watch: BabySitWatch, *, removal: QueueRemoval | None = None) -> str:
     """Report each green head once while continuing to watch future commits."""
     watch.green_at = now_iso()
     approval = await _review_card(watch)
@@ -574,23 +631,14 @@ async def _finish_ready(watch: BabySitWatch) -> str:
         await WATCHES.save(watch)
         return "watching"
     try:
-        configurable = watch.dispatch_config()
-        await dispatch_agent_run(
-            watch.thread_id,
+        await watch.dispatch(
             prompt(
                 "runs/baby-sit-ready",
                 pr_url=watch.pr_url,
                 head_sha=watch.head_sha,
                 expedited=approval is not None,
-            ),
-            configurable,
-            source=str(configurable.get("source") or "github"),
-            origin="github",
-            thread_title=None,
-            context=_WATCHER_CONTEXT,
-            systems=[_WATCHER],
-            metadata={},
-            multitask_strategy="enqueue",
+                removal_id=removal.id if removal else None,
+            )
         )
     except Exception:
         logger.warning("Failed to dispatch baby-sit ready wakeup for %s", watch.key, exc_info=True)
@@ -674,14 +722,50 @@ async def _evaluate_pull(watch: BabySitWatch, pull: PullRequestClient) -> str:
             "forbidden": "GitHub denied access to the pull request or its checks (401/403)",
         }.get(result.status, f"pull request or CI status unavailable ({result.status})")
         return await _record_evaluation_error(watch, detail, retryable=result.status == "transient")
-    # A merged or closed PR already says so where people look; the watch just ends.
     if ci.state != "open":
+        if ci.merged and (watch.queued or watch.dequeue_id):
+            return await _finish_watch(watch, f"*`/baby-sit`:* {watch.pr_url} merged.")
         await watch.stop()
         return "stopped"
 
     head_sha = ci.head_sha
     watch.follow(head_sha, ci.head_ref)
     watch.checked_at = now_iso()
+    if ci.queued is None and watch.queued:
+        watch.evaluation_errors = 0
+        if watch.queue_unknown_reads < MAX_EVALUATION_ERRORS:
+            watch.queue_unknown_reads += 1
+            if watch.queue_unknown_reads == MAX_EVALUATION_ERRORS:
+                try:
+                    await watch.dispatch(prompt("runs/baby-sit-queue-unknown", pr_url=watch.pr_url))
+                except Exception:
+                    watch.queue_unknown_reads -= 1
+                    logger.warning(
+                        "Failed to report lost queue visibility for %s", key, exc_info=True
+                    )
+        await WATCHES.save(watch)
+        return "queue_unknown"
+    if ci.queued is not None:
+        watch.queued = ci.queued
+        watch.queue_unknown_reads = 0
+    if watch.queued:
+        watch.evaluation_errors = 0
+        await WATCHES.save(watch)
+        return "queued"
+
+    removal = watch.queue_removal(ci)
+    if removal and removal.id != watch.dequeue_id:
+        watch.green_at = ""
+        if watch.ready_head_sha == head_sha:
+            checks = CommitChecks.of(ci.checks)
+            required = (
+                await RequiredCheck.for_branch(pull.repo, ci.base_ref, recent=True)
+                if checks.state == "success" and ci.base_ref
+                else None
+            )
+            if required is None or checks.unreported(required):
+                watch.ready_head_sha = ""
+        return await watch.recover_dequeue(removal)
     if watch.idle():
         return await _finish_watch(
             watch,
@@ -695,6 +779,8 @@ async def _evaluate_pull(watch: BabySitWatch, pull: PullRequestClient) -> str:
     watch.green_at = ""
     state = checks.state
     watch.forget_recovered(checks.failures)
+    if removal and state != "success":
+        watch.ready_head_sha = ""
     if state == "pending":
         await WATCHES.save(watch)
         return state
@@ -705,6 +791,8 @@ async def _evaluate_pull(watch: BabySitWatch, pull: PullRequestClient) -> str:
         if required is None:
             return await _record_evaluation_error(watch, "required checks unavailable")
         if checks.unreported(required):
+            if removal:
+                watch.ready_head_sha = ""
             await WATCHES.save(watch)
             return "pending"
         if watch.ready_head_sha != watch.head_sha:
@@ -716,7 +804,7 @@ async def _evaluate_pull(watch: BabySitWatch, pull: PullRequestClient) -> str:
             if checks.unreported(required):
                 await WATCHES.save(watch)
                 return "pending"
-        return await _finish_ready(watch)
+        return await _finish_ready(watch, removal=removal)
     if state == "blocked":
         return await _finish_watch(
             watch,
@@ -735,18 +823,12 @@ async def _evaluate_pull(watch: BabySitWatch, pull: PullRequestClient) -> str:
             f"{MAX_RETRIES_PER_HEAD} flaky reruns for `{head_sha[:12]}`.",
         )
     try:
-        configurable = watch.dispatch_config()
-        await dispatch_agent_run(
-            watch.thread_id,
-            watch.failure_prompt(to_send, expedited=await _review_card(watch) is not None),
-            configurable,
-            source=str(configurable.get("source") or "github"),
-            origin="github",
-            thread_title=None,
-            context=_WATCHER_CONTEXT,
-            systems=[_WATCHER],
-            metadata={},
-            multitask_strategy="enqueue",
+        await watch.dispatch(
+            watch.failure_prompt(
+                to_send,
+                expedited=await _review_card(watch) is not None,
+                recovering_queue=removal is not None,
+            )
         )
     except Exception:
         await WATCHES.save(watch)
@@ -815,7 +897,7 @@ async def handle_ci_webhook(
 
 
 async def handle_pull_request_webhook(payload: dict[str, Any]) -> str:
-    """Make a watched pull request's next poll read GitHub after a push, close or leaving draft.
+    """Make a watched pull request's next poll read GitHub after a lifecycle change.
 
     Deliveries can arrive out of order, so the poll, not the event, decides the head and state.
     """
@@ -825,6 +907,8 @@ async def handle_pull_request_webhook(payload: dict[str, Any]) -> str:
         "synchronize",
         "closed",
         "ready_for_review",
+        "enqueued",
+        "dequeued",
     } or not isinstance(repository, dict):
         return "ignored"
     owner = (repository.get("owner") or {}).get("login")
