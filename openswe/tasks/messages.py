@@ -7,7 +7,7 @@ from typing import Literal, Self
 from uuid import NAMESPACE_URL, UUID, uuid5, uuid7
 
 from pydantic import BaseModel, JsonValue, ValidationError
-from sqlalchemy import ColumnElement, ForeignKey, delete, func, select, text, update
+from sqlalchemy import ColumnElement, ForeignKey, Select, delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
@@ -86,13 +86,16 @@ class TaskMessage(Base):
         Read before each model call, so it leaves pruning delivered messages to ``record``.
         """
         async with postgres.session() as session:
-            return list(
-                await session.scalars(
-                    select(cls)
-                    .where(cls.thread_id == thread_id, cls.delivered_at.is_(None))
-                    .order_by(cls.matched_at, cls.id)
-                )
-            )
+            return list(await session.scalars(cls.owed_select(thread_id)))
+
+    @classmethod
+    def owed_select(cls, thread_id: str) -> Select[Self]:
+        """The query ``owed`` runs, for a caller reading it alongside others."""
+        return (
+            select(cls)
+            .where(cls.thread_id == thread_id, cls.delivered_at.is_(None))
+            .order_by(cls.matched_at, cls.id)
+        )
 
     @classmethod
     async def received(cls, thread_id: str, message_ids: Collection[UUID]) -> None:

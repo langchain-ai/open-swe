@@ -14,14 +14,16 @@ or names it received on its next read, so a run that ends first leaves it for th
 A run started to carry events receives them as it is prepared.
 """
 
-import asyncio
 import logging
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from uuid import UUID
 
 from runtime_api.catalog import InboxSpec
+from sqlalchemy import false, select
+from sqlalchemy.orm import aliased
 
+from openswe.database import postgres
 from openswe.input_messages import RunMessage
 from openswe.message_queue import QueuedMessage
 from openswe.tasks.messages import TaskMessage
@@ -58,13 +60,15 @@ class ThreadInbox:
 
     async def read(self, spec: InboxSpec) -> Taken:
         """What this requester scope is owed, for the run's next model call."""
+        try:
+            messages, pending, queued = await self._rows(spec)
+        except Exception:
+            # What a read whose every part failed took: nothing, all still owed.
+            logger.exception("Reading the inbox failed", extra={"agent_thread_id": self.thread_id})
+            return Taken()
+        matches = await self._event_matches(pending)
         taken = Taken()
-        # Each read takes a connection of its own.
-        messages, matches, _ = await asyncio.gather(
-            self._task_messages(spec),
-            self._event_matches(spec),
-            self._follow_ups(taken),
-        )
+        self._follow_ups(taken, queued)
         taken.messages[:0] = TaskMessage.messages(messages)
         taken.messages.extend(EventMatch.messages(matches))
         taken.events.extend(
@@ -72,26 +76,52 @@ class ThreadInbox:
         )
         return taken
 
-    async def _task_messages(self, spec: InboxSpec) -> list[TaskMessage]:
-        if not spec.events:
-            return []
-        try:
-            return await TaskMessage.owed(self.thread_id)
-        except Exception:
-            logger.warning(
-                "Loading owed task messages failed",
-                extra={"agent_thread_id": self.thread_id},
-                exc_info=True,
-            )
-            return []
+    async def _rows(
+        self, spec: InboxSpec
+    ) -> tuple[list[TaskMessage], list[EventMatch], list[QueuedMessage]]:
+        """The thread's owed task messages, pending event matches and queued messages.
 
-    async def _event_matches(self, spec: InboxSpec) -> list[EventMatch]:
-        if not spec.events:
-            return []
+        One statement, as the run's model call waits on each round trip: each part is a
+        subquery, and ``FULL JOIN ... ON false`` returns each of its rows beside NULLs
+        for the other parts.
+        """
+        queued_select = QueuedMessage.for_thread_select(self.thread_id)
+        async with postgres.session() as session:
+            if not spec.events:
+                return [], [], list(await session.scalars(queued_select))
+            task = aliased(
+                TaskMessage, TaskMessage.owed_select(self.thread_id).order_by(None).subquery()
+            )
+            match = aliased(
+                EventMatch, EventMatch.pending_select(self.thread_id).order_by(None).subquery()
+            )
+            queued = aliased(QueuedMessage, queued_select.order_by(None).subquery())
+            rows = await session.execute(
+                select(task, match, queued)
+                .select_from(task)
+                .join(match, false(), full=True)
+                .join(queued, false(), full=True)
+                # Each part's own order; the rows of the other parts sort last in it.
+                .order_by(task.matched_at, task.id, match.matched_at, match.id, queued.seq)
+            )
+            messages: list[TaskMessage] = []
+            pending: list[EventMatch] = []
+            follow_ups: list[QueuedMessage] = []
+            for message, event, follow_up in rows.tuples():
+                if message is not None:
+                    messages.append(message)
+                if event is not None:
+                    pending.append(event)
+                if follow_up is not None:
+                    follow_ups.append(follow_up)
+        return messages, pending, follow_ups
+
+    async def _event_matches(self, pending: list[EventMatch]) -> list[EventMatch]:
+        """The ``pending`` matches this thread may read and this requester scope is owed."""
         try:
             return [
                 match
-                for match in await EventMatch.owed(self.thread_id)
+                for match in await EventMatch.readable_among(pending)
                 if match.background_requester_id in self._requester_scopes
             ]
         except Exception:
@@ -102,9 +132,14 @@ class ThreadInbox:
             )
             return []
 
-    async def _follow_ups(self, taken: Taken) -> None:
+    def _follow_ups(self, taken: Taken, queued: list[QueuedMessage]) -> None:
+        """The ``queued`` messages, oldest first, as their writers built them."""
         try:
-            await self._read_follow_ups(taken)
+            # A snapshot: what this call reads, whatever is queued meanwhile.
+            for message in queued:
+                if (delivered := message.delivered) is not None:
+                    taken.messages.append(delivered)
+            taken.queued = [message.seq for message in queued]
         except Exception:
             logger.exception(
                 "Reading queued follow-ups failed", extra={"agent_thread_id": self.thread_id}
@@ -119,12 +154,3 @@ class ThreadInbox:
                 await EventMatch.received(
                     self.thread_id, events, background_requester_id=requester_id
                 )
-
-    async def _read_follow_ups(self, taken: Taken) -> None:
-        """The messages queued for the thread, oldest first, as their writers built them."""
-        # A snapshot: what this call reads, whatever is queued meanwhile.
-        queued = await QueuedMessage.for_thread(self.thread_id)
-        for message in queued:
-            if (delivered := message.delivered) is not None:
-                taken.messages.append(delivered)
-        taken.queued = [message.seq for message in queued]

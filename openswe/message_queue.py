@@ -12,7 +12,7 @@ from typing import Any, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from runtime_api.provenance import Provenance
-from sqlalchemy import BigInteger, Identity, delete, select
+from sqlalchemy import BigInteger, Identity, Select, delete, select
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
@@ -88,11 +88,12 @@ class QueuedMessage(Base):
     async def for_thread(cls, thread_id: str, *, session: AsyncSession | None = None) -> list[Self]:
         """Every message queued for ``thread_id``, oldest first."""
         async with postgres.session(session) as session:
-            return list(
-                await session.scalars(
-                    select(cls).where(cls.thread_id == thread_id).order_by(cls.seq)
-                )
-            )
+            return list(await session.scalars(cls.for_thread_select(thread_id)))
+
+    @classmethod
+    def for_thread_select(cls, thread_id: str) -> Select[Self]:
+        """The query ``for_thread`` runs, for a caller reading it alongside others."""
+        return select(cls).where(cls.thread_id == thread_id).order_by(cls.seq)
 
     @classmethod
     async def remove(cls, thread_id: str, seqs: Collection[int]) -> None:

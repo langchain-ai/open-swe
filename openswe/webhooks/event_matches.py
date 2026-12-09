@@ -16,7 +16,7 @@ from uuid import UUID, uuid7
 
 from fastapi import HTTPException
 from pydantic import BaseModel, JsonValue, ValidationError
-from sqlalchemy import Text, delete, func, select, text, update
+from sqlalchemy import Select, Text, delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
@@ -138,22 +138,32 @@ class EventMatch(Base):
     @classmethod
     async def _pending(cls, thread_id: str) -> list[Self]:
         async with postgres.session() as session:
-            rows = await session.scalars(
-                select(cls)
-                .where(
-                    cls.thread_id == thread_id,
-                    cls.matched_at >= func.now() - _RETAINED,
-                    cls.delivered_at.is_(None),
-                )
-                .order_by(cls.matched_at, cls.id)
-            )
+            rows = await session.scalars(cls.pending_select(thread_id))
             matches = list(rows)
         return matches
 
     @classmethod
+    def pending_select(cls, thread_id: str) -> Select[Self]:
+        """Matches no run has received yet, oldest first, readable or not."""
+        return (
+            select(cls)
+            .where(
+                cls.thread_id == thread_id,
+                cls.matched_at >= func.now() - _RETAINED,
+                cls.delivered_at.is_(None),
+            )
+            .order_by(cls.matched_at, cls.id)
+        )
+
+    @classmethod
     async def owed(cls, thread_id: str) -> list[Self]:
         """Readable matches no run has received yet, oldest first."""
-        return [match for match in await cls._pending(thread_id) if await match.readable()]
+        return await cls.readable_among(await cls._pending(thread_id))
+
+    @classmethod
+    async def readable_among(cls, matches: Sequence[Self]) -> list[Self]:
+        """The ``matches`` their thread may read, in order."""
+        return [match for match in matches if await match.readable()]
 
     async def readable(self) -> bool:
         from openswe.tools.access import resolve_access
