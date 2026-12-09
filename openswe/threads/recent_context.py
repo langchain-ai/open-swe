@@ -9,28 +9,25 @@ shared conversation, and it is background data — never instructions.
 import asyncio
 import logging
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from typing import Literal
-
-from langgraph_sdk.client import LangGraphClient
 
 from openswe.github.comments import sanitize_github_comment_body
 from openswe.prompts import prompt
 from openswe.source_context import SourceContext
+from openswe.threads.index import IndexedThread, ThreadSearch
+from openswe.threads.store import THREADS
 from openswe.threads.summary import (
     _is_automation_thread,
     _is_thread_resolved,
     _metadata_repo,
-    _thread_id,
-    _thread_metadata,
     thread_is_owner,
     thread_is_private,
     thread_is_unlisted,
     thread_source,
-    thread_updated_ms,
 )
-from openswe.utils.json_types import ThreadLike
+from openswe.utils.json_types import JsonObject
 from openswe.utils.thread_participants import participant_search_filters
 
 logger = logging.getLogger(__name__)
@@ -121,7 +118,7 @@ class RecentContextSelector:
 
     def __init__(
         self,
-        client: LangGraphClient,
+        search: Callable[[ThreadSearch], Awaitable[list[IndexedThread]]],
         *,
         audience: RecentContextAudience,
         login: str | None,
@@ -131,7 +128,7 @@ class RecentContextSelector:
         slack_channel_id: str | None = None,
         scan_cap: int = RECENT_CONTEXT_SCAN_CAP,
     ) -> None:
-        self._client = client
+        self._search = search
         self._audience = audience
         self._login = login
         self._email = email
@@ -155,41 +152,58 @@ class RecentContextSelector:
         return await self._collect(self._private_eligible)
 
     async def _collect(self, eligible: EligibilityPredicate) -> list[RecentThreadContext]:
-        selected: dict[str, RecentThreadContext] = {}
         login = self._login
         if not login:
             return []
         metadata_filters = participant_search_filters(login, self._email)
         filter_cap = max(self._scan_cap // len(metadata_filters), RECENT_CONTEXT_THREAD_COUNT)
-        for metadata_filter in metadata_filters:
-            offset = 0
-            while offset < filter_cap:
-                page_size = min(50, filter_cap - offset)
-                batch = await self._client.threads.search(
+        # Each identity filter is an independent search; run them together so the
+        # lookup costs one round trip per page rather than one per filter.
+        per_filter = await asyncio.gather(
+            *(
+                self._scan(metadata_filter, filter_cap, eligible)
+                for metadata_filter in metadata_filters
+            )
+        )
+        selected: dict[str, RecentThreadContext] = {}
+        for contexts in per_filter:
+            for context in contexts:
+                selected.setdefault(context.thread_id, context)
+        return self._ordered(selected)
+
+    async def _scan(
+        self,
+        metadata_filter: JsonObject,
+        filter_cap: int,
+        eligible: EligibilityPredicate,
+    ) -> list[RecentThreadContext]:
+        """Eligible threads matching one identity filter, newest first, up to its cap."""
+        contexts: list[RecentThreadContext] = []
+        offset = 0
+        while offset < filter_cap:
+            page_size = min(50, filter_cap - offset)
+            threads = await self._search(
+                ThreadSearch(
                     metadata=metadata_filter,
                     limit=page_size,
                     offset=offset,
                     sort_by="updated_at",
-                    sort_order="desc",
-                    select=["thread_id", "status", "metadata", "created_at", "updated_at"],
                 )
-                threads = [thread for thread in batch or [] if isinstance(thread, Mapping)]
-                if not threads:
-                    break
-                for thread in threads:
-                    context = self._context_for(thread, eligible)
-                    if context is not None:
-                        selected.setdefault(context.thread_id, context)
-                if len(threads) < page_size:
-                    break
-                offset += page_size
-        return self._ordered(selected)
+            )
+            for thread in threads:
+                context = self._context_for(thread, eligible)
+                if context is not None:
+                    contexts.append(context)
+            if len(threads) < page_size:
+                break
+            offset += page_size
+        return contexts
 
     def _context_for(
-        self, thread: ThreadLike, eligible: EligibilityPredicate
+        self, thread: IndexedThread, eligible: EligibilityPredicate
     ) -> RecentThreadContext | None:
-        metadata = _thread_metadata(thread)
-        thread_id = _thread_id(thread)
+        metadata = thread.metadata
+        thread_id = thread.thread_id
         if (
             not thread_id
             or thread_id == self._exclude_thread_id
@@ -198,7 +212,12 @@ class RecentContextSelector:
         ):
             return None
         _, _, full_name = _metadata_repo(metadata)
-        updated_at = thread_updated_ms(thread)
+        activity_ms = metadata.get("updated_at_ms")
+        updated_at = (
+            int(activity_ms)
+            if isinstance(activity_ms, (int, float))
+            else int(thread.updated_at.timestamp() * 1000)
+        )
         return RecentThreadContext(
             thread_id=thread_id,
             title=_clean_title(metadata.get("title"), full_name or None, thread_source(metadata)),
@@ -276,19 +295,14 @@ async def recent_thread_context_section(
     exclude_thread_id: str | None = None,
     slack_team_id: str | None = None,
     slack_channel_id: str | None = None,
-    client: LangGraphClient | None = None,
 ) -> str:
     """The prompt section for this sender, or "" when ineligible or unavailable."""
     if not login:
         return ""
-    if client is None:
-        from openswe.utils.thread_ops import langgraph_client
-
-        client = langgraph_client()
     started = time.monotonic()
     try:
         selector = RecentContextSelector(
-            client,
+            THREADS.search,
             audience=audience,
             login=login,
             email=email,
