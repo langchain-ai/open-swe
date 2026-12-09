@@ -208,12 +208,15 @@ def test_link_is_bound_to_its_thread_and_is_not_a_session(client: TestClient) ->
 
 def test_the_dashboard_serves_files_as_the_backend_does() -> None:
     """The dashboard keeps its own copy of which kinds load straight from a link."""
-    app = Path(__file__).resolve().parents[2]
+    repo = Path(__file__).resolve().parents[3]
+    preview = repo / "smith-frontend/src/Pages/Robin/src/features/agents/lib/filePreview.ts"
+    if not preview.exists():
+        pytest.skip("the dashboard lives in smith-frontend, outside the open-swe export")
     # A kind the panel loads straight from its link must be served inline, not as a download.
-    ui = (app / "ui" / "src" / "features" / "agents" / "lib" / "filePreview.ts").read_text()
+    ui = preview.read_text()
     block = ui[ui.index("const KINDS") : ui.index("}", ui.index("const KINDS"))]
     linked = {"markdown", "html", "image", "svg", "video", "audio", "pdf"}
-    kinds = re.findall(r"^  (\w+): \"(\w+)\",", block, re.MULTILINE)
+    kinds = re.findall(r"^  (\w+): '(\w+)',", block, re.MULTILINE)
     assert kinds
     for extension, kind in kinds:
         if kind in linked:

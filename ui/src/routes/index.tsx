@@ -1,7 +1,7 @@
-import { Navigate, createFileRoute } from "@tanstack/react-router"
+import { createFileRoute } from "@tanstack/react-router"
 
-export const Route = createFileRoute("/")({ component: Index })
+import { MovedNotice } from "./__root"
 
-function Index() {
-  return <Navigate to="/agents" replace />
-}
+export const Route = createFileRoute("/")({
+  component: MovedNotice,
+})

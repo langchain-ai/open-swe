@@ -5,7 +5,6 @@ packages:
   - cli
   - mobile
   - plugins/*
-  - tests/e2e
 
 allowBuilds:
   core-js: false

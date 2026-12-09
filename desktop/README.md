@@ -49,7 +49,7 @@ Running agents requires the backend.
 
 **Release Desktop UI** publishes `ui.json.gz` and `descriptor.json` as immutable `desktop-ui-<commit>` prereleases on main/preview pushes.
 Backend images select that exact commit through their stamped build identity.
-To run a local UI instead, build `ui/` (`pnpm --filter open-swe-dashboard run build`) and launch the app with `OPEN_SWE_DESKTOP_UI_ARCHIVE=<repo>/ui/.output/desktop/ui.json.gz`; it installs that archive on every load instead of contacting the backend's descriptor.
+To run a local UI instead, build Robin in smith-frontend (`pnpm --dir ../smith-frontend run build:robin-desktop`) and launch the app with `OPEN_SWE_DESKTOP_UI_ARCHIVE=<langchainplus>/smith-frontend/build/robin-desktop-ui/ui.json.gz`; it installs that archive on every load instead of contacting the backend's descriptor.
 
 Electron proxies `/dashboard/api/*` requests to the selected backend, so the browser never receives a LangSmith API key and never calls the raw LangGraph API directly.
 Choose LangSmith or GitHub sign-in from the desktop login screen.
@@ -112,8 +112,8 @@ make web
 ```
 
 `pnpm run dev:desktop` is equivalent to `make desktop`.
-Both build `ui/` first and run the app on that build through `OPEN_SWE_DESKTOP_UI_ARCHIVE`, so the window shows this checkout's UI rather than the one the backend publishes.
-After changing `ui/`, rerun `make desktop`, or rebuild the UI and use View → Reload.
+Both build Robin from smith-frontend first and run the app on that build through `OPEN_SWE_DESKTOP_UI_ARCHIVE`, so the window shows this checkout's UI rather than the one the backend publishes.
+After changing `smith-frontend/src/Pages/Robin`, rerun `make desktop`, or rebuild the UI and use View → Reload.
 The desktop app connects to the backend at `http://localhost:2024`; approved local actions reach it through the bridge, which needs that backend's PostgreSQL.
 
 The app keeps the original `com.langchain.openswe` bundle ID and `Open SWE` production Electron profile for existing sessions, caches, and instance locks.
