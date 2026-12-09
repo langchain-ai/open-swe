@@ -23,8 +23,17 @@ def _allows(scope: MemoryScope, name: str, arguments: Mapping[str, object]) -> b
     return MemoryPolicy(scope).refusal(name, arguments) is None
 
 
+def _refused(scope: MemoryScope | None, name: str, arguments: Mapping[str, object]) -> str | None:
+    refusal = MemoryPolicy(scope).refusal(name, arguments)
+    return None if refusal is None else refusal.kind
+
+
+def _save(path: str) -> dict[str, object]:
+    return {"file_path": path, "content": "x"}
+
+
 def _saves(scope: MemoryScope, path: str) -> bool:
-    return _allows(scope, "write_file", {"file_path": path, "content": "x"})
+    return _allows(scope, "write_file", _save(path))
 
 
 def _reads(scope: MemoryScope, path: str) -> bool:
@@ -42,32 +51,81 @@ def test_a_persons_own_memory_is_read_and_saved_anywhere_inside_the_company(
 def test_robins_memory_is_read_anywhere_but_only_saved_from_a_public_channel() -> None:
     for path in (ROBINS, "/memories/agent/projects/robin.md"):
         assert _saves(PUBLIC, path)
-        assert _reads(DM, path) and not _saves(DM, path)
+        assert _reads(DM, path) and _refused(DM, "write_file", _save(path)) == "public"
     edit = {"file_path": ROBINS, "old_string": "a", "new_string": "b"}
-    assert _allows(PUBLIC, "edit_file", edit) and not _allows(DM, "edit_file", edit)
+    assert _allows(PUBLIC, "edit_file", edit) and _refused(DM, "edit_file", edit) == "public"
 
 
 @pytest.mark.parametrize(
     "path", ["/memories/AGENTS.md", "/memories/agent/../team.md", "memories/other/x.md"]
 )
 def test_nothing_is_saved_outside_the_two_memories(path: str) -> None:
-    assert not _saves(PUBLIC, path)
+    assert _refused(PUBLIC, "write_file", _save(path)) == "elsewhere"
 
 
 def test_a_run_the_backend_gave_no_scope_uses_no_memory() -> None:
-    assert MemoryPolicy(None).refusal("read_file", {"file_path": ROBINS}) is not None
+    assert _refused(None, "read_file", {"file_path": ROBINS}) == "outsiders"
 
 
 def test_memory_isnt_read_or_saved_where_outsiders_may_see() -> None:
-    assert not _reads(EXTERNAL, OWN) and not _saves(EXTERNAL, OWN)
+    assert _refused(EXTERNAL, "read_file", {"file_path": OWN}) == "outsiders"
+    assert _refused(EXTERNAL, "write_file", _save(OWN)) == "outsiders"
     for arguments in ({"pattern": "x"}, {"pattern": "x", "path": "/"}):
-        assert not _allows(EXTERNAL, "grep", arguments)
+        assert _refused(EXTERNAL, "grep", arguments) == "outsiders"
         assert _allows(DM, "grep", arguments)
     assert _allows(EXTERNAL, "glob", {"pattern": "*.py", "path": "/workspace"})
 
 
 def test_no_memory_file_is_ever_deleted() -> None:
-    assert not _allows(PUBLIC, "delete", {"file_path": ROBINS})
+    assert _refused(PUBLIC, "delete", {"file_path": ROBINS}) == "delete"
+
+
+@pytest.mark.parametrize(
+    ("scope", "name", "arguments", "expected"),
+    [
+        (
+            PUBLIC,
+            "write_file",
+            _save(ROBINS),
+            {"memory_layer": "agent", "memory_scope": "public", "memory_outcome": "allowed"},
+        ),
+        (
+            DM,
+            "edit_file",
+            {"file_path": ROBINS, "old_string": "a", "new_string": "b"},
+            {"memory_layer": "agent", "memory_outcome": "refused", "memory_refusal": "public"},
+        ),
+        (
+            DM,
+            "read_file",
+            {"file_path": OWN},
+            {"memory_layer": "user", "memory_scope": "other", "memory_outcome": "allowed"},
+        ),
+        (
+            EXTERNAL,
+            "grep",
+            {"pattern": "x"},
+            {"memory_layer": "other", "memory_refusal": "outsiders"},
+        ),
+        (DM, "ls", {"path": "/memories"}, {"memory_layer": "other", "memory_outcome": "allowed"}),
+        (DM, "grep", {"pattern": "x"}, None),
+        (PUBLIC, "write_file", _save("/workspace/AGENTS.md"), None),
+    ],
+)
+def test_the_trace_marks_each_memory_call_and_every_refusal(
+    scope: MemoryScope,
+    name: str,
+    arguments: Mapping[str, object],
+    expected: dict[str, str] | None,
+) -> None:
+    policy = MemoryPolicy(scope)
+    metadata = policy.trace_metadata(name, arguments, policy.refusal(name, arguments))
+
+    if expected is None:
+        assert metadata is None
+    else:
+        assert metadata is not None and metadata["memory_op"] == name
+        assert expected.items() <= metadata.items()
 
 
 @pytest.mark.parametrize(("scope", "mounted"), [(DM, True), (PUBLIC, True), (EXTERNAL, False)])

@@ -36,7 +36,7 @@ from langchain_core.tools import BaseTool, StructuredTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.types import Command
-from langsmith import get_current_run_tree, tracing_context
+from langsmith import get_current_run_tree, trace, tracing_context
 from langsmith.sandbox import SandboxRetryableConnectionError
 from pydantic import JsonValue, TypeAdapter, ValidationError
 from runtime_api.catalog import FilesSpec
@@ -615,14 +615,23 @@ class FileToolsMiddleware(AgentMiddleware):
             span.add_metadata({"ls_skill_name": skill})
 
     async def _in_memory(self, request: ToolCallRequest, handler: Handler) -> ToolMessage | Command:
-        """``handler``'s call, unless the memory policy refuses it."""
+        """``handler``'s call, unless the memory policy refuses it, in a ``memory`` span that
+        dashboards chart memory use and refusals by."""
         call_ = request.tool_call
         policy = MemoryPolicy(self._backend.run.catalog.memory)
-        if (refusal := policy.refusal(call_["name"], call_["args"])) is None:
+        refusal = policy.refusal(call_["name"], call_["args"])
+        metadata = policy.trace_metadata(call_["name"], call_["args"], refusal)
+        if metadata is None:
             return await handler(request)
-        return ToolMessage(
-            content=refusal, tool_call_id=call_["id"] or "", name=call_["name"], status="error"
-        )
+        async with trace("memory", run_type="chain", metadata=metadata):
+            if refusal is None:
+                return await handler(request)
+            return ToolMessage(
+                content=refusal.message,
+                tool_call_id=call_["id"] or "",
+                name=call_["name"],
+                status="error",
+            )
 
     async def _run_own(self, request: ToolCallRequest) -> ToolMessage | Command:
         """A code mode call, run by the tool the model's own call of it runs.
