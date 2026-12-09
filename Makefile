@@ -1,4 +1,4 @@
-.PHONY: all format format-check lint typecheck mda-typecheck mda-test test tests integration_tests help run dev dev-mda mda-cli mda-cli-install dev-ui postgres migration tunnel web build-dashboard desktop install-desktop install-checkout swagger cli hooks
+.PHONY: all format format-check lint typecheck mda-typecheck mda-test test tests prompt-budget integration_tests help run dev dev-mda mda-cli mda-cli-install dev-ui postgres migration tunnel web build-dashboard desktop install-desktop install-checkout swagger cli hooks
 
 # Default target executed when no arguments are given to make.
 all: help
@@ -127,6 +127,12 @@ test tests:
 		echo "Skipping tests: path not found: $(TEST_FILE)"; \
 	fi
 
+# Rewrites tests/agent/prompt_budget.json from the prompt as it is now; commit the diff.
+prompt-budget:
+	@if [ -z "$$TEST_ANALYTICS_POSTGRES_URI" ]; then \
+		echo 'TEST_ANALYTICS_POSTGRES_URI is required (docs/DEVELOPMENT.md)' >&2; exit 1; fi
+	UPDATE_PROMPT_BUDGET=1 uv run pytest -q tests/agent/test_prompt_budget.py
+
 integration_tests:
 	@if [ -d "tests/integration_tests/" ] || [ -f "tests/integration_tests/" ]; then \
 		uv run pytest -vvv tests/integration_tests/; \
@@ -195,5 +201,6 @@ help:
 	@echo 'mda-typecheck                - type-check mda/ against its own environment'
 	@echo 'mda-test                     - run mda/ tests in its own environment'
 	@echo 'test                         - run unit tests'
+	@echo 'prompt-budget                - rewrite the prompt budget file from the current prompt'
 	@echo 'integration_tests            - run integration tests'
 	@echo '----'
