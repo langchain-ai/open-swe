@@ -42,6 +42,9 @@ _ENTRY_POINTS = {
     "scheduled": EntryPoint.SCHEDULED,
     "api": EntryPoint.API,
     "linear": EntryPoint.LINEAR,
+    # routing.channel_rules.KICKOFF_SOURCE: the run Robin starts when it joins an incident
+    # channel. It has no user, so it adds cost and runs here but never active people.
+    "incidents_agent": EntryPoint.SLACK,
 }
 
 

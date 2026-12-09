@@ -13,6 +13,7 @@ from openswe.analytics.events import (
     RunCanceledPayload,
     RunFailedPayload,
 )
+from openswe.routing.channel_rules import KICKOFF_SOURCE
 from tests.analytics.helpers import DAY, event
 
 
@@ -268,9 +269,14 @@ async def test_reused_login_never_merges_durable_identities(analytics_db):
         ("github_push", EntryPoint.GITHUB),
         ("GitHub_Review_Reply", EntryPoint.GITHUB),
         ("web", EntryPoint.DASHBOARD),
+        ("incidents_agent", EntryPoint.SLACK),
         ("review_chat", EntryPoint.UNKNOWN),
         (None, EntryPoint.UNKNOWN),
     ],
 )
-def test_entry_point_reads_pr_event_sources_as_github(source, expected):
+def test_entry_point_maps_run_sources(source, expected):
     assert emitter.entry_point(source) == expected
+
+
+def test_incident_kickoff_source_has_an_entry_point():
+    assert emitter.entry_point(KICKOFF_SOURCE) == EntryPoint.SLACK
