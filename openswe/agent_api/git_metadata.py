@@ -23,7 +23,7 @@ _pull_requests: ContextVar[list[PullRequestHead] | None] = ContextVar(
 
 def trace_actor(config: RunnableConfig) -> dict[str, JsonValue]:
     """Who the turn's git work is credited to, plus the thread's repo until the turn's
-    own work names one."""
+    own work, or failing that the thread's latest turn with git work, names one."""
     metadata: dict[str, JsonValue] = {"ls_repo_provider": "github"}
     if repo := RunConfig.from_config(config).repo_full_name:
         metadata["ls_git_repo"] = repo

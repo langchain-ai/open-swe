@@ -90,6 +90,7 @@ from rt.middleware import (
 from rt.model_calls import MODEL_OUTAGE_MESSAGE, model_call_guards
 from rt.routing import Route, RouteClassifier
 from rt.run_prompt import RunPromptMiddleware, ThreadPromptMiddleware
+from rt.sandbox_script import SandboxScript
 from rt.tools import STATE_KEY, called, operation_tool
 from rt.tracing import RootAgentTraceMiddleware, TurnTrace, keep_span_bookkeeping_on_the_loop
 from runtime_api.catalog import (
@@ -1762,6 +1763,52 @@ async def test_sandbox_tools_ask_the_guards_first(
     in_sandbox.assert_awaited_once()
 
 
+async def test_a_turn_checkpoints_its_final_checkout_without_a_trace(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
+    monkeypatch.setattr("rt.middleware.run_id", lambda: "run-1")
+    backend = _run_backend(invocation_id="turn")
+    _answering(monkeypatch, backend, _preparing())
+    branch = "main"
+
+    async def fingerprint(*args: object, **kwargs: object) -> dict[str, JsonValue]:
+        return {"repos": {"repo": {"repo": "org/actual", "branch": branch}}}
+
+    monkeypatch.setattr(SandboxScript, "run", fingerprint)
+    monkeypatch.setattr(GenericFakeChatModel, "bind_tools", lambda self, *args, **kwargs: self)
+
+    @tool
+    async def checkout() -> str:
+        """Switch to the feature branch."""
+        nonlocal branch
+        git = turn_git(backend.run)
+        git.start(LocalShellBackend(virtual_mode=False), str(tmp_path))
+        await git.changing()
+        branch = "feature"
+        git.changed(1)
+        return branch
+
+    graph = create_agent(
+        tools=[checkout],
+        model=GenericFakeChatModel(
+            messages=iter(
+                [
+                    AIMessage(content="", tool_calls=[ToolCall(name="checkout", args={}, id="c1")]),
+                    AIMessage(content="done"),
+                ]
+            )
+        ),
+        middleware=[BackendRunMiddleware(backend)],
+        checkpointer=InMemorySaver(),
+    )
+    config: RunnableConfig = {"configurable": {"thread_id": "git-checkpoint"}}
+    with tracing_context(enabled=False):
+        await graph.ainvoke({"messages": [("user", "switch branches")]}, config)
+    saved = await graph.aget_state(config)
+    assert saved.values["open_swe_git"] == {"repo": "org/actual", "branch": "feature"}
+
+
 @pytest.mark.parametrize("classified_ahead", [True, False])
 @pytest.mark.parametrize("launched_worker", [False, True])
 @pytest.mark.parametrize("next_trace_available", [True, False])
@@ -1887,6 +1934,8 @@ async def test_turn_reconciliation_reaches_runtime_root_llm_and_nested_calls(
         "jev_shadowed": True,
         "model_route": "default",
     }
+    # The thread's next turns carry what this one's work named, should theirs name nothing.
+    assert saved.values["open_swe_git"] == {"repo": "org/actual", "branch": "Exact/PR-head"}
     assert "ls_git_repo" not in parent.metadata
     assert "feature_flags" not in parent.metadata
     created = {call.kwargs["id"]: call.kwargs for call in client.create_run.call_args_list}
@@ -2226,8 +2275,9 @@ async def test_optional_trace_failures_do_not_change_successful_turn_output(
     if failure == "lookup":
         monkeypatch.setattr(TurnTrace, "current_root", staticmethod(unavailable_trace))
     if failure == "fingerprint":
-        # The run's end never waits for the turn's last fingerprint.
+        # The run's end waits for the turn's last fingerprint no longer than it allows.
         monkeypatch.setattr(TurnGit, "metadata", stuck_fingerprint)
+        monkeypatch.setattr(TurnGit, "FINISH_WAIT", 0.05)
     if failure == "label":
         monkeypatch.setattr("rt.tracing.get_tracing_context", unavailable_trace)
 
@@ -2273,6 +2323,68 @@ async def test_optional_trace_failures_do_not_change_successful_turn_output(
         )
     assert result["messages"][-1].content == "done"
     assert export_failed == (failure == "export")
+
+
+async def test_a_turn_without_git_work_carries_the_pair_a_late_scan_gave_the_last_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
+    monkeypatch.setattr("rt.middleware.run_id", lambda: "run-1")
+    backend = _run_backend(
+        invocation_id="turn",
+        catalog=Catalog(inbox=_INBOX, trace_metadata={"ls_git_repo": "org/configured"}),
+    )
+    metadata = TurnGit.metadata
+    scanned = [PullRequestHead(repo="org/actual", branch="feature")]
+
+    async def late_scan(self: TurnGit) -> dict[str, JsonValue]:
+        # The scan a tool's change started lands only after the turn's final reply.
+        if scanned:
+            await asyncio.sleep(0.05)
+            self.found_pull_requests([scanned.pop()], 1)
+        return await metadata(self)
+
+    monkeypatch.setattr(TurnGit, "metadata", late_scan)
+
+    async def phase(name: str, body: dict[str, JsonValue]) -> BaseModel:
+        return Inbox() if name == "inbox" else PhaseResult()
+
+    _answering(monkeypatch, backend, phase)
+    client = MagicMock(spec=Client)
+    # Each run's labels as last sent: the trace's reconciled ones, once it has ended.
+    labeled: dict[object, Mapping[str, object]] = {}
+
+    def update(run_id: object, **kwargs: object) -> None:
+        labeled[run_id] = _run_metadata(kwargs)
+
+    client.update_run.side_effect = update
+    graph = create_agent(
+        model=FakeListChatModel(responses=["done", "noted"]),
+        middleware=[BackendRunMiddleware(backend)],
+        checkpointer=InMemorySaver(),
+    )
+    config: RunnableConfig = {
+        "configurable": {"thread_id": "carry"},
+        "callbacks": [LangChainTracer(client=client, project_name="test")],
+        "metadata": {"invocation_id": "turn"},
+    }
+    pairs: list[set[tuple[object, object]]] = []
+    for message in ["work", "background task finished"]:
+        labeled.clear()
+        with tracing_context(enabled=True):
+            await graph.ainvoke({"messages": [("user", message)]}, config)
+        await backend.run.trace.ended()
+        pairs.append(
+            {
+                (sent["ls_git_repo"], sent.get("ls_git_branch"))
+                for sent in labeled.values()
+                if "ls_git_repo" in sent
+            }
+        )
+
+    assert pairs == [{("org/actual", "feature")}, {("org/actual", "feature")}]
+    saved = await graph.aget_state(config)
+    assert saved.values["open_swe_git"] == {"repo": "org/actual", "branch": "feature"}
 
 
 async def test_an_operation_code_mode_calls_is_reported_under_its_eval_call(

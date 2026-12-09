@@ -185,6 +185,8 @@ class RunState(AgentState):
     open_swe_prepared_for: NotRequired[Annotated[str, OmitFromOutput]]
     # The thread the state was prepared on: a Slack branch starts with its source's.
     open_swe_thread: NotRequired[Annotated[str, OmitFromOutput]]
+    # What the latest turn with git work named (``rt.git_evidence.GIT_KEY``).
+    open_swe_git: NotRequired[Annotated[dict[str, JsonValue], OmitFromOutput]]
 
 
 class _RunConfigurable(BaseModel):
@@ -482,6 +484,7 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
 
     @hook_config(can_jump_to=["end"])
     async def abefore_agent(self, state: RunState, runtime: Runtime) -> dict[str, object] | None:
+        turn_git(self._backend.run).carry(state)
         update, opened = await self._before_agent(state, runtime)
         held = {**state.get(STATE_KEY, {}), **_held(update)}
         run = self._backend.run
@@ -910,8 +913,13 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
     async def aafter_agent(self, state: RunState, runtime: Runtime) -> dict[str, object] | None:  # noqa: ARG002
         await self._ensure_adopted(state)
         self._backend.outbox.adopt(state)
+        git = turn_git(self._backend.run)
+        git.finish()
+        update = await self._after_agent(state)
+        if carried := await git.carried_update():
+            update = {**(update or {}), **carried}
         # What the backend has not taken by now waits in the thread's state for its next run.
-        return self._carrying(state, await self._after_agent(state))
+        return self._carrying(state, update)
 
     async def _after_agent(self, state: RunState) -> dict[str, object] | None:
         run = self._backend.run
@@ -928,7 +936,7 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
             try:
                 await self._bound_at_end()
             finally:
-                run.trace.end(self._trace_metadata(), turn_git(run).metadata)
+                run.trace.end(self._trace_metadata(), turn_git(run).finished)
 
     async def _bound_at_end(self) -> None:
         """Let a sandbox the run opened behind its preparation be bound to the thread before

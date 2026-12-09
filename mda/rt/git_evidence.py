@@ -19,16 +19,22 @@ the one checkout it started in. Once the run has ended, the targets are reconcil
 a pull request's head branch preferred for its repository. ``open_swe_git_commits``
 retains each observed checkout HEAD under its actual branch, before that preference.
 Nothing waits for a fingerprint but a tool that may change a checkout, and only for the first.
+
+A turn whose work names no repo, nor started in just one checkout, is labeled with what
+the thread's latest turn that did name one worked on (``GIT_KEY`` in the run's state),
+so a follow-up's cost counts toward that turn's pull request; failing that, the catalog's
+repo labels it. The run's end gathers the turn's final evidence once (``TurnGit.finish``),
+for both its trace and that record, and waits for it at most ``FINISH_WAIT``.
 """
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import ClassVar, Final, Self
 
 from deepagents.backends.protocol import SandboxBackendProtocol
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
 from runtime_api.operations import PullRequestHead
 
 from rt.backend import Run, RunLocal
@@ -39,6 +45,8 @@ logger = logging.getLogger(__name__)
 
 # The file and shell tools that may change a checkout.
 OBSERVED_TOOLS: Final = frozenset({"execute", "write_file", "edit_file", "delete"})
+# The run state's record of the repo and branch the thread's latest turn with git work named.
+GIT_KEY: Final = "open_swe_git"
 _SCRIPT: Final = SandboxScript("git_trace.py")
 
 
@@ -48,6 +56,10 @@ class GitTarget(BaseModel):
     repo: str
     branch: str
     head: str = ""
+
+    @property
+    def labels(self) -> dict[str, JsonValue]:
+        return {"ls_git_repo": self.repo, **({"ls_git_branch": self.branch} if self.branch else {})}
 
 
 class GitCheckout(GitTarget):
@@ -91,6 +103,9 @@ class TurnGit:
     RETRY_AFTER: ClassVar[tuple[float, float]] = (30.0, 60.0)
     # Failed fingerprints in a row after which the turn takes no more.
     STOP_AFTER: ClassVar[int] = 3
+    # How long the run's end waits for the turn's final evidence before leaving the thread's
+    # carried target as it was; the trace still gets the evidence once it comes.
+    FINISH_WAIT: ClassVar[float] = 3.0
 
     def __init__(self) -> None:
         self._sandbox: SandboxBackendProtocol | None = None
@@ -106,6 +121,45 @@ class TurnGit:
         self._retry_at = 0.0
         # Whether a tool that may change a checkout ran before the starting fingerprint.
         self._late = False
+        # What the thread's latest turn with git work named, for a turn whose own names none.
+        self._carried: GitTarget | None = None
+        self._finished: asyncio.Task[dict[str, JsonValue]] | None = None
+
+    def carry(self, state: Mapping[str, object]) -> None:
+        """Take what the thread's latest turn with git work named from the run's ``state``."""
+        self._carried, self._finished = None, None
+        if (last := state.get(GIT_KEY)) is None:
+            return
+        try:
+            self._carried = GitTarget.model_validate(last)
+        except ValidationError:
+            logger.warning("Ignored an unreadable carried git target", exc_info=True)
+
+    def finish(self) -> asyncio.Task[dict[str, JsonValue]]:
+        """The turn's final evidence (``metadata``), gathered once in the background, so its
+        trace and the thread's carried target read the same."""
+        if self._finished is None:
+            self._finished = asyncio.ensure_future(self.metadata())
+        return self._finished
+
+    async def finished(self) -> dict[str, JsonValue]:
+        return await asyncio.shield(self.finish())
+
+    async def carried_update(self) -> dict[str, object]:
+        """The run state's update recording what the turn's work named, if anything, for the
+        thread's next turns, waiting at most ``FINISH_WAIT`` for the final evidence."""
+        try:
+            found = await asyncio.wait_for(asyncio.shield(self.finish()), self.FINISH_WAIT)
+        except TimeoutError:
+            logger.info("Kept the thread's carried git target: the turn's evidence was late")
+            return {}
+        except Exception:
+            logger.warning("Kept the thread's carried git target", exc_info=True)
+            return {}
+        repo, branch = found.get("ls_git_repo"), found.get("ls_git_branch", "")
+        if "open_swe_git_targets" not in found or not isinstance(repo, str):
+            return {}
+        return {GIT_KEY: {"repo": repo, "branch": branch if isinstance(branch, str) else ""}}
 
     def start(
         self,
@@ -120,6 +174,7 @@ class TurnGit:
         self._unread_checkouts.clear()
         self._changed_at = None
         self._failures, self._retry_at, self._late = 0, 0.0, False
+        self._finished = None
         if not isinstance(files, SandboxBackendProtocol) or not isinstance(root, str) or not root:
             self._baseline = None
             return
@@ -171,33 +226,47 @@ class TurnGit:
 
     def known(self) -> dict[str, JsonValue]:
         """The repos and branches the turn's work touched so far, earliest first, or else the
-        one checkout it started in, read without waiting."""
-        observed: list[GitTarget] = []
-        pull_requests: dict[str, list[str]] = {}
-        for observation in sorted(self._observed, key=lambda observed: observed.at):
-            observed.extend(observation.targets)
-            if observation.pull_requests:
-                for target in observation.targets:
-                    pull_requests.setdefault(target.repo, []).append(target.branch)
-        targets: dict[tuple[str, str], None] = {}
-        for target in observed:
-            branches = pull_requests.get(target.repo, [])
-            branch = target.branch if not branches or target.branch in branches else branches[0]
-            targets.setdefault((target.repo, branch), None)
+        one checkout it started in, or else what the thread's latest turn with git work
+        named, read without waiting."""
+        targets = self._targets()
         if not targets:
-            return self._started_in()
-        repo, branch = next(iter(targets))
+            started_in = self._started_in()
+            if started_in or self._carried is None:
+                return started_in
+            return self._carried.labels
+        repo, branch = targets[0]
         commits: list[JsonValue] = [
             {"repo": target.repo, "branch": target.branch, "commit": target.head}
-            for target in dict.fromkeys(observed)
+            for target in dict.fromkeys(self._observed_targets())
             if target.head
         ]
         return {
             "open_swe_git_targets": [{"repo": repo, "branch": branch} for repo, branch in targets],
             **({"open_swe_git_commits": commits} if commits else {}),
-            "ls_git_repo": repo,
-            **({"ls_git_branch": branch} if branch else {}),
+            **GitTarget(repo=repo, branch=branch).labels,
         }
+
+    def _observed_targets(self) -> list[GitTarget]:
+        return [
+            target
+            for observation in sorted(self._observed, key=lambda observed: observed.at)
+            for target in observation.targets
+        ]
+
+    def _targets(self) -> list[tuple[str, str]]:
+        """The repos and branches the turn's work touched so far, earliest first, a pull
+        request's head branch preferred for its repository."""
+        pull_requests: dict[str, list[str]] = {}
+        for observation in sorted(self._observed, key=lambda observed: observed.at):
+            if observation.pull_requests:
+                for target in observation.targets:
+                    pull_requests.setdefault(target.repo, []).append(target.branch)
+        targets: dict[tuple[str, str], None] = {}
+        for target in self._observed_targets():
+            branches = pull_requests.get(target.repo, [])
+            branch = target.branch if not branches or target.branch in branches else branches[0]
+            targets.setdefault((target.repo, branch), None)
+        return list(targets)
 
     def _started_in(self) -> dict[str, JsonValue]:
         """The one checkout the turn started in, once its first check has finished."""
@@ -207,11 +276,7 @@ class TurnGit:
         snapshot = baseline.result()
         if snapshot is None or len(snapshot.repos) != 1:
             return {}
-        checkout = next(iter(snapshot.repos.values()))
-        return {
-            "ls_git_repo": checkout.repo,
-            **({"ls_git_branch": checkout.branch} if checkout.branch else {}),
-        }
+        return next(iter(snapshot.repos.values())).labels
 
     @property
     def _busy(self) -> bool:

@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from deepagents.backends.local_shell import LocalShellBackend
+from pydantic import JsonValue
 from rt.git_evidence import GitCheckout, GitSnapshot, TurnGit
 from rt.sandbox_script import SandboxScript, SandboxScriptError
 from runtime_api.operations import PullRequestHead
@@ -129,6 +130,39 @@ async def test_one_checkout_names_the_turns_repo_and_a_detached_one_no_branch(
     changed.changed(1)
     worked = await changed.metadata()
     assert (worked["ls_git_repo"], worked.get("ls_git_branch")) == ("org/detached", None)
+
+
+async def test_a_turn_without_git_work_carries_the_threads_latest_work(
+    tmp_path: Path, sandbox: LocalShellBackend
+) -> None:
+    state: dict[str, object] = {}
+
+    async def turn(*heads: PullRequestHead, root: Path | None = None) -> dict[str, JsonValue]:
+        git = TurnGit()
+        git.carry(state)
+        git.start(sandbox if root else None, str(root or ""))
+        await git.changing()
+        git.found_pull_requests(heads, 1)
+        found = await git.finished()
+        state.update(await git.carried_update())
+        return found
+
+    # A thread with no git work yet leaves the catalog's repo alone.
+    assert await turn() == {}
+    worked = await turn(
+        PullRequestHead(repo="org/first", branch="first/head"),
+        PullRequestHead(repo="org/second", branch="second/head"),
+    )
+    assert (worked["ls_git_repo"], worked["ls_git_branch"]) == ("org/first", "first/head")
+    assert await turn() == {"ls_git_repo": "org/first", "ls_git_branch": "first/head"}
+    # The latest turn's work wins, and is carried in its place.
+    worked = await turn(PullRequestHead(repo="org/second", branch="second/head"))
+    assert (worked["ls_git_repo"], worked["ls_git_branch"]) == ("org/second", "second/head")
+    assert await turn() == {"ls_git_repo": "org/second", "ls_git_branch": "second/head"}
+    # The one checkout a turn started in is its own, and is not carried.
+    _checkout(tmp_path, "only", "https://github.com/org/only.git", "feature")
+    assert await turn(root=tmp_path) == {"ls_git_repo": "org/only", "ls_git_branch": "feature"}
+    assert await turn() == {"ls_git_repo": "org/second", "ls_git_branch": "second/head"}
 
 
 async def test_a_starting_fingerprint_that_failed_names_nothing(
