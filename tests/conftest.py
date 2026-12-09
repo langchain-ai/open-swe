@@ -20,7 +20,7 @@ from langgraph_sdk.errors import NotFoundError
 from pydantic import JsonValue, TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from openswe.dashboard import langsmith_api_keys
+from openswe.dashboard import authentication, langsmith_api_keys
 from openswe.dashboard.langsmith_login import LangSmithAccessToken, LangSmithLogin
 from openswe.dashboard.principal import DashboardPrincipal
 from openswe.github.changed_files import CHANGED_FILES
@@ -536,6 +536,7 @@ async def _reset_ttl_cache() -> AsyncIterator[None]:
         ttl_cache.clear()
         await CHANGED_FILES.clear()
         langsmith_api_keys.LANGSMITH_API_KEYS.clear()
+        authentication.LANGSMITH_REQUEST_IDENTITIES.clear()
         # The postgres edition caches over gRPC and has no in-process store to clear.
         if not IS_POSTGRES_OR_GRPC_BACKEND:
             cache._CACHE.clear()

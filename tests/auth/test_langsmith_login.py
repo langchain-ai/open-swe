@@ -88,6 +88,7 @@ class LangSmithServer:
     resume_membership: asyncio.Event | None = None
     issued_at: datetime | None = None
     identity_delay: float = 0.0
+    auth_delay: float = 0.0
     identities_pending: int = 0
     membership_during_identity: bool = False
 
@@ -101,6 +102,7 @@ class LangSmithServer:
     async def respond(self, request: httpx2.Request) -> httpx2.Response:
         if request.url.path == "/auth":
             self.request_headers.append(request.headers)
+            await asyncio.sleep(self.auth_delay)
             return httpx2.Response(
                 self.request_status,
                 json={
@@ -236,6 +238,7 @@ async def langsmith_client(registry_db, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("ALLOWED_GITHUB_ORGS", "")
     server = LangSmithServer()
     monkeypatch.setattr(langsmith_login, "monotonic", lambda: server.clock)
+    monkeypatch.setattr(authentication, "monotonic", lambda: server.clock)
     monkeypatch.setattr(
         langsmith_login, "LANGSMITH_ORG_DISCOVERY", langsmith_login.LangSmithOrgDiscovery()
     )
@@ -433,16 +436,20 @@ async def test_langsmith_passthrough_does_not_fall_back_to_ambient_cookies(
         email="same@example.com",
         authorization=LangSmithAccount(sub=server.subject, ls_org_id=ALLOWED_ORG),
     )
-    assert (
-        await client.get("/dashboard/api/me", headers={"Authorization": f"Bearer {token}"})
-    ).status_code == 200
+    for _ in range(2):
+        assert (
+            await client.get("/dashboard/api/me", headers={"Authorization": f"Bearer {token}"})
+        ).status_code == 200
+    assert len(server.request_headers) == 1
+    assert "x-user-id" not in server.request_headers[0]
     server.request_status = status
+    server.clock += authentication.VERIFIED_TTL_SECONDS + 1
     response = await client.get(
         "/dashboard/api/me",
         headers={
             "Authorization": f"Bearer {token}",
             "Cookie": "_ls_oauth_user=ambient-session",
-            "X-User-Id": server.subject,
+            "X-User-Id": "caller-chosen-user",
             "X-Organization-Id": "other-org",
         },
     )
@@ -450,8 +457,42 @@ async def test_langsmith_passthrough_does_not_fall_back_to_ambient_cookies(
     assert len(server.request_headers) == 2
     forwarded = server.request_headers[-1]
     assert "cookie" not in forwarded
-    assert "x-user-id" not in forwarded
+    assert forwarded["x-user-id"] == server.subject
     assert "x-organization-id" not in forwarded
+
+
+async def test_langsmith_passthrough_shares_checks_and_caches_answers(langsmith_client) -> None:
+    server, client = langsmith_client
+    await User.sign_in(
+        "langsmith",
+        server.subject,
+        email="same@example.com",
+        authorization=LangSmithAccount(sub=server.subject, ls_org_id=ALLOWED_ORG),
+    )
+    headers = {"Authorization": f"Bearer {LANGSMITH_TOKEN}"}
+
+    async def statuses(count: int) -> list[int]:
+        responses = await asyncio.gather(
+            *(client.get("/dashboard/api/me", headers=headers) for _ in range(count))
+        )
+        return [response.status_code for response in responses]
+
+    server.auth_delay = 0.05
+    assert await statuses(4) == [200] * 4
+    assert len(server.request_headers) == 1
+    server.request_status = 401
+    server.clock += authentication.VERIFIED_TTL_SECONDS + 1
+    assert await statuses(4) == [401] * 4
+    assert await statuses(1) == [401]
+    assert len(server.request_headers) == 2
+    server.request_status = 200
+    server.clock += authentication.DENIED_TTL_SECONDS + 1
+    server.request_identity = {"expires_at": (datetime.now(UTC) + timedelta(seconds=5)).isoformat()}
+    assert await statuses(1) == [200]
+    assert len(server.request_headers) == 3
+    server.clock += 6
+    assert await statuses(1) == [200]
+    assert len(server.request_headers) == 4
 
 
 async def test_langsmith_passthrough_keeps_robin_path_and_csrf_checks(langsmith_client) -> None:

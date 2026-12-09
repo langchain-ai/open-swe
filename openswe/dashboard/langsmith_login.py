@@ -471,7 +471,11 @@ class LangSmithLogin:
         ) as client:
             response = await client.get(
                 ENV.LANGSMITH_ENDPOINT.get().rstrip("/") + "/auth",
-                headers={"Authorization": f"Bearer {token}", "X-Tenant-Id": workspace_id},
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "X-Tenant-Id": workspace_id,
+                    "X-User-Id": ls_user_id,
+                },
                 follow_redirects=False,
             )
             response.raise_for_status()
