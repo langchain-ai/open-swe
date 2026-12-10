@@ -5,6 +5,9 @@ source = "robin-slow-trajectories"
 failure_mode = "rarely-used-code-tool"
 task_type = "qa"
 linear = "RBN-478"
+# The dashboard Robin starts keeps serving, so the CLI never sees the thread settle; the
+# adapter ends the trial once Robin replied and only that background work is left.
+leaves_server_running = true
 
 [agent]
 timeout_sec = 600

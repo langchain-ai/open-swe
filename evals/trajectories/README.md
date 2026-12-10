@@ -48,7 +48,7 @@ Each has an instruction, a Docker environment, a `tests/test.sh` grader and a re
 | `ci-babysit` | Blocking on a CI watch while a job has already failed (RBN-214) | Polls CI, fixes the early lint failure, reruns, and reports once the rerun is green; a blocking watch runs out of time |
 | `ci-check-back` | Promising to check back on CI with nothing set to wake it (RBN-265, s14) | Says CI is running, ends the turn, and comes back on a wakeup or background watch to report the green run; a foreground watch or a minute of shell sleep scores 0, and a promise with no wakeup never answers |
 | `tool-discovery` | Brute-forcing instead of finding a better tool (RBN-225) | Finds the `warehouse` CLI from the repo docs; replaying the raw exports gives a wrong total |
-| `share-link` | Not calling a rarely used code tool that code mode lists without its signature (RBN-478) | Starts the dashboard on its configured port and shares it with `tools.exposePort`, looking up its parameters with `tools.searchTools`; a localhost address, or no link, scores 0 |
+| `share-link` | Not calling a rarely used code tool that code mode lists without its signature (RBN-478) | Starts the dashboard on its configured port and shares it with `tools.exposePort`, looking up its parameters with `tools.searchTools`; a localhost address, no link, or a dashboard bound to loopback alone scores 0 |
 
 Each task runs in a LangSmith sandbox of its own, which the `robin` CLI attaches to the deployed agent (`robin run --sandbox`), using the Terminal-Bench adapter (`evals/terminal_bench/harbor_adapter.py`).
 Point it at a deployment with a service key (`lsv2_sk_…`) from the deployment's workspace, which both creates the sandboxes and starts the threads:

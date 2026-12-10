@@ -11,6 +11,7 @@ network policy is the one Harbor set.
 
 import asyncio
 import io
+import json
 import logging
 import os
 import platform
@@ -20,6 +21,7 @@ import signal
 import tarfile
 import tempfile
 import time
+import tomllib
 import urllib.request
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -27,7 +29,7 @@ from contextvars import ContextVar
 from hashlib import sha256
 from pathlib import Path
 from typing import ClassVar, override
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from harbor.agents.base import BaseAgent
 from harbor.agents.options import AgentOptions
@@ -356,6 +358,13 @@ class RobinAgent(BaseAgent):
     BUSY = re.compile(r"HTTP 409: thread is already running")
     BUSY_WAIT_SEC = 5
     BUSY_TRIES = 12
+    # The CLI returns once the thread has no background work left, which a server Robin starts
+    # never finishes. A task whose answer is a server left running sets `leaves_server_running`
+    # in task.toml's [metadata]; its trial ends once Robin has replied and only background work
+    # remains, for IDLE_GRACE_SEC, instead of waiting out the agent timeout.
+    LEAVES_SERVER_RUNNING = "leaves_server_running"
+    IDLE_POLL_SEC = 5
+    IDLE_GRACE_SEC = 30
 
     # One download per Harbor process, shared by its trials.
     _binary: ClassVar[dict[str, Path]] = {}
@@ -563,6 +572,86 @@ class RobinAgent(BaseAgent):
             process.kill()
             await process.wait()
 
+    def leaves_server_running(self, environment: BaseEnvironment) -> bool:
+        """Whether the task opted in to ending once only background work is left."""
+        try:
+            task = tomllib.loads((environment.environment_dir.parent / "task.toml").read_text())
+        except (OSError, tomllib.TOMLDecodeError):
+            return False
+        return task.get("metadata", {}).get(self.LEAVES_SERVER_RUNNING) is True
+
+    def read_thread(self, thread_id: str, path: str) -> dict[str, object]:
+        request = urllib.request.Request(  # noqa: S310 (backend() is HTTPS)
+            f"{self.backend()}/dashboard/api/threads/{quote(thread_id, safe='')}{path}",
+            headers={"Authorization": f"Bearer {self.key()}", "Accept": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310
+            result = json.loads(response.read())
+        if not isinstance(result, dict):
+            raise ValueError("Robin thread response is not an object")
+        return result
+
+    @staticmethod
+    def only_background_work(activity: dict[str, object]) -> bool:
+        """Whether the thread has no active work other than background commands or monitors."""
+        workers = activity.get("workers")
+        return (
+            activity.get("running") is False
+            and activity.get("awaiting_delivery") is False
+            and activity.get("background_work") is True
+            and isinstance(workers, list)
+            and not any(isinstance(w, dict) and w.get("active") for w in workers)
+        )
+
+    async def end_when_only_background_work(
+        self, process: asyncio.subprocess.Process, stdout_path: Path
+    ) -> str | None:
+        """Return the latest run's status if we stop waiting without cancelling background work."""
+        idle_since: float | None = None
+        idle_run_id: str | None = None
+        while process.returncode is None:
+            await asyncio.sleep(self.IDLE_POLL_SEC)
+            thread_id = self.thread_id
+            if thread_id is None:
+                found = self.THREAD_LINE.search(stdout_path.read_text(errors="replace"))
+                if found is None:
+                    continue
+                thread_id = found.group(1).rstrip("/").rsplit("/", 1)[-1]
+            try:
+                activity = await asyncio.to_thread(self.read_thread, thread_id, "/workers")
+            except (OSError, ValueError) as err:
+                self.logger.debug("Reading thread %s activity failed: %s", thread_id, err)
+                idle_since = None
+                continue
+            runs = activity.get("runs")
+            latest = runs[-1] if isinstance(runs, list) and runs else None
+            if not isinstance(latest, str) or not latest or not self.only_background_work(activity):
+                idle_since = None
+                continue
+            now = time.monotonic()
+            if idle_since is None or latest != idle_run_id:
+                idle_since = now
+                idle_run_id = latest
+            if now - idle_since < self.IDLE_GRACE_SEC:
+                continue
+            try:
+                run = await asyncio.to_thread(
+                    self.read_thread, thread_id, f"/runs/{quote(latest, safe='')}"
+                )
+                status = run.get("status")
+                if not isinstance(status, str) or not status:
+                    raise ValueError("Robin run response is missing a status")
+            except (OSError, ValueError) as err:
+                self.logger.debug("Reading Robin run %s status failed: %s", latest, err)
+                continue
+            if status in {"pending", "running"}:
+                idle_since = None
+                continue
+            if process.returncode is None:
+                process.kill()
+                return status
+        return None
+
     @override
     async def run(
         self, instruction: str, environment: BaseEnvironment, context: AgentContext
@@ -589,6 +678,8 @@ class RobinAgent(BaseAgent):
         stdout_path = self.logs_dir / self.STDOUT
         stderr_path = self.logs_dir / self.STDERR
         self.logger.debug("Running %s", shlex.join(argv))
+        leaves_server_running = self.leaves_server_running(environment)
+        idle_status: str | None = None
         for attempt in range(1, self.BUSY_TRIES + 1):
             with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
                 process = await asyncio.create_subprocess_exec(
@@ -597,6 +688,11 @@ class RobinAgent(BaseAgent):
                     stdin=asyncio.subprocess.PIPE,
                     stdout=stdout,
                     stderr=stderr,
+                )
+                watcher = (
+                    asyncio.create_task(self.end_when_only_background_work(process, stdout_path))
+                    if leaves_server_running
+                    else None
                 )
                 # The prompt goes on stdin, so it is never an argument a process listing shows.
                 try:
@@ -607,6 +703,11 @@ class RobinAgent(BaseAgent):
                     await asyncio.shield(self.stop(process))
                     self.record(context, stdout_path, None)
                     raise
+                finally:
+                    if watcher is not None and not watcher.done():
+                        watcher.cancel()
+                if watcher is not None and watcher.done() and not watcher.cancelled():
+                    idle_status = watcher.result()
             err = stderr_path.read_text(errors="replace")
             busy = self.thread_id is not None and process.returncode != 0 and self.BUSY.search(err)
             if not busy or attempt == self.BUSY_TRIES:
@@ -615,9 +716,12 @@ class RobinAgent(BaseAgent):
         thread = self.record(context, stdout_path, process.returncode)
         if thread is not None and self.thread_id is None:
             self.thread_id = thread.rstrip("/").rsplit("/", 1)[-1]
-        # Robin finished, or stopped to ask a question: either way an attempt the verifier grades.
-        # Anything else (the backend refused the thread, or the run failed) never was one.
-        if thread is None or not (process.returncode == 0 or self.INTERRUPTED.search(err)):
+        if idle_status is not None and idle_status not in {"success", "interrupted"}:
+            raise RuntimeError(f"Robin run ended with status {idle_status}; see {thread}")
+        finished = (
+            process.returncode == 0 or idle_status is not None or self.INTERRUPTED.search(err)
+        )
+        if thread is None or not finished:
             raise RuntimeError(f"robin exited {process.returncode}: {err.strip()[-500:]}")
 
     def record(self, context: AgentContext, stdout_path: Path, exit_code: int | None) -> str | None:
