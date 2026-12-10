@@ -41,11 +41,10 @@ from tests.sharding import pytest_collection_modifyitems as pytest_collection_mo
 from tests.support.postgres import MigratedTemplate, isolated_database
 from tests.support.user_config import UserConfigIsolation
 
-# What `langgraph dev` sets for its in-memory runtime; langgraph_api.config reads them on import.
+# What `langgraph dev` sets for its in-memory runtime. The server reads them on import.
+os.environ.setdefault("LANGGRAPH_RUNTIME_EDITION", "inmem")
 os.environ.setdefault("REDIS_URI", "fake")
 os.environ.setdefault("DATABASE_URI", ":memory:")
-# The Python in-memory runtime, as `make dev` runs it; Go core would need its gRPC server.
-os.environ.setdefault("FF_INMEM_CORE", "false")
 # A test that wants the stall watchdog turns it back on.
 os.environ.setdefault("EVENT_LOOP_STALL_MS", "0")
 
@@ -556,11 +555,20 @@ def _token_encryption_key(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-async def _reset_ttl_cache() -> AsyncIterator[None]:
+async def _reset_ttl_cache(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
     """Keep the process-global caches from leaking settings, MCP catalogs and PR files between tests."""
     from langgraph_api import cache
-    from langgraph_api.feature_flags import IS_POSTGRES_OR_GRPC_BACKEND
+    from langgraph_api.utils.cache import LRUCache
     from langsmith import utils as langsmith_utils
+
+    # The server keeps its cache in Go core, which tests don't start.
+    server_cache: LRUCache[bytes] = LRUCache(ttl=cache.MAX_CACHE_TTL.total_seconds())
+
+    async def server_cache_set(key: str, value: bytes, ttl: timedelta) -> None:
+        server_cache.set(key, value, ttl=ttl.total_seconds())
+
+    monkeypatch.setattr(cache, "_cache_get", server_cache.get)
+    monkeypatch.setattr(cache, "_cache_set", server_cache_set)
 
     async def clear() -> None:
         ttl_cache.clear()
@@ -570,9 +578,6 @@ async def _reset_ttl_cache() -> AsyncIterator[None]:
         langsmith_api_keys.LANGSMITH_API_KEYS.clear()
         authentication.LANGSMITH_REQUEST_IDENTITIES.clear()
         langsmith_login.LANGSMITH_USER_GROUPS.clear()
-        # The postgres edition caches over gRPC and has no in-process store to clear.
-        if not IS_POSTGRES_OR_GRPC_BACKEND:
-            cache._CACHE.clear()
 
     await clear()
     yield

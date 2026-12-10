@@ -16,7 +16,6 @@ from openswe.threads.local_writes import (
 async def test_the_sealed_agent_server_creates_no_thread_run_or_cron(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("LANGGRAPH_RUNTIME_EDITION", "inmem")
     operations = [
         (getattr(importlib.import_module(module), class_name), method)
         for module in _OPS_MODULES
@@ -34,25 +33,16 @@ async def test_the_sealed_agent_server_creates_no_thread_run_or_cron(
         assert refused.value.status_code == 410
 
 
-@pytest.mark.parametrize("missing", [False, True])
-async def test_operations_can_be_split_between_runtime_and_grpc(monkeypatch, missing):
-    threads = type("Threads", (), {"put": AsyncMock(), "copy": AsyncMock()})
-    runs = type("Runs", (), {"put": AsyncMock()})
+async def test_a_missing_operation_fails_the_seal_before_anything_is_sealed(monkeypatch):
+    put = AsyncMock()
+    threads = type("Threads", (), {"put": put, "copy": AsyncMock()})
     crons = type("Crons", (), {"put": AsyncMock()})
-    modules = {
-        "langgraph_runtime.ops": SimpleNamespace(Crons=crons),
-        "langgraph_api.grpc.ops": SimpleNamespace(
-            Threads=threads, **({} if missing else {"Runs": runs})
-        ),
-    }
+    modules = {"langgraph_api.grpc.ops": SimpleNamespace(Threads=threads, Crons=crons)}
     monkeypatch.setattr(local_writes.importlib, "import_module", modules.__getitem__)
     seal = LocalWrites()
-    if missing:
-        with pytest.raises(RuntimeError, match="Runs"):
-            seal.seal()
-        assert seal.sealed == []
-        return
-    seal.seal()
-    for ops, method in ((threads, "put"), (threads, "copy"), (runs, "put"), (crons, "put")):
-        with pytest.raises(LocalAgentServerWriteError):
-            await getattr(ops, method)()
+
+    with pytest.raises(RuntimeError, match="Runs"):
+        seal.seal()
+
+    assert seal.sealed == []
+    assert threads.put is put

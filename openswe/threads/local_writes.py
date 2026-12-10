@@ -15,9 +15,9 @@ from starlette.exceptions import HTTPException
 
 logger = logging.getLogger(__name__)
 
-# Every module that defines the Agent Server's operations: the runtime edition's own
-# (``langgraph_runtime.ops`` resolves to it) and the gRPC core API's.
-_OPS_MODULES: Final = ("langgraph_runtime.ops", "langgraph_api.grpc.ops")
+# Every module that defines the Agent Server's operations: the gRPC core API's, since
+# every runtime edition runs them on Go core.
+_OPS_MODULES: Final = ("langgraph_api.grpc.ops",)
 # The operations that make a thread, a run, or a cron that makes runs.
 _CREATES: Final = (("Threads", "put"), ("Threads", "copy"), ("Runs", "put"), ("Crons", "put"))
 _REFUSED: Final = (

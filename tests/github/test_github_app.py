@@ -281,7 +281,9 @@ async def test_another_replica_reuses_an_installation_token(
     github_app.clear_app_token_cache()
     assert await github_app.get_github_app_installation_token() == "token-1"
     assert len(minted) == 1
-    assert "token-1" not in repr(cache._CACHE)
+    shared = await cache.cache_get(github_app._SHARED_TOKEN_PREFIX + "2")
+    assert shared is not None
+    assert "token-1" not in json.dumps(shared)
     # Another installation's token is its own.
     assert await github_app.get_github_app_installation_token(installation_id=3) == "token-2"
 
