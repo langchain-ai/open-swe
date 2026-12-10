@@ -23,8 +23,8 @@ import {
   type JsonObject,
 } from "open-swe-bridge-client";
 
-/** What the person chose in an approval dialog. */
-type Decision = "deny" | "once" | "grant";
+/** What the person chose in an approval dialog, or that it timed out unanswered. */
+type Decision = "deny" | "once" | "grant" | "expired";
 type LocalAccessMode = "ask" | "auto" | "full";
 
 /** What a local action asks of the person; the approval panel shows it. */
@@ -427,6 +427,7 @@ class LocalAccessBridge {
     // Closing local access denies every pending approval; that is not the person's answer.
     if (this.closed || !bridge?.running || this.bridge !== bridge)
       throw new Error("Local access is offline");
+    if (decision === "expired") throw new Error("Local action expired");
     if (decision === "deny") throw new Error("Local action denied");
     if (Date.now() / 1000 >= expiresAt) throw new Error("Local action expired");
     if (decision === "grant" && grantFolder && scope.threadId)

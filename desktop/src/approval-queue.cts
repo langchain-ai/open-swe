@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 
 /** What the person chose for a local action. */
 type Decision = "deny" | "once" | "grant";
+/** How a waiting local action settled: a person's choice or expiry. */
+type ApprovalOutcome = Decision | "expired";
 
 /** What a pending local action asks of the person, as the approval panel shows it. */
 interface ApprovalRequest {
@@ -33,23 +35,37 @@ interface PendingApproval extends ApprovalRequest {
 class ApprovalQueue {
   private readonly pending = new Map<
     string,
-    { request: PendingApproval; settle: (decision: Decision) => void }
+    { request: PendingApproval; settle: (decision: ApprovalOutcome) => void }
   >();
 
   constructor(private readonly changed: () => void = () => {}) {}
 
-  /** Waits for the person's decision; an aborted request is denied and dropped. */
-  request(request: ApprovalRequest, signal: AbortSignal): Promise<Decision> {
-    if (signal.aborted) return Promise.resolve("deny");
+  private static abortOutcome(signal: AbortSignal): "deny" | "expired" {
+    const reason: unknown = signal.reason;
+    return typeof reason === "object" &&
+      reason !== null &&
+      "name" in reason &&
+      reason.name === "TimeoutError"
+      ? "expired"
+      : "deny";
+  }
+
+  /** Waits for the person's decision; a timeout expires it and any other abort denies it. */
+  request(
+    request: ApprovalRequest,
+    signal: AbortSignal,
+  ): Promise<ApprovalOutcome> {
+    if (signal.aborted)
+      return Promise.resolve(ApprovalQueue.abortOutcome(signal));
     const id = randomUUID();
-    return new Promise<Decision>((resolve) => {
-      const settle = (decision: Decision) => {
+    return new Promise<ApprovalOutcome>((resolve) => {
+      const settle = (decision: ApprovalOutcome) => {
         if (!this.pending.delete(id)) return;
         signal.removeEventListener("abort", abort);
         resolve(decision);
         this.changed();
       };
-      const abort = () => settle("deny");
+      const abort = () => settle(ApprovalQueue.abortOutcome(signal));
       signal.addEventListener("abort", abort, { once: true });
       this.pending.set(id, {
         request: { ...request, id, createdAt: Date.now() },

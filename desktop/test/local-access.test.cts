@@ -471,9 +471,67 @@ test("only a decision by id settles a request; an abort denies it", async () => 
   assert.equal(await decided, "grant");
   aborted.abort();
   assert.equal(await expiring, "deny");
+  assert.equal(
+    await queue.request(
+      request,
+      AbortSignal.abort(new DOMException("timed out", "TimeoutError")),
+    ),
+    "expired",
+  );
   assert.equal(queue.list().length, 0);
   assert.equal(queue.decide(first.id, "once"), false);
   assert.ok(changes >= 4);
+});
+
+test("mid-wait approval expiry reports expired while explicit deny reports denied", async () => {
+  const root = await mkdtemp(join(tmpdir(), "robin-local-expiry-"));
+  const target = join(root, "file.txt");
+  await writeFile(target, "original");
+  const harness = new LocalAccessHarness(root);
+  let onQueued: (() => void) | null = null;
+  const queue = new ApprovalQueue(() => onQueued?.());
+  harness.bridge = new LocalAccessBridge({
+    send: harness.send,
+    env: () => ({ ...process.env, HOME: root }),
+    approve: (request, signal) => queue.request(request, signal),
+    log: () => {},
+  });
+  await harness.bridge.ensure();
+  try {
+    const expired = await harness.action("local_action", {
+      thread_id: "t1",
+      operation: "write",
+      path: target,
+      content: "timed out",
+      expires_at: Date.now() / 1000 + 0.05,
+    });
+    assert.equal(expired.error, "Local action expired");
+    assert.equal(queue.list().length, 0);
+    assert.equal(await readFile(target, "utf8"), "original");
+
+    const queued = new Promise<void>((resolve) => {
+      onQueued = () => {
+        if (queue.list("t1").length > 0) {
+          onQueued = null;
+          resolve();
+        }
+      };
+    });
+    const pendingDeny = harness.action("local_action", {
+      thread_id: "t1",
+      operation: "write",
+      path: target,
+      content: "denied",
+    });
+    await queued;
+    const [pending] = queue.list("t1");
+    assert.equal(queue.decide(pending.id, "deny"), true);
+    assert.equal((await pendingDeny).error, "Local action denied");
+    assert.equal(await readFile(target, "utf8"), "original");
+  } finally {
+    await harness.bridge.close();
+    await rm(root, { recursive: true });
+  }
 });
 
 test("a thread waiting on approval doesn't hold another thread's actions", async () => {
