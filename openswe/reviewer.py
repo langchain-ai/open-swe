@@ -558,9 +558,9 @@ async def _trusted_skills_prompt(
                     error_type = "SkillsSourceLoadFailed"
                 if middleware.system_prompt_template:
                     prompt = middleware.system_prompt_template.format(
-                        skills_locations=middleware._format_skills_locations(),  # noqa: SLF001
+                        skills_locations=middleware.format_skills_locations(),
                         skills_load_warnings=middleware._format_skills_load_warnings(errors),  # noqa: SLF001
-                        skills_list=middleware._format_skills_list(  # noqa: SLF001
+                        skills_list=middleware.format_skills_list(
                             update.get("skills_metadata", [])
                         ),
                     )

@@ -214,11 +214,7 @@ class RunSkillsMiddleware(SkillsMiddleware):
         self._thread_prompt = ThreadPromptMiddleware() if thread_prompt else None
         super().__init__(backend=files, sources=list(SKILL_ROUTES), system_prompt=prompt("skills"))
 
-    # These two override private deepagents formatters (deepagents 0.7.46
-    # middleware/skills.py:1078/:1089). test_skills.py fails if upstream renames them or changes
-    # how `path` is built.
-    # Remove when langchain-ai/deepagents#8320 is released.
-    def _format_skills_locations(self) -> str:
+    def format_skills_locations(self) -> str:
         sources = ", ".join(f"`{source}`" for source in reversed(self.sources))
         return (
             f"Skill sources, highest priority first: {sources}. Skills are listed under their"
@@ -227,9 +223,9 @@ class RunSkillsMiddleware(SkillsMiddleware):
             " When sources share a skill name, only the highest-priority one is listed."
         )
 
-    def _format_skills_list(self, skills: list[SkillMetadata]) -> str:
+    def format_skills_list(self, skills: list[SkillMetadata]) -> str:
         if not skills:
-            return super()._format_skills_list(skills)
+            return super().format_skills_list(skills)
         grouped: dict[str, list[str]] = {source: [] for source in self.sources}
         unplaced: list[str] = []
         for skill in skills:

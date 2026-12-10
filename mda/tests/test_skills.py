@@ -3,7 +3,7 @@ from typing import cast
 
 import pytest
 from deepagents.backends import FilesystemBackend
-from deepagents.middleware.skills import SkillsMiddleware, SkillsState
+from deepagents.middleware.skills import SkillsState
 from langchain.agents.middleware.types import AgentState, ModelRequest
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import SystemMessage
@@ -78,12 +78,6 @@ async def test_a_skill_named_unlike_its_directory_names_its_path(tmp_path: Path)
     ) in prompt
     assert "`/skills/`\n-" not in prompt
     assert "the `Instructions:` path if its entry gives one" in prompt
-
-
-def test_overridden_deepagents_formatters_still_exist() -> None:
-    # RunSkillsMiddleware overrides these private deepagents methods; a rename upstream would
-    # silently bring back the long listing.
-    assert {"_format_skills_locations", "_format_skills_list"} <= vars(SkillsMiddleware).keys()
 
 
 async def test_no_skills_keeps_the_empty_listing(tmp_path: Path) -> None:
