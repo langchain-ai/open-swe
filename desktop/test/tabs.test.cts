@@ -137,10 +137,9 @@ test("a new tab draws out of sight and only then covers the page", async () => {
   await tabs.activate(first);
   await settle();
   assert.deepEqual(window.views, [strips[0], first]);
-  // Hidden under one tab, or its drag region catches the page's header clicks.
-  assert.equal(strips[0].visible, false);
+  assert.equal(strips[0].visible, true);
   assert.deepEqual(strips[0].bounds, { x: 0, y: 0, width: 1200, height: 44 });
-  assert.deepEqual(first.bounds, { x: 0, y: 0, width: 1200, height: 800 });
+  assert.deepEqual(first.bounds, { x: 0, y: 44, width: 1200, height: 756 });
 
   tabs.setTheme(first, {
     "--page-background": "#101114",
@@ -151,7 +150,7 @@ test("a new tab draws out of sight and only then covers the page", async () => {
   assert.equal(second.background, "#101114");
   tabs.activateWhenLoaded(second);
   await settle();
-  // Loading beneath the current page, which stays in front and moves down.
+  // Loading beneath the current page, which stays in front.
   assert.deepEqual(window.views, [strips[0], second, first]);
   assert.equal(second.visible, true);
   assert.equal(strips[0].visible, true);
@@ -173,9 +172,8 @@ test("a new tab draws out of sight and only then covers the page", async () => {
   assert.equal(tabs.active, first);
   assert.equal(second.webContents.destroyed, true);
   assert.deepEqual(window.views, [strips[0], first]);
-  assert.deepEqual(first.bounds, { x: 0, y: 0, width: 1200, height: 800 });
-  assert.deepEqual(first.webContents.sent.at(-1), ["desktop:tabbed", false]);
-  assert.equal(strips[0].visible, false);
+  assert.deepEqual(first.bounds, { x: 0, y: 44, width: 1200, height: 756 });
+  assert.equal(strips[0].visible, true);
 });
 
 test("the tab strip follows the active docked sidebar without moving the page down", async () => {
@@ -424,7 +422,10 @@ test("the strip lists tabs, takes clicks, and keeps only safe theme values", () 
   const { tabs, strips, events, lastState } = harness();
   const a = tabs.add();
   a.webContents.title = "refactor(skills): docs router · Robin";
+  a.webContents.url = "robin://app/agents/example";
   const b = tabs.add(a);
+  b.webContents.url = "robin://app/o/workspace/robin/agents?project=example";
+  b.webContents.title = "Agents · Robin";
   tabs.activate(a);
   tabs.setTheme(a, {
     "--text-primary": "oklch(0.2 0 0)",
@@ -440,7 +441,7 @@ test("the strip lists tabs, takes clicks, and keeps only safe theme values", () 
     ]),
     [
       ["refactor(skills): docs router", true],
-      ["Robin", false],
+      ["New Chat", false],
     ],
   );
   assert.deepEqual(state.theme, { "--text-primary": "oklch(0.2 0 0)" });

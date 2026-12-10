@@ -88,6 +88,12 @@ class AppTabs {
       if (!this.strip) this.createStrip(this.options.createStrip());
       this.watchCommandKey(tab);
       tab.webContents.on("page-title-updated", () => this.render());
+      tab.webContents.on(
+        "did-navigate-in-page",
+        (_event, _url, isMainFrame) => {
+          if (isMainFrame) this.render();
+        },
+      );
     }
     tab.webContents.on("did-finish-load", () => this.sendTabbed(tab, true));
     this.layout();
@@ -376,7 +382,7 @@ class AppTabs {
   }
 
   get top(): number {
-    return this.tabs.length > 1 ? STRIP_HEIGHT : 0;
+    return this.strip ? STRIP_HEIGHT : 0;
   }
 
   private get sidebarInset(): number {
@@ -426,8 +432,6 @@ class AppTabs {
   layout(): void {
     if (this.window.isDestroyed()) return;
     const { width } = this.window.getContentBounds();
-    // Shown before it draws: a hidden page does not run animation frames.
-    if (this.top > 0) this.strip?.setVisible(true);
     const x = this.top ? this.sidebarInset : 0;
     this.strip?.setBounds({ x, y: 0, width: width - x, height: STRIP_HEIGHT });
     const drawn = this.render();
@@ -451,9 +455,6 @@ class AppTabs {
       tab.setBounds({ x: 0, y: top, width, height: Math.max(0, height - top) });
       this.sendTabbed(tab);
     }
-    // macOS takes a visible view's drag region even under the page, so the
-    // covered strip would catch clicks on the page's title-bar buttons.
-    if (this.top === 0) this.strip?.setVisible(false);
     this.options.onLaidOut();
   }
 
@@ -556,7 +557,10 @@ class AppTabs {
       theme: (this.active && this.themes.get(this.active)) ?? {},
       tabs: this.tabs.map((tab) => ({
         id: tab.webContents.id,
-        title: AppTabs.title(tab.webContents.getTitle()),
+        title: AppTabs.title(
+          tab.webContents.getTitle(),
+          tab.webContents.getURL(),
+        ),
         active: tab === (this.opening ?? this.active),
       })),
     };
@@ -568,7 +572,10 @@ class AppTabs {
       );
   }
 
-  static title(value: string): string {
+  static title(value: string, url: string): string {
+    const route = URL.parse(url);
+    if (route && /^\/agents\/?$/.test(AppTabs.appPath(route.pathname)))
+      return "New Chat";
     const title = value.replace(/\s+·\s+Robin(?: Development)?$/, "").trim();
     return title || "Robin";
   }
