@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from time import time
-from typing import TYPE_CHECKING, Any, Literal, get_args
+from typing import TYPE_CHECKING, Any, Literal, Self, get_args
 
 import httpx2
 from fastmcp import Client
@@ -23,7 +23,7 @@ from pydantic import ValidationError
 from runtime_api.mcp_secrets import HELD_SESSIONS, McpResult
 
 from mcp.shared.exceptions import MCPError
-from mcp.types import Tool
+from mcp.types import CallToolResult, Tool
 from openswe.mcp.models import MCPConnection, MCPScope, MCPToolProvenance
 from openswe.mcp.sealed import SealedListing
 from openswe.mcp.transport import MCPCredentialMissing, MCPDiscoveryError, mcp_http_client
@@ -201,7 +201,50 @@ class _MCPTool(StructuredTool):
         return await self.coroutine(*args, **kwargs)
 
 
-def _client(record: MCPConnection) -> Client[SSETransport | StreamableHttpTransport]:
+class _ListedClient(Client[SSETransport | StreamableHttpTransport]):
+    """A client for one tool that discovery already listed.
+
+    A session checks a call's result against the tool's output schema, and a fresh one,
+    as every call opens, lists all the server's tools to learn it: about half a second on
+    a large server. The discovered definition already holds that schema. A result it
+    rejects is checked again against a fresh listing, so a schema the server changed since
+    discovery can't fail a call that ran. One an older, looser schema accepts passes: the
+    check guards against malformed replies, not against the server itself.
+    """
+
+    def __init__(
+        self, transport: SSETransport | StreamableHttpTransport, *, tool: Tool, timeout: float
+    ) -> None:
+        super().__init__(transport, timeout=timeout)
+        self.tool = tool
+
+    async def __aenter__(self) -> Self:
+        await super().__aenter__()
+        # The MCP SDK takes a listing only from tools/list; this is the cache it fills.
+        session = self.session
+        session._tool_output_schemas.setdefault(  # noqa: SLF001
+            self.tool.name, self.tool.output_schema
+        )
+        validate = session.validate_tool_result
+
+        async def revalidated(name: str, result: CallToolResult) -> None:
+            try:
+                await validate(name, result)
+            except RuntimeError:
+                # The server may have changed the tool's output schema since discovery. The
+                # call already ran, so check the same result against what it lists now
+                # rather than fail a call that succeeded.
+                session._tool_output_schemas.pop(name, None)  # noqa: SLF001
+                await validate(name, result)
+
+        session.validate_tool_result = revalidated  # ty: ignore[invalid-assignment]
+        return self
+
+
+def _client(
+    record: MCPConnection, tool: Tool | None = None
+) -> Client[SSETransport | StreamableHttpTransport]:
+    """A client for ``record``; given the ``tool`` it will call, one that won't list tools."""
     headers = record.connection_headers()
 
     def factory(
@@ -226,6 +269,8 @@ def _client(record: MCPConnection) -> Client[SSETransport | StreamableHttpTransp
         transport = StreamableHttpTransport(
             record.url, headers=headers, httpx_client_factory=factory
         )
+    if tool is not None:
+        return _ListedClient(transport, tool=tool, timeout=_TIMEOUT_SECONDS)
     return Client(transport, timeout=_TIMEOUT_SECONDS)
 
 
@@ -382,7 +427,7 @@ def _wrap_tool(
                 raise ToolException("MCP connection changed; start a new run")
             if not record.allows_tool(definition.name):
                 raise ToolException("This tool is no longer allowed by the MCP connection settings")
-            fresh = await as_langchain_tool(definition, _client(record))
+            fresh = await as_langchain_tool(definition, _client(record, definition))
             if not isinstance(fresh, StructuredTool) or fresh.coroutine is None:
                 raise ToolException("MCP tool has no async implementation")
             if (

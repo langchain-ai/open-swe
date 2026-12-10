@@ -49,6 +49,7 @@ def fake_mcp_server(
             return await call(self.transport, name, arguments)
 
     monkeypatch.setattr(runtime, "Client", FakeClient)
+    monkeypatch.setattr(runtime, "_ListedClient", FakeClient)
 
 
 class HeaderConnection(MCPConnection):

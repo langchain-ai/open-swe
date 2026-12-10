@@ -2,6 +2,10 @@ import json
 from unittest.mock import AsyncMock
 
 import pytest
+from fastmcp import Client, FastMCP
+from fastmcp.client.transports import FastMCPTransport
+from fastmcp.server.middleware import Middleware
+from langchain.mcp import as_langchain_tool
 from mcp.types import CallToolResult, TextContent, Tool
 
 from openswe.mcp import runtime
@@ -140,6 +144,107 @@ async def test_remote_arguments_survive_langchain_invocation(servers, monkeypatc
     assert result.tool_call_id == "call-1"
     assert result.status == "success"
     assert json.loads(result.content[0]["text"]) == {argument: "remote-value"}
+
+
+async def test_a_call_lists_no_tools_and_returns_what_a_listing_client_does(servers, monkeypatch):
+    server = FastMCP("example")
+
+    @server.tool
+    def forecast(city: str) -> dict[str, str]:
+        return {"city": city, "sky": "clear"}
+
+    @server.tool
+    def shout(text: str) -> str:
+        return text.upper()
+
+    @server.tool(output_schema=None)
+    def greet(name: str) -> str:
+        return f"hello {name}"
+
+    listings = 0
+
+    class CountListings(Middleware):
+        async def on_list_tools(self, context, call_next):
+            nonlocal listings
+            listings += 1
+            return await call_next(context)
+
+    server.add_middleware(CountListings())
+    monkeypatch.setattr(
+        runtime, "StreamableHttpTransport", lambda *_, **__: FastMCPTransport(server)
+    )
+    servers.save(allowed_tools=["forecast", "shout", "greet"])
+    tools = {tool.metadata["mcp_tool_name"]: tool for tool in await load(servers)}
+    async with Client(server) as client:
+        definitions = {tool.name: tool for tool in await client.list_tools()}
+    cases = {"forecast": {"city": "Oslo"}, "shout": {"text": "hi"}, "greet": {"name": "Ada"}}
+    results = {}
+    for name, arguments in cases.items():
+        listings = 0
+        result = await tools[name].ainvoke(
+            {"name": name, "args": arguments, "id": "call-1", "type": "tool_call"}
+        )
+        assert listings == 0
+        results[name] = result.artifact
+        # A client that lists the tools first, as every call did before, gets the same result.
+        listed = await as_langchain_tool(definitions[name], Client(server))
+        assert listed.coroutine is not None
+        content, artifact = await listed.coroutine(**arguments)
+        assert result.artifact == artifact
+        # Each block carries a random id.
+        assert [block | {"id": None} for block in result.content] == [
+            block | {"id": None} for block in content
+        ]
+        assert listings == 1
+    assert results == {
+        "forecast": {"structured_content": {"city": "Oslo", "sky": "clear"}},
+        "shout": {"structured_content": {"result": "HI"}},
+        "greet": None,
+    }
+
+
+async def test_a_result_the_cached_schema_rejects_is_checked_against_a_fresh_listing(
+    servers, monkeypatch
+):
+    server = FastMCP("example")
+    calls = 0
+
+    @server.tool(name="create")
+    def create_v1(title: str) -> dict[str, int]:
+        return {"id": 1}
+
+    listings = 0
+
+    class CountListings(Middleware):
+        async def on_list_tools(self, context, call_next):
+            nonlocal listings
+            listings += 1
+            return await call_next(context)
+
+    server.add_middleware(CountListings())
+    monkeypatch.setattr(
+        runtime, "StreamableHttpTransport", lambda *_, **__: FastMCPTransport(server)
+    )
+    servers.save(allowed_tools=["create"])
+    (tool,) = await load(servers)
+
+    # The server redeploys the tool with a new output schema after discovery.
+    @server.tool(name="create")
+    def create_v2(title: str) -> dict[str, str]:
+        nonlocal calls
+        calls += 1
+        return {"id": "abc"}
+
+    listings = 0
+    result = await tool.ainvoke(
+        {"name": "create", "args": {"title": "t"}, "id": "call-1", "type": "tool_call"}
+    )
+
+    assert result.status == "success"
+    assert result.artifact == {"structured_content": {"id": "abc"}}
+    # The tool ran once; only the stale schema was refreshed.
+    assert calls == 1
+    assert listings == 1
 
 
 def test_connection_tool_pairs_cannot_collide():
