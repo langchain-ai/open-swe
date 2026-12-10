@@ -239,6 +239,7 @@ class SandboxBackendProxy(BaseSandbox):
         glob: str | None = None,
         *,
         max_count: int | None = None,
+        ignore_case: bool = False,
     ) -> GrepResult:
         raise NotImplementedError(_SYNC_UNSUPPORTED)
 
@@ -249,10 +250,11 @@ class SandboxBackendProxy(BaseSandbox):
         glob: str | None = None,
         *,
         max_count: int | None = None,
+        ignore_case: bool = False,
     ) -> GrepResult:
         with self._use():
             return await (await self._aget_backend()).agrep(
-                pattern, path, glob, max_count=max_count
+                pattern, path, glob, max_count=max_count, ignore_case=ignore_case
             )
 
     def glob(self, pattern: str, path: str | None = None) -> GlobResult:

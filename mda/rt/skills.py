@@ -164,10 +164,11 @@ class HubSkillRoute(BackendProtocol):
         glob: str | None = None,
         *,
         max_count: int | None = None,
+        ignore_case: bool = False,
     ) -> GrepResult:
         hub = await self._opened()
         return (
-            await hub.agrep(pattern, path, glob, max_count=max_count)
+            await hub.agrep(pattern, path, glob, max_count=max_count, ignore_case=ignore_case)
             if hub is not None
             else GrepResult(matches=[])
         )
