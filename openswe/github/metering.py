@@ -15,6 +15,7 @@ and one the quota gate refused itself, while the installation's quota is spent, 
 logged as held.
 """
 
+import asyncio
 import hashlib
 import inspect
 import logging
@@ -149,7 +150,8 @@ class MeteredTransport(httpx2.AsyncBaseTransport):
 
         An awaited coroutine chain is on the stack while it runs, so the frames above the
         transport lead back to the code that started the request. A task started by
-        ``asyncio.gather`` has only its own frames; ``attributed`` carries the caller there.
+        ``asyncio.gather`` has only its own frames; ``attributed`` carries the caller there,
+        and without it the task's own Robin coroutine names it, even in the client layer.
         """
         here = inspect.currentframe()
         frame = here.f_back if here is not None else None
@@ -160,7 +162,23 @@ class MeteredTransport(httpx2.AsyncBaseTransport):
             if module.startswith("openswe.") and module not in _PLUMBING:
                 return f"{module}.{frame.f_code.co_qualname}"
             frame = frame.f_back
-        return _CALLER.get() or "unknown"
+        return _CALLER.get() or MeteredTransport._task_root() or "unknown"
+
+    @staticmethod
+    def _task_root() -> str | None:
+        """The Robin coroutine the current task was started with, if any."""
+        try:
+            task = asyncio.current_task()
+        except RuntimeError:
+            return None
+        coro = task.get_coro() if task is not None else None
+        frame = getattr(coro, "cr_frame", None)
+        if frame is None:
+            return None
+        module = frame.f_globals.get("__name__", "")
+        if not module.startswith("openswe."):
+            return None
+        return f"{module}.{frame.f_code.co_qualname}"
 
     @staticmethod
     @contextmanager

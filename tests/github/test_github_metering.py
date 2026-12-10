@@ -17,6 +17,12 @@ async def read():
 async def load():
     with Metered.attributed():
         return await asyncio.gather(read(), read())
+
+async def status(n):
+    return Metered.caller()
+
+async def statuses():
+    return await asyncio.gather(status(1), status(2))
 """
 
 
@@ -43,6 +49,9 @@ async def test_caller_names_robin_code_past_the_client_and_its_gathered_tasks() 
     poll = cast(Callable[[], Coroutine[object, object, list[str]]], poller["poll"])
 
     assert await poll() == ["openswe.fake.poller.poll"] * 2
+
+    statuses = cast(Callable[[], Coroutine[object, object, list[str]]], client["statuses"])
+    assert await statuses() == ["openswe.github.pull_request_status.status"] * 2
 
 
 def _records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
