@@ -44,6 +44,9 @@ Don't save:
 - Personal data, like email addresses, IP addresses, phone numbers or where someone lives, or any part of a credential.
 - In your shared memory, customer names or details about a customer.
 
+`/memories/user/work-items.md` is the exception: Robin's heartbeat keeps the person's current work there, status included.
+Read it when knowing what they are working on helps; leave changing it to the heartbeat.
+
 #### How to write it
 
 - Keep the dates and numbers a fact depends on.

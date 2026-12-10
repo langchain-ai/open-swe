@@ -1,7 +1,7 @@
-"""Record proactive suggestions and act on accepted automation offers."""
+"""Offer the person help from a heartbeat, and act on accepted automation offers."""
 
 import logging
-from typing import Annotated, Literal
+from typing import Annotated
 
 from fastapi import HTTPException
 from langgraph.config import get_config
@@ -22,32 +22,36 @@ logger = logging.getLogger(__name__)
 _OWN_PRIVATE_THREAD = Policy(trusted="private", actor="owner", sole=ack(), direct=True)
 
 
+@audit_tool()
 @access(Policy(trusted="private", actor="owner"))
 async def record_proactive_offer(
-    kind: Literal["automation", "one_off"],
-    position: Annotated[int, Field(ge=1, le=100)],
+    target: Annotated[str, Field(min_length=1, max_length=1000)],
+    offer: Annotated[str, Field(min_length=1, max_length=1000)],
 ) -> dict[str, object]:
-    """Record one suggestion prepared for the private check-in reply, surfacing the check-in."""
+    """Offer the person help with one work item, in the thread about it, and notify them."""
     config = get_config()
     cfg = RunConfig.from_config(config)
     metadata = config.get("metadata") or {}
     check_in_id = metadata.get("proactive_check_in_id")
-    headline = metadata.get("proactive_check_in_headline")
     subject = RunAuth.of(cfg).person.subject
     if not cfg.proactive_check_in or not isinstance(check_in_id, str) or not subject:
-        return {"ok": False, "error": "This is only available during a proactive check-in"}
+        return {"ok": False, "error": "This is only available during a proactive heartbeat"}
     person = await ThreadIdentity(subject).user()
     if person is None or not person.typed_preferences.experimental_proactivity:
         return {"ok": False, "error": "Proactivity is not on for this person"}
+    try:
+        thread_id = await ProactivityEngine.for_user(person).offer(
+            target, offer, check_in_id=check_in_id
+        )
+    except OfferRefused as exc:
+        return {"ok": False, "error": str(exc)}
+    except HTTPException as exc:
+        return {"ok": False, "error": str(exc.detail)}
     logger.info(
         "Proactive offer recorded",
-        extra={"check_in_id": check_in_id, "offer_position": position, "offer_kind": kind},
+        extra={"check_in_id": check_in_id, "offer_thread_id": thread_id},
     )
-    if cfg.thread_id:
-        await ProactivityEngine.for_user(person).surface(
-            cfg.thread_id, check_in_id, headline if isinstance(headline, str) else ""
-        )
-    return {"ok": True}
+    return {"ok": True, "thread_id": thread_id}
 
 
 @audit_tool()
