@@ -10,7 +10,7 @@ asked again; ``listed`` marks the live channels the bot can see, kept current by
 import asyncio
 import logging
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Self
 
@@ -174,6 +174,41 @@ class SlackChannel(Base):
         async with postgres.session() as session:
             rows = await session.scalars(select(cls).where(cls.listed).order_by(cls.name, cls.id))
             return list(rows)
+
+    @classmethod
+    async def personal_listening_channels(cls, slack_user_id: str) -> AsyncGenerator[Self]:
+        """Internal channels created by the person that they and Robin both belong to."""
+        if not slack_user_id:
+            return
+        async with SlackClient.bot() as client:
+            owned_ids: set[str] = set()
+            async for page in cls._pages(
+                lambda cursor: client.users_conversations(
+                    user=slack_user_id,
+                    types=_CHANNEL_TYPES,
+                    exclude_archived=True,
+                    limit=200,
+                    cursor=cursor,
+                )
+            ):
+                for payload in page:
+                    channel_id = payload.get("id")
+                    if isinstance(channel_id, str) and payload.get("creator") == slack_user_id:
+                        owned_ids.add(channel_id)
+            if not owned_ids:
+                return
+            async for page in cls._pages(
+                lambda cursor: client.users_conversations(
+                    types=_CHANNEL_TYPES, exclude_archived=True, limit=_PAGE_SIZE, cursor=cursor
+                )
+            ):
+                for payload in page:
+                    row = cls.from_payload({**payload, "is_member": True})
+                    if row is not None and row.id in owned_ids and row.listed and row.can_listen:
+                        owned_ids.remove(row.id)
+                        yield row
+                if not owned_ids:
+                    return
 
     @classmethod
     async def search_directory(cls, query: str, limit: int = 10) -> list[Self]:

@@ -12,6 +12,8 @@ from slack_sdk.errors import SlackApiError
 from openswe.jobs import queue
 from openswe.slack import channel_options, channels, dashboard_routes
 from openswe.slack.channels import ChannelLookupUnavailable, SlackChannel
+from openswe.users import User, UserPreferencesPatch
+from openswe.users.preferences import InvalidPersonalListeningChannel
 
 
 def _rate_limited(retry_after: str) -> SlackApiError:
@@ -324,3 +326,62 @@ async def test_private_channels_are_listed_for_admins_only(
     assert [channel.id for channel in listed.channels] == (
         ["C0PUBLIC", "G0PRIVATE"] if admin else ["C0PUBLIC"]
     )
+
+
+@pytest.mark.usefixtures("registry_db")
+async def test_personal_listening_picker_and_save_use_the_same_eligibility(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "openswe.users.models.is_authorized_github_login", AsyncMock(return_value=True)
+    )
+    user = await User.sign_in("github", "42", login="ada")
+    user = await user.link("slack", "UADA", team_id="T1")
+    base = {
+        "name": "personal",
+        "creator": "UADA",
+        "is_archived": False,
+        "is_ext_shared": False,
+        "is_pending_ext_shared": False,
+        "is_private": True,
+        "is_im": False,
+        "is_mpim": False,
+    }
+    page = {
+        "channels": [
+            {**base, "id": "C123OWNED"},
+            {**base, "id": "C123OTHER", "creator": "UOTHER"},
+            {**base, "id": "C123EXT", "is_ext_shared": True},
+            {**base, "id": "C123PENDING", "is_pending_ext_shared": True},
+            {**base, "id": "C123UNKNOWN", "is_ext_shared": None},
+        ],
+    }
+    user_page = {
+        "channels": [
+            *page["channels"],
+            {**base, "id": "C123UNJOINED", "is_private": False, "is_channel": True},
+        ],
+    }
+    client = _FakeClient([user_page, page] * 8, [])
+    _install(monkeypatch, client)
+
+    offered = [
+        channel.id async for channel in SlackChannel.personal_listening_channels(user.slack_user_id)
+    ]
+    assert offered == ["C123OWNED"]
+    for channel_id in (
+        "C123OTHER",
+        "C123EXT",
+        "C123PENDING",
+        "C123UNKNOWN",
+        "C123LEFT",
+        "C123UNJOINED",
+    ):
+        with pytest.raises(InvalidPersonalListeningChannel):
+            await user.merge_preferences(
+                UserPreferencesPatch(personal_listening_channel_id=channel_id)
+            )
+    await user.merge_preferences(UserPreferencesPatch(personal_listening_channel_id="C123OWNED"))
+    assert await User.personally_listens_in("UADA", "C123OWNED")
+    await user.merge_preferences(UserPreferencesPatch(personal_listening_channel_id=""))
+    assert not await User.personally_listens_in("UADA", "C123OWNED")

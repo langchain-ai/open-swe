@@ -5,6 +5,8 @@ No login, email, thread ID, or on-behalf-of identity is accepted.
 Model selection uses shared defaults and per-thread overrides, not personal settings.
 
 Supported profile fields:
+- `personal_listening_channel_id`: the ID of an internal Slack channel the requester created that both they and Robin have joined; `""` turns it off.
+  Only the requester’s messages get personal listening there.
 - `thread_title_instructions`: how Robin titles threads the user starts, such as a tag prefix like `research:` or `pr:`; at most 2,000 characters.
   An empty string restores Robin's default titles.
 - `progress_updates`: `quiet` (default), `balanced` or `detailed`; how much Robin writes in the dashboard while it works, before its answer.

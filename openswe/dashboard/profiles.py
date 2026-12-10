@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from pydantic import Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,7 +32,7 @@ from openswe.dashboard.oauth_refresh import refresh_guard
 from openswe.database import postgres
 from openswe.encryption import decrypt_token, encrypt_token
 from openswe.users import User, UserPreferencesPatch
-from openswe.users.preferences import AgentPreferencesPatch
+from openswe.users.preferences import AgentPreferencesPatch, InvalidPersonalListeningChannel
 from openswe.users.records import UserRecords, user_id_for_login
 from openswe.utils import ttl_cache
 from openswe.utils.json_types import JsonObject
@@ -415,10 +415,16 @@ async def patch_my_agent_preferences(
     update: AgentPreferencesPatch, reader: DashboardReadDep
 ) -> dict[str, object]:
     """Save only the preferences sent, so a stale profile on another page can't revert others."""
-    preferences = await reader.user.merge_preferences(
-        UserPreferencesPatch.model_validate(update.model_dump(exclude_unset=True)),
-        session=reader.session,
-    )
+    patch = UserPreferencesPatch.model_validate(update.model_dump(exclude_unset=True))
+    user = reader.user
+    if patch.personal_listening_channel_id:
+        await reader.close()
+    try:
+        preferences = await user.merge_preferences(
+            patch, session=None if patch.personal_listening_channel_id else reader.session
+        )
+    except InvalidPersonalListeningChannel as exc:
+        raise HTTPException(422, str(exc)) from exc
     return preferences.model_dump(include=set(AgentPreferencesPatch.model_fields))
 
 

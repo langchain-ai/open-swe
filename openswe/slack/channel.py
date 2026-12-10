@@ -130,7 +130,14 @@ async def slack_message_facts(
         if message.bot_id
         else None
     )
-    listening = not dm and await is_listening_channel(message.channel_id)
+    listening = not dm and (
+        await is_listening_channel(message.channel_id)
+        or (
+            not message.bot_id
+            and message.subtype != "bot_message"
+            and await User.personally_listens_in(message.user_id, message.channel_id)
+        )
+    )
     concierge = dm and await User.concierge_mode_for_slack(message.user_id)
     parsed = ParsedSlackMessage.parse(
         message.text, common.SLACK_BOT_USER_ID, common.SLACK_BOT_USERNAME

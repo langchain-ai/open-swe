@@ -269,6 +269,7 @@ async def test_private_read_exposes_all_ordinary_settings_only_for_requester(
                 "auto_human_review_enabled": True,
                 "review_request_dms_enabled": True,
                 "concierge_mode": False,
+                "personal_listening_channel_id": "",
                 "thread_title_instructions": "",
                 "progress_updates": "quiet",
                 "experimental_proactivity": False,

@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Path, Query
 from fastapi.responses import RedirectResponse
 
 from openswe.audit_logs.middleware import audit_endpoint
-from openswe.dashboard.deps import ADMIN_DEP, SESSION_DEP, session_is_admin
+from openswe.dashboard.deps import ADMIN_DEP, SESSION_DEP, DashboardReadDep, session_is_admin
 from openswe.dashboard.oauth import session_user_id
 from openswe.slack.allowed_bots import (
     AllowedSlackBot,
@@ -17,9 +17,11 @@ from openswe.slack.allowed_bots import (
 )
 from openswe.slack.channel_options import (
     SlackChannelDirectory,
+    SlackChannelOption,
     list_slack_channels,
     refresh_directory,
 )
+from openswe.slack.channels import SlackChannel
 from openswe.slack.client import get_slack_user_names
 from openswe.slack.connect import router as connect_router
 from openswe.slack.dm import CONCIERGE_TS, open_dm
@@ -119,6 +121,19 @@ async def api_refresh_slack_channels(
     """Walk Slack's channels again now; the directory reloads when the walk ends."""
     await refresh_directory(by=session_user_id(session))
     return _visible_channels(await list_slack_channels(), session)
+
+
+@router.get("/slack/personal-listening-channels")
+async def api_personal_listening_channels(reader: DashboardReadDep) -> SlackChannelDirectory:
+    slack_user_id = reader.user.slack_user_id
+    await reader.close()
+    async with slack_http_errors():
+        channels = [
+            SlackChannelOption.of(channel)
+            async for channel in SlackChannel.personal_listening_channels(slack_user_id)
+        ]
+    channels.sort(key=lambda channel: channel.name.casefold())
+    return SlackChannelDirectory(channels=channels)
 
 
 def _visible_channels(

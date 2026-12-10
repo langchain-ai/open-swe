@@ -112,6 +112,7 @@ class DashboardPrincipal:
                 "settings",
                 "team-settings",
                 "routing",
+                "slack/personal-listening-channels",
                 "organization-skills",
                 "analytics/gateway-spend",
                 "analytics/gateway-spend/history",

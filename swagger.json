@@ -203,6 +203,16 @@
       "AgentPreferencesPatch": {
         "description": "How Robin works for this person, saved from the profile form or a preferences patch.",
         "properties": {
+          "personal_listening_channel_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PersonalListeningChannelId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "progress_updates": {
             "anyOf": [
               {
@@ -5422,6 +5432,10 @@
         "title": "Person",
         "type": "object"
       },
+      "PersonalListeningChannelId": {
+        "pattern": "^(?:[CG][A-Z0-9]{2,31})?$",
+        "type": "string"
+      },
       "PinnedThreadOrderBody": {
         "properties": {
           "thread_ids": {
@@ -5955,6 +5969,16 @@
               }
             ],
             "title": "Experimental Proactivity"
+          },
+          "personal_listening_channel_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PersonalListeningChannelId"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "progress_updates": {
             "anyOf": [
@@ -25038,6 +25062,33 @@
           }
         ],
         "summary": "Api Open Slack",
+        "tags": [
+          "dashboard",
+          "slack"
+        ]
+      }
+    },
+    "/dashboard/api/slack/personal-listening-channels": {
+      "get": {
+        "operationId": "api_personal_listening_channels_dashboard_api_slack_personal_listening_channels_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SlackChannelDirectory"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "DashboardSession": []
+          }
+        ],
+        "summary": "Api Personal Listening Channels",
         "tags": [
           "dashboard",
           "slack"

@@ -10,6 +10,7 @@ reference ``users.id`` instead of a provider-specific handle.
 
 import logging
 from collections.abc import Collection, Iterable, Mapping
+from contextlib import aclosing
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Literal, Self
@@ -44,7 +45,11 @@ from openswe.users.authorization import (
     UnauthorizedUser,
     is_authorized_github_login,
 )
-from openswe.users.preferences import UserPreferences, UserPreferencesPatch
+from openswe.users.preferences import (
+    InvalidPersonalListeningChannel,
+    UserPreferences,
+    UserPreferencesPatch,
+)
 from openswe.users.shared_reads import SharedUserReads
 from openswe.utils import ttl_cache
 from openswe.utils.json_types import JsonObject
@@ -419,6 +424,17 @@ class User(Base):
         return user is not None and user.typed_preferences.concierge_mode
 
     @classmethod
+    async def personally_listens_in(cls, slack_user_id: str, channel_id: str) -> bool:
+        if not slack_user_id or not channel_id:
+            return False
+        user = await cls.for_identity("slack", slack_user_id)
+        return (
+            user is not None
+            and user.slack_user_id == slack_user_id
+            and user.typed_preferences.personal_listening_channel_id == channel_id
+        )
+
+    @classmethod
     async def update_preferences(
         cls, login: str, patch: UserPreferencesPatch
     ) -> UserPreferences | None:
@@ -448,6 +464,8 @@ class User(Base):
         """Persist a typed patch without replacing unrelated saved preferences."""
         from openswe.audit_logs.context import current_audit_log
 
+        if channel_id := patch.personal_listening_channel_id:
+            await self.validate_personal_listening_channel(channel_id)
         changes = patch.model_dump(exclude_none=True)
         if not changes:
             return self.typed_preferences
@@ -478,6 +496,29 @@ class User(Base):
                     partial(entry.record_personal_flags, self.id, before or {}, stored or {}),
                 )
         return UserPreferences.model_validate(stored or {})
+
+    async def validate_personal_listening_channel(self, channel_id: str) -> None:
+        from openswe.slack.channels import SlackChannel
+        from openswe.slack.http import SLACK_REQUEST_ERRORS
+
+        if not self.slack_user_id:
+            raise InvalidPersonalListeningChannel(
+                "Connect Slack before choosing a listening channel"
+            )
+        try:
+            async with aclosing(
+                SlackChannel.personal_listening_channels(self.slack_user_id)
+            ) as channels:
+                async for channel in channels:
+                    if channel.id == channel_id:
+                        return
+        except SLACK_REQUEST_ERRORS as exc:
+            raise InvalidPersonalListeningChannel(
+                "Couldn't verify the channel with Slack. Try again."
+            ) from exc
+        raise InvalidPersonalListeningChannel(
+            "Choose an internal Slack channel you created and that you and Robin have both joined"
+        )
 
     @classmethod
     async def known_logins(cls, logins: Iterable[str]) -> frozenset[str]:

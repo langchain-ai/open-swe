@@ -249,7 +249,9 @@ async def _retry_channel_verification(envelope: SlackEventEnvelope) -> bool:
     channel_id = event.resolve_channel_id()
     if event.channel_type == "im":
         return True
-    if await is_listening_channel(channel_id):
+    if await is_listening_channel(channel_id) or await User.personally_listens_in(
+        event.user, channel_id
+    ):
         return True
     return bool(event.thread_ts) and await allow_solo_thread_followup(
         channel_id=channel_id,
@@ -554,7 +556,14 @@ class SlackEventsDelivery:
                 return ignored("No user-visible message changes")
 
         in_dm_channel = event.channel_type == "im" or is_dm_channel(channel_context)
-        listening_channel = not in_dm_channel and await is_listening_channel(channel_id)
+        listening_channel = not in_dm_channel and (
+            await is_listening_channel(channel_id)
+            or (
+                not event.is_from_bot
+                and not updated_message.is_from_bot
+                and await User.personally_listens_in(user_id, channel_id)
+            )
+        )
         in_listening_channel = (
             listening_channel
             and event.type == "message"

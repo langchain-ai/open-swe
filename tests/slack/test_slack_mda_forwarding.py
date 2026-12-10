@@ -43,6 +43,7 @@ from openswe.slack.request import SlackRequest
 from openswe.threads.identity import ThreadIdentity
 from openswe.threads.runtimes import MdaRuntime
 from openswe.users import User
+from openswe.users.models import UserIdentity
 from openswe.webhooks import common as webhook_common
 from tests.mda_helpers import mda_starts, stub_mda_runtime
 from tests.support.slack_api import SlackAPI
@@ -613,6 +614,32 @@ async def test_a_listening_channels_message_is_one(
     answered = await _facts(_api(monkeypatch), text="the nightly build is red")
 
     assert answered.json()["listening_channel"] is True
+
+
+async def test_personal_listening_applies_to_the_opted_in_sender_only(
+    monkeypatch: pytest.MonkeyPatch, facts: dict[str, AsyncMock | Mock]
+) -> None:
+    owner = User(
+        preferences={"personal_listening_channel_id": "C1"},
+        identities=[UserIdentity(provider="slack", external_id="U1")],
+    )
+    monkeypatch.setattr(
+        User,
+        "for_identity",
+        AsyncMock(side_effect=lambda _provider, id: owner if id == "U1" else None),
+    )
+    app = _api(monkeypatch)
+    for fields, listening in [
+        ({"user_id": "U1"}, True),
+        ({"user_id": "U2"}, False),
+        ({"user_id": "U1", "channel_id": "C2"}, False),
+        ({"user_id": "U1", "bot_id": "B1"}, False),
+    ]:
+        answered = await _facts(
+            app, channel_id=fields.pop("channel_id", "C1"), explicit_mention=False, **fields
+        )
+        assert answered.status_code == 200, answered.text
+        assert answered.json()["listening_channel"] is listening
 
 
 async def test_a_concierge_dms_conversation_is_the_dms_one_thread(

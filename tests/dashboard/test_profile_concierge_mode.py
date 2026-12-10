@@ -57,7 +57,11 @@ async def test_saving_agent_preferences_keeps_newer_profile_settings(
     saved = await patch_my_agent_preferences(
         AgentPreferencesPatch(progress_updates="detailed"), reader
     )
-    assert saved == {"thread_title_instructions": "", "progress_updates": "detailed"}
+    assert saved == {
+        "thread_title_instructions": "",
+        "progress_updates": "detailed",
+        "personal_listening_channel_id": "",
+    }
     assert (await get_my_profile(reader))["default_repo"] == "org/new"
     await reader.close()
     assert (await User.preferences_for_login("ada")).progress_updates == "detailed"

@@ -47,6 +47,9 @@ async def _settings_for_login(login: str, *, own_settings: bool = False) -> dict
     if own_settings:
         preferences = await User.preferences_for_login(login)
         profile_settings["concierge_mode"] = preferences.concierge_mode
+        profile_settings["personal_listening_channel_id"] = (
+            preferences.personal_listening_channel_id
+        )
         profile_settings["thread_title_instructions"] = preferences.thread_title_instructions
         profile_settings["progress_updates"] = preferences.progress_updates
         profile_settings.update(

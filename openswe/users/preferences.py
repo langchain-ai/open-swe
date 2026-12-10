@@ -8,11 +8,21 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 type ProgressUpdates = Literal["quiet", "balanced", "detailed"]
 
 
+type PersonalListeningChannelId = Annotated[
+    str, StringConstraints(pattern=r"^(?:[CG][A-Z0-9]{2,31})?$")
+]
+
+
+class InvalidPersonalListeningChannel(ValueError):
+    pass
+
+
 class UserPreferences(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     # The person's Slack DM with the bot is one conversation instead of a thread per message.
     concierge_mode: bool = False
+    personal_listening_channel_id: str = ""
     thread_title_instructions: str = ""
     progress_updates: ProgressUpdates = "quiet"
     experimental_proactivity: bool = False
@@ -29,6 +39,7 @@ class AgentPreferencesPatch(BaseModel):
         Annotated[str, StringConstraints(strip_whitespace=True, max_length=2_000)] | None
     ) = None
     progress_updates: ProgressUpdates | None = None
+    personal_listening_channel_id: PersonalListeningChannelId | None = None
 
 
 class UserPreferencesPatch(AgentPreferencesPatch):
