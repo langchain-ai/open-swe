@@ -29,6 +29,7 @@ main-agent reply cut off without tool calls nudges the model to continue.
 import asyncio
 import logging
 import random
+import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager, suppress
@@ -100,6 +101,9 @@ OPENAI_ATTEMPT_FIRST_OUTPUT_SECONDS: Final = 180.0
 # it (under 60 in production calls); a model that ended its string early with a bare ``"``
 # streams spaces and tabs between JSON tokens, about 220 a second, until something stops it.
 RUNAWAY_WHITESPACE_CHARS: Final = 1_000
+# How much of a cut tool call's arguments its shape is measured over.
+_ARGS_TAIL_CHARS: Final = 1_000
+_ESCAPED_WHITESPACE: Final = re.compile(r"\\[ntr]")
 # As the in-process graphs': a tool call can outlast the 5m default between model calls.
 PROMPT_CACHE_TTL: Final = "1h"
 # Bindings nest a few deep at most; the bound stops a self-referencing chain.
@@ -897,7 +901,10 @@ class OutputLimitContinuationMiddleware(_ModelCallGuard):
 
 
 class _WhitespaceRunaway(AsyncCallbackHandler):
-    """Fail a model call once one tool call's streamed arguments end in a long run of whitespace."""
+    """Fail a model call once one tool call's streamed arguments end in a long run of whitespace.
+
+    It also keeps the longest tool call's arguments, so a cut can log their shape.
+    """
 
     run_inline = True
     raise_error = True
@@ -905,7 +912,29 @@ class _WhitespaceRunaway(AsyncCallbackHandler):
     def __init__(self) -> None:
         # Per model call and tool call: the whitespace its arguments currently end in.
         self._trailing: dict[tuple[uuid.UUID, object], int] = {}
+        # Per model call and tool call: its arguments' length, and their last characters.
+        self._args: dict[tuple[uuid.UUID, object], tuple[int, str]] = {}
         self.cut_at: int | None = None
+
+    def args_shape(self) -> dict[str, int]:
+        """The longest tool call's argument length, and what the end of them is made of.
+
+        Counts only, no content: the share of the last ``_ARGS_TAIL_CHARS`` characters that
+        is whitespace, that is ``\\n``, ``\\t`` or ``\\r`` escapes, and how many distinct
+        characters it uses. A model repeating itself shows up as a low distinct count.
+        """
+        if not self._args:
+            return {}
+        length, tail = max(self._args.values(), key=lambda entry: entry[0])
+        if not tail:
+            return {"chars": length}
+        escaped = sum(len(match) for match in _ESCAPED_WHITESPACE.findall(tail))
+        return {
+            "chars": length,
+            "tail_whitespace_pct": round(100 * sum(c.isspace() for c in tail) / len(tail)),
+            "tail_escaped_whitespace_pct": round(100 * escaped / len(tail)),
+            "tail_distinct": len(set(tail)),
+        }
 
     async def on_llm_new_token(
         self,
@@ -925,6 +954,8 @@ class _WhitespaceRunaway(AsyncCallbackHandler):
             if not args:
                 continue
             key = (run_id, part.get("index"))
+            length, tail = self._args.get(key, (0, ""))
+            self._args[key] = (length + len(args), (tail + args)[-_ARGS_TAIL_CHARS:])
             written = args.rstrip()
             trailing = len(args) - len(written) + (0 if written else self._trailing.get(key, 0))
             self._trailing[key] = trailing
@@ -995,9 +1026,10 @@ class OpenAIAttemptTimeoutMiddleware(ModelCallTimeoutMiddleware):
                 title = "Model tool call arguments ran away into whitespace"
                 reason = f"{cut} whitespace_chars={whitespace.cut_at}"
             model = getattr(_chat_model(request.model), "model_name", None)
+            args = whitespace.args_shape()
             # Deployment logs keep only the message, so it carries the fields too.
             logger.warning(
-                "%s: reason=%s %s model=%s windows=deadline:%ss,first_output:%ss,no_output:%ss",
+                "%s: reason=%s %s model=%s windows=deadline:%ss,first_output:%ss,no_output:%ss%s",
                 title,
                 reason,
                 progress.summary(),
@@ -1005,6 +1037,7 @@ class OpenAIAttemptTimeoutMiddleware(ModelCallTimeoutMiddleware):
                 self._timeout_seconds,
                 self._first_output_seconds,
                 self._no_output_seconds,
+                " tool_args=" + ",".join(f"{k}:{v}" for k, v in args.items()) if args else "",
                 extra={
                     "whitespace_chars": whitespace.cut_at,
                     "model_attempt_cut": {
@@ -1013,6 +1046,7 @@ class OpenAIAttemptTimeoutMiddleware(ModelCallTimeoutMiddleware):
                         "timeout_seconds": self._timeout_seconds,
                         "no_output_seconds": self._no_output_seconds,
                         "first_output_seconds": self._first_output_seconds,
+                        "tool_args": args,
                         **progress.report(),
                     },
                 },

@@ -821,6 +821,36 @@ async def test_openai_tool_call_padded_with_whitespace_is_retried_before_the_dea
         " whitespace_chars=1"
     )
     assert ",tool_call:" in message
+    shape = cast(dict[str, int], cut["tool_args"])
+    assert shape["tail_whitespace_pct"] > 90
+    assert shape["tail_distinct"] < 20
+    assert f" tool_args=chars:{shape['chars']},tail_whitespace_pct:" in message
+
+
+@pytest.mark.usefixtures("instant_retries")
+async def test_a_deadline_cut_logs_the_shape_of_the_tool_call_without_its_content(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Escaped newlines aren't whitespace in the streamed JSON, so only the deadline cuts
+    this call; its log says what the arguments ended in, not what they said."""
+    secret = "do-not-log-this"
+    runaway = [f'{{"content": "{secret}', *["\\n" * 25] * 60]
+    async with _responses_api(_tool_call(runaway)) as (model, served):
+        with caplog.at_level("WARNING", logger="rt.model_calls"):
+            reply = await _attempt(model, deadline=1.0)
+
+    assert reply.result[0].text == "answered"
+    assert len(served) == 2
+    (cut,) = _cuts(caplog)
+    assert cut["reason"] == "deadline"
+    shape = cast(dict[str, int], cut["tool_args"])
+    assert shape["chars"] > 500
+    assert shape["tail_whitespace_pct"] == 0
+    assert shape["tail_escaped_whitespace_pct"] > 90
+    assert shape["tail_distinct"] <= len(set(f'{{"content": "{secret}\\n'))
+    message = cast(str, cut["message"])
+    assert " tool_args=chars:" in message
+    assert secret not in message
 
 
 @pytest.mark.usefixtures("instant_retries")
