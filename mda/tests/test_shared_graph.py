@@ -1618,6 +1618,98 @@ async def test_code_mode_reads_an_operations_dict_or_list_as_its_native_value(
     assert f"<result>{expected}</result>" in evaluated.text
 
 
+async def test_reviewer_eval_recovers_from_stale_quickjs_snapshot_and_persists_across_turns(
+    monkeypatch: pytest.MonkeyPatch, backend_calls: BackendCalls
+) -> None:
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    replies = [
+        AIMessage(
+            content="",
+            tool_calls=[ToolCall(name="eval", args={"code": "globalThis.ran = true"}, id="stale")],
+        ),
+        AIMessage(
+            content="",
+            tool_calls=[
+                ToolCall(
+                    name="eval",
+                    args={
+                        "code": (
+                            "let remembered = 42; typeof ran === 'undefined' ? remembered : -1"
+                        )
+                    },
+                    id="fresh",
+                )
+            ],
+        ),
+        AIMessage(content="done"),
+        AIMessage(
+            content="",
+            tool_calls=[ToolCall(name="eval", args={"code": "remembered"}, id="restored")],
+        ),
+        AIMessage(content="done"),
+    ]
+    monkeypatch.setattr(agent, "_DEFAULT_MODEL", GenericFakeChatModel(messages=iter(replies)))
+    checkpointer = InMemorySaver()
+    store = InMemoryStore()
+    context = _context("reviewer", "token", _catalog("lookup", "grant"))
+    graph = (
+        await compile_managed_agent_async(
+            agent.agent,
+            _thread("reviewer-upgrade"),
+            runtime=_ExecutionRuntime(
+                access_context="threads.create_run", store=store, context=context
+            ),
+            report_telemetry=False,
+            async_subagent_graphs=_WORKERS,
+        )
+    ).copy(update={"checkpointer": checkpointer})
+    config = _thread("reviewer-upgrade")
+    config["configurable"] = {**config.get("configurable", {}), **context}
+    await graph.aupdate_state(
+        config,
+        {"_quickjs_snapshot_payload": ("snap", b"stale-0.3-snapshot")},
+        as_node="RunCodeInterpreter.after_agent",
+    )
+
+    interpreter = next(
+        middleware
+        for middleware in agent._parts("reviewer").middleware
+        if isinstance(middleware, RunCodeInterpreter)
+    )
+    slot_id: str | None = None
+    try:
+        first = await graph.ainvoke(
+            {"messages": [("user", "Review it")]},
+            config,
+            context=context,  # ty: ignore[invalid-argument-type]
+        )
+        by_id = {m.tool_call_id: m.text for m in first["messages"] if isinstance(m, ToolMessage)}
+        assert "saved state was cleared" in by_id["stale"]
+        assert "requested code was not executed" in by_id["stale"]
+        assert "<result>42</result>" in by_id["fresh"]
+
+        state_values = (await graph.aget_state(config)).values
+        slot_id = state_values["_quickjs_slot_id"]
+        assert isinstance(slot_id, str)
+        await interpreter._registry.aclose_context(slot_id, interpreter._slot_config)
+
+        second = await graph.ainvoke(
+            {"messages": [("user", "Follow up")]},
+            config,
+            context=context,  # ty: ignore[invalid-argument-type]
+        )
+        restored = next(
+            m.text
+            for m in second["messages"]
+            if isinstance(m, ToolMessage) and m.tool_call_id == "restored"
+        )
+        assert "<result>42</result>" in restored
+    finally:
+        if slot_id is not None:
+            await interpreter._registry.aclose_context(slot_id, interpreter._slot_config)
+
+
 async def test_a_disabled_tool_is_offered_but_refused_without_calling_the_backend(
     monkeypatch: pytest.MonkeyPatch, backend_calls: BackendCalls
 ) -> None:
