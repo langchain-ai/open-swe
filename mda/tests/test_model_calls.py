@@ -59,6 +59,8 @@ from rt.loop import RunLoop
 from rt.middleware import BackendRunMiddleware, ModelCall, ReportRepliesMiddleware, RunState
 from rt.model_calls import (
     MODEL_OUTAGE_MESSAGE,
+    MalformedToolCallError,
+    MalformedToolCallMiddleware,
     ModelCallTimeoutMiddleware,
     OpenAIAttemptTimeoutMiddleware,
     OutputLimitContinuationMiddleware,
@@ -892,6 +894,34 @@ async def test_a_subagent_reply_cut_off_at_the_output_limit_says_so(
     assert agent.result == [reply]
 
 
+async def test_a_tool_call_the_provider_could_not_write_fails_the_attempt() -> None:
+    malformed = AIMessage(
+        content="Saving the row now.",
+        response_metadata={
+            "finish_reason": "MALFORMED_FUNCTION_CALL",
+            "normalized_finish_reason": "error",
+        },
+    )
+    assert classify_exception(MalformedToolCallError("x")) == "model_bad_tool_call"
+    finished = AIMessage(content="Done.", response_metadata={"finish_reason": "STOP"})
+    request = cast(ModelRequest, MagicMock())
+
+    handler = AsyncMock(
+        side_effect=[ModelResponse(result=[malformed]), ModelResponse(result=[finished])]
+    )
+    retried = await MalformedToolCallMiddleware().awrap_model_call(request, handler)
+    assert retried.result == [finished]
+    assert handler.await_count == 2
+
+    handler = AsyncMock(return_value=ModelResponse(result=[malformed]))
+    with pytest.raises(MalformedToolCallError):
+        await MalformedToolCallMiddleware().awrap_model_call(request, handler)
+    assert handler.await_count == 2
+    subagent = await MalformedToolCallMiddleware(subagent=True).awrap_model_call(request, handler)
+    assert subagent.result[-1].text.startswith("Saving the row now.")
+    assert "MALFORMED_FUNCTION_CALL" in subagent.result[-1].text
+
+
 async def test_main_agent_cutoffs_tag_the_turn_once_without_changing_replies(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1465,6 +1495,7 @@ def _fallback_call(
     [
         TimeoutError("stalled"),
         ModelCallTimeoutError("deadline"),
+        MalformedToolCallError("MALFORMED_FUNCTION_CALL"),
         _status_error(503),
         _status_error(529),
         httpx2.RemoteProtocolError("peer closed connection (incomplete chunked read)"),

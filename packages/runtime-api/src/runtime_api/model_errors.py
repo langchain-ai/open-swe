@@ -36,6 +36,7 @@ _ERROR_TYPE_CODES: Final = {
     "ModelCallTimeoutError": "provider_timeout",
     "ModelRefusalError": "model_refused",
     "OpenAIRefusalError": "model_refused",
+    "MalformedToolCallError": "model_bad_tool_call",
     "GraphRecursionError": "step_limit",
     "RecursionError": "step_limit",
     "SandboxConnectionError": "sandbox_unreachable",

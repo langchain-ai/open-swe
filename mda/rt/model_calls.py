@@ -23,7 +23,10 @@ answer rather than an error, or block the request by policy with an error (OpenA
 cybersecurity flag is a 400). A refusal or block goes once to the other provider, then
 ends the run with a reply saying so that keeps what the model wrote; a reply cut off at
 the output limit is logged, a subagent's says so to the agent that delegated, and a
-main-agent reply cut off without tool calls nudges the model to continue.
+main-agent reply cut off without tool calls nudges the model to continue. A reply the
+provider ended at a tool call it could not complete goes once more to the model, then
+fails the attempt, so the fallback takes the turn or the run ends saying why instead of
+silently.
 """
 
 import asyncio
@@ -120,6 +123,10 @@ _OUTPUT_LIMIT_STOPS: Final[dict[str, frozenset[str]]] = {
     "stop_reason": frozenset({"max_tokens"}),
     "finish_reason": frozenset({"length", "MAX_TOKENS"}),
 }
+_SUBAGENT_MALFORMED_CALL: Final = (
+    "This subagent's reply ended at a tool call the provider could not complete"
+    " ({finish_reason}), so the call never ran"
+)
 _OUTPUT_LIMIT_SOURCE: Final = "output_limit"
 _OUTPUT_LIMIT_SENDER: Final = Provenance.harness(_OUTPUT_LIMIT_SOURCE).sender
 _OUTPUT_LIMIT_CONTINUE: Final = "output-limit-continue:"
@@ -761,6 +768,89 @@ class OutputLimitMiddleware(_ModelCallGuard):
         return None
 
 
+class MalformedToolCallError(ModelError):
+    """The provider ended a reply mid tool call without one to run; another attempt can."""
+
+    is_retryable = True
+
+
+class MalformedToolCallMiddleware(_ModelCallGuard):
+    """Fail a reply the provider ended because it could not complete the model's tool call.
+
+    Gemini answers such a reply as a success (``MALFORMED_FUNCTION_CALL`` and its
+    siblings), with no tool calls and often only the status line written before the call.
+    The run would take it as finished and end silently. The call goes once more to the
+    same model, taking back what the first attempt streamed; if that fails too, an
+    agent's call fails, so ``call_with_fallback`` tries its fallback or the run ends
+    saying why, and a subagent's says so to the agent that delegated. It sits inside
+    the model call's deadline, which bounds both attempts together.
+    """
+
+    _ATTEMPTS: Final = 2
+    # Gemini's finish reasons for a reply cut short at a tool call.
+    _STOPS: Final = frozenset(
+        {
+            "MALFORMED_FUNCTION_CALL",
+            "MALFORMED_RESPONSE",
+            "UNEXPECTED_TOOL_CALL",
+            "TOO_MANY_TOOL_CALLS",
+        }
+    )
+
+    def __init__(self, *, subagent: bool = False) -> None:
+        super().__init__()
+        self._subagent = subagent
+
+    @classmethod
+    def _cut_short(cls, response: ModelResponse) -> AIMessage | None:
+        reply = response.result[-1] if response.result else None
+        if (
+            not isinstance(reply, AIMessage)
+            or reply.tool_calls
+            or reply.response_metadata.get("finish_reason") not in cls._STOPS
+        ):
+            return None
+        return reply
+
+    async def awrap_model_call(
+        self,
+        request: ModelRequest,
+        handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
+    ) -> ModelResponse:
+        for attempt in range(1, self._ATTEMPTS + 1):
+            output = ModelOutput()
+            with output.tracking():
+                response = await handler(request)
+            if (reply := self._cut_short(response)) is None:
+                return response
+            finish_reason = str(reply.response_metadata.get("finish_reason"))
+            logger.warning(
+                "Provider ended the reply at a tool call it could not complete",
+                extra={
+                    "model_malformed_tool_call": {
+                        "finish_reason": finish_reason,
+                        "attempt": attempt,
+                        "subagent": self._subagent,
+                        "text_chars": len(reply.text),
+                    }
+                },
+            )
+            # A subagent's last attempt keeps what it wrote, in the notice below.
+            if attempt < self._ATTEMPTS or not self._subagent:
+                output.supersede()
+        if not self._subagent:
+            raise MalformedToolCallError(
+                f"The provider could not complete the model's tool call ({finish_reason})"
+            )
+        notice = _SUBAGENT_MALFORMED_CALL.format(finish_reason=finish_reason)
+        written = reply.text.strip()
+        content = f"{written}\n\n[{notice}.]" if written else f"{notice}."
+        return ModelResponse(
+            result=[*response.result[:-1], reply.model_copy(update={"content": content})],
+            structured_response=response.structured_response,
+        )
+
+
 class OutputLimitContinuationMiddleware(_ModelCallGuard):
     """Continue cutoffs after call counting, before the run treats the reply as final."""
 
@@ -1107,6 +1197,7 @@ def model_call_guards(
         OutputLimitMiddleware(subagent=subagent),
         ReplayableHistoryMiddleware(),
         ModelCallTimeoutMiddleware(timeout_seconds),
+        MalformedToolCallMiddleware(subagent=subagent),
         ModelRetriesMiddleware(),
         *([] if subagent else [OpenAIAttemptTimeoutMiddleware()]),
         (AnthropicPromptCachingMiddleware if subagent else _RunPromptCaching)(

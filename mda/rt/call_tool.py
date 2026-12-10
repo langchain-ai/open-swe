@@ -5,6 +5,12 @@ search would send the whole prompt again on the next call. Traditional mode's mo
 one fixed ``call_tool`` instead, and passes it a found tool's name and arguments.
 ``CallToolMiddleware`` turns that call into a call of the tool, which the middleware
 inside it runs, reports and reviews as any other call.
+
+Gemini writes an untyped object argument in its own function-call syntax, which
+mangles keys holding colons (Notion's ``date:Date:start``): the object arrives empty,
+as a list of nulls, or as a string, or the call fails as ``MALFORMED_FUNCTION_CALL``.
+Gemini's ``call_tool`` takes the arguments as one JSON string instead, which it
+writes intact.
 """
 
 import dataclasses
@@ -21,6 +27,7 @@ from langgraph.types import Command
 from runtime_api.catalog import SEARCH_TOOLS, ToolSpec
 
 from rt.backend import current_run
+from rt.models import calls_google_genai
 from rt.run_tools import BackendTools, RunToolsets
 from rt.search_tools import McpToolsPendingError
 from rt.tracing import MIDDLEWARE_TRACE_POLICY
@@ -32,12 +39,25 @@ def _never_called(name: str, arguments: dict[str, object] | None = None) -> str:
     raise ToolException(f"`{CALL_TOOL}` runs only through `CallToolMiddleware`.")
 
 
+def _never_called_with_json(name: str, arguments: str = "{}") -> str:  # noqa: ARG001
+    raise ToolException(f"`{CALL_TOOL}` runs only through `CallToolMiddleware`.")
+
+
 _DISPATCHER: Final = StructuredTool.from_function(
     func=_never_called,
     name=CALL_TOOL,
     description=(
         f"Run a tool `{SEARCH_TOOLS}` found that is not in your tool list. Pass its exact "
         "`name` and its arguments as an object in `arguments`."
+    ),
+)
+_JSON_DISPATCHER: Final = StructuredTool.from_function(
+    func=_never_called_with_json,
+    name=CALL_TOOL,
+    description=(
+        f"Run a tool `{SEARCH_TOOLS}` found that is not in your tool list. Pass its exact "
+        "`name`, and its arguments as one JSON object encoded as a string in `arguments`, "
+        'such as `{"query": "x"}`.'
     ),
 )
 
@@ -67,7 +87,8 @@ class CallToolMiddleware(AgentMiddleware):
     ) -> ModelResponse:
         if not self._dispatches():
             return await handler(request)
-        return await handler(request.override(tools=[*request.tools, _DISPATCHER]))
+        dispatcher = _JSON_DISPATCHER if calls_google_genai(request.model) else _DISPATCHER
+        return await handler(request.override(tools=[*request.tools, dispatcher]))
 
     async def awrap_tool_call(
         self,
@@ -95,6 +116,11 @@ class CallToolMiddleware(AgentMiddleware):
         if name in (await self._toolsets.ready(request.state)).called_directly:
             return f"`{name}` is in your tool list: call it directly."
         if not isinstance(arguments, dict):
+            if isinstance(call["args"].get("arguments"), str):
+                return (
+                    "`arguments` must be an object of the tool's arguments, or one JSON object "
+                    "encoded as a string; this string does not parse as a JSON object."
+                )
             return "`arguments` must be an object of the tool's arguments."
         try:
             spec = await self._backend_tools.resolve(name)

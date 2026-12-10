@@ -61,10 +61,7 @@ def middleware_retries(model: object) -> bool:
     model = _unbound(model)
     if isinstance(model, ChatOpenAI | ChatAnthropic | ChatFireworks):
         return model.max_retries == 0
-    return (
-        type(model).__module__.startswith("langchain_google_genai.")
-        and getattr(model, "max_retries", None) == 1
-    )
+    return calls_google_genai(model) and getattr(model, "max_retries", None) == 1
 
 
 def calls_openai(model: object) -> bool:
@@ -76,6 +73,11 @@ def calls_openai(model: object) -> bool:
         return False
     base = urlsplit(model.openai_api_base or "https://api.openai.com/v1")
     return base.hostname == "api.openai.com" or base.path.rstrip("/").endswith("/openai/v1")
+
+
+def calls_google_genai(model: object) -> bool:
+    """Whether ``model`` is a Gemini model, under any bindings around it."""
+    return type(_unbound(model)).__module__.startswith("langchain_google_genai.")
 
 
 def is_first_chunk_deadline(model: object, error: Exception) -> bool:

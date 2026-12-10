@@ -112,6 +112,7 @@ _REASON_TEXT = {
     "context_too_long": "the conversation outgrew the model's context window",
     "model_unavailable": "the selected model isn't available to this workspace",
     "model_refused": "the model provider blocked the model's reply",
+    "model_bad_tool_call": "the model provider twice failed to read a tool call the model wrote",
     "sandbox_unreachable": "the run lost its sandbox",
     "backend_interrupted": "the connection to the Robin backend was interrupted",
     "step_limit": "the run hit its step limit",
@@ -122,6 +123,7 @@ _REASON_FOLLOW_UP = {
     "context_too_long": "Start a new thread to continue.",
     "model_unavailable": "Pick a different model in Robin Web, then retry.",
     "model_refused": "Rephrase the request or pick a different model, then retry.",
+    "model_bad_tool_call": "Send your message again, or pick a different model for this turn.",
     "backend_interrupted": "Re-trigger the run to try again.",
     "run_stalled": "Send your message again to retry.",
 }
