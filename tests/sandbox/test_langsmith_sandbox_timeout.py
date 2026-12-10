@@ -50,10 +50,18 @@ class _FakeSandbox:
     def __init__(self, handle: _FakeHandle, *, run_raises: Exception | None = None):
         self._handle = handle
         self._run_raises = run_raises
+        self.stalled_starts = 0
         self.run_calls: list[dict[str, Any]] = []
 
-    async def run(self, command: str, *, timeout: int, wait: bool) -> _FakeHandle:
-        self.run_calls.append({"command": command, "timeout": timeout, "wait": wait})
+    async def run(
+        self, command: str, *, timeout: int, wait: bool, command_id: str | None = None
+    ) -> _FakeHandle:
+        self.run_calls.append(
+            {"command": command, "timeout": timeout, "wait": wait, "command_id": command_id}
+        )
+        if self.stalled_starts:
+            self.stalled_starts -= 1
+            await asyncio.sleep(60)
         if self._run_raises is not None:
             raise self._run_raises
         return self._handle
@@ -152,15 +160,39 @@ async def test_aexecute_ws_connect_failure_falls_back_to_base(
     assert resp.output == "via-http"
 
 
-async def test_aexecute_ws_connect_timeout_falls_back_to_base(
+@pytest.mark.parametrize(
+    "retry_error",
+    [TimeoutError("start acknowledgement timed out"), SandboxRetryableConnectionError("503")],
+)
+async def test_aexecute_does_not_replay_after_unconfirmed_start(
+    monkeypatch: pytest.MonkeyPatch, retry_error: Exception
+) -> None:
+    monkeypatch.setattr("openswe.sandboxes.providers.langsmith._START_TIMEOUT_SECONDS", 0.05)
+    sb = _backend(_FakeHandle(), run_raises=retry_error)
+    sandbox = cast(_FakeSandbox, sb._async_sandbox)
+    sandbox.stalled_starts = 1
+    fallback_calls: dict[str, Any] = {}
+    _patch_base_execute(monkeypatch, fallback_calls)
+
+    with pytest.raises(RuntimeError, match="outcome is unknown"):
+        await sb.aexecute("echo piece >> request.json", timeout=5)
+
+    assert not fallback_calls
+    assert len(sandbox.run_calls) == 2
+    assert sandbox.run_calls[0]["command_id"] == sandbox.run_calls[1]["command_id"]
+
+
+async def test_aexecute_resends_a_stalled_start_under_the_same_command_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sb = _backend(_FakeHandle(), run_raises=TimeoutError("connect timed out"))
-    called: dict[str, Any] = {}
-    _patch_base_execute(monkeypatch, called)
-    resp = await sb.aexecute("git status", timeout=5)
-    assert called["command"] == "git status"
-    assert resp.output == "via-http"
+    monkeypatch.setattr("openswe.sandboxes.providers.langsmith._START_TIMEOUT_SECONDS", 0.05)
+    sb = _backend(_FakeHandle(result=SimpleNamespace(stdout="ok", stderr="", exit_code=0)))
+    sandbox = cast(_FakeSandbox, sb._async_sandbox)
+    sandbox.stalled_starts = 1
+    resp = await sb.aexecute("cat SKILL.md", timeout=5)
+    assert resp.output == "ok"
+    assert len(sandbox.run_calls) == 2
+    assert sandbox.run_calls[0]["command_id"] == sandbox.run_calls[1]["command_id"]
 
 
 async def test_aexecute_midstream_ws_drop_falls_back_to_base(
@@ -242,7 +274,9 @@ async def test_aexecute_retries_a_transient_rejection(monkeypatch: pytest.Monkey
     sandbox = cast(_FakeSandbox, sb._async_sandbox)
     attempts = 0
 
-    async def flaky_run(command: str, *, timeout: int, wait: bool) -> _FakeHandle:
+    async def flaky_run(
+        command: str, *, timeout: int, wait: bool, command_id: str | None = None
+    ) -> _FakeHandle:
         nonlocal attempts
         attempts += 1
         if attempts == 1:

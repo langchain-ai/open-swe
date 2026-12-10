@@ -7,6 +7,7 @@ import shlex
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, Literal, NotRequired, TypedDict
+from uuid import uuid7
 
 import httpx2
 from deepagents.backends import LangSmithSandbox
@@ -21,6 +22,7 @@ from deepagents.backends.protocol import (
     WriteResult,
 )
 from langsmith.sandbox import (
+    AsyncCommandHandle,
     AsyncSandbox,
     AsyncSandboxClient,
     CommandTimeoutError,
@@ -78,6 +80,9 @@ SERVICE_URL_TIMEOUT_SECONDS = 15.0
 # sandbox's layers can take up to the API's 20-minute capture budget; outlast it.
 SNAPSHOT_CAPTURE_REQUEST_TIMEOUT_SECONDS = 1260.0
 _KILL_TIMEOUT_SECONDS = 5.0
+# A command start normally gets its "started" frame in well under a second, but the odd
+# start stalls with no error; re-send it rather than wait out the SDK's 60s read timeout.
+_START_TIMEOUT_SECONDS = 10.0
 # The most entries the sandbox file API returns for one listing.
 _LS_MAX_ENTRIES = 1000
 # Above this, a file API read would pull the whole file into the worker to return
@@ -917,7 +922,7 @@ class TimeoutLangSmithSandbox(LangSmithSandbox):
         # connect/setup failures raise here — fall back to the base path.
         try:
             async with asubphase("sandbox.exec.connect", sandbox_id=self.id):
-                handle = await self._aget_sandbox().run(command, timeout=effective, wait=False)
+                handle = await self._astart(command, effective)
         except (*self._WS_FALLBACK_ERRORS, *SANDBOX_NOT_READY_ERRORS, TimeoutError) as exc:
             return await self._afallback_execute(command, timeout, exc)
         deadline = self._deadline(effective)
@@ -955,6 +960,36 @@ class TimeoutLangSmithSandbox(LangSmithSandbox):
         except (*self._WS_FALLBACK_ERRORS, *SANDBOX_NOT_READY_ERRORS) as exc:
             return await self._afallback_execute(command, timeout, exc)
         return self._result_to_response(result)
+
+    async def _astart(self, command: str, timeout: int) -> AsyncCommandHandle:  # noqa: ASYNC109 - forwarded semantic timeout, not an asyncio contract
+        """Start ``command``, re-sending a stalled start once under the same command id."""
+        command_id = uuid7().hex
+        try:
+            return await self._astart_once(command, timeout, command_id)
+        except TimeoutError:
+            logger.warning(
+                "Sandbox command start stalled; re-sending it", extra={"sandbox_id": self.id}
+            )
+        try:
+            return await self._astart_once(command, timeout, command_id)
+        except (*self._WS_FALLBACK_ERRORS, *SANDBOX_NOT_READY_ERRORS, TimeoutError) as exc:
+            msg = (
+                f"Sandbox {self.id} did not confirm command {command_id} after a stalled start. "
+                "The command may already have run; its outcome is unknown. "
+                "Check its effects before running it again."
+            )
+            raise RuntimeError(msg) from exc
+
+    async def _astart_once(
+        self,
+        command: str,
+        timeout: int,  # noqa: ASYNC109 - forwarded semantic timeout, not an asyncio contract
+        command_id: str,
+    ) -> AsyncCommandHandle:
+        async with asyncio.timeout(_START_TIMEOUT_SECONDS):
+            return await self._aget_sandbox().run(
+                command, timeout=timeout, wait=False, command_id=command_id
+            )
 
     async def _afallback_execute(
         self, command: str, timeout: int | None, cause: BaseException
