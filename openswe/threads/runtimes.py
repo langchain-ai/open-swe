@@ -26,7 +26,6 @@ from typing import TYPE_CHECKING, Final, Literal, Self, cast
 from urllib.request import getproxies, proxy_bypass
 
 import httpx2
-import orjson
 from langgraph_sdk import get_client
 from langgraph_sdk.client import LangGraphClient
 from langgraph_sdk.errors import NotFoundError
@@ -40,6 +39,7 @@ from managed_deepagents._connections import (
 )
 from managed_deepagents._steering import TAKEABLE_METADATA_KEY
 from pydantic import BaseModel, JsonValue, TypeAdapter
+from pydantic_core import from_json
 from runtime_api.provenance import Provenance
 
 from openswe import dispatch
@@ -1318,9 +1318,8 @@ class _MdaThreads(_SdkThreads):
                 )
         response.raise_for_status()
         with phase(record, "parse"):
-            # orjson only emits JSON primitives, so recursive JsonValue validation only
-            # burns CPU on the event loop; verifying the top-level object is enough.
-            parsed = orjson.loads(response.content)
+            # The parser produces JSON primitives; only verify the top-level object.
+            parsed = from_json(response.content, allow_inf_nan=False, cache_strings="keys")
             if not isinstance(parsed, dict):
                 raise ValueError(
                     f"Expected JSON object from thread state, got {type(parsed).__name__}"

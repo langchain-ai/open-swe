@@ -15,10 +15,10 @@ from collections.abc import AsyncIterator
 from typing import Final, Literal
 
 import httpx2
-import orjson
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter, ValidationError
+from pydantic_core import from_json, to_json
 
 from openswe.dashboard.ttft import SUBMITTED_AT_HEADER, DashboardClient
 from openswe.dispatch import SERVER_STREAM, V3_STREAMING_CONFIG_KEY, RunFormat
@@ -152,8 +152,10 @@ class _ClientEvents:
         sent, as does any other shape."""
         lines = event.splitlines()
         try:
-            payload = orjson.loads(_ClientEvents._data(lines))
-        except orjson.JSONDecodeError:
+            payload = from_json(
+                _ClientEvents._data(lines), allow_inf_nan=False, cache_strings="keys"
+            )
+        except ValueError:
             logger.warning(
                 "Passed on a run stream message that could not be read",
                 extra={"stream_event": name.decode(errors="replace"), "event_bytes": len(event)},
@@ -163,7 +165,7 @@ class _ClientEvents:
             return event
         chunk, metadata = payload
         kept = {key: value for key, value in metadata.items() if key in _MESSAGE_METADATA_KEYS}
-        return _ClientEvents._with_data(event, lines, orjson.dumps([chunk, kept]))
+        return _ClientEvents._with_data(event, lines, to_json([chunk, kept], inf_nan_mode="null"))
 
     @staticmethod
     def _data(lines: list[bytes]) -> bytes:

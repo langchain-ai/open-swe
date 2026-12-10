@@ -536,7 +536,7 @@ async def test_a_streamed_message_keeps_only_the_metadata_the_sdk_reads(
     mda: Mda, dashboard: Dashboard
 ) -> None:
     await _thread(SHARED)
-    chunk = {"type": "AIMessageChunk", "id": "run--1", "content": "Hel"}
+    chunk = {"type": "AIMessageChunk", "id": "run--1", "content": "Olá"}
     run_metadata = {
         "ls_model_name": "a-model",
         "user_email": "ada@example.com",
@@ -556,9 +556,13 @@ async def test_a_streamed_message_keeps_only_the_metadata_the_sdk_reads(
         ("messages", v3_frame),
         ("custom", run_metadata),
     ]
-    stream = b"".join(
-        f"id: {at}-0\r\nevent: {name}\r\ndata: {json.dumps(data)}\r\n\r\n".encode()
-        for at, (name, data) in enumerate(sent)
+    malformed = b"id: 4-0\r\nevent: messages\r\ndata: [\r\n\r\n"
+    stream = (
+        b"".join(
+            f"id: {at}-0\r\nevent: {name}\r\ndata: {json.dumps(data)}\r\n\r\n".encode()
+            for at, (name, data) in enumerate(sent)
+        )
+        + malformed
     )
 
     async def in_pieces() -> AsyncIterator[bytes]:
@@ -571,7 +575,11 @@ async def test_a_streamed_message_keeps_only_the_metadata_the_sdk_reads(
 
     response = await dashboard.request("GET", f"/threads/{THREAD}/runs/{RUN}/stream")
 
-    events = [event for event in response.text.split("\r\n\r\n") if event]
+    assert response.status_code == 200
+    assert response.content.endswith(malformed)
+    assert '"content":"Olá"'.encode() in response.content
+    displayed = response.content.removesuffix(malformed).decode()
+    events = [event for event in displayed.split("\r\n\r\n") if event]
     assert [event.split("\r\n")[1] for event in events] == [f"event: {name}" for name, _ in sent]
     assert [json.loads(event.split("data: ", 1)[1]) for event in events] == [
         [chunk, root],

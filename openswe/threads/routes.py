@@ -9,10 +9,10 @@ from uuid import UUID
 
 import httpx
 import httpx2
-import orjson
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from pydantic_core import to_json
 
 from openswe.audit_logs.middleware import audit_endpoint
 from openswe.dashboard.deps import ADMIN_DEP, SESSION_DEP, DashboardRead, session_is_admin
@@ -879,7 +879,7 @@ async def api_get_thread_state(
         )
     timings["total"] = (perf_counter() - started) * 1000
     with phase(timings, "encode"):
-        body = orjson.dumps(payload)
+        body = to_json(payload, inf_nan_mode="null")
     header = server_timing_header(timings)
     logger.info("thread state timings thread_id=%s %s", thread_id, header)
     return Response(body, media_type="application/json", headers={"Server-Timing": header})

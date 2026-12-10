@@ -1532,7 +1532,7 @@ async def test_thread_state_reaches_a_client_without_provider_replay_data(
         "extras": {"signature": "EqQBCkYI"},
     }
     redacted = {"type": "redacted_thinking", "data": "EmwKAhgB"}
-    answer = {"type": "text", "text": "Done"}
+    answer = {"type": "text", "text": "Déjà fini"}
 
     def agent_server(request: httpx.Request | httpx2.Request) -> httpx.Response | httpx2.Response:
         response = httpx2.Response if isinstance(request, httpx2.Request) else httpx.Response
@@ -1547,6 +1547,8 @@ async def test_thread_state_reaches_a_client_without_provider_replay_data(
     )
 
     assert response.status_code == 200
+    assert response.headers["content-type"] == "application/json"
+    assert '"text":"Déjà fini"'.encode() in response.content
     assert response.json()["values"]["messages"][0]["content"] == [
         {"type": "reasoning", "id": "rs_1", "summary": []},
         {"type": "reasoning", "reasoning": "Checking the tests", "extras": {"content": []}},
