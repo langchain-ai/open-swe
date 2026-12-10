@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Self
 
-from deepagents.backends.protocol import SandboxBackendProtocol
+from deepagents.backends.protocol import ExecuteResponse, SandboxBackendProtocol
 
 from openswe.dashboard.settings_cache import cached_settings
 from openswe.github.http import GitHubAppUnavailable
@@ -78,11 +78,18 @@ class PlanWorkspace:
     _hunks: dict[tuple[LinePoint, ...], Hunks] = field(default_factory=dict, repr=False)
 
     @classmethod
-    async def open(cls, pull_request: PullRequest, checkout: PinnedCheckout) -> Self:
-        pinned = await checkout.pinned()
+    async def open(
+        cls,
+        pull_request: PullRequest,
+        checkout: PinnedCheckout,
+        *,
+        probed: ExecuteResponse | None = None,
+    ) -> Self:
+        pinned = await checkout.pinned(probed=probed)
         if pinned is None:
             raise PlannerUnavailableError("the checkout is not ready; try again next turn")
         merge_base_sha, head_sha = pinned
+        checkout = checkout.at(pinned)
         stored = await Walkthrough.get(pull_request.id, with_index=True)
         # A plan carried to this head from an older one keeps the older merge base.
         if stored is not None and (stored.merge_base_sha, stored.head_sha) == pinned:
@@ -114,9 +121,9 @@ class PlanWorkspace:
         cls, backend: SandboxBackendProtocol, *, owner: str, repo: str, number: int
     ) -> Self:
         """The workspace for a pull request checked out in ``backend``."""
-        checkout = await PinnedCheckout.locate(backend, repo)
         pull_request = await PullRequest(owner=owner, repo=repo, number=number).ensure()
-        return await cls.open(pull_request, checkout)
+        checkout, probed = await PinnedCheckout.locate_pinned(backend, repo)
+        return await cls.open(pull_request, checkout, probed=probed)
 
     @classmethod
     async def for_implementation(cls, cfg: RunConfig, pr_url: str) -> Self:

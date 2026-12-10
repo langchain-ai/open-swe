@@ -23,8 +23,6 @@ import re
 import subprocess
 import sys
 
-HEAD_REF = "refs/walkthrough/head"
-MERGE_BASE_REF = "refs/walkthrough/merge-base"
 GIT = ["git", "-c", "core.quotePath=false"]
 DIFF = [*GIT, "diff", "--no-color", "--no-ext-diff", "--no-renames", "--full-index"]
 CONTEXT_LINES = 2
@@ -148,8 +146,8 @@ def parse_index(lines):
     ]
 
 
-def index(_request):
-    return {"files": parse_index(git_lines([*DIFF, MERGE_BASE_REF, HEAD_REF]))}
+def index(request):
+    return {"files": parse_index(git_lines([*DIFF, *request["revisions"]]))}
 
 
 def ensure_commit(sha):
@@ -178,17 +176,19 @@ def maps(request):
     old_base = request.get("old_merge_base") or ""
     # Deleted lines are numbered at the old merge base; without it they cannot be carried.
     known = bool(old_base) and ensure_commit(old_base)
-    new_base = git_text([*GIT, "rev-parse", MERGE_BASE_REF]).strip()
+    new_base, new_head = (
+        git_text([*GIT, "rev-parse", revision]).strip() for revision in request["revisions"]
+    )
     names = [*GIT, "diff", "--name-only", "--no-renames"]
-    paths = set(git_text([*names, new_base, HEAD_REF]).splitlines())
+    paths = set(git_text([*names, new_base, new_head]).splitlines())
     paths |= set(git_text([*names, old_base if known else new_base, old_head]).splitlines())
     return {
-        "added": line_map(old_head, git_text([*GIT, "rev-parse", HEAD_REF]).strip(), paths),
+        "added": line_map(old_head, new_head, paths),
         "deleted": line_map(old_base, new_base, paths) if known else None,
     }
 
 
-def changed_lines(paths):
+def changed_lines(paths, revisions):
     """Each of ``paths``' changed lines at the pinned head, with what renders them."""
     found = {}
     ordered = sorted(paths)
@@ -196,7 +196,7 @@ def changed_lines(paths):
         path = ""
         hunk = -1
         old = new = 0
-        diff = [*DIFF, MERGE_BASE_REF, HEAD_REF, "--", *ordered[at : at + PATHS_PER_CALL]]
+        diff = [*DIFF, *revisions, "--", *ordered[at : at + PATHS_PER_CALL]]
         for line in git_lines(diff):
             if line.startswith("diff --git "):
                 path = line.rpartition(" b/")[2]
@@ -283,9 +283,9 @@ def context(text, changed, start, step):
     return sorted(found)
 
 
-def head_file(path, cache):
+def head_file(path, cache, head):
     if path not in cache:
-        result = subprocess.run([*GIT, "show", HEAD_REF + ":" + path], capture_output=True)
+        result = subprocess.run([*GIT, "show", head + ":" + path], capture_output=True)
         cache[path] = (
             result.stdout.decode("utf-8", errors="replace").splitlines()
             if result.returncode == 0
@@ -294,10 +294,10 @@ def head_file(path, cache):
     return cache[path]
 
 
-def render_one(chosen, lines_by_path, files):
+def render_one(chosen, lines_by_path, files, head):
     blocks = []
     for path, path_lines in chosen.items():
-        text = head_file(path, files)
+        text = head_file(path, files, head)
         changed = {line[1] for line in lines_by_path.get(path, []) if line[0] == "+"}
         for run in runs(path_lines):
             plus = [line for line in run if line[0] == "+"]
@@ -327,14 +327,20 @@ def render_one(chosen, lines_by_path, files):
 
 def render(request):
     sets = request["sets"]
-    lines_by_path = changed_lines({path for line_set in sets for path in line_set})
+    revisions = request["revisions"]
+    lines_by_path = changed_lines({path for line_set in sets for path in line_set}, revisions)
     files = {}
-    return {"codes": [render_one(selected(lines_by_path, s), lines_by_path, files) for s in sets]}
+    return {
+        "codes": [
+            render_one(selected(lines_by_path, s), lines_by_path, files, revisions[1]) for s in sets
+        ]
+    }
 
 
 def wordless(request):
     sets = request["sets"]
-    lines_by_path = changed_lines({path for line_set in sets for path in line_set})
+    revisions = request["revisions"]
+    lines_by_path = changed_lines({path for line_set in sets for path in line_set}, revisions)
     return {
         "wordless": [
             not any(
@@ -347,7 +353,7 @@ def wordless(request):
     }
 
 
-def git_hunks(paths):
+def git_hunks(paths, revisions):
     """Each of ``paths``' git hunks in diff order, as ``(path, header, lines)``.
 
     A line is ``(sign, lineno, text)``: ``+`` numbered at the head, ``-`` at the merge
@@ -362,8 +368,7 @@ def git_hunks(paths):
             "git",
             "--literal-pathspecs",
             *DIFF[1:],
-            MERGE_BASE_REF,
-            HEAD_REF,
+            *revisions,
             "--",
             *paths[at : at + PATHS_PER_CALL],
         ]
@@ -424,7 +429,7 @@ def read(request):
     out = []
     size = 0
     headed = set()
-    for path, header, lines in git_hunks(list(files)):
+    for path, header, lines in git_hunks(list(files), request["revisions"]):
         marks = {
             (sign, lineno): (heading, show) for sign, lineno, heading, show in files[path]["marks"]
         }

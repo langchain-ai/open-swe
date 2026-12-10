@@ -490,12 +490,149 @@ async def test_a_missing_checkout_is_reported_unless_allowed(tmp_path: Path) -> 
 
 
 class _CountingShellBackend(_ShellBackend):
-    def __init__(self) -> None:
+    """A shell "sandbox" whose provider declares ``work_dir``, counting the commands it runs."""
+
+    def __init__(self, work_dir: Path) -> None:
+        self.work_dir = work_dir
         self.commands: list[str] = []
+
+    def get_work_dir(self) -> str:
+        return str(self.work_dir)
 
     async def aexecute(self, command: str, timeout: int | None = None) -> ExecuteResponse:
         self.commands.append(command)
         return await super().aexecute(command, timeout)
+
+
+async def _pins_as_located(
+    backend: SandboxBackendProtocol, repo: str, *, probe: bool
+) -> tuple[str, tuple[str, str] | None | str]:
+    """Where ``repo``'s checkout is and its pins, or the error the agent would see."""
+    if probe:
+        checkout, probed = await PinnedCheckout.locate_pinned(backend, repo)
+    else:
+        checkout, probed = await PinnedCheckout.locate(backend, repo), None
+    try:
+        return checkout.repo_dir, await checkout.pinned(probed=probed)
+    except CheckoutError as exc:
+        return checkout.repo_dir, str(exc)
+
+
+@pytest.mark.parametrize("state", ["pinned", "unpinned", "missing", "in_workspace", "unwritable"])
+async def test_locating_a_checkout_reads_its_pins_in_one_command(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    work_dir = repo.parent
+    if state == "pinned":
+        base = _git(repo, "rev-parse", "HEAD").strip()
+        await _pin(
+            PinnedCheckout(cast(SandboxBackendProtocol, _ShellBackend()), str(repo)), base, base
+        )
+    elif state == "missing":
+        shutil.rmtree(repo)
+    elif state == "in_workspace":
+        workspace = work_dir.parent / "workspace"
+        workspace.mkdir()
+        repo.rename(workspace / "repo")
+        monkeypatch.setattr("openswe.sandboxes.paths.WORKSPACE_DIR", str(workspace))
+        work_dir = work_dir.parent / "elsewhere"
+        work_dir.mkdir()
+    elif state == "unwritable":
+        # The provider's work dir is missing, so locating falls back to probing the others.
+        monkeypatch.setattr("openswe.sandboxes.paths.WORKSPACE_DIR", str(work_dir))
+        work_dir = work_dir.parent / "absent"
+
+    before = _CountingShellBackend(work_dir)
+    after = _CountingShellBackend(work_dir)
+    expected = await _pins_as_located(cast(SandboxBackendProtocol, before), "repo", probe=False)
+    found = await _pins_as_located(cast(SandboxBackendProtocol, after), "repo", probe=True)
+
+    assert found == expected
+    if state == "pinned":
+        assert isinstance(found[1], tuple)
+    elif state == "missing":
+        assert isinstance(found[1], str) and "Repository not found" in found[1]
+    if state == "unwritable":
+        assert len(after.commands) > len(before.commands)
+    else:
+        # A fresh backend probes the work dir, finds the checkout, then reads its pins.
+        assert len(before.commands) == 3
+        assert len(after.commands) == 1
+
+
+async def test_a_planning_tool_opens_its_workspace_in_one_command(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    head = _commit(repo, {"cli.py": "print(1)\n"}, "feature")
+    index = await _pin(
+        PinnedCheckout(cast(SandboxBackendProtocol, _ShellBackend()), str(repo)), base, head
+    )
+    stored = SimpleNamespace(
+        merge_base_sha=base, head_sha=head, diff_index=index, plan=Plan.start(head, index)
+    )
+    monkeypatch.setattr(Walkthrough, "get", AsyncMock(return_value=stored))
+    monkeypatch.setattr(PullRequest, "ensure", lambda self: _returning(self))
+    backend = _CountingShellBackend(repo.parent)
+    # The read script is written once per sandbox; later reads only run it.
+    await PlanWorkspace.locate(
+        cast(SandboxBackendProtocol, backend), owner="o", repo="repo", number=1
+    )
+    old = await PinnedCheckout.locate(
+        cast(SandboxBackendProtocol, _CountingShellBackend(repo.parent)), "repo"
+    )
+    expected = await (
+        await PlanWorkspace.open(PullRequest(owner="o", repo="repo", number=1), old)
+    ).read()
+    backend.commands.clear()
+
+    workspace = await PlanWorkspace.locate(
+        cast(SandboxBackendProtocol, backend), owner="o", repo="repo", number=1
+    )
+    text = await workspace.read()
+
+    assert (workspace.merge_base_sha, workspace.head_sha) == (base, head)
+    assert text == expected and "cli.py" in text
+    # Locating the checkout, reading its pins, then reading the diff.
+    assert len(backend.commands) == 2
+
+
+async def test_repinning_during_open_keeps_the_index_and_code_at_the_observed_head(
+    repo: Path, checkout: PinnedCheckout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    head = _commit(repo, {"core.py": BASE.replace("return 1", "return 2")}, "first PR")
+    other_head = _commit(
+        repo, {"core.py": BASE.replace("return 1", "return 3"), "other.py": "x = 1\n"}, "second PR"
+    )
+    expected = await _pin(checkout, base, head)
+
+    async def get_after_repin(*args: object, **kwargs: object) -> None:
+        await _pin(checkout, base, other_head)
+
+    install = AsyncMock(return_value=True)
+    monkeypatch.setattr(Walkthrough, "get", get_after_repin)
+    monkeypatch.setattr(Walkthrough, "install", install)
+    monkeypatch.setattr(PullRequest, "ensure", _returning)
+
+    workspace = await PlanWorkspace.locate(
+        cast(SandboxBackendProtocol, _CountingShellBackend(repo.parent)),
+        owner="o",
+        repo="repo",
+        number=1,
+    )
+
+    assert install.call_args.args[1].head_sha == head
+    assert install.call_args.kwargs["merge_base_sha"] == base
+    assert install.call_args.kwargs["index"] == expected
+    assert "return 2" in await workspace.read()
+    assert "+    return 2" in await workspace.checkout.render(expected.lines)
+
+
+async def _returning(value: PullRequest) -> PullRequest:
+    return value
 
 
 def _merge_base_is(monkeypatch: pytest.MonkeyPatch, merge_base: str) -> None:
@@ -512,7 +649,7 @@ async def test_pinning_a_checkout_takes_one_command_and_leaves_a_pinned_one_alon
     base = _git(repo, "rev-parse", "HEAD").strip()
     head = _commit(repo, {"cli.py": "print(1)\n"}, "feature")
     _merge_base_is(monkeypatch, base)
-    backend = _CountingShellBackend()
+    backend = _CountingShellBackend(repo.parent)
     checkout = PinnedCheckout(cast(SandboxBackendProtocol, backend), str(repo))
 
     assert await checkout.pin(full_name="o/repo", pr_number=1, head_sha=head) is True
@@ -534,7 +671,9 @@ async def test_pinning_a_commit_the_checkout_cannot_get_reports_gits_error(
     base = _git(repo, "rev-parse", "HEAD").strip()
     missing = "0" * 40
     _merge_base_is(monkeypatch, base)
-    checkout = PinnedCheckout(cast(SandboxBackendProtocol, _CountingShellBackend()), str(repo))
+    checkout = PinnedCheckout(
+        cast(SandboxBackendProtocol, _CountingShellBackend(repo.parent)), str(repo)
+    )
     git_error = subprocess.run(
         ["git", "cat-file", "-e", f"{missing}^{{commit}}"],
         cwd=repo,

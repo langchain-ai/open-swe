@@ -68,6 +68,9 @@ async def test_scout_preparation_retries_and_checks_head_without_a_pinned_checko
     if expected == "advanced":
         stored = MagicMock(merge_base_sha="base", head_sha="head")
         checkout.pinned = AsyncMock(return_value=("base", "head"))
+        monkeypatch.setattr(
+            planner.PinnedCheckout, "locate_pinned", AsyncMock(return_value=(checkout, None))
+        )
         checkout.pin.side_effect = lambda **_: setattr(stored, "head_sha", "new")
         monkeypatch.setattr(planner.PullRequest, "ensure", AsyncMock(return_value=MagicMock()))
         monkeypatch.setattr(graph.Walkthrough, "get", AsyncMock(return_value=stored))

@@ -4,6 +4,7 @@ import logging
 import posixpath
 import shlex
 from collections.abc import AsyncIterable, Iterable
+from dataclasses import dataclass
 
 from deepagents.backends.protocol import SandboxBackendProtocol
 from runtime_api import sandbox_setup
@@ -24,21 +25,42 @@ async def resolve_repo_dir(sandbox_backend: SandboxBackendProtocol, repo_name: s
     return posixpath.join(work_dir, repo_name)
 
 
+@dataclass(frozen=True)
+class CheckoutSearch:
+    """Where a repository's checkout is: its prepared directory, the workspace, or a legacy home."""
+
+    work_dir: str
+    repo_name: str
+
+    @property
+    def repo_dir(self) -> str:
+        return posixpath.join(self.work_dir, self.repo_name)
+
+    @property
+    def command(self) -> str:
+        """Prints the checkout found away from ``repo_dir``; fails when there is none."""
+        workspace_repo = shlex.quote(posixpath.join(WORKSPACE_DIR, self.repo_name))
+        name = shlex.quote(posixpath.basename(self.repo_name))
+        return (
+            f"test -e {shlex.quote(self.repo_dir)}/.git || "
+            f"{{ test -e {shlex.quote(self.work_dir)}/.git && printf %s {shlex.quote(self.work_dir)}; }} || "
+            f"{{ test -e {workspace_repo}/.git && printf %s {workspace_repo}; }} || "
+            f'{{ test -e "$HOME"/{name}/.git && printf %s "$HOME"/{name}; }}'
+        )
+
+    def found(self, output: str, exit_code: int | None) -> str:
+        """The checkout ``command`` reported."""
+        checkout_dir = _normalize_path(output) if exit_code == 0 else None
+        return checkout_dir or self.repo_dir
+
+
 async def resolve_checkout_dir(
     sandbox_backend: SandboxBackendProtocol, work_dir: str, repo_name: str
 ) -> str:
     """Resolve a checkout from its prepared directory, workspace, or legacy home."""
-    repo_dir = posixpath.join(work_dir, repo_name)
-    workspace_repo = shlex.quote(posixpath.join(WORKSPACE_DIR, repo_name))
-    name = shlex.quote(posixpath.basename(repo_name))
-    result = await sandbox_backend.aexecute(
-        f"test -e {shlex.quote(repo_dir)}/.git || "
-        f"{{ test -e {shlex.quote(work_dir)}/.git && printf %s {shlex.quote(work_dir)}; }} || "
-        f"{{ test -e {workspace_repo}/.git && printf %s {workspace_repo}; }} || "
-        f'{{ test -e "$HOME"/{name}/.git && printf %s "$HOME"/{name}; }}'
-    )
-    checkout_dir = _normalize_path(result.output) if result.exit_code == 0 else None
-    return checkout_dir or repo_dir
+    search = CheckoutSearch(work_dir, repo_name)
+    result = await sandbox_backend.aexecute(search.command)
+    return search.found(result.output, result.exit_code)
 
 
 async def resolve_sandbox_work_dir(sandbox_backend: SandboxBackendProtocol) -> str:
