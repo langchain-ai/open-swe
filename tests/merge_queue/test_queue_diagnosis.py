@@ -123,7 +123,9 @@ class RecoveryTurn:
 
 
 class TestRecoveryQuarantine:
-    @pytest.mark.parametrize("outcome", ["confirmed", "already", "wrong-id", "no-dev", "no-budget"])
+    @pytest.mark.parametrize(
+        "outcome", ["confirmed", "already", "wrong-id", "no-prod", "no-budget"]
+    )
     async def test_only_bound_retry_uses_dev_homebase(self, monkeypatch, outcome):
         failed_run = {
             "ci_run_id": "47243956758-1",
@@ -174,29 +176,29 @@ class TestRecoveryQuarantine:
             else [str(uuid7() if outcome == "wrong-id" else request.test_identity_id)]
         )
         result = {"quarantined_test_identity_ids": ids}
-        dev = Mock()
-        dev.name = "mcp_lmt_homebase_dev_flaky_tests_quarantine"
-        dev.metadata = {"mcp_tool_name": "homebase_dev_flaky_tests_quarantine"}
-        dev.ainvoke = AsyncMock(
+        prod = Mock()
+        prod.name = "mcp_lmt_homebase_bot_flaky_tests_quarantine"
+        prod.metadata = {"mcp_tool_name": "homebase_bot_flaky_tests_quarantine"}
+        prod.ainvoke = AsyncMock(
             return_value=ToolMessage(
                 content=json.dumps(result),
                 tool_call_id="quarantine",
                 artifact={"structured_content": result},
             )
         )
-        prod = Mock()
-        prod.name = "mcp_lmt_homebase_bot_flaky_tests_quarantine"
-        prod.metadata = {"mcp_tool_name": "homebase_bot_flaky_tests_quarantine"}
-        prod.ainvoke = AsyncMock()
+        dev = Mock()
+        dev.name = "mcp_lmt_homebase_dev_flaky_tests_quarantine"
+        dev.metadata = {"mcp_tool_name": "homebase_dev_flaky_tests_quarantine"}
+        dev.ainvoke = AsyncMock()
         monkeypatch.setattr(
             diagnosis,
             "load_mcp_tools",
-            AsyncMock(return_value=[prod] if outcome == "no-dev" else [prod, dev]),
+            AsyncMock(return_value=[dev] if outcome == "no-prod" else [dev, prod]),
         )
 
         if outcome in {"confirmed", "already"}:
             assert await service.quarantine(request) == result
-            assert dev.ainvoke.call_args.args[0]["args"] == {
+            assert prod.ainvoke.call_args.args[0]["args"] == {
                 "test_identity_ids": [str(request.test_identity_id)],
                 "reason": request.reason,
                 "failed_run": failed_run,
@@ -205,13 +207,13 @@ class TestRecoveryQuarantine:
             error = {
                 "no-budget": "Recovery decision budget exhausted",
                 "wrong-id": "quarantine was not confirmed",
-                "no-dev": "Dev Homebase quarantine tool is unavailable",
+                "no-prod": "Production Homebase quarantine tool is unavailable",
             }[outcome]
             with pytest.raises(ValueError, match=error):
                 await service.quarantine(request)
             if outcome != "wrong-id":
-                dev.ainvoke.assert_not_awaited()
-        prod.ainvoke.assert_not_awaited()
+                prod.ainvoke.assert_not_awaited()
+        dev.ainvoke.assert_not_awaited()
 
 
 class TestRecoveryDelivery:

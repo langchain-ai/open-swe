@@ -150,9 +150,9 @@ The `merge-queue-recovery` skill uses read tools for diagnosis and guarded tools
 For a confirmed pre-existing flake in a quarantine-aware LangChainPlus job, the recovery agent can quarantine the exact tracked test in Homebase before requesting a retry.
 The quarantine is shared with CI, not limited to the batch.
 Quarantine alone does not waive required checks: the new run fetches a fresh quarantine snapshot and requires passing validation or a separately recorded workflow exception before landing.
-The bound recovery tool uses Robin's bot credential for dev Homebase, not the operator's Engineering kit.
+The bound recovery tool uses Robin's bot credential for production Homebase, not the operator's Engineering kit.
 It checks the current failed candidate and both retry budgets before writing.
-Set the workflow quarantine endpoint to dev Homebase and verify in a controlled queue run that a retry picks up only the intended new identity.
+Set the workflow quarantine endpoint to production Homebase and verify in a controlled queue run that a retry picks up only the intended new identity.
 
 For an approved retry whose candidate, base and queue members are unchanged, the controller reopens the failed attempt once and asks the gateway to rerun the failed suite in the same GitHub run.
 The gateway accepts it only for its own failed service-validation dispatch when every failed job belongs to one suite, and reruns that suite's trusted setup job.

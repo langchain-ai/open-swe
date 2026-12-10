@@ -867,10 +867,12 @@ class QueueRecovery:
                 tool
                 for tool in tools
                 if (tool.metadata or {}).get("mcp_tool_name")
-                == "homebase_dev_flaky_tests_quarantine"
+                == "homebase_bot_flaky_tests_quarantine"
             ]
             if len(matches) != 1:
-                raise ValueError("Dev Homebase quarantine tool is unavailable in Robin's bot kit")
+                raise ValueError(
+                    "Production Homebase quarantine tool is unavailable in Robin's bot kit"
+                )
             snapshot = await repo.native_queue(self.queue.target_branch)
             if snapshot.repository_id != self.config.repository_id:
                 raise PermissionError("Queue repository identity changed")
@@ -903,7 +905,7 @@ class QueueRecovery:
                     "args": arguments,
                 }
             )
-            uncertain = "Dev Homebase quarantine was not confirmed; check the exact test state before retrying"
+            uncertain = "Production Homebase quarantine was not confirmed; check the exact test state before retrying"
             if not isinstance(response, ToolMessage) or response.status != "success":
                 raise ValueError(uncertain)
             artifact = response.artifact

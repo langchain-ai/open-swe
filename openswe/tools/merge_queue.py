@@ -35,7 +35,7 @@ async def merge_queue_recover(proposal: RecoveryProposal) -> dict[str, JsonValue
 
 @audit_tool()
 async def merge_queue_quarantine_test(request: RecoveryQuarantine) -> dict[str, JsonValue]:
-    """Quarantine one high-confidence pre-existing flake in dev Homebase for the bound queue."""
+    """Quarantine one high-confidence pre-existing flake in production Homebase for the bound queue."""
     service = await QueueRecovery.current()
     return await service.quarantine(request)
 
