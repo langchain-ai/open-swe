@@ -1114,13 +1114,13 @@ class PullRequestClient:
             raise ValueError("GitHub answered the pull request without a head commit")
         return sha
 
-    async def ci(self) -> PullRequestCI:
+    async def ci(self, *, fresh: bool = False) -> PullRequestCI:
         """The pull's state, branches and head commit CI, in one GraphQL query when they fit.
 
         GraphQL can deny a token what REST grants it, so a denied read is retried over REST.
         """
         try:
-            return await self._ci_over_graphql()
+            return await self._ci_over_graphql(fresh=fresh)
         except (GraphQLError, httpx2.HTTPStatusError) as exc:
             if not self._denied(exc):
                 raise
@@ -1138,7 +1138,7 @@ class PullRequestClient:
             head_sha=pull.head_sha,
             head_ref=pull.head_ref,
             base_ref=pull.base_ref,
-            checks=await self.repo.commit_ci_over_rest(pull.head_sha),
+            checks=await self.repo.commit_ci_over_rest(pull.head_sha, fresh=fresh),
         )
 
     @staticmethod
@@ -1149,7 +1149,7 @@ class PullRequestClient:
         response = exc.response
         return response.status_code in {401, 403} and not GitHubError(response).rate_limited
 
-    async def _ci_over_graphql(self) -> PullRequestCI:
+    async def _ci_over_graphql(self, *, fresh: bool) -> PullRequestCI:
         data, _ = await self.repo.ci_graphql(_PULL_CI_QUERY, {"number": self.number})
         pull = _graphql_pull(data)
         if pull is None:
@@ -1158,10 +1158,10 @@ class PullRequestClient:
         head = parsed.commits.nodes[-1].commit if parsed.commits.nodes else None
         if head is not None and head.get("oid") == parsed.head_ref_oid:
             checks = CommitCI.from_graphql(head) or await self.repo.commit_ci_over_rest(
-                parsed.head_ref_oid
+                parsed.head_ref_oid, fresh=fresh
             )
         else:
-            checks = await self.repo.commit_ci(parsed.head_ref_oid)
+            checks = await self.repo.commit_ci(parsed.head_ref_oid, fresh=fresh)
         removals = parsed.timeline_items.nodes if parsed.timeline_items else []
         return PullRequestCI(
             state="open" if parsed.state == "OPEN" else "closed",
@@ -1866,15 +1866,19 @@ class PullRequestClient:
             return None
         return read.checks(sha) or await self._rest_checks(sha)
 
-    async def _rest_checks(self, sha: str | None) -> CommitCI | None:
+    async def _rest_checks(
+        self, sha: str | None, *, not_before: datetime | None = None
+    ) -> CommitCI | None:
         """``sha``'s check runs and statuses, read over REST alone."""
-        return await or_none(self.repo.commit_ci_over_rest(sha)) if sha is not None else None
+        if sha is None:
+            return None
+        return await or_none(self.repo.commit_ci_over_rest(sha, not_before=not_before))
 
     async def _head_rest_checks(self, known: KnownHead) -> tuple[str | None, CommitCI | None]:
         """The head commit last read, or else the one REST names, and its checks read over
         REST."""
         sha = known.sha or await or_none(self.head_sha())
-        return sha, await self._rest_checks(sha)
+        return sha, await self._rest_checks(sha, not_before=known.ci_changed_at)
 
     async def _reviewers(self, read: _StatusRead) -> list[PullRequestReviewer] | None:
         """``read``'s reviewers, counting the reviews on the pages after it."""
@@ -1948,7 +1952,8 @@ class PullRequestClient:
             else:
                 # A push between the two reads left the early checks on an older commit.
                 review_threads, checks = await asyncio.gather(
-                    self._unresolved_threads(read), self._rest_checks(read.head_sha)
+                    self._unresolved_threads(read),
+                    self._rest_checks(read.head_sha, not_before=known.ci_changed_at),
                 )
         if review_threads is not None:
             result.update(

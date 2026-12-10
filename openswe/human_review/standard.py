@@ -1228,7 +1228,7 @@ async def _auto_merge_hold(request: HumanReviewRequest) -> str | None:
 
 
 async def _settle(request: HumanReviewRequest, pull: PullRequestClient) -> bool:
-    readiness = await Readiness.assess(pull)
+    readiness = await Readiness.assess(pull, fresh=True)
     if readiness is None:
         if request.kind == "posted":
             queue_status = (await read_result(pull.in_merge_queue())).value

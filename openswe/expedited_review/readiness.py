@@ -88,8 +88,11 @@ class Readiness:
         return not self.blockers
 
     @classmethod
-    async def assess(cls, pull: PullRequestClient) -> Self | None:
-        """Fetch the PR and everything that gates a vote; ``None`` when GitHub was unavailable."""
+    async def assess(cls, pull: PullRequestClient, *, fresh: bool = False) -> Self | None:
+        """Fetch the PR and everything that gates a vote; ``None`` when GitHub was unavailable.
+
+        ``fresh`` reads CI from GitHub rather than reuse another poller's read from moments
+        ago; merging passes it."""
         pr = await or_none(pull.pull())
         if pr is None:
             return None
@@ -100,7 +103,7 @@ class Readiness:
         user = pr.get("user")
         author = user.get("login") if isinstance(user, Mapping) else None
 
-        checks = await CommitChecks.read(pull.repo, head_sha)
+        checks = await CommitChecks.read(pull.repo, head_sha, fresh=fresh)
         if checks is None:
             return None
         base_ref = PullRequestPayload.model_validate(pr).base_ref

@@ -84,14 +84,18 @@ class CommitChecks:
     statuses: list[dict[str, Any]]
 
     @classmethod
-    async def read(cls, repo: RepoClient, sha: str) -> Self | None:
-        """``None`` when GitHub could not answer for either (Checks: Read missing?)."""
-        return (await cls.read_result(repo, sha)).value
+    async def read(cls, repo: RepoClient, sha: str, *, fresh: bool = False) -> Self | None:
+        """``None`` when GitHub could not answer for either (Checks: Read missing?).
+
+        ``fresh`` skips CI another poller read moments ago (``RepoClient.commit_ci``)."""
+        return (await cls.read_result(repo, sha, fresh=fresh)).value
 
     @classmethod
-    async def read_result(cls, repo: RepoClient, sha: str) -> ReadResult[Self]:
+    async def read_result(
+        cls, repo: RepoClient, sha: str, *, fresh: bool = False
+    ) -> ReadResult[Self]:
         """Read both CI sources without losing retryable failure information."""
-        result = await read_result(repo.commit_ci(sha))
+        result = await read_result(repo.commit_ci(sha, fresh=fresh))
         if result.value is None:
             logger.warning(
                 "Commit checks unavailable", extra={"repo_full_name": repo.full_name, "sha": sha}

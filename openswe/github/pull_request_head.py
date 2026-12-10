@@ -9,6 +9,7 @@ stale anyway, as on a repository that sends Robin no webhooks, costs only a seco
 read: the status bar compares it with the head its query saw.
 """
 
+import asyncio
 import hashlib
 import logging
 from collections.abc import Mapping
@@ -34,6 +35,7 @@ class KnownHead:
     sha: str | None
     now: datetime | None
     cache_key: str | None = None
+    ci_changed_at: datetime | None = None
 
     @classmethod
     async def of(cls, key: PullRequestKey, github: GitHubClient) -> Self:
@@ -45,8 +47,11 @@ class KnownHead:
         scope = hashlib.sha256(authorization.encode()).hexdigest()
         cache_key = f"openswe:pull-request-head:v2:{scope}:{key}"
         try:
-            changed_at, now = await Topic.last_changed(Topic.PULL_REQUEST_STATE.keyed(key))
-            kept = await cache_get(cache_key)
+            (changed_at, now), (checks_changed_at, _), kept = await asyncio.gather(
+                Topic.last_changed(Topic.PULL_REQUEST_STATE.keyed(key)),
+                Topic.last_changed(Topic.PULL_REQUEST_CHECKS.keyed(key)),
+                cache_get(cache_key),
+            )
         except Exception:
             logger.warning(
                 "Could not look up the pull request's head",
@@ -54,14 +59,17 @@ class KnownHead:
                 exc_info=True,
             )
             return cls(None, None)
+        ci_changed_at = max(
+            (stamp for stamp in (changed_at, checks_changed_at) if stamp is not None), default=None
+        )
         if (
             not isinstance(kept, Mapping)
             or not isinstance(sha := kept.get("sha"), str)
             or not isinstance(read_at := kept.get("read_at"), str)
             or (changed_at is not None and datetime.fromisoformat(read_at) < changed_at)
         ):
-            return cls(None, now, cache_key)
-        return cls(sha, now, cache_key)
+            return cls(None, now, cache_key, ci_changed_at)
+        return cls(sha, now, cache_key, ci_changed_at)
 
     async def remember(self, sha: str) -> None:
         """Keep ``sha``, read by a read that began at ``self.now``. Never raises."""

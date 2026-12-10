@@ -193,7 +193,7 @@ async def test_github_read_failures_only_end_watches_when_persistent(
         ) in message
 
 
-async def test_a_watch_reads_ci_over_rest_when_graphql_is_denied(
+async def test_completion_refreshes_pending_rest_ci_when_graphql_is_denied(
     registry_db: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     watch = await _start_watch()
@@ -216,16 +216,27 @@ async def test_a_watch_reads_ci_over_rest_when_graphql_is_denied(
             }
         ),
     )
-    monkeypatch.setattr(
-        RepoClient,
-        "commit_ci_over_rest",
-        AsyncMock(return_value=CommitCI([_check_run(1, "tests", None)], [])),
-    )
 
-    for _ in range(3):
-        assert await baby_sit.evaluate_watch(watch.key) == "pending"
+    async def rest_ci(_: RepoClient, sha: str, *, fresh: bool = False) -> CommitCI:
+        assert sha == "head-1"
+        return CommitCI([_check_run(1, "tests", "success" if fresh else None)], [])
+
+    monkeypatch.setattr(RepoClient, "commit_ci_over_rest", rest_ci)
+    monkeypatch.setattr(
+        RequiredCheck, "for_branch", AsyncMock(return_value={RequiredCheck("tests")})
+    )
+    monkeypatch.setattr(baby_sit, "dispatch_agent_run", AsyncMock(return_value={"run_id": "run-1"}))
+
+    assert await baby_sit.evaluate_watch(watch.key) == "pending"
+    payload = {
+        "repository": {"owner": {"login": "acme"}, "name": "repo"},
+        "check_run": {"status": "completed", "conclusion": "success", "head_sha": "head-1"},
+    }
+    await baby_sit.handle_ci_webhook(payload, "check_run")
+
     stored = await baby_sit.WATCHES.get(watch.key)
     assert stored is not None and stored.active
+    assert stored.ready_head_sha == "head-1"
     assert stored.evaluation_errors == 0
 
 

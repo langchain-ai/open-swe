@@ -89,7 +89,7 @@ async def _merge_approved(
     approval: HumanReviewRequest, pull: PullRequestClient, keep_approval_reason: str
 ) -> MergeResult:
     pr = approval.pull_request
-    readiness = await Readiness.assess(pull)
+    readiness = await Readiness.assess(pull, fresh=True)
     if readiness is None:
         return MergeResult("error", "GitHub was unavailable while checking the pull request.")
     snapshot = readiness.snapshot

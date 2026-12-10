@@ -30,6 +30,7 @@ import random
 import re
 import time
 import zipfile
+import zlib
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -88,6 +89,13 @@ _SQUASH_MERGED_PATHS = 50
 _SQUASH_BLOB_BYTES = 5 * 1024 * 1024
 _REGULAR_FILE_MODES = frozenset({0o100644, 0o100755})
 _SQUASH_PROOFS_KEPT_FOR = timedelta(hours=24)
+# Readiness, the review page and baby-sit each poll the same heads' CI over REST, which
+# for a commit with ~200 check runs is several full pages that change on every check
+# update, so ETags rarely save them. One read serves every poller and replica this long.
+_COMMIT_CI_KEPT_FOR = timedelta(seconds=15)
+# A slow shared cache must cost less than the pages it would save.
+_COMMIT_CI_READ_TIMEOUT = 0.25
+_COMMIT_CI_WRITE_TIMEOUT = 2.0
 
 
 class _HistoryUser(BaseModel):
@@ -1016,6 +1024,63 @@ class KeptSquashProof:
             await cache_set(self.key, proven, _SQUASH_PROOFS_KEPT_FOR)
         except Exception:
             logger.warning("Squash proof cache write failed", exc_info=True)
+
+
+@dataclass(frozen=True, slots=True)
+class KeptCommitCI:
+    """A commit's CI as last read over REST, shared briefly by every poller and replica.
+
+    Visible only to the credential that read it.
+    """
+
+    credential: str
+    repository: str
+    sha: str
+
+    @property
+    def key(self) -> str:
+        return ":".join(("openswe:commit-ci:v1", self.credential, self.repository, self.sha))
+
+    async def read(self, not_before: datetime | None) -> CommitCI | None:
+        """The kept CI, or None when there is none or the cache can't be read in time."""
+        from langgraph_api.cache import cache_get
+
+        try:
+            async with asyncio.timeout(_COMMIT_CI_READ_TIMEOUT):
+                packed: object = await cache_get(self.key)
+            if not isinstance(packed, str):
+                return None
+            value = json.loads(zlib.decompress(base64.b64decode(packed, validate=True)))
+            if not isinstance(value, dict):
+                return None
+            if not_before is not None and (
+                not isinstance(read_at := value.get("read_at"), str)
+                or datetime.fromisoformat(read_at) < not_before
+            ):
+                return None
+        except Exception:
+            logger.warning("Commit CI cache read failed", exc_info=True)
+            return None
+        runs = value.get("runs")
+        statuses = value.get("statuses")
+        if not isinstance(runs, list) or not isinstance(statuses, list):
+            return None
+        return CommitCI(runs, statuses)
+
+    async def keep(self, ci: CommitCI, read_at: datetime) -> None:
+        """Keep ``ci``; a cache failure only means the next poller reads GitHub again."""
+        from langgraph_api.cache import cache_set
+
+        packed = zlib.compress(
+            json.dumps(
+                {"runs": ci.runs, "statuses": ci.statuses, "read_at": read_at.isoformat()}
+            ).encode()
+        )
+        try:
+            async with asyncio.timeout(_COMMIT_CI_WRITE_TIMEOUT):
+                await cache_set(self.key, base64.b64encode(packed).decode(), _COMMIT_CI_KEPT_FOR)
+        except Exception:
+            logger.warning("Commit CI cache write failed", exc_info=True)
 
 
 # Aliased ``pullRequest`` fields per query, well under GitHub's node limits.
@@ -2086,20 +2151,33 @@ class RepoClient:
             runs, {suite: (run.workflow_id, run.event) for suite, run in workflows.items()}
         )
 
-    async def commit_ci(self, sha: str) -> CommitCI:
-        """``sha``'s latest check runs and commit statuses, in one GraphQL query when they fit."""
+    async def commit_ci(self, sha: str, *, fresh: bool = False) -> CommitCI:
+        """``sha``'s latest check runs and commit statuses, in one GraphQL query when they fit.
+
+        ``fresh`` is as for ``commit_ci_over_rest``."""
         data, _ = await self.ci_graphql(_COMMIT_CI_QUERY, {"oid": self.inside(sha)})
         repository = data.get("repository")
         commit = repository.get("object") if isinstance(repository, Mapping) else None
         if not isinstance(commit, Mapping):
             raise ValueError("GitHub answered without the commit")
-        return CommitCI.from_graphql(commit) or await self.commit_ci_over_rest(sha)
+        return CommitCI.from_graphql(commit) or await self.commit_ci_over_rest(sha, fresh=fresh)
 
-    async def commit_ci_over_rest(self, sha: str) -> CommitCI:
-        """``commit_ci`` page by page, for a commit with more check runs than one query holds."""
+    async def commit_ci_over_rest(
+        self, sha: str, *, fresh: bool = False, not_before: datetime | None = None
+    ) -> CommitCI:
+        """``commit_ci`` page by page, for a commit with more check runs than one query holds.
+
+        Reuse recent CI unless ``fresh`` or the read began before ``not_before``.
+        """
+        kept = KeptCommitCI(self.github.credential, self.full_name.lower(), sha)
+        if not fresh and (ci := await kept.read(not_before)) is not None:
+            return ci
+        read_at = datetime.now(UTC)
         with MeteredTransport.attributed():
             runs, statuses = await asyncio.gather(self.check_runs(sha), self.commit_statuses(sha))
-        return CommitCI(runs, statuses)
+        ci = CommitCI(runs, statuses)
+        await kept.keep(ci, read_at)
+        return ci
 
     async def _workflow_runs(self, sha: str) -> dict[int, _WorkflowRun]:
         """The Actions workflow runs on ``sha``, by the check suite each reports to."""

@@ -344,15 +344,16 @@ def shared_cache(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
 
 
 @pytest.mark.usefixtures("registry_db", "shared_cache")
-async def test_the_head_is_asked_of_github_again_only_after_the_pull_request_changes(
+async def test_thread_status_refreshes_checks_without_rereading_the_head_until_a_push(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sha = "a" * 40
     checked: list[str] = []
+    runs: list[dict[str, str]] = []
 
     async def check_runs(_repo, head: str, **_kwargs):
         checked.append(head)
-        return []
+        return runs
 
     monkeypatch.setattr(github_http.RepoClient, "check_runs", check_runs)
     monkeypatch.setattr(github_http.RepoClient, "commit_statuses", AsyncMock(return_value=[]))
@@ -361,12 +362,22 @@ async def test_the_head_is_asked_of_github_again_only_after_the_pull_request_cha
     serve_status(monkeypatch, status_answer(sha=sha))
     records = [{"repo_full_name": "o/head-kept", "number": 3}]
 
-    async def poll() -> None:
+    async def failures() -> list[str]:
         [result] = await pull_request_status.get_pull_request_statuses(_github(), records)
         assert result["checksAvailable"] is True
+        return [check["name"] for check in result["failingChecks"]]
 
-    await poll()
-    await poll()
+    assert await failures() == []
+    assert await failures() == []
+    assert head_sha.await_count == 1
+    assert checked == [sha]
+
+    runs = [{"name": "unit", "status": "completed", "conclusion": "failure"}]
+    await Topic.invalidate_pull_request(
+        PullRequestKey.of("o", "head-kept", 3), *Topic.for_pull_request_event("check_run")
+    )
+    assert await failures() == ["unit"]
+    assert await failures() == ["unit"]
     assert head_sha.await_count == 1
     assert checked == [sha, sha]
 
@@ -374,8 +385,12 @@ async def test_the_head_is_asked_of_github_again_only_after_the_pull_request_cha
     await Topic.invalidate_pull_request(
         PullRequestKey.of("o", "head-kept", 3), *Topic.for_pull_request_event("pull_request")
     )
-    await poll()
+    new_sha = "b" * 40
+    head_sha.return_value = new_sha
+    serve_status(monkeypatch, status_answer(sha=new_sha))
+    await failures()
     assert head_sha.await_count == 2
+    assert checked == [sha, sha, new_sha]
 
 
 @pytest.mark.usefixtures("shared_cache")
@@ -411,7 +426,8 @@ async def test_cached_head_is_not_used_by_another_credential(
 
     assert denied["statusAvailable"] is False
     assert denied["checksAvailable"] is False
-    assert checked == [sha, sha]
+    # The second allowed poll reuses the first one's CI; the denied credential reads none.
+    assert checked == [sha]
     assert head_sha.await_count == 2
 
 

@@ -695,7 +695,7 @@ async def evaluate_watch(key: str) -> str:
         return "busy"
 
 
-async def _evaluate_watch(watch: BabySitWatch | None) -> str:
+async def _evaluate_watch(watch: BabySitWatch | None, *, fresh: bool = False) -> str:
     if not watch:
         return "missing"
     if not watch.active:
@@ -706,15 +706,17 @@ async def _evaluate_watch(watch: BabySitWatch | None) -> str:
     try:
         async with GitHubClient.as_app(installation_id=watch.installation_id) as github:
             return await _evaluate_pull(
-                watch, github.repo(watch.owner, watch.repo).pull_request(watch.pr_number)
+                watch,
+                github.repo(watch.owner, watch.repo).pull_request(watch.pr_number),
+                fresh=fresh,
             )
     except GitHubAppUnavailable as exc:
         return await _record_evaluation_error(watch, str(exc), retryable=exc.retryable)
 
 
-async def _evaluate_pull(watch: BabySitWatch, pull: PullRequestClient) -> str:
+async def _evaluate_pull(watch: BabySitWatch, pull: PullRequestClient, *, fresh: bool) -> str:
     key = watch.key
-    result = await read_result(pull.ci())
+    result = await read_result(pull.ci(fresh=fresh))
     ci = result.value
     if ci is None:
         detail = {
@@ -883,7 +885,7 @@ async def handle_ci_webhook(
                     if delivery_id in delivery_ids:
                         continue
                     current.delivery_ids = [*delivery_ids, delivery_id][-MAX_DELIVERY_IDS:]
-                if await _evaluate_watch(await WATCHES.save(current)) == "dispatched":
+                if await _evaluate_watch(await WATCHES.save(current), fresh=True) == "dispatched":
                     dispatched += 1
         except WatchBusy:
             continue

@@ -72,7 +72,7 @@ class _GitHub:
     def dismiss_as_stale(self) -> None:
         self.approved.clear()
 
-    async def _assess(self, *_: object) -> Readiness:
+    async def _assess(self, _: PullRequestClient, *, fresh: bool = False) -> Readiness:
         self.readiness.snapshot.approved_review_ids = frozenset(self.approved)
         return self.readiness
 

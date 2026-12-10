@@ -1607,20 +1607,22 @@ async def test_only_auto_merge_requests_merge_when_approved(
     async def locked(*_: object) -> AsyncIterator[tuple[None, HumanReviewRequest]]:
         yield None, request
 
+    async def assess(_: PullRequestClient, *, fresh: bool = False) -> Readiness:
+        return Readiness(
+            snapshot=_snapshot(
+                author=author,
+                head_sha="def" if fresh else "abc",
+                review_states={"grace": "APPROVED"},
+                check_state="success" if fresh else "pending",
+            ),
+            blockers=[] if fresh else ["checks are still running"],
+        )
+
     with (
         patch.object(HumanReviewRequest, "get", AsyncMock(return_value=request)),
         patch.object(HumanReviewRequest, "active_for", AsyncMock(return_value=request)),
         patch.object(HumanReviewRequest, "locked", locked),
-        patch.object(
-            Readiness,
-            "assess",
-            AsyncMock(
-                return_value=Readiness(
-                    snapshot=_snapshot(author=author, review_states={"grace": "APPROVED"}),
-                    blockers=[],
-                )
-            ),
-        ),
+        patch.object(Readiness, "assess", assess),
         patch.object(
             User, "for_login", AsyncMock(return_value=User() if author == "ada" else None)
         ),
@@ -1650,6 +1652,8 @@ async def test_only_auto_merge_requests_merge_when_approved(
             await standard.settle_pull_request("lc", "repo", 7)
         held = auto_merge and activity != "idle"
         assert merge.await_count == int(auto_merge and not held and not design_only)
+        if merge.await_args is not None:
+            assert merge.await_args.args[1] == "def"
         # The settle reads the reviews once, inside the readiness check.
         reviews.assert_not_awaited()
         if held:

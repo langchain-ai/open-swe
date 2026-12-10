@@ -12,7 +12,7 @@ from openswe.github.http import GitHubClient, RepoClient
 
 
 def _repo() -> RepoClient:
-    return GitHubClient(MagicMock()).repo("o", "r")
+    return GitHubClient(MagicMock(headers={})).repo("o", "r")
 
 
 def _response(url: str, payload: object, status: int = 200) -> httpx2.Response:
