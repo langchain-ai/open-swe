@@ -3,7 +3,8 @@
 import asyncio
 import logging
 import secrets
-from collections.abc import AsyncIterator, Mapping
+from collections import OrderedDict
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -49,6 +50,7 @@ LANGSMITH_STATE_COOKIE_PATH = "/dashboard/api/langsmith"
 # resending it cannot replay an authorization code.
 LANGSMITH_RATE_LIMIT_ATTEMPTS = 3
 LANGSMITH_RATE_LIMIT_MAX_WAIT = 2.0
+MAX_CACHED_USER_GROUPS = 4096
 
 
 @dataclass(frozen=True)
@@ -136,6 +138,60 @@ class LangSmithOrgDiscovery:
 
 
 LANGSMITH_ORG_DISCOVERY = LangSmithOrgDiscovery()
+
+
+type UserGroupsKey = tuple[str, str, str]
+
+
+class LangSmithUserGroups:
+    """Each linked user's LangSmith group IDs, kept for ``LANGSMITH_AUTHORIZATION_TTL``.
+
+    Trace routing reads them as runs start and sends open, all from Robin's shared egress
+    IPs, so an uncached lookup per message exhausts LangSmith's per-IP rate limit. A
+    group change therefore reroutes traces only after the cached answer expires. Failed
+    lookups are not kept.
+    """
+
+    def __init__(self) -> None:
+        self.known: OrderedDict[UserGroupsKey, tuple[frozenset[str], float]] = OrderedDict()
+        self.looking_up: dict[UserGroupsKey, asyncio.Task[frozenset[str]]] = {}
+
+    async def get(
+        self, key: UserGroupsKey, lookup: Callable[[], Awaitable[frozenset[str]]]
+    ) -> frozenset[str]:
+        known = self.known.get(key)
+        if known is not None and known[1] > monotonic():
+            return known[0]
+        task = self.looking_up.get(key)
+        if task is None:
+            task = asyncio.create_task(self._remember(key, lookup))
+            self.looking_up[key] = task
+            task.add_done_callback(lambda done: self._finish(key, done))
+        # A run start and its send trace look up the same owner at once; they share one
+        # lookup, which one of them going away must not cancel.
+        return await asyncio.shield(task)
+
+    async def _remember(
+        self, key: UserGroupsKey, lookup: Callable[[], Awaitable[frozenset[str]]]
+    ) -> frozenset[str]:
+        groups = await lookup()
+        self.known[key] = (groups, monotonic() + LANGSMITH_AUTHORIZATION_TTL.total_seconds())
+        self.known.move_to_end(key)
+        while len(self.known) > MAX_CACHED_USER_GROUPS:
+            self.known.popitem(last=False)
+        return groups
+
+    def _finish(self, key: UserGroupsKey, task: asyncio.Task[frozenset[str]]) -> None:
+        if self.looking_up.get(key) is task:
+            del self.looking_up[key]
+        if not task.cancelled():
+            task.exception()
+
+    def clear(self) -> None:
+        self.known.clear()
+
+
+LANGSMITH_USER_GROUPS = LangSmithUserGroups()
 
 
 class LangSmithLogin:
@@ -463,8 +519,18 @@ class LangSmithLogin:
         return (await self.authorize_session(principal, user=user)).token
 
     async def user_group_ids(self, user: User, ls_user_id: str) -> set[str]:
-        """Resolve the linked user's current workspace and organization group IDs."""
+        """The linked user's workspace and organization group IDs, as of at most
+        ``LANGSMITH_AUTHORIZATION_TTL`` ago."""
         organization_id, workspace_id = await LANGSMITH_ORG_DISCOVERY.resolve()
+        groups = await LANGSMITH_USER_GROUPS.get(
+            (str(user.id), ls_user_id, workspace_id),
+            lambda: self.fetch_user_group_ids(user, ls_user_id, organization_id, workspace_id),
+        )
+        return set(groups)
+
+    async def fetch_user_group_ids(
+        self, user: User, ls_user_id: str, organization_id: str, workspace_id: str
+    ) -> frozenset[str]:
         token = await self.authorize_user(user)
         async with httpx2.AsyncClient(
             timeout=httpx2.Timeout(5.0, connect=2.0), transport=pooled_transport()
@@ -486,13 +552,13 @@ class LangSmithLogin:
             or data.get("tenant_id") != workspace_id
             or data.get("ls_user_id") != ls_user_id
         ):
-            return set()
+            return frozenset()
         group_ids: set[str] = set()
         for field in ("user_group_ids", "org_user_group_ids"):
             groups = data.get(field)
             if isinstance(groups, list):
                 group_ids.update(group for group in groups if isinstance(group, str))
-        return group_ids
+        return frozenset(group_ids)
 
     async def credential(self, key: str, *, session: AsyncSession | None = None) -> OAuthCredential:
         async with postgres.session(session) as session:

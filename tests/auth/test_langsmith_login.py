@@ -1207,6 +1207,57 @@ async def test_concurrent_org_discovery_reuses_one_lookup(
     assert server.discoveries == 1
 
 
+async def test_user_group_lookups_are_shared_and_reused_until_they_expire(
+    langsmith_client,
+) -> None:
+    """Trace routing reads a person's groups on every run start and send, so repeated
+    and concurrent lookups for one person make one LangSmith /auth call until the
+    authorization TTL passes."""
+    server, client = langsmith_client
+    await server.exchange(client, await server.desktop_login(client))
+    user = await User.for_identity("langsmith", server.subject)
+    assert user is not None
+    server.request_identity = {
+        "user_group_ids": ["workspace-group"],
+        "org_user_group_ids": ["org-group"],
+    }
+    server.auth_delay = 0.01
+    checks = len(server.request_headers)
+    login = langsmith_login.LangSmithLogin()
+
+    results = await asyncio.gather(*(login.user_group_ids(user, server.subject) for _ in range(10)))
+    assert results == [{"workspace-group", "org-group"}] * 10
+    assert len(server.request_headers) == checks + 1
+    assert server.request_headers[-1]["x-user-id"] == server.subject
+
+    results[0].clear()
+    server.request_identity = {"user_group_ids": ["new-group"]}
+    server.clock += 15 * 60 - 1
+    assert await login.user_group_ids(user, server.subject) == {"workspace-group", "org-group"}
+    assert len(server.request_headers) == checks + 1
+
+    server.clock += 2
+    assert await login.user_group_ids(user, server.subject) == {"new-group"}
+    assert len(server.request_headers) == checks + 2
+
+
+async def test_failed_user_group_lookups_are_retried(langsmith_client) -> None:
+    server, client = langsmith_client
+    await server.exchange(client, await server.desktop_login(client))
+    user = await User.for_identity("langsmith", server.subject)
+    assert user is not None
+    server.request_identity = {"user_group_ids": ["workspace-group"]}
+    checks = len(server.request_headers)
+    login = langsmith_login.LangSmithLogin()
+
+    server.request_status = 429
+    with pytest.raises(httpx2.HTTPStatusError):
+        await login.user_group_ids(user, server.subject)
+    server.request_status = 200
+    assert await login.user_group_ids(user, server.subject) == {"workspace-group"}
+    assert len(server.request_headers) == checks + 2
+
+
 @pytest.mark.parametrize("revoked", [False, True])
 async def test_a_run_calls_models_as_the_person_who_started_it(
     langsmith_client, revoked: bool
