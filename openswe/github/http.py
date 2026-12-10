@@ -125,6 +125,24 @@ fragment CommitCI on Commit {
   }
 }
 """
+# The open pull requests headed by ``refs/heads/<branch>``, newest first; null ``ref`` when
+# the branch is gone. GitHub lists them in every repository, such as forks whose pull
+# requests take this branch as their head, so readers keep only this repository's own.
+_OPEN_PULL_FOR_BRANCH_QUERY = """
+query($owner: String!, $repo: String!, $ref: String!) {
+  repository(owner: $owner, name: $repo) {
+    ref(qualifiedName: $ref) {
+      associatedPullRequests(
+        states: OPEN, first: 100, orderBy: {field: CREATED_AT, direction: DESC}
+      ) {
+        nodes { number isCrossRepository repository { nameWithOwner } }
+        pageInfo { hasNextPage }
+      }
+    }
+  }
+}
+"""
+
 _COMMIT_CI_QUERY = (
     """
 query CommitCI($owner: String!, $repo: String!, $oid: GitObjectID!) {
@@ -1419,14 +1437,20 @@ class RepoClient:
     async def open_pull_for_branch(
         self, branch: str, *, strict: bool = False
     ) -> dict[str, Any] | None:
-        """The first open PR headed by ``branch``; ``strict`` raises on lookup failures."""
+        """The newest open PR into this repository from its own ``branch``, as REST's
+        ``pulls?head=<owner>:<branch>`` finds it; ``strict`` raises on lookup failures.
+
+        Most branches pushed have no open PR, so which PR is asked of GraphQL, whose quota
+        is separate from and less contended than REST's; only a PR found is read over REST.
+        """
         try:
-            payload = await self.get(
-                "pulls", {"head": f"{self.owner}:{branch}", "state": "open", "per_page": "1"}
-            )
-            if not isinstance(payload, list) or (payload and not isinstance(payload[0], dict)):
-                raise ValueError("GitHub answered open pull requests without a list of objects")
-            return payload[0] if payload else None
+            number = await self._open_pull_number_for_branch(branch)
+            if number is None:
+                return None
+            payload = await self.get(f"pulls/{number}")
+            if not isinstance(payload, dict):
+                raise ValueError("GitHub answered the pull request without an object")
+            return payload
         except httpx2.HTTPError, ValueError:
             if strict:
                 raise
@@ -1435,6 +1459,46 @@ class RepoClient:
                 extra={"repo_full_name": self.full_name, "branch": branch},
             )
             return None
+
+    async def _open_pull_number_for_branch(self, branch: str) -> int | None:
+        """``open_pull_for_branch``'s number; over REST for a branch heading more pull
+        requests, across forks, than one GraphQL page holds."""
+        data = await self.graphql(_OPEN_PULL_FOR_BRANCH_QUERY, {"ref": f"refs/heads/{branch}"})
+        repository = data.get("repository")
+        if not isinstance(repository, Mapping):
+            raise ValueError("GitHub answered the branch's pull requests without the repository")
+        ref = repository.get("ref")
+        if ref is None:
+            return None
+        pulls = ref.get("associatedPullRequests") if isinstance(ref, Mapping) else None
+        nodes = pulls.get("nodes") if isinstance(pulls, Mapping) else None
+        if not isinstance(pulls, Mapping) or not isinstance(nodes, list):
+            raise ValueError("GitHub answered the branch's pull requests without a list")
+        for node in nodes:
+            if not isinstance(node, Mapping):
+                raise ValueError("GitHub answered the branch's pull requests without objects")
+            into = node.get("repository")
+            name = into.get("nameWithOwner") if isinstance(into, Mapping) else None
+            if not isinstance(name, str) or not isinstance(node.get("isCrossRepository"), bool):
+                raise ValueError("GitHub answered the branch's pull request without its repository")
+            if name.lower() != self.full_name.lower() or node["isCrossRepository"]:
+                continue
+            number = node.get("number")
+            if not isinstance(number, int):
+                raise ValueError("GitHub answered the branch's pull request without a number")
+            return number
+        page = pulls.get("pageInfo")
+        if not isinstance(page, Mapping) or not page.get("hasNextPage"):
+            return None
+        listed = await self.get(
+            "pulls", {"head": f"{self.owner}:{branch}", "state": "open", "per_page": "1"}
+        )
+        if not isinstance(listed, list) or (listed and not isinstance(listed[0], dict)):
+            raise ValueError("GitHub answered open pull requests without a list of objects")
+        number = listed[0].get("number") if listed else None
+        if listed and not isinstance(number, int):
+            raise ValueError("GitHub answered the branch's pull request without a number")
+        return number
 
     async def info(self, *, retry_rate_limits: bool = True) -> dict[str, Any]:
         """The repository itself: default branch, merge settings, visibility."""

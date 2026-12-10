@@ -202,8 +202,12 @@ async def test_optional_publication_does_not_override_the_approval_verdict(
 ) -> None:
     pull = _client(monkeypatch, "open", _ROBIN)
     pull.pull.return_value["base"]["ref"] = "stack-base"
-    pull.repo.get = AsyncMock(return_value=[{"number": 6}] if stacked else [])
+    pull.repo.graphql = AsyncMock(return_value=_branch_pulls([6] if stacked else []))
+    pull.repo.get = AsyncMock(return_value={"number": 6})
     pull.repo.open_pull_for_branch = RepoClient.open_pull_for_branch.__get__(pull.repo)
+    pull.repo._open_pull_number_for_branch = RepoClient._open_pull_number_for_branch.__get__(
+        pull.repo
+    )
     monkeypatch.setattr(
         Repository, "resolve_default_branch", AsyncMock(return_value=default_branch)
     )
@@ -227,6 +231,16 @@ async def test_optional_publication_does_not_override_the_approval_verdict(
         pull.comment.assert_not_awaited()
 
 
+def _branch_pulls(numbers: list[int]) -> dict[str, object]:
+    """The branch query's answer: these open pull requests head the branch."""
+    nodes = [
+        {"number": n, "isCrossRepository": False, "repository": {"nameWithOwner": "acme/app"}}
+        for n in numbers
+    ]
+    pulls = {"nodes": nodes, "pageInfo": {"hasNextPage": False}}
+    return {"repository": {"ref": {"associatedPullRequests": pulls}}}
+
+
 @pytest.mark.parametrize("failure", ["http", "json", "malformed"])
 async def test_failed_stack_lookup_can_be_retried_before_publishing(
     monkeypatch: pytest.MonkeyPatch, failure: str
@@ -236,8 +250,12 @@ async def test_failed_stack_lookup_can_be_retried_before_publishing(
     response = httpx2.Response(503, request=httpx2.Request("GET", "https://api.github.com"))
     error = GitHubError(response) if failure == "http" else ValueError("Invalid JSON")
     failed_lookup = {} if failure == "malformed" else error
-    pull.repo.get = AsyncMock(side_effect=[failed_lookup, failed_lookup, [{"number": 6}]])
+    pull.repo.graphql = AsyncMock(side_effect=[failed_lookup, failed_lookup, _branch_pulls([6])])
+    pull.repo.get = AsyncMock(return_value={"number": 6})
     pull.repo.open_pull_for_branch = RepoClient.open_pull_for_branch.__get__(pull.repo)
+    pull.repo._open_pull_number_for_branch = RepoClient._open_pull_number_for_branch.__get__(
+        pull.repo
+    )
     monkeypatch.setattr(Repository, "resolve_default_branch", AsyncMock(return_value="main"))
     monkeypatch.setattr(
         Repository, "requires_approval_check", AsyncMock(side_effect=[False, True, False, True])
