@@ -8,4 +8,6 @@ Completion wakes this thread with the result: keep doing other useful work, or e
 `timeout` kills the command when it ends, even one still making progress, so set it to the longest the command can safely run, with headroom for a slow run.
 Before ending your turn on a command that may run longer than 10 minutes, call `schedule_thread_wakeup` for about when it should finish; on that wakeup, if it is still running, check its output with `background_task` and stop it if it is stuck.
 Never `sleep`, poll its status files, or tail its output in `execute` to wait for it.
+Stop any server or watcher you started only for verification with `background_task` (`action="stop"`) once the check finishes, before your final reply.
+Keep it running only if the user needs it for a preview or asked you to leave it running.
 Output is capped and saved in the sandbox.

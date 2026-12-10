@@ -26182,6 +26182,56 @@
         ]
       }
     },
+    "/dashboard/api/threads/{thread_id}/background-work/{task_id}": {
+      "delete": {
+        "operationId": "api_stop_thread_background_work_dashboard_api_threads__thread_id__background_work__task_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "title": "Thread Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "DashboardSession": []
+          }
+        ],
+        "summary": "Api Stop Thread Background Work",
+        "tags": [
+          "dashboard",
+          "threads"
+        ]
+      }
+    },
     "/dashboard/api/threads/{thread_id}/background-work/{task_id}/output": {
       "get": {
         "operationId": "api_get_thread_background_output_dashboard_api_threads__thread_id__background_work__task_id__output_get",

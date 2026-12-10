@@ -165,6 +165,15 @@ def test_background_command_timeout_and_stop(fake_curl: Path) -> None:
         if stop:
             assert _run(script, "stop", task_id=task_id)["status"] == "stopped"
         assert _finished(script, task_id)["status"] == expected
+    silent_id = f"test-{uuid.uuid4().hex}"
+    _launch(script, silent_id, "sleep 30", 10, callback=True)
+    stopped = _run(script, "stop", task_id=silent_id, notify=False)
+    assert (stopped["status"], stopped["notification"]) == ("stopped", "done")
+    done_id = f"test-{uuid.uuid4().hex}"
+    _launch(script, done_id, "true", 10, callback=False)
+    assert _finished(script, done_id)["status"] == "completed"
+    already_done = _run(script, "stop", task_id=done_id, notify=False)
+    assert (already_done["status"], already_done["notification"]) == ("completed", "pending")
 
 
 async def _callback_client(monkeypatch: pytest.MonkeyPatch) -> tuple[httpx.AsyncClient, str]:

@@ -26,6 +26,7 @@ from openswe.threads import attachments, browser, terminal
 from openswe.threads.background_work import (
     BackgroundOutput,
     BackgroundWork,
+    ThreadBackgroundWork,
     get_dashboard_thread_background_output,
     get_dashboard_thread_background_work,
 )
@@ -586,6 +587,17 @@ async def api_get_thread_background_output(
     return await get_dashboard_thread_background_output(
         thread_id, task_id, session["sub"], email=session.get("email")
     )
+
+
+@router.delete("/threads/{thread_id}/background-work/{task_id}", status_code=204)
+@audit_endpoint
+async def api_stop_thread_background_work(
+    thread_id: str, task_id: str, session: dict[str, Any] = SESSION_DEP
+) -> None:
+    work = await ThreadBackgroundWork.for_writer(
+        thread_id, session["sub"], email=session.get("email")
+    )
+    await work.stop(task_id)
 
 
 @router.get("/threads/{thread_id}/file-index")

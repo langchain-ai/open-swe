@@ -384,7 +384,9 @@ class EventSubscription(Base):
             return list(rows.unique())
 
     @classmethod
-    async def cancel(cls, thread_id: str, subscription_id: UUID) -> bool:
+    async def cancel(
+        cls, thread_id: str, subscription_id: UUID, *, cancel_timeout: bool = False
+    ) -> bool:
         async with postgres.session() as session:
             deleted = await session.scalar(
                 delete(cls)
@@ -392,6 +394,8 @@ class EventSubscription(Base):
                 .returning(cls.id)
             )
         if deleted is not None:
+            if cancel_timeout:
+                await queue.cancel_key(f"event_subscription_timeout:{subscription_id}")
             await cls._changed(thread_id)
         return deleted is not None
 

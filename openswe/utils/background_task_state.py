@@ -5,6 +5,7 @@ from typing import Final, Literal
 from uuid import UUID
 
 from langgraph_sdk.client import LangGraphClient
+from pydantic import JsonValue
 
 from openswe.utils.json_types import thread_metadata
 from openswe.utils.thread_pr_state import agent_thread_pr_state_lock
@@ -41,9 +42,39 @@ async def update_background_task_state(
     """
     from openswe.ui_invalidations.topics import Topic
 
-    requesters_key = REQUESTERS_KEYS[key]
     async with agent_thread_pr_state_lock(thread_id):
         metadata = thread_metadata(await client.threads.get(thread_id))
+        update, current = BackgroundTaskState.diff(
+            metadata,
+            key=key,
+            running=running,
+            finished=finished,
+            settled=settled,
+            requested_by=requested_by,
+            reset=reset,
+        )
+        if update:
+            await client.threads.update(thread_id, metadata=update)
+        if key in update:
+            await Topic.THREAD_BACKGROUND_WORK.invalidate(key=thread_id)
+        return {**metadata, **update, key: current}
+
+
+class BackgroundTaskState:
+    """Tracks running sandbox commands and monitors in a thread's metadata."""
+
+    @staticmethod
+    def diff(
+        metadata: Mapping[str, object],
+        *,
+        key: RunningWorkKey,
+        running: Sequence[str] = (),
+        finished: Sequence[str] = (),
+        settled: Sequence[str] = (),
+        requested_by: UUID | None = None,
+        reset: bool = False,
+    ) -> tuple[dict[str, JsonValue], list[str]]:
+        requesters_key = REQUESTERS_KEYS[key]
         previous = metadata.get(key)
         active = (
             {item for item in previous if isinstance(item, str)}
@@ -53,7 +84,7 @@ async def update_background_task_state(
         active = set() if reset else (active | set(running)) - set(finished) - set(settled)
         current = sorted(active)
         previous_requesters = metadata.get(requesters_key)
-        requesters = (
+        requesters: dict[str, JsonValue] = (
             {
                 work_id: user_id
                 for work_id, user_id in previous_requesters.items()
@@ -66,13 +97,30 @@ async def update_background_task_state(
             requesters |= dict.fromkeys(running, str(requested_by))
         for work_id in settled:
             requesters.pop(work_id, None)
-        update: dict[str, object] = {}
+        update: dict[str, JsonValue] = {}
         if previous != current and not (previous is None and not current):
-            update[key] = current
+            update[key] = list(current)
         if requesters != (previous_requesters or {}):
             update[requesters_key] = requesters
-        if update:
-            await client.threads.update(thread_id, metadata=update)
-        if key in update:
+        return update, current
+
+    @classmethod
+    async def settle(
+        cls,
+        thread_id: str,
+        work_id: str,
+        *,
+        key: RunningWorkKey = RUNNING_BACKGROUND_TASKS_KEY,
+    ) -> dict[str, object]:
+        """Remove a stopped command or monitor from ``thread_id``'s metadata and refresh clients."""
+        from openswe.threads.store import THREADS
+        from openswe.ui_invalidations.topics import Topic
+
+        async with agent_thread_pr_state_lock(thread_id):
+            thread = await THREADS.get(thread_id)
+            metadata: dict[str, object] = dict(thread.metadata) if thread is not None else {}
+            update, current = cls.diff(metadata, key=key, settled=[work_id])
+            if update:
+                await THREADS.update(thread_id, update)
             await Topic.THREAD_BACKGROUND_WORK.invalidate(key=thread_id)
-        return {**metadata, **update, key: current}
+            return {**metadata, **update, key: current}

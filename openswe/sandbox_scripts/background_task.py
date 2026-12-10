@@ -19,6 +19,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 # The backend writes this script into the task root, so the root is its directory.
@@ -293,6 +294,14 @@ class Runner:
                 pass
         exit_code = self.process.wait()
         self.flush()
+        if status == "stopped":
+            try:
+                with open(self.task.stop_path) as handle:
+                    silent = handle.read().strip() == "silent"
+            except OSError:
+                silent = False
+            if silent:
+                os.makedirs(os.path.join(self.task.dir, "notify.done"), exist_ok=True)
         self.write_state(status, exit_code)
         self.notify_complete()
 
@@ -413,8 +422,13 @@ def status(request):
 def stop(request):
     task = known(request)
     state = task.load() or {}
+    silent = request.get("notify") is False
     if state.get("status") == "running":
-        open(task.stop_path, "a").close()
+        with tempfile.TemporaryDirectory(dir=task.dir) as pending:
+            stop_path = os.path.join(pending, "stop")
+            with open(stop_path, "w") as handle:
+                handle.write("silent" if silent else "")
+            os.replace(stop_path, task.stop_path)
         try:
             os.killpg(state["pid"], signal.SIGTERM)
         except (ProcessLookupError, PermissionError, KeyError, TypeError):
@@ -425,6 +439,12 @@ def stop(request):
             state = task.load() or state
         if state.get("status") == "running":
             state["status"] = "stop_requested"
+        elif silent and state.get("status") == "stopped":
+            # Covers runners launched before `stop_path` carried `"silent"`.
+            os.makedirs(os.path.join(task.dir, "notify.done"), exist_ok=True)
+    state["notification"] = (
+        "done" if os.path.isdir(os.path.join(task.dir, "notify.done")) else "pending"
+    )
     emit(task.with_output(public(state)))
 
 

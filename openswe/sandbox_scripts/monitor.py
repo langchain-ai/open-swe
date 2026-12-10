@@ -29,6 +29,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 # The backend writes this script into the monitors root, so the root is its directory.
@@ -860,8 +861,11 @@ def stop(request):
     monitor = Monitor(request["monitor_id"])
     state = monitor.owned_state(request["owner_thread_id"])
     if state.get("status") == "running":
-        with open(monitor.stop_path, "w") as handle:
-            handle.write(request.get("reason") or "")
+        with tempfile.TemporaryDirectory(dir=monitor.dir) as pending:
+            stop_path = os.path.join(pending, "stop")
+            with open(stop_path, "w") as handle:
+                handle.write(request.get("reason") or "")
+            os.replace(stop_path, monitor.stop_path)
         deadline = time.time() + 5
         while state.get("status") == "running" and time.time() < deadline:
             time.sleep(0.1)

@@ -107,6 +107,17 @@ async def test_timeout_without_events_still_reports_the_raw_tail(
     assert ended.end.tail == [(1, "waiting for port 8080")]
 
 
+async def test_dashboard_stop_preserves_the_monitor_stop_reason(monitors: SandboxMonitors) -> None:
+    await monitors.start(
+        "mon-3", command="sleep 30", filter="", description="waiting", timeout=30, callback=False
+    )
+
+    await monitors.stop("mon-3", reason=delivery.DASHBOARD_STOP_REASON)
+
+    ended = await _ended(monitors)
+    assert (ended.status, ended.stop_reason) == ("stopped", delivery.DASHBOARD_STOP_REASON)
+
+
 async def test_output_arriving_during_the_wait_is_held_into_one_event_until_too_noisy(
     monitors: SandboxMonitors, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -392,6 +403,7 @@ async def test_dashboard_lists_event_listeners_without_waking_an_idle_sandbox(
         background_work, "_readable_thread_metadata", AsyncMock(return_value=metadata)
     )
     monkeypatch.setattr(background_work, "_assert_thread_promptable", lambda *_: None)
+    monkeypatch.setattr(background_work, "assert_thread_postable", AsyncMock())
     connect = AsyncMock(side_effect=AssertionError("connected to an idle sandbox"))
     monkeypatch.setattr(background_work, "connect_sandbox", connect)
 
@@ -402,6 +414,9 @@ async def test_dashboard_lists_event_listeners_without_waking_an_idle_sandbox(
         (listener.target, listener.event_types, listener.instructions)
         for listener in work.listeners
     ] == [("Robin events", ["check_suite.completed"], "Recheck CI.")]
+    writer = await background_work.ThreadBackgroundWork.for_writer("thread-1", "alice", email=None)
+    await writer.stop(work.listeners[0].subscription_id)
+    assert await EventSubscription.for_thread("thread-1") == []
 
 
 async def test_dashboard_shows_no_output_of_another_threads_command(
@@ -417,6 +432,7 @@ async def test_dashboard_shows_no_output_of_another_threads_command(
         background_work, "_readable_thread_metadata", AsyncMock(return_value=metadata)
     )
     monkeypatch.setattr(background_work, "_assert_thread_promptable", lambda *_: None)
+    monkeypatch.setattr(background_work, "assert_thread_postable", AsyncMock())
     monkeypatch.setattr(background_work, "connect_sandbox", AsyncMock(return_value=object()))
     # A sandbox shared by a parent thread holds its commands too.
     monkeypatch.setattr(
@@ -429,8 +445,81 @@ async def test_dashboard_shows_no_output_of_another_threads_command(
         await background_work.get_dashboard_thread_background_output(
             "thread-1", "cmd-theirs", "alice"
         )
-
     assert refused.value.status_code == 404
+
+    writer = await background_work.ThreadBackgroundWork.for_writer("thread-1", "alice", email=None)
+    with pytest.raises(HTTPException) as stop_refused:
+        await writer.stop("cmd-theirs")
+    assert stop_refused.value.status_code == 404
+
+
+@pytest.mark.usefixtures("memory_event_claims")
+async def test_dashboard_stop_preserves_completed_and_unconfirmed_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import importlib
+
+    from fastapi import HTTPException
+
+    from openswe import background_tasks
+    from openswe.threads import background_work
+    from openswe.ui_invalidations.topics import Topic
+
+    background_execute = importlib.import_module("openswe.tools.background_execute")
+
+    metadata = {
+        "sandbox_id": "sandbox-a",
+        "running_background_tasks": ["cmd-1"],
+        "running_monitors": ["mon-1"],
+    }
+    monkeypatch.setattr(
+        background_work, "_readable_thread_metadata", AsyncMock(return_value=metadata)
+    )
+    monkeypatch.setattr(background_work, "assert_thread_postable", AsyncMock())
+    monkeypatch.setattr(background_work, "connect_sandbox", AsyncMock(return_value=object()))
+    monkeypatch.setattr(
+        background_tasks,
+        "thread_tasks",
+        AsyncMock(return_value=[{"task_id": "cmd-1", "status": "running"}]),
+    )
+    settle = AsyncMock()
+    invalidate = AsyncMock()
+    monkeypatch.setattr(background_work.BackgroundTaskState, "settle", settle)
+    monkeypatch.setattr(Topic.THREAD_BACKGROUND_WORK, "invalidate", invalidate)
+
+    writer = await background_work.ThreadBackgroundWork.for_writer("thread-1", "alice", email=None)
+
+    monkeypatch.setattr(
+        background_execute,
+        "execute",
+        AsyncMock(return_value={"status": "stop_requested", "notification": "pending"}),
+    )
+    with pytest.raises(HTTPException) as pending_cmd:
+        await writer.stop("cmd-1")
+    assert pending_cmd.value.status_code == 409
+    settle.assert_not_awaited()
+
+    monkeypatch.setattr(
+        background_execute,
+        "execute",
+        AsyncMock(return_value={"status": "completed", "notification": "pending"}),
+    )
+    await writer.stop("cmd-1")
+    settle.assert_not_awaited()
+    invalidate.assert_awaited_once()
+
+    ack = AsyncMock()
+    monkeypatch.setattr(
+        background_work.SandboxMonitors,
+        "stop",
+        AsyncMock(return_value={"status": "running", "events": 2}),
+    )
+    monkeypatch.setattr(background_work.SandboxMonitors, "ack", ack)
+    with pytest.raises(HTTPException) as pending_mon:
+        await writer.stop("mon-1")
+    assert pending_mon.value.status_code == 409
+    ack.assert_not_awaited()
+    settle.assert_not_awaited()
 
 
 class FakeThreads:

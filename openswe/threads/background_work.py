@@ -2,6 +2,7 @@
 
 import logging
 from typing import TYPE_CHECKING, Self
+from uuid import UUID
 
 from fastapi import HTTPException
 from pydantic import BaseModel
@@ -9,8 +10,12 @@ from pydantic import BaseModel
 from openswe.monitors.sandbox import ID_PREFIX, MonitorError, MonitorState, SandboxMonitors
 from openswe.threads.access import _readable_thread_metadata
 from openswe.threads.diffs import connect_sandbox
-from openswe.threads.summary import _assert_thread_promptable
-from openswe.utils.background_task_state import RUNNING_BACKGROUND_TASKS_KEY, RUNNING_MONITORS_KEY
+from openswe.threads.summary import _assert_thread_promptable, assert_thread_postable
+from openswe.utils.background_task_state import (
+    RUNNING_BACKGROUND_TASKS_KEY,
+    RUNNING_MONITORS_KEY,
+    BackgroundTaskState,
+)
 from openswe.webhooks.event_subscriptions import EventSubscription
 
 if TYPE_CHECKING:
@@ -97,6 +102,12 @@ class ThreadBackgroundWork:
         _assert_thread_promptable(metadata, login)
         return cls(thread_id, metadata)
 
+    @classmethod
+    async def for_writer(cls, thread_id: str, login: str, *, email: str | None) -> Self:
+        metadata = await _readable_thread_metadata(thread_id, login=login, email=email)
+        await assert_thread_postable(metadata, login, email)
+        return cls(thread_id, metadata)
+
     async def listing(self) -> BackgroundWork:
         from openswe.background_tasks import thread_tasks
 
@@ -151,6 +162,76 @@ class ThreadBackgroundWork:
         output = (await execute(sandbox, "status", task_id=task_id)).get("output")
         lines = output.splitlines() if isinstance(output, str) else []
         return BackgroundOutput(output="\n".join(lines[-OUTPUT_LINES:]))
+
+    async def stop(self, task_id: str) -> None:
+        """Stop one command, monitor, or event listener of this thread without waking it."""
+        if task_id.startswith(f"{ID_PREFIX}-"):
+            await self._stop_monitor(task_id)
+            return
+        subscription_id = self._parse_uuid(task_id)
+        if subscription_id is not None and await EventSubscription.cancel(
+            self._thread_id, subscription_id, cancel_timeout=True
+        ):
+            return
+        await self._stop_command(task_id)
+
+    async def _stop_monitor(self, monitor_id: str) -> None:
+        from openswe.monitors.delivery import DASHBOARD_STOP_REASON, ThreadMonitorDelivery
+        from openswe.ui_invalidations.topics import Topic
+
+        sandbox = await self._sandbox()
+        if sandbox is None:
+            raise HTTPException(404, "Nothing is running in this thread.")
+        async with ThreadMonitorDelivery.lock(self._thread_id):
+            monitors = SandboxMonitors(sandbox, self._thread_id)
+            try:
+                stopped = await monitors.stop(monitor_id, reason=DASHBOARD_STOP_REASON)
+            except MonitorError as exc:
+                raise HTTPException(404, "No such monitor.") from exc
+            if stopped.get("status") == "running":
+                raise HTTPException(409, "Stop was requested, but the monitor is still exiting.")
+            if (
+                stopped.get("status") == "stopped"
+                and stopped.get("stop_reason") == DASHBOARD_STOP_REASON
+            ):
+                events = stopped.get("events")
+                await monitors.ack(
+                    monitor_id, seq=events if isinstance(events, int) else 0, end=True
+                )
+                await BackgroundTaskState.settle(
+                    self._thread_id, monitor_id, key=RUNNING_MONITORS_KEY
+                )
+            else:
+                await Topic.THREAD_BACKGROUND_WORK.invalidate(key=self._thread_id)
+
+    async def _stop_command(self, task_id: str) -> None:
+        from openswe.background_tasks import thread_tasks
+        from openswe.slack.thinking import refresh_slack_background_status
+        from openswe.tools.background_execute import execute
+        from openswe.ui_invalidations.topics import Topic
+
+        sandbox = await self._sandbox()
+        if sandbox is None:
+            raise HTTPException(404, "Nothing is running in this thread.")
+        owned = await thread_tasks(sandbox, self._thread_id, self._metadata)
+        if not any(task.get("task_id") == task_id for task in owned):
+            raise HTTPException(404, "No such command.")
+        stopped = await execute(sandbox, "stop", task_id=task_id, notify=False)
+        status = stopped.get("status")
+        if status in {"running", "stop_requested"}:
+            raise HTTPException(409, "Stop was requested, but the command is still exiting.")
+        if status == "stopped" and stopped.get("notification") == "done":
+            metadata = await BackgroundTaskState.settle(self._thread_id, task_id)
+            await refresh_slack_background_status(self._thread_id, metadata=metadata)
+        else:
+            await Topic.THREAD_BACKGROUND_WORK.invalidate(key=self._thread_id)
+
+    @staticmethod
+    def _parse_uuid(value: str) -> UUID | None:
+        try:
+            return UUID(value)
+        except ValueError:
+            return None
 
     async def _sandbox(self) -> SandboxBackendProtocol | None:
         sandbox_id = self._metadata.get("sandbox_id")

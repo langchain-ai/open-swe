@@ -37,6 +37,7 @@ from openswe.webhooks.event_matches import EventMatch
 logger = logging.getLogger(__name__)
 
 POLL_JOB_KIND: Final = "monitors"
+DASHBOARD_STOP_REASON: Final = "stopped from the dashboard"
 _POLL_SCHEDULE = "* * * * *"
 _WAKE_LIMIT_REASON = (
     f"runs started by monitor events reached {MONITOR_WAKES.limit} since the last human message"
@@ -184,20 +185,27 @@ class ThreadMonitorDelivery:
             recorded = spent = False
             owed = _owed(pending)
             while owed:
-                wanted = sum(len(monitor.events_pending) for monitor in owed)
-                granted = await budget.take_events(wanted)
-                # Events past the allowance are skipped, not saved for later: the
-                # monitors stop, and their end notices say why.
-                spent = spent or granted < wanted
-                delivering = _within(owed, granted)
-                await self._record(delivering)
-                settled.extend(m.monitor_id for m in delivering if m.end is not None)
+                silent = [
+                    monitor
+                    for monitor in owed
+                    if monitor.status == "stopped" and monitor.stop_reason == DASHBOARD_STOP_REASON
+                ]
+                active_owed = [monitor for monitor in owed if monitor not in silent]
+                if active_owed:
+                    wanted = sum(len(monitor.events_pending) for monitor in active_owed)
+                    granted = await budget.take_events(wanted)
+                    # Events past the allowance are skipped, not saved for later: the
+                    # monitors stop, and their end notices say why.
+                    spent = spent or granted < wanted
+                    delivering = _within(active_owed, granted)
+                    await self._record(delivering)
+                    recorded = True
+                settled.extend(m.monitor_id for m in owed if m.end is not None)
                 for monitor in owed:
                     last = monitor.events_pending[-1].seq if monitor.events_pending else 0
                     await self._monitors.ack(
                         monitor.monitor_id, seq=last, end=monitor.end is not None
                     )
-                recorded = True
                 if not any(monitor.behind for monitor in owed):
                     break
                 owed = _owed(await self._monitors.pending())
