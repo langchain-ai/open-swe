@@ -245,6 +245,7 @@ async def api_update_pull_request_description(
 ) -> None:
     async with _as_viewer(session, owner, repo) as repository:
         await repository.pull_request(pr_number).update_description(update.body)
+    await Topic.wrote_to_github(PullRequestKey.of(owner, repo, pr_number))
 
 
 @router.get("/reviews/{owner}/{repo}/{pr_number}/labels")

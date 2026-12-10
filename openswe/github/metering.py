@@ -55,6 +55,7 @@ _PLUMBING: Final = frozenset(
         "openswe.github.pull_request_status",
         "openswe.github.revalidation",
         "openswe.github.sdk",
+        "openswe.github.shared_pull",
     }
 )
 _MAX_FRAMES: Final = 64

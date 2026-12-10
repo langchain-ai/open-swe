@@ -37,6 +37,7 @@ from openswe.github.pull_request_diff import (
 )
 from openswe.github.pull_request_key import PullRequestKey
 from openswe.github.pull_request_status import PullRequestClient
+from openswe.github.shared_pull import SharedPullRequest
 from openswe.github.webhook import trigger_pr_review_from_ref
 from openswe.review.assessment_feedback import PublishedAssessment
 from openswe.review.findings import (
@@ -793,12 +794,13 @@ async def get_review(owner: str, repo: str, pr_number: int) -> dict[str, Any]:
         repository = github.repo(owner, repo)
         with MeteredTransport.attributed():
             pr_payload, thread = await asyncio.gather(
-                repository.pull_request(pr_number).pull(rendered_body=True),
+                SharedPullRequest.read(repository.pull_request(pr_number), rendered_body=True),
                 _reviewer_thread_for(owner, repo, pr_number),
             )
         details = _serialize_pr_details(pr_payload)
+        body_html = pr_payload.get("body_html")
         details["description_pull_requests"] = DescriptionReferences(
-            pr_payload.get("body_html") or ""
+            body_html if isinstance(body_html, str) else ""
         ).pull_request_numbers(owner, repo)
 
         stored_by_thread, target = await asyncio.gather(

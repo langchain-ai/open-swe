@@ -18,6 +18,7 @@ from openswe.github.pull_request_status import (
 )
 from openswe.github.pull_requests import PullRequestPayload
 from openswe.github.repo_files import RepoSettings
+from openswe.github.shared_pull import SharedPullRequest
 from openswe.human_review.card import mention
 from openswe.human_review.dashboard import DashboardReviewRequest
 from openswe.human_review.lifecycle import ReviewCard
@@ -114,7 +115,7 @@ async def api_human_review_availability(
         async with GitHubClient.as_app(owner, repo) as github:
             pull = github.repo(owner, repo).pull_request(number)
             settings = await RepoSettings.cached(owner, repo)
-            payload = await or_none(pull.pull())
+            payload = await or_none(SharedPullRequest.read(pull))
             snapshot = PullRequestPayload.model_validate(payload) if payload is not None else None
             if not settings.review_channel_rules and (snapshot is None or not snapshot.head_sha):
                 raise HTTPException(404, "Pull request is unavailable")
