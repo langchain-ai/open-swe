@@ -1,6 +1,6 @@
 ---
 name: migrate
-description: Bring a person's local coding-agent setup into Robin with one approval — past Claude Code and Codex conversations become Robin threads, their standing preferences become personal Robin instructions, their skills, slash commands, custom prompts and subagents become personal Robin skills, and remote MCP servers are proposed as their own connections. Read this whenever someone asks to import, migrate or move over their sessions, conversations, history, memories, CLAUDE.md, AGENTS.md, skills, commands, subagents or MCP servers, or sends /migrate.
+description: Bring a person's local coding-agent setup into Robin with one approval — past Claude Code, Claude Cowork and Codex conversations become Robin threads, their standing preferences become personal Robin instructions, their skills, slash commands, custom prompts and subagents become personal Robin skills, and remote MCP servers are proposed as their own connections. Read this whenever someone asks to import, migrate or move over their sessions, conversations, history, memories, CLAUDE.md, AGENTS.md, skills, commands, subagents or MCP servers, or sends /migrate.
 ---
 
 # Migrate to Robin
@@ -19,6 +19,9 @@ Never edit or delete anything on their machine, never overwrite something they a
 
 - **Claude Code sessions:** `~/.claude/projects/<project>/<session id>.jsonl`.
   Only files directly in a project folder are sessions; skip anything under a `subagents/` folder and sessions with no prompt the person typed.
+- **Claude Cowork sessions (macOS):** `~/Library/Application Support/Claude/local-agent-mode-sessions/` (or `Claude-3p/`).
+  For each `local_<uuid>.json` manifest (or `agent/local_<uuid>.json`) with `sessionType: "agent"` or a `vmProcessName`, its transcript is `<session dir>/.claude/projects/<project>/<cliSessionId>.jsonl`, where `<session dir>` is `local_<uuid>` or the UUID's first eight characters.
+  Skip `subagents/`, sessions with no human prompt, and `audit.jsonl`; if multiple workspace directories exist, list them unticked by path and file count without reading manifests or transcripts, then scan approved ones and upload their sessions from the last 30 days unless the person specifies otherwise.
 - **Codex sessions:** `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`.
   The first line is `session_meta`, whose `payload.id` is the session id and `payload.cwd` its project.
   A resumed session writes a new rollout that replays the old one: keep only the newest rollout of each session id.
@@ -109,7 +112,7 @@ If the reply is unclear, ask about only the unclear part.
 Apply everything approved without asking again, in this order.
 
 - **Unpushed work:** push without touching their checkout, `c=$(git -C <dir> stash create); git -C <dir> push origin "${c:-HEAD}:refs/heads/<branch>"`; untracked files are not included.
-- **Sessions:** call `upload_session` once per agent with `type` (`claude` or `codex`) and no `repo`, `branch` or `pr_url`, then run the one loop its `next_step` gives over every approved transcript of that type, on the machine.
+- **Sessions:** call `upload_session` once per format (`claude` for Claude Code and Cowork, `codex` for Codex) and no `repo`, `branch` or `pr_url`, then run the one loop its `next_step` gives over every approved transcript of that format, on the machine.
   Never print an `upload_token`.
   Imports are private; pass `visibility="workspace"` only if the person asks.
   A session already imported is skipped, so a rerun adds only what is missing.
