@@ -284,7 +284,7 @@ OpenAI uses the Responses API.
 **Which model runs.**
 The deployment default is `DEFAULT_MODEL_ID` with `DEFAULT_MODEL_EFFORT` in `packages/runtime-api/src/runtime_api/model_catalog.py`; override it with `LLM_MODEL_ID` (`provider:model`) and `LLM_REASONING_EFFORT` (`low`, `medium`, `high`, `max`), and name a `LLM_FALLBACK_MODEL_ID` for when the primary provider fails.
 An admin's **Backup models** setting under **Defaults** overrides `LLM_FALLBACK_MODEL_ID` for each provider it sets, including turning a provider's backup off.
-Admins set global model and effort defaults under **Defaults** (`/settings`).
+Admins set global model and effort defaults under **Defaults** (`/admin`).
 Users can override the model for an individual thread, for example by asking the agent to switch to the performance model there.
 Model ids and their providers are described in [CUSTOMIZATION.md](CUSTOMIZATION.md).
 
@@ -453,7 +453,7 @@ With Docker, put them in the file you pass as `--env-file`.
 
 **Dashboard.**
 Open `<URL>`, click **Sign in with GitHub**, and you should land logged in.
-With your login in `CONFIGURED_ADMINS`, **Defaults** (`/settings`) and the **Administration** pages (Integrations, Users, …) appear.
+With your login in `CONFIGURED_ADMINS`, **Defaults** (`/admin`) and the **Administration** pages (Integrations, Users, …) appear.
 Set **Admin → Defaults → Default repository** so runs that name no repository have somewhere to go.
 Start a task from the composer.
 New cloud sandboxes use the global execution image, or the configured base/root snapshot when no image is set.

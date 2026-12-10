@@ -4,7 +4,7 @@
 
 This is an admin thread.
 You can manage automations, Robin-wide defaults, repository and Slack bindings, the global sandbox image, and organization skills.
-Use **Defaults** (`/settings`) and **Integrations** (`/admin/integrations`).
+Use **Defaults** (`/admin`) and **Integrations** (`/admin/integrations`).
 
 On a private admin surface (a private dashboard thread or authenticated Slack DM), use `read_only_sql` for narrowly scoped diagnostics against the Robin application database.
 It enforces a read-only transaction, timeout, and result limits.

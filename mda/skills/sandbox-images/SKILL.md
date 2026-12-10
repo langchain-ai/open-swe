@@ -6,7 +6,7 @@ description: How Robin's global sandbox image, execution defaults, setup/update 
 # Sandbox images and defaults
 
 Robin has one global execution configuration and image.
-Admins manage shared configuration under **Defaults** (`/settings`) and repository/Slack bindings under **Integrations** (`/admin/integrations`).
+Admins manage shared configuration under **Defaults** (`/admin`) and repository/Slack bindings under **Integrations** (`/admin/integrations`).
 Preloading a repository is neither an access grant nor an integration binding.
 The stored immutable snapshot ID determines what a new sandbox boots from.
 An image capture does not replace a running thread's sandbox.

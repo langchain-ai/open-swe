@@ -1,7 +1,7 @@
 # Defaults, routing, and sandbox images
 
 Robin has one global configuration for model defaults, shared behavior, instructions, and sandbox execution.
-Admins manage **Defaults** at `/settings` and repository and Slack bindings under **Integrations** at `/admin/integrations`.
+Admins manage **Defaults** at `/admin` and repository and Slack bindings under **Integrations** at `/admin/integrations`.
 Personal repository and branch preferences and per-thread model choices remain separate from shared defaults.
 Projects organize threads and may bind a repository; they do not select execution configuration.
 

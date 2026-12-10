@@ -64,7 +64,7 @@ Nothing is sent until you press Send.
 
 ## Capturing
 
-Design QA captures through its [review step](../../docs/PLUGINS.md#review-steps): an instance admin adds it in **Defaults → Apps in reviews** (`/settings`), and reviews of private repositories then follow its approved release's instructions.
+Design QA captures through its [review step](../../docs/PLUGINS.md#review-steps): an instance admin adds it in **Defaults → Apps in reviews** (`/admin`), and reviews of private repositories then follow its approved release's instructions.
 The manifest's review `paths` name the frontend files Design QA captures: components, styles, markup, images and fonts, but not tests, stories, type declarations or scripts.
 A review of a pull request that changes none of them leaves Design QA out and records it as skipped without running anything, so docs, backend and test-only changes never reach a capture.
 When it does change them, the review step's `triage` ([`triage.md`](triage.md)) has one cheap model call per commit read just those files' diff: a change that can't alter what renders, such as hooks, data plumbing, types, refactors, tests or logging, is recorded as skipped with `No visual changes: <reason>` without opening a browser, and anything else, a diff GitHub doesn't show in full, or a failed call, captures as before.
