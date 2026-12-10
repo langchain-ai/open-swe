@@ -252,17 +252,28 @@ function localCallbackUrl(navigationUrl, backendUrl) {
   }
 }
 
-/** Localizes a trusted dashboard origin; the downloaded UI decides page ownership. */
-function desktopDeepLinkUrl(value, backendUrl, dashboardOrigins = []) {
+/**
+ * Localizes a URL on the backend's origin or under one of `dashboardBases`, keeping its
+ * path, so a link into a mounted dashboard keeps its workspace; the downloaded UI
+ * decides page ownership.
+ */
+function desktopDeepLinkUrl(value, backendUrl, dashboardBases: string[] = []) {
   try {
     const target = new URL(value);
-    const backend = new URL(backendUrl);
+    const underBase = (base: string) => {
+      const url = new URL(base);
+      const prefix = url.pathname.replace(/\/+$/, "");
+      return (
+        url.origin === target.origin &&
+        `${target.pathname}/`.startsWith(`${prefix}/`)
+      );
+    };
+
     if (
       !["http:", "https:"].includes(target.protocol) ||
       target.username ||
       target.password ||
-      (target.origin !== backend.origin &&
-        !dashboardOrigins.includes(target.origin))
+      ![...dashboardBases, new URL(backendUrl).origin].some(underBase)
     )
       return null;
     return `${APP_URL}${target.pathname.slice(1)}${target.search}${target.hash}`;

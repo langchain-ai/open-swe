@@ -114,11 +114,21 @@ export class DesktopEnvironments {
     return response;
   }
 
-  /** The origins `backendUrl` says serve its dashboard, asking it if needed. */
+  /**
+   * The `dashboard_link_base_url` `backendUrl` sends links to, where only paths under it
+   * are Robin's, then the origins that serve its dashboard; asks it if needed.
+   */
   async dashboardOrigins(backendUrl: string): Promise<readonly string[]> {
-    return DesktopEnvironments.parseDashboardOrigins(
-      await this.response(backendUrl),
-    );
+    const payload: { dashboard_link_base_url?: string | null } | null =
+      await this.response(backendUrl);
+
+    const origins = DesktopEnvironments.parseDashboardOrigins(payload);
+    const linkBase = payload?.dashboard_link_base_url;
+
+    if (linkBase != null && URL.canParse(linkBase)) {
+      return [linkBase, ...origins];
+    }
+    return origins;
   }
 
   /** The origins from the backend's last answer, without asking; empty until it answers. */

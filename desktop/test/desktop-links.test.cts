@@ -222,3 +222,36 @@ test("resolves clicked artifact and settings URLs after dashboard discovery", as
     null,
   );
 });
+
+test("opens only the Robin mount on a link frontend, keeping its workspace", async () => {
+  const checked: string[] = [];
+  const links = new DesktopLinks({
+    backendUrl: () => "https://openswe.example",
+    dashboardOrigins: async () => [
+      "https://smith.example/o/ws-1/robin",
+      "https://robin.example",
+    ],
+    hasPage: async (pathname: string) => {
+      checked.push(pathname);
+      return /^\/o\/[^/]+\/robin(?:\/agents\/[^/]+)?$/.test(pathname);
+    },
+    openApp: () => assert.fail("resolution must not navigate"),
+    openExternal: async () => assert.fail("resolution must not open a browser"),
+  });
+  assert.equal(
+    await links.appUrl("https://smith.example/o/ws-1/robin/agents/t-1?x=1#y"),
+    "robin://app/o/ws-1/robin/agents/t-1?x=1#y",
+  );
+  assert.equal(
+    await links.appUrl("https://smith.example/o/ws-1/robin"),
+    "robin://app/o/ws-1/robin",
+  );
+  for (const url of [
+    "https://smith.example/",
+    "https://smith.example/agents/t-1",
+    "https://smith.example/o/ws-1/robinx/agents/t-1",
+    "https://smith.example/o/ws-2/robin/agents/t-1",
+  ])
+    assert.equal(await links.appUrl(url), null, url);
+  assert.deepEqual(checked, ["/o/ws-1/robin/agents/t-1", "/o/ws-1/robin"]);
+});

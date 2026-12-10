@@ -38,6 +38,19 @@ test("keeps only well-formed dashboard origins", () => {
   assert.deepEqual(DesktopEnvironments.parseDashboardOrigins(null), []);
 });
 
+test("puts the link base URL before the dashboard origins", async () => {
+  const { environments } = backend([
+    {
+      dashboard_origins: ["https://robin.example"],
+      dashboard_link_base_url: "https://smith.example/o/ws-1/robin",
+    },
+  ]);
+  assert.deepEqual(
+    await environments.dashboardOrigins("https://robin.example"),
+    ["https://smith.example/o/ws-1/robin", "https://robin.example"],
+  );
+});
+
 test("asks a backend once, then again after the answer ages out", async () => {
   const { environments, requests, advance } = backend([
     { dashboard_origins: ["https://openswe.example"] },

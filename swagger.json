@@ -2531,6 +2531,17 @@
             ],
             "title": "Dashboard Base Url"
           },
+          "dashboard_link_base_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dashboard Link Base Url"
+          },
           "dashboard_origins": {
             "items": {
               "type": "string"

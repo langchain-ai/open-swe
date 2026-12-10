@@ -1,7 +1,7 @@
 """What the desktop app learns from the backend before signing in.
 
-The alternate backends it offers to switch to until it restarts, and the origins
-that serve this dashboard, whose links it opens as its own.
+The alternate backends it offers to switch to until it restarts, the origins that
+serve this dashboard, and the frontend its links point at, whose links it opens as its own.
 """
 
 import logging
@@ -11,7 +11,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 from openswe.config import ENV
-from openswe.utils.dashboard_links import PublicOrigin, dashboard_base_url
+from openswe.utils.dashboard_links import DashboardLinks, PublicOrigin, dashboard_base_url
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +38,9 @@ class DesktopEnvironments(BaseModel):
     dashboard_origins: list[str]
     # The dashboard's public base URL, path prefix included; None when there is no dashboard.
     dashboard_base_url: str | None = None
+    # Base URL of the links this deployment sends, path prefix included, such as Robin
+    # mounted in LangSmith. Only paths under it are Robin's; the rest of that origin is not.
+    dashboard_link_base_url: str | None = None
 
 
 def alternative_environments() -> list[DesktopEnvironment]:
@@ -59,4 +62,5 @@ async def api_desktop_environments() -> DesktopEnvironments:
         environments=alternative_environments(),
         dashboard_origins=PublicOrigin.all(),
         dashboard_base_url=dashboard_base_url() or None,
+        dashboard_link_base_url=DashboardLinks.base_url() or None,
     )
