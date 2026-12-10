@@ -13,11 +13,23 @@ from openswe.tasks.schemas import ThreadMetadata
 from openswe.thread_ids import mda_successor_thread_id
 from openswe.threads import index
 from openswe.threads.store import THREADS
+from openswe.trace_metadata import (
+    LATEST_RUN_TRACE_PROJECT_KEY,
+    LATEST_RUN_TRACE_PROJECT_RUN_ID_KEY,
+)
 from openswe.utils.background_task_state import REQUESTERS_KEYS, RUNNING_BACKGROUND_TASKS_KEY
 
 SUCCEEDED_BY_KEY: Final = "succeeded_by"
 # Point at runs on another thread, which a successor or a copy has none of.
-RUN_KEYS: Final = frozenset({"latest_run_id", "latest_run_status", "current_reviewer_run_id"})
+RUN_KEYS: Final = frozenset(
+    {
+        "latest_run_id",
+        "latest_run_status",
+        LATEST_RUN_TRACE_PROJECT_KEY,
+        LATEST_RUN_TRACE_PROJECT_RUN_ID_KEY,
+        "current_reviewer_run_id",
+    }
+)
 # Pull request work that starts over on a successor once its sandbox is deleted.
 RESTARTABLE_KINDS: Final = frozenset({"reviewer", "review-scout", "reviewer-shadow"})
 

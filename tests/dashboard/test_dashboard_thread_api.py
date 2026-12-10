@@ -30,6 +30,7 @@ from openswe.dashboard.settings import (
 from openswe.database import postgres
 from openswe.input_messages import dynamic_context_hash, person_introduction
 from openswe.sandboxes.errors import SandboxDeletedError
+from openswe.slack import routed_work
 from openswe.tasks.store import SidebarTaskMembership
 from openswe.threads import diffs as thread_diffs
 from openswe.threads import handlers, runtimes
@@ -2070,6 +2071,156 @@ async def test_thread_list_calls_the_agent_runtime_the_same_for_any_page_size(
     costs = await _thread_list_costs(monkeypatch)
 
     assert costs[20].runtime_calls == costs[5].runtime_calls
+
+
+async def test_cold_hierarchy_sidebar_with_settled_workers_makes_no_runtime_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    threads = _make_threads(20, resolved_before=0)
+    for index_pos, thread in enumerate(threads):
+        cast(dict[str, object], thread["metadata"]).update(
+            latest_run_id=f"run-{index_pos}",
+            latest_run_status="success",
+            latest_run_trace_project="",
+            latest_run_trace_project_run_id=f"run-{index_pos}",
+        )
+    await _index_threads(threads)
+    memberships: dict[str, SidebarTaskMembership] = {}
+    for parent_idx in range(0, 10, 2):
+        coordinator, worker = f"t{parent_idx}", f"t{parent_idx + 1}"
+        memberships[coordinator] = SidebarTaskMembership(
+            coordinator, f"task-{parent_idx}", "coordinator", coordinator
+        )
+        memberships[worker] = SidebarTaskMembership(
+            worker, f"task-{parent_idx}", "worker", coordinator, "Delegated work"
+        )
+
+    async def membership_lookup(
+        ids: list[str], *, workers_of: bool = False, session: AsyncSession | None = None
+    ) -> dict[str, SidebarTaskMembership]:
+        return {
+            key: member
+            for key, member in memberships.items()
+            if (
+                member.role == "worker" and member.coordinator_thread_id in ids
+                if workers_of
+                else key in ids
+            )
+        }
+
+    calls = _count_runtime_calls(monkeypatch)
+    monkeypatch.setattr(thread_listing, "sidebar_memberships", membership_lookup)
+    monkeypatch.setattr(routed_work, "sidebar_memberships", membership_lookup)
+
+    costs: dict[int, _PageCost] = {}
+    for limit in (5, 15):
+        calls.clear()
+        with _counted_statements() as statements:
+            page = await thread_listing.list_dashboard_threads_page(
+                "octocat", email=None, hierarchy=True, limit=limit
+            )
+        assert len(page["items"]) == limit
+        costs[limit] = _PageCost(len(calls), len(statements))
+
+    assert costs[5].runtime_calls == 0
+    assert costs[15].runtime_calls == 0
+    assert costs[15].statements == costs[5].statements
+
+
+async def test_flat_status_filter_stops_scanning_at_page_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(thread_listing, "_THREADS_SEARCH_PAGE", 2)
+    threads = _make_threads(10, resolved_before=0)
+    for index_pos, thread in enumerate(threads):
+        cast(dict[str, object], thread["metadata"]).update(
+            latest_run_id=f"run-{index_pos}",
+            latest_run_status="success",
+            latest_run_trace_project="",
+            latest_run_trace_project_run_id=f"run-{index_pos}",
+        )
+    await _index_threads(threads)
+    searches = _recorded_searches(monkeypatch)
+
+    page = await thread_listing.list_dashboard_threads_page(
+        "octocat", email=None, status="finished", limit=1
+    )
+
+    assert [item["id"] for item in page["items"]] == ["t0"]
+    assert page["hasMore"] is True
+    assert max(search.offset for search in searches) < len(threads) - 2
+
+
+async def test_flat_filtered_text_search_pages_consistently_across_title_and_branch_matches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(thread_listing, "_THREADS_SEARCH_PAGE", 2)
+    threads = _make_threads(4, resolved_before=0)
+    for index_pos, thread in enumerate(threads):
+        metadata = cast(dict[str, object], thread["metadata"])
+        metadata.update(
+            latest_run_id=f"run-{index_pos}",
+            latest_run_status="success",
+            latest_run_trace_project="",
+            latest_run_trace_project_run_id=f"run-{index_pos}",
+        )
+        if index_pos == 0:
+            metadata["title"] = "Unrelated"
+            metadata["branch_name"] = "feat/release-cut"
+        else:
+            metadata["title"] = f"Release {index_pos}"
+    await _index_threads(threads)
+
+    page1 = await thread_listing.list_dashboard_threads_page(
+        "octocat", email=None, query="release", status="finished", limit=2, offset=0
+    )
+    page2 = await thread_listing.list_dashboard_threads_page(
+        "octocat", email=None, query="release", status="finished", limit=2, offset=2
+    )
+
+    assert [item["id"] for item in page1["items"]] == ["t0", "t1"]
+    assert [item["id"] for item in page2["items"]] == ["t2", "t3"]
+
+
+async def test_followup_run_does_not_reuse_previous_runs_stored_trace_project(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openswe.utils import langsmith as langsmith_utils
+
+    async def project_url(project: str | None) -> str:
+        return f"https://smith.langchain.com/projects/{project}"
+
+    monkeypatch.setattr(langsmith_utils, "_compose_langsmith_project_url", project_url)
+    thread = {
+        "thread_id": "t-followup",
+        "status": "busy",
+        "metadata": {
+            "source": "dashboard",
+            "owner_login": "octocat",
+            "participant_logins": {"octocat": True},
+            "latest_run_id": "run-b",
+            "latest_run_status": "pending",
+            "latest_run_trace_project": "project-a",
+            "latest_run_trace_project_run_id": "run-a",
+        },
+    }
+    client = SimpleNamespace(
+        runs=SimpleNamespace(
+            list=AsyncMock(
+                return_value=[
+                    {
+                        "run_id": "run-b",
+                        "status": "running",
+                        "metadata": {TRACE_PROJECT_KEY: "project-b"},
+                    }
+                ]
+            )
+        ),
+        threads=SimpleNamespace(update=AsyncMock()),
+    )
+
+    summaries = await thread_listing._summarize_threads(client, [thread], viewer_login="octocat")
+    assert summaries[0]["traceUrl"] == "https://smith.langchain.com/projects/project-b/t/t-followup"
 
 
 async def test_task_hierarchy_opt_in_visibility_and_idle_refresh(

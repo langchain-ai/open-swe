@@ -540,27 +540,70 @@ async def update(
     return None if row is None else IndexedThread.from_row(row)
 
 
-async def set_status(thread_id: str, status: ThreadStatus) -> None:
+async def set_status(
+    thread_id: str,
+    status: ThreadStatus,
+    *,
+    metadata: Mapping[str, JsonValue] | None = None,
+    expected_run_id: str | None = None,
+    prior_run_id: str | None = None,
+) -> None:
     """Record the thread's status; starting or stopping work makes its owner's thread lists and
-    its pull requests' pages stale."""
+    its pull requests' pages stale.
+
+    When ``expected_run_id`` is given with a non-busy status, ``metadata`` is merged only if
+    ``latest_run_id`` has not advanced past ``prior_run_id`` (or already equals
+    ``expected_run_id``), and a newer live run keeps its ``status`` untouched so a late or
+    racing completion cannot overwrite it.
+    """
+    updatable = IndexedThread.updatable(metadata) if metadata else {}
+    params: dict[str, object] = {"thread_id": thread_id, "status": status}
+    if expected_run_id is not None and status != "busy":
+        params["expected_run_id"] = expected_run_id
+        params["prior_run_id"] = prior_run_id
+        matches_run = (
+            "(metadata->>'latest_run_id' IS NOT DISTINCT FROM CAST(:prior_run_id AS text) "
+            "OR metadata->>'latest_run_id' = :expected_run_id)"
+        )
+        newer_live = (
+            f"(NOT {matches_run} AND metadata->>'latest_run_status' IN ('pending', 'running'))"
+        )
+        status_expr = f"CASE WHEN {newer_live} THEN previous.previous_status ELSE :status END"
+        if updatable:
+            params["metadata"] = json.dumps(updatable)
+            metadata_clause = (
+                f"metadata = CASE WHEN {matches_run} "
+                "THEN metadata || CAST(:metadata AS jsonb) ELSE metadata END, "
+            )
+        else:
+            metadata_clause = ""
+    else:
+        status_expr = ":status"
+        if updatable:
+            params["metadata"] = json.dumps(updatable)
+            metadata_clause = "metadata = metadata || CAST(:metadata AS jsonb), "
+        else:
+            metadata_clause = ""
     async with transaction() as conn:
         row = (
             (
                 await conn.execute(
                     text(
-                        "UPDATE thread_index SET status = :status, updated_at = clock_timestamp(), "
-                        "status_since = CASE WHEN previous_status = :status THEN status_since "
-                        "ELSE clock_timestamp() END FROM (SELECT status AS previous_status "
+                        f"UPDATE thread_index SET {metadata_clause}status = {status_expr}, "
+                        "updated_at = clock_timestamp(), "
+                        f"status_since = CASE WHEN previous.previous_status = ({status_expr}) "
+                        "THEN status_since ELSE clock_timestamp() END "
+                        "FROM (SELECT status AS previous_status "
                         "FROM thread_index WHERE thread_id = :thread_id FOR UPDATE) AS previous "
                         f"WHERE thread_id = :thread_id RETURNING {_COLUMNS}, previous_status"
                     ),
-                    {"thread_id": thread_id, "status": status},
+                    params,
                 )
             )
             .mappings()
             .first()
         )
-        if row is None or (row["previous_status"] == "busy") == (status == "busy"):
+        if row is None or (row["previous_status"] == "busy") == (row["status"] == "busy"):
             return
         thread = IndexedThread.from_row(row)
         await Topic.THREADS.run_status(conn, thread.metadata)

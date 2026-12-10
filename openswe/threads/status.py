@@ -11,10 +11,17 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Final
 
+from pydantic import JsonValue
+
 from openswe.dispatch import COMPLETION_WEBHOOK_URL, channel_of
 from openswe.threads import index
 from openswe.threads.index import ThreadStatus
 from openswe.threads.runtimes import RUNTIMES
+from openswe.trace_metadata import (
+    LATEST_RUN_TRACE_PROJECT_KEY,
+    LATEST_RUN_TRACE_PROJECT_RUN_ID_KEY,
+    TRACE_PROJECT_KEY,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +34,12 @@ RECONCILE_SCHEDULE: Final = "* * * * *"
 
 
 async def refresh_thread_status(
-    thread_id: str, *, unstarted_is_idle: bool = False
+    thread_id: str,
+    *,
+    unstarted_is_idle: bool = False,
+    run_id: str | None = None,
+    run_status: str | None = None,
+    trace_project: str | None = None,
 ) -> ThreadStatus | None:
     """The thread's status as its runtime reports it, written to the index.
 
@@ -46,7 +58,53 @@ async def refresh_thread_status(
     else:
         status = await runtime.status(thread_id)
     if status is not None:
-        await index.set_status(thread_id, status)
+        metadata_update: dict[str, JsonValue] = {}
+        expected_run_id: str | None = None
+        raw_stored_run_id = thread.metadata.get("latest_run_id")
+        prior_run_id = raw_stored_run_id if isinstance(raw_stored_run_id, str) else None
+        if status != "busy":
+            needs_settle = thread.status == "busy" or thread.latest_run_live
+            callback_matches_latest = (
+                needs_settle
+                and run_id is not None
+                and run_status is not None
+                and (prior_run_id == run_id or prior_run_id is None)
+            )
+            if callback_matches_latest and run_id is not None and run_status is not None:
+                expected_run_id = run_id
+                metadata_update["latest_run_id"] = run_id
+                metadata_update["latest_run_status"] = run_status
+                if trace_project is not None:
+                    metadata_update[LATEST_RUN_TRACE_PROJECT_KEY] = trace_project
+                    metadata_update[LATEST_RUN_TRACE_PROJECT_RUN_ID_KEY] = run_id
+            elif needs_settle and hasattr(runtime, "latest_run"):
+                try:
+                    latest = await runtime.latest_run(thread_id)
+                except Exception:
+                    logger.debug(
+                        "Could not read settled run metadata",
+                        extra={"thread_id": thread_id},
+                        exc_info=True,
+                    )
+                    latest = None
+                if latest is not None:
+                    expected_run_id = latest.run_id
+                    metadata_update["latest_run_id"] = latest.run_id
+                    metadata_update["latest_run_status"] = latest.status
+                    raw_project = latest.metadata.get(TRACE_PROJECT_KEY)
+                    metadata_update[LATEST_RUN_TRACE_PROJECT_KEY] = (
+                        raw_project if isinstance(raw_project, str) else ""
+                    )
+                    metadata_update[LATEST_RUN_TRACE_PROJECT_RUN_ID_KEY] = latest.run_id
+            elif run_id is not None:
+                expected_run_id = run_id
+        await index.set_status(
+            thread_id,
+            status,
+            metadata=metadata_update or None,
+            expected_run_id=expected_run_id,
+            prior_run_id=prior_run_id,
+        )
     if status != thread.status:
         logger.info(
             "Thread status refreshed",

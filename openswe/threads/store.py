@@ -523,7 +523,13 @@ class ThreadStore:
             return await self.with_latest_run(thread)
         return thread
 
-    async def trace_project(self, thread_id: str, *, reuse: bool = False) -> str:
+    async def trace_project(
+        self,
+        thread_id: str,
+        *,
+        reuse: bool = False,
+        runtime: index.Runtime | None = None,
+    ) -> str:
         """The project the thread's latest run traced into, as its start recorded it, so
         links follow a routed thread even after its owner's groups or the routing change.
 
@@ -535,10 +541,13 @@ class ThreadStore:
         if cached is not None and time.monotonic() < cached[0]:
             return cached[1]
         try:
-            thread = await self.get(thread_id)
+            resolved_runtime = runtime
+            if resolved_runtime is None:
+                thread = await self.get(thread_id)
+                resolved_runtime = thread.runtime if thread is not None else None
             run = (
-                await RUNTIMES.runs_on(thread.runtime).latest_run(thread_id)
-                if thread is not None
+                await RUNTIMES.runs_on(resolved_runtime).latest_run(thread_id)
+                if resolved_runtime is not None
                 else None
             )
         except Exception:  # noqa: BLE001
@@ -547,11 +556,14 @@ class ThreadStore:
         project = self.trace_project_of(run)
         if run is None:
             return project
+        self._remember_trace_project(thread_id, project)
+        return project
+
+    def _remember_trace_project(self, thread_id: str, project: str) -> None:
         self._trace_projects.pop(thread_id, None)
         if len(self._trace_projects) >= _TRACE_PROJECT_CACHE_SIZE:
             del self._trace_projects[next(iter(self._trace_projects))]
         self._trace_projects[thread_id] = (time.monotonic() + _TRACE_PROJECT_TTL_SECONDS, project)
-        return project
 
     @staticmethod
     def trace_project_of(run: MdaRun | None) -> str:
@@ -577,6 +589,7 @@ class ThreadStore:
             return thread, None
         if run is None:
             return thread, None
+        self._remember_trace_project(thread.thread_id, self.trace_project_of(run))
         latest: dict[str, JsonValue] = {
             "latest_run_id": run.run_id,
             "latest_run_status": run.status,

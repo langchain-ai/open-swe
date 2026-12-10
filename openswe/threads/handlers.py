@@ -84,7 +84,7 @@ async def mark_review_session_viewed(review: ReviewSession) -> None:
         return
     # Settled first so a walkthrough the user is looking at is not recorded as newer than the view.
     thread = await settle_review_walkthrough(client, thread)
-    thread, _, latest_run_id = await _refresh_latest_run_metadata(client, thread)
+    thread, _, latest_run_id, _ = await _refresh_latest_run_metadata(client, thread)
     await THREAD_READ_STATES.set(
         review.login,
         review.thread_id,

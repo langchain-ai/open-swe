@@ -9,6 +9,7 @@ from urllib.parse import urlencode
 
 from fastapi import HTTPException
 
+from openswe.agent_api.client import MDA_RUNTIME, RUNTIME_METADATA_KEY
 from openswe.agent_cost import RUN_COST_ESTIMATE_KEY_PREFIX, RUN_COST_KEY_PREFIX
 from openswe.dashboard.admin import is_admin
 from openswe.github.pull_requests import PullRequest
@@ -26,6 +27,11 @@ from openswe.threads.identity import ThreadIdentity
 from openswe.threads.read_state import THREAD_READ_STATES
 from openswe.threads.subagents import ThreadSubagents
 from openswe.threads.workflow_review import WorkflowReview
+from openswe.trace_metadata import (
+    LATEST_RUN_TRACE_PROJECT_KEY,
+    LATEST_RUN_TRACE_PROJECT_RUN_ID_KEY,
+    TRACE_PROJECT_KEY,
+)
 from openswe.users import User
 from openswe.utils.json_types import (
     JsonObject,
@@ -36,6 +42,7 @@ from openswe.utils.json_types import (
 )
 from openswe.utils.langsmith import get_langsmith_trace_url
 from openswe.utils.timing import phase
+from openswe.utils.tracing import default_trace_project
 
 logger = logging.getLogger(__name__)
 
@@ -602,8 +609,26 @@ async def _thread_summary(
         metadata, saved, viewer_login, _thread_run_id(metadata, latest_run_id)
     )
     viewed_at = read_position.viewed_at
+    effective_run_id = _thread_run_id(metadata, latest_run_id)
+    run_live = thread_status == "busy" or run_status in {"pending", "running"}
+    resolved_trace_project = trace_project
+    if (
+        resolved_trace_project is None
+        and not run_live
+        and effective_run_id is not None
+        and metadata.get(LATEST_RUN_TRACE_PROJECT_RUN_ID_KEY) == effective_run_id
+        and isinstance(stored_project := metadata.get(LATEST_RUN_TRACE_PROJECT_KEY), str)
+    ):
+        resolved_trace_project = stored_project or default_trace_project()
+    thread_runtime: Literal["local", "mda"] = (
+        "mda" if metadata.get(RUNTIME_METADATA_KEY) == MDA_RUNTIME else "local"
+    )
     trace_url = (
-        await get_langsmith_trace_url(thread_id, trace_project)
+        await get_langsmith_trace_url(
+            thread_id,
+            resolved_trace_project,
+            runtime=None if resolved_trace_project is not None else thread_runtime,
+        )
         if isinstance(thread_id, str)
         else None
     )
@@ -769,7 +794,9 @@ def _status_of(run: Any) -> str | None:
     return raw.lower() if isinstance(raw, str) else None
 
 
-async def _latest_run_info(client: Any, thread_id: str) -> tuple[str | None, str | None]:
+async def _latest_run_info(
+    client: Any, thread_id: str
+) -> tuple[str | None, str | None, str | None]:
     try:
         runs = await client.runs.list(thread_id, limit=1)
         # Follow-ups queued behind the live run are newer than it, and so is one
@@ -780,9 +807,9 @@ async def _latest_run_info(client: Any, thread_id: str) -> tuple[str | None, str
             runs = await client.runs.list(thread_id, status="running", limit=1) or runs
     except Exception:  # noqa: BLE001
         logger.debug("Could not fetch latest run for thread %s", thread_id, exc_info=True)
-        return None, None
+        return None, None, None
     if not runs:
-        return None, None
+        return None, None, None
     run = runs[0]
     raw_id = (
         (run.get("run_id") or run.get("id"))
@@ -790,7 +817,14 @@ async def _latest_run_info(client: Any, thread_id: str) -> tuple[str | None, str
         else (getattr(run, "run_id", None) or getattr(run, "id", None))
     )
     run_id = raw_id if isinstance(raw_id, str) and raw_id else None
-    return _status_of(run), run_id
+    raw_metadata = run.get("metadata") if isinstance(run, dict) else getattr(run, "metadata", None)
+    trace_project: str | None = None
+    if isinstance(raw_metadata, Mapping):
+        raw_project = raw_metadata.get(TRACE_PROJECT_KEY)
+        trace_project = (
+            raw_project if isinstance(raw_project, str) and raw_project else default_trace_project()
+        )
+    return _status_of(run), run_id, trace_project
 
 
 async def _refresh_latest_run_metadata(
@@ -799,13 +833,15 @@ async def _refresh_latest_run_metadata(
     *,
     timings: dict[str, float] | None = None,
     return_minimal: bool = False,
-) -> tuple[ThreadLike, str | None, str | None]:
+) -> tuple[ThreadLike, str | None, str | None, str | None]:
     record = timings if timings is not None else {}
     thread_id = thread.get("thread_id") or thread.get("id")
     if not isinstance(thread_id, str) or not thread_id:
-        return thread, None, None
+        return thread, None, None, None
     with phase(record, "runs_list"):
-        latest_run_status, latest_run_id = await _latest_run_info(client, thread_id)
+        latest_run_status, latest_run_id, latest_trace_project = await _latest_run_info(
+            client, thread_id
+        )
     metadata = thread_metadata(thread)
     metadata_update: dict[str, Any] = {}
     if latest_run_status and latest_run_status != metadata.get("latest_run_status"):
@@ -826,4 +862,4 @@ async def _refresh_latest_run_metadata(
                 )
             else:
                 thread = {**as_thread_dict(thread), "metadata": {**metadata, **metadata_update}}
-    return thread, latest_run_status, latest_run_id
+    return thread, latest_run_status, latest_run_id, latest_trace_project

@@ -162,3 +162,72 @@ async def test_a_pull_request_thread_starting_and_settling_refreshes_its_open_pa
 
     assert await status.refresh_thread_status("fixer") == "idle"
     assert await invalidated() == {open_page}
+
+
+async def test_refresh_thread_status_persists_settled_run_metadata_only_when_not_busy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await index.create(
+        "settled",
+        runtime="mda",
+        status="busy",
+        metadata={"latest_run_status": "pending"},
+    )
+    runtime = _Runtimes({"settled": "busy"})
+    monkeypatch.setattr(status, "RUNTIMES", runtime)
+
+    assert (
+        await status.refresh_thread_status(
+            "settled", run_id="run-1", run_status="success", trace_project="routed"
+        )
+        == "busy"
+    )
+    still_busy = await index.get("settled")
+    assert still_busy is not None
+    assert still_busy.metadata["latest_run_status"] == "pending"
+
+    runtime.runtime.statuses["settled"] = "idle"
+    assert (
+        await status.refresh_thread_status(
+            "settled", run_id="run-1", run_status="success", trace_project="routed"
+        )
+        == "idle"
+    )
+    done = await index.get("settled")
+    assert done is not None
+    assert done.metadata["latest_run_status"] == "success"
+    assert done.metadata["latest_run_id"] == "run-1"
+    assert done.metadata["latest_run_trace_project"] == "routed"
+    assert done.metadata["latest_run_trace_project_run_id"] == "run-1"
+
+    # Late completion for an older run does not overwrite the newer settled run.
+    assert (
+        await status.refresh_thread_status(
+            "settled", run_id="run-0", run_status="error", trace_project="old"
+        )
+        == "idle"
+    )
+    unchanged = await index.get("settled")
+    assert unchanged is not None
+    assert unchanged.metadata["latest_run_id"] == "run-1"
+    assert unchanged.metadata["latest_run_status"] == "success"
+    assert unchanged.metadata["latest_run_trace_project"] == "routed"
+
+    # A racing completion for run-1 cannot overwrite a newer pending run-2.
+    await index.set_status(
+        "settled",
+        "busy",
+        metadata={"latest_run_id": "run-2", "latest_run_status": "pending"},
+    )
+    await index.set_status(
+        "settled",
+        "idle",
+        metadata={"latest_run_id": "run-1", "latest_run_status": "success"},
+        expected_run_id="run-1",
+        prior_run_id="run-1",
+    )
+    live = await index.get("settled")
+    assert live is not None
+    assert live.status == "busy"
+    assert live.metadata["latest_run_id"] == "run-2"
+    assert live.metadata["latest_run_status"] == "pending"

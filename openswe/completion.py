@@ -411,8 +411,20 @@ async def handle_run_completion(payload: dict[str, Any]) -> dict[str, str]:
         DashboardRunTimeline.settle_in_background(payload, failed=failed)
         SlackRunTimeline.settle_in_background(payload, failed=failed)
     payload_metadata = payload.get("metadata")
+    terminal_status = (
+        status if isinstance(status, str) and status in _TERMINAL_RUN_STATUSES else None
+    )
+    completed_trace_project: str | None = None
+    if terminal_status is not None and isinstance(payload_metadata, dict):
+        raw_project = payload_metadata.get(TRACE_PROJECT_KEY)
+        completed_trace_project = raw_project if isinstance(raw_project, str) else ""
     try:
-        await refresh_thread_status(thread_id)
+        await refresh_thread_status(
+            thread_id,
+            run_id=run_id,
+            run_status=terminal_status,
+            trace_project=completed_trace_project,
+        )
     except Exception:
         # The reconcile job settles it later; the rest of completion must still run.
         logger.warning(

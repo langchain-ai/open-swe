@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -467,11 +468,14 @@ async def _summarize_thread(
     stored_diff_stats: bool = True,
 ) -> dict[str, Any]:
     thread = await settle_review_walkthrough(client, thread)
-    latest_run_status = latest_run_id = None
+    latest_run_status = latest_run_id = latest_run_trace_project = None
     if refresh_active_run and _should_refresh_latest_run(thread):
-        thread, latest_run_status, latest_run_id = await _refresh_latest_run_metadata(
-            client, thread, return_minimal=minimal_run_update
-        )
+        (
+            thread,
+            latest_run_status,
+            latest_run_id,
+            latest_run_trace_project,
+        ) = await _refresh_latest_run_metadata(client, thread, return_minimal=minimal_run_update)
     return await _thread_summary(
         thread,
         latest_run_status=latest_run_status,
@@ -481,6 +485,7 @@ async def _summarize_thread(
         owner_ids=owner_ids,
         include_automation_capability=False,
         stored_diff_stats=stored_diff_stats,
+        trace_project=latest_run_trace_project,
     )
 
 
@@ -596,6 +601,17 @@ def _attach_task_membership(
     summary["taskMembership"] = relationship
 
 
+@dataclass
+class _CollectedCandidates:
+    """State gathered while collecting sidebar candidates so paging reuses it."""
+
+    memberships: dict[str, SidebarTaskMembership] = field(default_factory=dict)
+    checked_memberships: set[str] = field(default_factory=set)
+    parents: dict[str, ThreadLike] = field(default_factory=dict)
+    checked_parents: set[str] = field(default_factory=set)
+    summaries: dict[str, JsonObject] = field(default_factory=dict)
+
+
 async def attach_task_workers(
     client: LangGraphClient,
     summaries: list[JsonObject],
@@ -608,52 +624,98 @@ async def attach_task_workers(
         [list[ThreadLike], Mapping[str, SidebarTaskMembership]], Awaitable[list[ThreadLike]]
     ]
     | None = None,
+    filter_worker_summaries: Callable[[JsonObject, SidebarTaskMembership], bool] | None = None,
     metadata_by_id: Mapping[str, Mapping[str, object]] | None = None,
+    collected: _CollectedCandidates | None = None,
 ) -> None:
     """Attach independently readable task children without recursively expanding them."""
+    ids = [thread_id for summary in summaries if isinstance(thread_id := summary.get("id"), str)]
     waiting_ids = [
         thread_id
         for summary in summaries
         if summary.get("status") != "running" and isinstance(thread_id := summary.get("id"), str)
     ]
+    memberships: dict[str, SidebarTaskMembership] = {}
+    if collected is not None:
+        memberships = {
+            tid: collected.memberships[tid] for tid in ids if tid in collected.memberships
+        }
+        missing_membership_ids = [tid for tid in ids if tid not in collected.checked_memberships]
+    else:
+        missing_membership_ids = ids
+    async with postgres.session() as session:
+        if missing_membership_ids:
+            memberships.update(await sidebar_memberships(missing_membership_ids, session=session))
+        coordinator_ids = [
+            key for key, membership in memberships.items() if membership.role == "coordinator"
+        ]
+        worker_parent_ids = list(dict.fromkeys([*waiting_ids, *coordinator_ids]))
+        children = (
+            await sidebar_memberships(worker_parent_ids, workers_of=True, session=session)
+            if worker_parent_ids
+            else {}
+        )
+    related: dict[str, ThreadLike] = dict(collected.parents) if collected is not None else {}
+    parent_ids = {membership.coordinator_thread_id for membership in memberships.values()}
+    fetch_ids = list(dict.fromkeys([*(pid for pid in parent_ids if pid not in related), *children]))
+    indexed_by_id: dict[str, index.IndexedThread] = {}
+    for offset in range(0, len(fetch_ids), _PINNED_THREADS_BATCH_SIZE):
+        batch_ids = fetch_ids[offset : offset + _PINNED_THREADS_BATCH_SIZE]
+        for indexed in await THREADS.search(
+            index.ThreadSearch(ids=list(batch_ids), limit=len(batch_ids))
+        ):
+            indexed_by_id[indexed.thread_id] = indexed
+            thread = indexed.as_langgraph()
+            metadata = _thread_metadata(thread)
+            thread_id = _thread_id(thread)
+            if (
+                thread_id
+                and thread_is_readable(metadata, login, email)
+                and not thread_is_unlisted(metadata)
+                and (include_private or metadata.get("visibility", "public") == "public")
+            ):
+                related[thread_id] = thread
+    waiting_children = {
+        tid: membership
+        for tid, membership in children.items()
+        if membership.coordinator_thread_id in waiting_ids
+    }
     try:
-        waiting = await RoutedWork.delegated_active_for(waiting_ids, metadata_by_id=metadata_by_id)
+        waiting = await RoutedWork.delegated_active_for(
+            waiting_ids,
+            metadata_by_id=metadata_by_id,
+            children=waiting_children,
+            preloaded_threads=indexed_by_id,
+        )
     except Exception:
         logger.exception("Could not read delegated work status")
         waiting = {}
     for summary in summaries:
         summary["waitingForDelegatedWork"] = waiting.get(str(summary.get("id")), False)
-    ids = [thread_id for summary in summaries if isinstance(thread_id := summary.get("id"), str)]
-    async with postgres.session() as session:
-        memberships = await sidebar_memberships(ids, session=session)
-        if not memberships:
-            return
-        coordinator_ids = [
-            key for key, membership in memberships.items() if membership.role == "coordinator"
-        ]
-        children = await sidebar_memberships(coordinator_ids, workers_of=True, session=session)
-    parent_ids = list({membership.coordinator_thread_id for membership in memberships.values()})
-    related = await _readable_threads_by_id(
-        [*parent_ids, *children],
-        login,
-        email,
-        include_private=include_private,
-    )
+    if not memberships:
+        return
+    coordinator_children = {
+        tid: membership
+        for tid, membership in children.items()
+        if membership.coordinator_thread_id in coordinator_ids
+    }
     worker_threads = [
         related[key]
-        for key, membership in children.items()
+        for key in coordinator_children
         if key in related
         and (resolved is None or _is_thread_resolved(_thread_metadata(related[key])) is resolved)
     ]
     if filter_workers is not None:
-        worker_threads = await filter_workers(worker_threads, children)
+        worker_threads = await filter_workers(worker_threads, coordinator_children)
     workers = await _summarize_threads(
         client, worker_threads, minimal_run_update=True, viewer_login=login
     )
     by_parent: dict[str, list[JsonObject]] = {}
     for worker in workers:
-        membership = children[str(worker["id"])]
+        membership = coordinator_children[str(worker["id"])]
         _attach_task_membership(worker, membership, related)
+        if filter_worker_summaries is not None and not filter_worker_summaries(worker, membership):
+            continue
         by_parent.setdefault(membership.coordinator_thread_id, []).append(worker)
     for summary in summaries:
         thread_id = str(summary["id"])
@@ -688,23 +750,32 @@ async def _task_hierarchy_page(
     sort_by: _ThreadSortBy,
     matches_metadata: Callable[[ThreadLike], bool],
     order: SidebarThreadOrder | None = None,
+    collected: _CollectedCandidates | None = None,
 ) -> JsonObject:
-    memberships = await sidebar_memberships(
-        [thread_id for thread in candidates if (thread_id := _thread_id(thread))]
-    )
+    state = collected if collected is not None else _CollectedCandidates()
     matches = {thread_id: thread for thread in candidates if (thread_id := _thread_id(thread))}
+    missing_memberships = [tid for tid in matches if tid not in state.checked_memberships]
+    if missing_memberships:
+        state.memberships.update(await sidebar_memberships(missing_memberships))
+        state.checked_memberships.update(missing_memberships)
+    memberships = state.memberships
     parent_ids = {
         membership.coordinator_thread_id
         for thread_id, membership in memberships.items()
         if membership.role == "worker" and thread_id in matches
-    }
-    parents = await _readable_threads_by_id(
-        list(parent_ids),
-        login,
-        email,
-        include_private=include_private,
-        resolved=resolved,
-    )
+    } - state.checked_parents
+    if parent_ids:
+        state.parents.update(
+            await _readable_threads_by_id(
+                list(parent_ids),
+                login,
+                email,
+                include_private=include_private,
+                resolved=resolved,
+            )
+        )
+        state.checked_parents.update(parent_ids)
+    parents = state.parents
     roots: dict[str, ThreadLike] = {}
     activity: dict[str, int] = {}
     for thread_id, thread in matches.items():
@@ -723,9 +794,12 @@ async def _task_hierarchy_page(
         ordered.sort(
             key=lambda key: order.rank(key, _thread_timestamp_ms(roots[key], "created_at"))
         )
-    items = await _summarize_threads(
-        client, [roots[key] for key in ordered[offset : offset + limit]], viewer_login=login
-    )
+    page_keys = ordered[offset : offset + limit]
+    to_summarize = [roots[key] for key in page_keys if key not in state.summaries]
+    if to_summarize:
+        for summary in await _summarize_threads(client, to_summarize, viewer_login=login):
+            state.summaries[str(summary["id"])] = summary
+    items = [state.summaries[key] for key in page_keys if key in state.summaries]
     matching_roots = {
         str(summary["id"])
         for summary in items
@@ -743,24 +817,18 @@ async def _task_hierarchy_page(
             for worker_id, membership in worker_memberships.items()
             if membership.coordinator_thread_id in matching_roots
         }
-        filtered = [
+        return [
             worker
             for worker in workers
             if _thread_id(worker) in beneath_matching_root or matches_metadata(worker)
         ]
-        if viewed is None and status is None:
-            return filtered
-        summaries = await _summarize_threads(client, filtered, viewer_login=login)
-        matching_workers = set(beneath_matching_root)
-        for summary in summaries:
-            worker_id = str(summary["id"])
-            if membership := worker_memberships.get(worker_id):
-                _attach_task_membership(summary, membership, parents)
-            if _summary_matches_filters(
-                summary, resolved=resolved, viewed=viewed, source=None, status=status, query=None
-            ):
-                matching_workers.add(worker_id)
-        return [worker for worker in filtered if _thread_id(worker) in matching_workers]
+
+    def filter_worker_summaries(summary: JsonObject, membership: SidebarTaskMembership) -> bool:
+        if membership.coordinator_thread_id in matching_roots:
+            return True
+        return _summary_matches_filters(
+            summary, resolved=resolved, viewed=viewed, source=None, status=status, query=None
+        )
 
     await attach_task_workers(
         client,
@@ -770,9 +838,13 @@ async def _task_hierarchy_page(
         resolved=resolved,
         include_private=include_private,
         filter_workers=filter_workers,
+        filter_worker_summaries=(
+            filter_worker_summaries if viewed is not None or status is not None else None
+        ),
         metadata_by_id={
             str(summary["id"]): _thread_metadata(roots[str(summary["id"])]) for summary in items
         },
+        collected=state,
     )
     return {
         "items": items,
@@ -809,11 +881,13 @@ async def _collect_thread_candidates(
     project: str | None = None,
     filing: ProjectFiling = NO_PROJECTS,
     order_ids: Sequence[str] = (),
+    collected: _CollectedCandidates | None = None,
 ) -> list[ThreadLike]:
+    state = collected if collected is not None else _CollectedCandidates()
     seen: dict[str, ThreadLike] = {}
     root_ids: dict[str, str] = {}
-    checked_parents: set[str] = set()
-    readable_parents: dict[str, ThreadLike] = {}
+    checked_summaries: set[str] = set()
+    summary_filters = viewed is not None or status is not None
     if order_ids:
         workers = await sidebar_memberships(list(order_ids), workers_of=True)
         order_ids = list(dict.fromkeys([*order_ids, *workers]))
@@ -855,8 +929,10 @@ async def _collect_thread_candidates(
             )
             batch_size = len(batch)
             if offset == 0 and order_ids:
-                for start in range(0, len(order_ids), _PINNED_THREADS_BATCH_SIZE):
-                    ids = list(order_ids[start : start + _PINNED_THREADS_BATCH_SIZE])
+                batch_ids = {tid for thread in batch if (tid := _thread_id(thread))}
+                missing_order_ids = [tid for tid in order_ids if tid not in batch_ids]
+                for start in range(0, len(missing_order_ids), _PINNED_THREADS_BATCH_SIZE):
+                    ids = missing_order_ids[start : start + _PINNED_THREADS_BATCH_SIZE]
                     ordered = await THREADS.search(
                         index.ThreadSearch(
                             metadata=metadata_filter,
@@ -906,19 +982,28 @@ async def _collect_thread_candidates(
                 matching_batch.append(thread)
             if hierarchy:
                 new_threads = [
-                    thread for thread in matching_batch if _thread_id(thread) not in root_ids
+                    thread
+                    for thread in matching_batch
+                    if (tid := _thread_id(thread))
+                    and tid not in root_ids
+                    and tid not in checked_summaries
                 ]
-                memberships = await sidebar_memberships(
-                    [str(_thread_id(thread)) for thread in new_threads]
-                )
-                if viewed is not None or status is not None:
+                new_ids = [str(_thread_id(thread)) for thread in new_threads]
+                missing_membership_ids = [
+                    tid for tid in new_ids if tid not in state.checked_memberships
+                ]
+                if missing_membership_ids:
+                    state.memberships.update(await sidebar_memberships(missing_membership_ids))
+                    state.checked_memberships.update(missing_membership_ids)
+                if summary_filters and new_threads:
                     summaries = await _summarize_threads(
                         client, new_threads, viewer_login=viewer_login
                     )
+                    checked_summaries.update(new_ids)
                     matches: set[str] = set()
                     for summary in summaries:
                         thread_id = str(summary["id"])
-                        if membership := memberships.get(thread_id):
+                        if membership := state.memberships.get(thread_id):
                             _attach_task_membership(summary, membership, {})
                         if _summary_matches_filters(
                             summary,
@@ -929,36 +1014,68 @@ async def _collect_thread_candidates(
                             query=None,
                         ):
                             matches.add(thread_id)
+                            state.summaries[thread_id] = summary
                     new_threads = [
                         thread for thread in new_threads if _thread_id(thread) in matches
                     ]
                 parent_ids = {
                     membership.coordinator_thread_id
-                    for membership in memberships.values()
-                    if membership.role == "worker"
-                } - checked_parents
-                readable_parents.update(
-                    await _readable_threads_by_id(
-                        list(parent_ids),
-                        viewer_login or "",
-                        viewer_email,
-                        include_private=include_private,
-                        resolved=resolved,
+                    for thread in new_threads
+                    if (membership := state.memberships.get(str(_thread_id(thread)))) is not None
+                    and membership.role == "worker"
+                } - state.checked_parents
+                if parent_ids:
+                    state.parents.update(
+                        await _readable_threads_by_id(
+                            list(parent_ids),
+                            viewer_login or "",
+                            viewer_email,
+                            include_private=include_private,
+                            resolved=resolved,
+                        )
                     )
-                )
-                checked_parents.update(parent_ids)
+                    state.checked_parents.update(parent_ids)
                 for thread in new_threads:
                     thread_id = str(_thread_id(thread))
-                    membership = memberships.get(thread_id)
+                    membership = state.memberships.get(thread_id)
                     root_ids[thread_id] = (
                         membership.coordinator_thread_id
                         if membership is not None
                         and membership.role == "worker"
-                        and membership.coordinator_thread_id in readable_parents
+                        and membership.coordinator_thread_id in state.parents
                         else thread_id
                     )
                 matching_batch = [
                     thread for thread in matching_batch if _thread_id(thread) in root_ids
+                ]
+            elif summary_filters:
+                new_threads = [
+                    thread
+                    for thread in matching_batch
+                    if (tid := _thread_id(thread)) and tid not in checked_summaries
+                ]
+                if new_threads:
+                    new_ids = [str(_thread_id(thread)) for thread in new_threads]
+                    checked_summaries.update(new_ids)
+                    summaries = await _summarize_threads(
+                        client, new_threads, viewer_login=viewer_login
+                    )
+                    memberships = await sidebar_memberships(
+                        [str(summary["id"]) for summary in summaries]
+                    )
+                    _attach_flat_task_memberships(summaries, memberships)
+                    for summary in summaries:
+                        if _summary_matches_filters(
+                            summary,
+                            resolved=resolved,
+                            viewed=viewed,
+                            source=source,
+                            status=status,
+                            query=query,
+                        ):
+                            state.summaries[str(summary["id"])] = summary
+                matching_batch = [
+                    thread for thread in matching_batch if _thread_id(thread) in state.summaries
                 ]
             for thread in matching_batch:
                 thread_id = str(_thread_id(thread))
@@ -969,7 +1086,7 @@ async def _collect_thread_candidates(
             if target_per_search is not None and len(matched_for_search) >= target_per_search:
                 break
             offset += batch_limit
-            if not hierarchy or viewed is None and status is None:
+            if not summary_filters:
                 batch_limit = min(batch_limit * 2, 1000)
     return sorted(
         seen.values(),
@@ -1241,7 +1358,12 @@ async def list_dashboard_threads_page(
     safe_offset = max(offset, 0)
     safe_limit = min(max(limit, 1), 100)
     summary_filters = viewed is not None or status is not None
-    target = None if summary_filters and not hierarchy else safe_offset + safe_limit + 1
+    # Text searches scan in relevance order while flat responses sort by timestamp,
+    # so only early-exit when scan order matches response order.
+    target = (
+        None if summary_filters and not hierarchy and bool(query) else safe_offset + safe_limit + 1
+    )
+    collected = _CollectedCandidates()
 
     candidates = await _collect_thread_candidates(
         client,
@@ -1269,6 +1391,7 @@ async def list_dashboard_threads_page(
         project=project,
         filing=filing,
         order_ids=order_ids,
+        collected=collected,
     )
     candidates.sort(
         key=lambda thread: order.rank(
@@ -1290,6 +1413,7 @@ async def list_dashboard_threads_page(
             include_private=include_private,
             sort_by=sort_by,
             order=order,
+            collected=collected,
             matches_metadata=lambda thread: (
                 _metadata_matches_filters(
                     _thread_metadata(thread),
@@ -1313,25 +1437,10 @@ async def list_dashboard_threads_page(
         )
 
     if summary_filters:
-        summaries = await _summarize_threads(
-            client,
-            candidates,
-            viewer_login=login,
-        )
-        _attach_flat_task_memberships(
-            summaries, await sidebar_memberships([str(summary["id"]) for summary in summaries])
-        )
         filtered = [
-            summary
-            for summary in summaries
-            if _summary_matches_filters(
-                summary,
-                resolved=resolved,
-                viewed=viewed,
-                source=source,
-                status=status,
-                query=query,
-            )
+            collected.summaries[thread_id]
+            for thread in candidates
+            if (thread_id := _thread_id(thread)) in collected.summaries
         ]
         summary_sort_field = "createdAt" if sort_by == "created_at" else "updatedAt"
         filtered.sort(key=lambda item: item.get(summary_sort_field, 0), reverse=True)

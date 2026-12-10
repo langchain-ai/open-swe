@@ -82,9 +82,22 @@ class KnownWork:
         self.workers = workers
 
     @classmethod
-    async def read(cls, thread_ids: Sequence[str]) -> Self:
+    async def read(
+        cls,
+        thread_ids: Sequence[str],
+        *,
+        preloaded_threads: Mapping[str, IndexedThread] | None = None,
+    ) -> Self:
         """The records, messages and workers of ``thread_ids``, with their workers' messages."""
-        threads = await THREADS.get_many(thread_ids)
+        unique = list(dict.fromkeys(thread_ids))
+        threads: dict[str, IndexedThread] = (
+            {tid: preloaded_threads[tid] for tid in unique if tid in preloaded_threads}
+            if preloaded_threads
+            else {}
+        )
+        missing = [tid for tid in unique if tid not in threads]
+        if missing:
+            threads.update(await THREADS.get_many(missing))
         covered = list(threads)
         if not covered:
             return cls(threads, pending=(), queued=(), workers={})
@@ -235,14 +248,34 @@ class RoutedWork:
         return await self._active(thread, None)
 
     async def _active(self, thread: IndexedThread, known: KnownWork | None) -> bool:
-        run = await RUNTIMES.runs_on(thread.runtime).latest_run(self.thread_id)
-        if run is not None and run.active:
+        if known is not None and (
+            self.thread_id in known.pending or self.thread_id in known.queued
+        ):
             return True
-        answered = run is not None and thread.metadata.get(ANSWERED_RUN_KEY) == run.run_id
-        if thread.metadata.get(RUNNING_BACKGROUND_TASKS_KEY) and not answered:
-            return True
+        metadata = thread.metadata
+        latest_status = metadata.get("latest_run_status")
+        settled = (
+            known is not None
+            and getattr(thread, "status", None) not in (None, "busy")
+            and isinstance(latest_status, str)
+            and latest_status not in {"pending", "running"}
+        )
+        if settled and metadata.get(RUNNING_BACKGROUND_TASKS_KEY):
+            latest_run_id = metadata.get("latest_run_id")
+            if isinstance(latest_run_id, str):
+                if metadata.get(ANSWERED_RUN_KEY) != latest_run_id:
+                    return True
+            else:
+                settled = False
+        if not settled:
+            run = await RUNTIMES.runs_on(thread.runtime).latest_run(self.thread_id)
+            if run is not None and run.active:
+                return True
+            answered = run is not None and metadata.get(ANSWERED_RUN_KEY) == run.run_id
+            if metadata.get(RUNNING_BACKGROUND_TASKS_KEY) and not answered:
+                return True
         if known is not None:
-            return self.thread_id in known.pending or self.thread_id in known.queued
+            return False
         async with postgres.session() as session:
             if await TaskMessage.pending_threads([self.thread_id], session=session):
                 return True
@@ -254,12 +287,15 @@ class RoutedWork:
         thread_ids: Sequence[str],
         *,
         metadata_by_id: Mapping[str, Mapping[str, object]] | None = None,
+        children: Mapping[str, SidebarTaskMembership] | None = None,
+        preloaded_threads: Mapping[str, IndexedThread] | None = None,
     ) -> dict[str, bool]:
         """Batch the sidebar's initial local reads before traversing live routed work."""
         if not thread_ids:
             return {}
         async with postgres.session() as session:
-            children = await sidebar_memberships(thread_ids, workers_of=True, session=session)
+            if children is None:
+                children = await sidebar_memberships(thread_ids, workers_of=True, session=session)
             pending = await TaskMessage.pending_threads([*thread_ids, *children], session=session)
         by_parent: dict[str, list[SidebarTaskMembership]] = {}
         for child in children.values():
@@ -269,7 +305,8 @@ class RoutedWork:
                 child.thread_id
                 for child in children.values()
                 if not child.cancelled and not child.launch_error
-            ]
+            ],
+            preloaded_threads=preloaded_threads,
         )
         reads = asyncio.Semaphore(_WORKER_READS)
         active: dict[str, bool] = {}
