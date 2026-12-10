@@ -867,7 +867,7 @@ class QueueRecovery:
                 tool
                 for tool in tools
                 if (tool.metadata or {}).get("mcp_tool_name")
-                == "homebase_bot_flaky_tests_quarantine"
+                == "homebase_prod_bot_flaky_tests_quarantine"
             ]
             if len(matches) != 1:
                 raise ValueError(

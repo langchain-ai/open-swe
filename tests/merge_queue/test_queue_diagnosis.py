@@ -177,8 +177,8 @@ class TestRecoveryQuarantine:
         )
         result = {"quarantined_test_identity_ids": ids}
         prod = Mock()
-        prod.name = "mcp_lmt_homebase_bot_flaky_tests_quarantine"
-        prod.metadata = {"mcp_tool_name": "homebase_bot_flaky_tests_quarantine"}
+        prod.name = "mcp_lmt_homebase_prod_bot_flaky_tests_quarantine"
+        prod.metadata = {"mcp_tool_name": "homebase_prod_bot_flaky_tests_quarantine"}
         prod.ainvoke = AsyncMock(
             return_value=ToolMessage(
                 content=json.dumps(result),
@@ -187,8 +187,8 @@ class TestRecoveryQuarantine:
             )
         )
         dev = Mock()
-        dev.name = "mcp_lmt_homebase_dev_flaky_tests_quarantine"
-        dev.metadata = {"mcp_tool_name": "homebase_dev_flaky_tests_quarantine"}
+        dev.name = "mcp_lmt_homebase_dev_bot_flaky_tests_quarantine"
+        dev.metadata = {"mcp_tool_name": "homebase_dev_bot_flaky_tests_quarantine"}
         dev.ainvoke = AsyncMock()
         monkeypatch.setattr(
             diagnosis,
