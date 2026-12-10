@@ -325,53 +325,52 @@ async def test_ask_follow_up_after_human_needs_more_confidence(
 
 
 @pytest.mark.parametrize(
-    ("message", "allowed"),
+    ("text", "mimetype", "choice", "allowed"),
     [
-        ({"files": [{"mimetype": "image/png"}]}, True),
-        ({"files": [{"mimetype": "application/pdf"}]}, True),
-        ({"attachments": [{"is_share": True, "text": "forwarded"}]}, True),
-        (
-            {
-                "attachments": [
-                    {"from_url": "https://example.com", "image_url": "https://example.com/a.png"}
-                ]
-            },
-            False,
-        ),
-        ({"files": [], "attachments": []}, False),
+        ("", "image/png", "do_nothing", False),
+        ("", "text/html", "do_nothing", False),
+        ("Robin, can you investigate this regression?", "image/png", "follow_up_only", True),
     ],
+    ids=["screenshot-only", "html-only", "addressed-request"],
 )
-async def test_ask_attachments_bypass_jev(
-    monkeypatch: pytest.MonkeyPatch, message: JsonObject, allowed: bool
+async def test_untagged_file_shares_follow_channel_intent(
+    monkeypatch: pytest.MonkeyPatch, text: str, mimetype: str, choice: str, allowed: bool
 ) -> None:
-    async def channel_prompt(_channel_id: str) -> str | None:
-        return ""
+    monkeypatch.setattr(ask_messages.INTEGRATIONS, "channel_prompt", AsyncMock(return_value=""))
+    monkeypatch.setattr(ask_messages.SlackChannel, "load", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        ask_messages,
+        "fetch_slack_thread_messages",
+        AsyncMock(
+            return_value=[
+                {
+                    "ts": "2.0",
+                    "subtype": "file_share",
+                    "text": text,
+                    "files": [
+                        {"mimetype": mimetype, "url_private": "https://files.slack.com/private"}
+                    ],
+                }
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        ask_messages.common,
+        "resolve_slack_channel_context",
+        AsyncMock(return_value=SlackChannelContext(name="help")),
+    )
 
-    async def fetch(_channel_id: str, _thread_ts: str) -> list[dict[str, object]]:
-        return [
-            {"ts": "1.0", "files": [{"mimetype": "image/png"}]},
-            {"ts": "2.0", "text": "see this", **message},
-        ]
+    async def ask(transcript: str, **_kwargs: object) -> ClassifierResponse:
+        assert mimetype in transcript
+        assert "https://files.slack.com/private" not in transcript
+        return _jev_answer(choice, None)
 
-    async def channel_context(_channel_id: str) -> SlackChannelContext:
-        return SlackChannelContext(name="help")
-
-    classified: list[bool] = []
-
-    async def ask(*_args: object, **_kwargs: object) -> ClassifierResponse:
-        classified.append(True)
-        return _jev_answer("do_nothing", None)
-
-    monkeypatch.setattr(ask_messages.INTEGRATIONS, "channel_prompt", channel_prompt)
-    monkeypatch.setattr(ask_messages, "fetch_slack_thread_messages", fetch)
-    monkeypatch.setattr(ask_messages.common, "resolve_slack_channel_context", channel_context)
     monkeypatch.setattr(ask_messages, "JEV", SimpleNamespace(ask=ask))
 
     assert (
-        await AskChannelMessage.for_robin(channel_id="C1", thread_ts="1.0", message_ts="2.0")
+        await AskChannelMessage.for_robin(channel_id="C1", thread_ts="2.0", message_ts="2.0")
         is allowed
     )
-    assert bool(classified) is not allowed
 
 
 @pytest.mark.parametrize(

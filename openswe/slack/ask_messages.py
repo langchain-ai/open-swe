@@ -123,8 +123,6 @@ class AskChannelMessage:
             messages = await cls._messages(channel_id, thread_ts, message_ts)
             if not messages:
                 return judgment(reason=JudgmentReason.UNREADABLE, answered=True)
-            if messages[-1].has_attachment:
-                return judgment(reason=JudgmentReason.ATTACHMENT, answered=True)
             channel = await common.resolve_slack_channel_context(channel_id)
             user_ids = [m.user for m in messages if m.user]
             names = await get_slack_user_names(user_ids) if user_ids else {}
@@ -259,6 +257,7 @@ class AskChannelMessage:
             "Robin",
             include_thread_replies=True,
             readable_times=True,
+            include_file_types=True,
         )
 
     @staticmethod
@@ -288,7 +287,6 @@ class JudgmentReason(StrEnum):
     NOT_LISTENING = "not_listening"
     LOOKUP_FAILED = "lookup_failed"
     UNREADABLE = "unreadable"
-    ATTACHMENT = "attachment"
 
 
 @dataclass(frozen=True)

@@ -405,6 +405,7 @@ def format_slack_messages_for_prompt(
     *,
     include_thread_replies: bool = False,
     readable_times: bool = False,
+    include_file_types: bool = False,
 ) -> str:
     """Format Slack messages, including forwarded context, as readable prompt text.
 
@@ -448,6 +449,18 @@ def format_slack_messages_for_prompt(
             else ""
         )
         line = f"{author}{identifier}{replies}: {text}"
+        files = message.get("files")
+        if include_file_types and isinstance(files, list) and files:
+            file_types = [
+                media_type
+                for file in files[:5]
+                if isinstance(file, dict)
+                and isinstance(media_type := file.get("mimetype"), str)
+                and re.fullmatch(
+                    r"[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,63}/[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,63}", media_type
+                )
+            ]
+            line += f" [uploaded files: {', '.join(file_types) or 'type unavailable'}]"
         if forwarded:
             line += f"\n{forwarded}"
         lines.append(line)
