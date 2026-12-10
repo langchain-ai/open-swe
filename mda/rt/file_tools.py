@@ -22,6 +22,7 @@ import random
 import re
 import shlex
 import time
+import uuid
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from functools import partial, wraps
 from time import monotonic
@@ -29,12 +30,13 @@ from typing import Final
 
 from deepagents.middleware.filesystem import FilesystemMiddleware
 from langchain.agents.middleware import AgentMiddleware
-from langchain.agents.middleware.types import ModelRequest, ModelResponse
+from langchain.agents.middleware.types import AgentState, ModelRequest, ModelResponse
 from langchain.tools import ToolRuntime
 from langchain_core.messages import ToolCall, ToolMessage
 from langchain_core.tools import BaseTool, StructuredTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.prebuilt.tool_node import ToolCallRequest
+from langgraph.runtime import Runtime
 from langgraph.types import Command
 from langsmith import get_current_run_tree, trace, tracing_context
 from langsmith.sandbox import SandboxRetryableConnectionError
@@ -44,8 +46,9 @@ from runtime_api.endpoint import call
 from runtime_api.operations import CHECK_SHELL, ShellCheck
 
 from rt.auto_review import PATH_ARGUMENTS
-from rt.backend import OpenSweBackend, namespace
+from rt.backend import OpenSweBackend, harness_message, namespace
 from rt.git_evidence import OBSERVED_TOOLS, turn_git
+from rt.input_messages import Fields
 from rt.memory_policy import MemoryPolicy
 from rt.middleware import reported
 from rt.prompts import prompt
@@ -71,6 +74,8 @@ _GUARDED_SHELLS: Final = 3
 # The guards read a command as the shell splits it, with its quotes and escapes gone,
 # and the shell joins a line it continues.
 _QUOTING: Final = re.compile(r"\\\n|[\"'\\]")
+# Names the message that tells the agent what the new sandbox's checkout refresh did.
+_CHECKOUT_REFRESH: Final = "checkout-refresh"
 # As the backend's sandbox: the client gives up on a command the sandbox never
 # answers 30 seconds past its own timeout.
 _EXECUTE_GRACE_SECONDS: Final = 30
@@ -206,6 +211,31 @@ class FileToolsMiddleware(AgentMiddleware):
             description=template.description,
             args_schema=convert_to_openai_tool(template)["function"]["parameters"],
         )
+
+    async def abefore_model(
+        self,
+        state: AgentState,  # noqa: ARG002
+        runtime: Runtime,  # noqa: ARG002
+    ) -> dict[str, object] | None:
+        """Tell the agent, once, what bringing the new sandbox's checkouts up to date did."""
+        # A subagent shares the run's setup but not the agent's conversation: leave the
+        # report for the agent's next model call.
+        if namespace():
+            return None
+        report = sandbox_setup(self._backend.run).refresh_report()
+        if not report:
+            return None
+        note = harness_message(
+            Fields(
+                {
+                    "instructions": prompt("runs/checkout-refresh"),
+                    "checkouts": "\n".join(report),
+                }
+            ).element("dynamic-context", {"kind": "run", "id": _CHECKOUT_REFRESH}),
+            message_id=f"{_CHECKOUT_REFRESH}:{uuid.uuid4()}",
+            source=_CHECKOUT_REFRESH,
+        )
+        return {"messages": [note]}
 
     async def awrap_model_call(
         self,
@@ -547,11 +577,12 @@ class FileToolsMiddleware(AgentMiddleware):
         return request.override(tool_call={**request.tool_call, "args": arguments})
 
     async def _observed(self, request: ToolCallRequest, handler: Handler) -> ToolMessage | Command:
-        """``handler`` once the sandbox has booted; when the call may change a checkout, once the
-        sandbox is ready and the turn's starting fingerprint taken."""
+        """``handler`` once the sandbox has booted, and has brought its checkouts up to date if
+        it does; when the call may change a checkout, once the sandbox is ready and the turn's
+        starting fingerprint taken."""
         setup = sandbox_setup(self._backend.run)
         if request.tool_call["name"] not in OBSERVED_TOOLS:
-            await setup.booted()
+            await (setup.done() if setup.refreshes else setup.booted())
             return await handler(request)
         await setup.done()
         git = turn_git(self._backend.run)

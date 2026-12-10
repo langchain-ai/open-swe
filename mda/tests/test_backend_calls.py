@@ -2768,6 +2768,42 @@ async def test_execute_searches_through_the_shell_where_grep_and_glob_are_exclud
             assert description == original
 
 
+async def test_the_agent_is_told_once_what_the_new_sandboxs_checkout_refresh_did(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from deepagents.backends.protocol import SandboxBackendProtocol
+    from rt.backend import subagent_of
+    from rt.sandbox_setup import sandbox_setup
+    from runtime_api.sandbox_setup import GitIdentity
+
+    monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
+    backend = _run_backend()
+    files = FileToolsMiddleware(backend, 300)
+    sandbox = MagicMock(spec=SandboxBackendProtocol)
+    sandbox.aexecute = AsyncMock(
+        side_effect=[
+            MagicMock(exit_code=0, output=""),
+            MagicMock(exit_code=0, output="org/repo: skipped, uncommitted changes\n"),
+        ]
+    )
+    setup = sandbox_setup(backend.run)
+    setup.start(sandbox, GitIdentity(name="Test", email="test@example.com"), refresh=["org/repo"])
+
+    await setup.done()
+    # A subagent's model call leaves the report for the agent's.
+    with subagent_of("task-1"):
+        assert await files.abefore_model({"messages": []}, MagicMock()) is None
+    update = await files.abefore_model({"messages": []}, MagicMock())
+
+    assert update is not None
+    messages = update["messages"]
+    assert isinstance(messages, list)
+    [note] = messages
+    assert '<dynamic-context kind="run" id="checkout-refresh">' in note.text
+    assert "org/repo: skipped, uncommitted changes" in note.text
+    assert await files.abefore_model({"messages": [note]}, MagicMock()) is None
+
+
 @pytest.mark.parametrize(
     ("operations", "excluded", "disabled", "subagent", "expected"),
     [

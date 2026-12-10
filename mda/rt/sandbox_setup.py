@@ -17,7 +17,8 @@ as it is, and never replaces a file the checkout ignores. Its status read
 (``REFRESH_STATUS_SECONDS``) and fetch (``REFRESH_FETCH_SECONDS``) are each bounded, and one
 that fails or times out only leaves its checkout as the image had it; the whole refresh leaves
 a fast-forward it starts time to finish. What it did goes on the turn's trace
-(``robin_checkout_refresh``).
+(``robin_checkout_refresh``) and, once, to the agent (``refresh_report``). Every sandbox call
+waits for an in-progress refresh, so no call reads a checkout that is about to move.
 """
 
 import asyncio
@@ -94,6 +95,8 @@ class SandboxSetup:
     def __init__(self) -> None:
         self._booted: asyncio.Future[Boot] | None = None
         self._ready: asyncio.Task[None] | None = None
+        self._refreshes = False
+        self._report: list[str] | None = None
 
     @staticmethod
     def command(identity: GitIdentity) -> str:
@@ -142,7 +145,21 @@ class SandboxSetup:
         if skip_setup:
             self._ready = None
             return
+        self._refreshes = bool(refresh)
         self._ready = asyncio.ensure_future(self._setup(files, identity, refresh, record))
+
+    @property
+    def refreshes(self) -> bool:
+        """Whether the readying brings checkouts up to date, so a read waits for it."""
+        return self._refreshes
+
+    def refresh_report(self) -> list[str] | None:
+        """What the finished refresh did, a line per repository, the first time it is asked;
+        otherwise None."""
+        if self._ready is None or not self._ready.done():
+            return None
+        report, self._report = self._report, None
+        return report
 
     async def booted(self) -> None:
         """Wait for the sandbox to boot; raise ``SandboxUnavailableError`` with why it could not."""
@@ -198,13 +215,14 @@ class SandboxSetup:
             logger.warning("Could not refresh the sandbox's checkouts", exc_info=True)
             if record is not None:
                 record({"robin_checkout_refresh": ["failed"]})
+            self._report = [f"{repo.lower()}: skipped, refresh failed" for repo in repos]
             return
+        prefixes = tuple(f"{repo.lower()}: " for repo in repos)
+        outcomes = [line for line in result.output.splitlines() if line.startswith(prefixes)]
+        self._report = outcomes
         if record is not None:
-            prefixes = tuple(f"{repo.lower()}: " for repo in repos)
-            outcomes: list[JsonValue] = [
-                line for line in result.output.splitlines() if line.startswith(prefixes)
-            ]
-            record({"robin_checkout_refresh": outcomes})
+            traced: list[JsonValue] = list(outcomes)
+            record({"robin_checkout_refresh": traced})
         logger.info(
             "Brought the sandbox's checkouts up to date where it was safe",
             extra={"exit_code": result.exit_code, "output": result.output[-500:]},

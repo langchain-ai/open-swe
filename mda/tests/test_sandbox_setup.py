@@ -1,8 +1,17 @@
+import asyncio
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Final
+from unittest.mock import MagicMock
 
 from deepagents.backends.local_shell import LocalShellBackend
-from rt.sandbox_setup import SandboxSetup
+from deepagents.backends.protocol import SandboxBackendProtocol
+from pydantic import JsonValue
+from rt.sandbox_setup import Boot, SandboxSetup
+from runtime_api.sandbox_setup import GitIdentity
+
+_IDENTITY: Final = GitIdentity(name="Test", email="test@example.com")
 
 
 def _git(*args: str) -> str:
@@ -98,6 +107,62 @@ async def test_a_new_sandbox_fast_forwards_only_a_clean_default_branch_of_the_th
         "org/ignored: skipped, cannot fast-forward main",
         "org/absent: skipped, no checkout",
     ]
+
+
+def _sandbox(refresh: object) -> MagicMock:
+    """A booted sandbox whose readying succeeds and whose refresh answers ``refresh``."""
+    sandbox = MagicMock(spec=SandboxBackendProtocol)
+
+    async def execute(command: str, timeout: int | None = None) -> object:  # noqa: ARG001
+        if "refresh()" not in command:
+            return MagicMock(exit_code=0, output="")
+        if isinstance(refresh, BaseException):
+            raise refresh
+        return MagicMock(exit_code=0, output=refresh)
+
+    sandbox.aexecute.side_effect = execute
+    return sandbox
+
+
+async def test_the_agent_hears_once_what_the_refresh_did_and_reads_wait_for_it() -> None:
+    gate = asyncio.Event()
+    sandbox = _sandbox("org/repo: main at b2, was a1\nnoise\n")
+    setup = SandboxSetup()
+    traced: list[Mapping[str, JsonValue]] = []
+
+    async def boot() -> Boot:
+        await gate.wait()
+        return MagicMock(error=None)
+
+    setup.start(sandbox, _IDENTITY, boot, refresh=["Org/Repo"], record=traced.append)
+
+    # A read waits for the refresh, and the agent hears nothing before it ends.
+    assert setup.refreshes
+    assert setup.refresh_report() is None
+    gate.set()
+    await setup.done()
+    assert setup.refresh_report() == ["org/repo: main at b2, was a1"]
+    assert setup.refresh_report() is None
+    assert traced == [{"robin_checkout_refresh": ["org/repo: main at b2, was a1"]}]
+
+
+async def test_a_failed_refresh_tells_the_agent_its_checkouts_were_left() -> None:
+    setup = SandboxSetup()
+    setup.start(_sandbox(TimeoutError()), _IDENTITY, refresh=["org/repo"])
+
+    await setup.done()
+
+    assert setup.refresh_report() == ["org/repo: skipped, refresh failed"]
+
+
+async def test_a_sandbox_without_a_refresh_tells_the_agent_nothing() -> None:
+    setup = SandboxSetup()
+    setup.start(_sandbox(""), _IDENTITY)
+
+    await setup.done()
+
+    assert not setup.refreshes
+    assert setup.refresh_report() is None
 
 
 async def test_a_refresh_skips_untracked_files_and_says_when_a_step_ran_out_of_time(
