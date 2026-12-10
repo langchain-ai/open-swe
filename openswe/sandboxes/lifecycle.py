@@ -39,6 +39,7 @@ from openswe.sandboxes.errors import (
     SandboxUnreachableError,
 )
 from openswe.sandboxes.paths import declared_work_dir, remember_work_dir
+from openswe.sandboxes.personal_access import personal_thread
 from openswe.sandboxes.providers.langsmith import (
     LangSmithCreateOptions,
     get_sandbox_proxy_config,
@@ -73,13 +74,20 @@ class SandboxCredentialPolicy:
 
     metadata: ThreadMetadata
 
-    async def allows_github(self) -> bool:
+    async def external(self) -> bool:
+        """Whether the sandbox is one someone brought, which keeps its own proxy config and
+        never carries Robin's GitHub credentials."""
         if self.metadata.sandbox_owner == "external":
-            return False
+            return True
         if self.metadata.task_id is not None and self.metadata.sandbox_host_thread_id:
             host = await get_sandbox_metadata(self.metadata.sandbox_host_thread_id)
             if host.get("sandbox_owner") == "external":
-                return False
+                return True
+        return False
+
+    async def allows_github(self) -> bool:
+        if await self.external():
+            return False
         if self.metadata.owner_type != "user":
             return True
         owner = await self.metadata.owner()
@@ -110,8 +118,15 @@ class SandboxCredentialPolicy:
         """Whether requests from ``thread_id``'s sandbox to GitHub carry a token
         (``proxy_token``): the thread may use GitHub, and its scope names the whole
         installation or some repository a recent lookup did not find missing from it. Worked
-        out without minting one; when the lookup cannot be read, a token is assumed."""
-        if not await cls(ThreadMetadata.model_validate(metadata)).allows_github():
+        out without minting one; when the lookup cannot be read, a token is assumed. A private
+        thread's requests carry its owner's own token where they have linked GitHub, as it is
+        now, not when the thread was made (``personal_thread``)."""
+        policy = cls(ThreadMetadata.model_validate(metadata))
+        if personal_thread(metadata):
+            return not await policy.external() and bool(
+                (await policy.metadata.owner()).github_login
+            )
+        if not await policy.allows_github():
             return False
         repositories, _permissions = await _thread_proxy_scope(thread_id, metadata)
         if repositories is None:

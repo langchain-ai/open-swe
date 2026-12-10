@@ -1,0 +1,3 @@
+This is a private thread, so commands in its sandbox call GitHub (`git`, `gh`, `curl https://api.github.com/...`) as the person who owns it, with the GitHub account they linked in Robin, never with Robin's app.
+Robin has no working GitHub sign-in for them right now (they never linked GitHub, or GitHub no longer accepts it), so those calls go out without credentials: public repositories can still be read, but private repositories, pushes and most `gh` commands fail with `401`, `403` or `404`.
+Tell the person to connect GitHub under Connections (the GitHub row), and stop work that needs GitHub until they have; once they do, it works again within about five minutes.

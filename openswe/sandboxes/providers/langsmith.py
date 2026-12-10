@@ -492,6 +492,43 @@ class LiveSandboxProxy:
     async def write(self, client: httpx2.AsyncClient, proxy_config: dict[str, JsonValue]) -> None:
         await _patch_sandbox(client, self.url, {"proxy_config": proxy_config}, self.api, self.name)
 
+    @classmethod
+    async def reapply(cls, name: str) -> bool:
+        """Write running sandbox ``name``'s proxy config back to it as it is, which makes
+        LangSmith's proxy drop the answers it keeps from the config's callbacks, so the next
+        request asks them again; whether it was written. Not without a LangSmith API key, for
+        a sandbox that isn't running (its proxy keeps nothing), or for one without callbacks.
+
+        LangSmith hides a secret header's value when it answers and keeps the stored one when
+        a write leaves it hidden, so the config goes back unchanged."""
+        api = SandboxAPI.from_env()
+        if not api.api_key:
+            logger.info("No LangSmith API key to rewrite a sandbox's proxy config with")
+            return False
+        live = cls(api, name)
+        async with httpx2.AsyncClient(
+            transport=pooled_transport(), timeout=PROXY_CONFIG_TIMEOUT_SECONDS
+        ) as client:
+            sandbox = await live.live(client)
+            proxy_config = sandbox.get("proxy_config")
+            if (
+                sandbox.get("status") != "ready"
+                or not isinstance(proxy_config, dict)
+                or not proxy_config.get("callbacks")
+            ):
+                logger.info(
+                    "Not rewriting a sandbox's proxy config",
+                    extra={
+                        "sandbox_id": name,
+                        "status": sandbox.get("status"),
+                        "has_callbacks": isinstance(proxy_config, dict)
+                        and bool(proxy_config.get("callbacks")),
+                    },
+                )
+                return False
+            await live.write(client, proxy_config)
+        return True
+
 
 async def configure_sandbox_proxy(
     sandbox_name: str,

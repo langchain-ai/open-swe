@@ -63,6 +63,7 @@ from openswe.jobs import queue
 from openswe.prompts import prompt
 from openswe.run_auth import RunPerson
 from openswe.run_config import AutomationSlackReply, RunConfig
+from openswe.sandboxes.personal_access import AUTOMATION_INPUT_KEY, CREATOR_INPUT
 from openswe.schedules.policy import AutomationPolicy
 from openswe.slack.channels import SlackChannel
 from openswe.slack.payloads import SlackChannelContext, SlackEvent, SlackEventEnvelope
@@ -1327,6 +1328,10 @@ async def _launch_agent_schedule_record(
         run_config["configurable"]["automation_slack_reply"] = slack_reply.model_dump(mode="json")
     if token_repositories is not None:
         metadata[GITHUB_TOKEN_REPOSITORIES_KEY] = token_repositories
+    if prompt is None and slack_reply is None and token_repositories is None:
+        # Its schedule or *Run now* started it, on the creator's own saved prompt: no event
+        # put anyone else's words in, so a personal one's sandbox may act as its creator.
+        metadata[AUTOMATION_INPUT_KEY] = CREATOR_INPUT
     if admin_thread:
         metadata["system_authorization"] = {
             "schedule_id": schedule_id,

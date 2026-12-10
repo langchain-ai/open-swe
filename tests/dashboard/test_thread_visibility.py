@@ -446,6 +446,22 @@ async def test_owner_can_publish_thread_without_retaining_admin_capabilities(
     assert shared["sandbox_id"] == "sbx"
 
 
+async def test_sharing_has_the_threads_sandbox_drop_its_owners_github(private_thread, monkeypatch):
+    """The sandbox called GitHub as its owner, and LangSmith's proxy keeps that answer for
+    minutes: sharing has it ask again before anyone else can steer the thread."""
+    thread, _client = private_thread
+    thread["metadata"]["sandbox_id"] = "sbx"
+    refresh = AsyncMock()
+    monkeypatch.setattr(handlers, "refresh_sandbox_identity", refresh)
+
+    await handlers.share_thread("private-thread", "alice")
+
+    refresh.assert_awaited_once()
+    assert refresh.await_args is not None
+    thread_id, metadata = refresh.await_args.args
+    assert thread_id == "private-thread" and metadata["sandbox_id"] == "sbx"
+
+
 async def test_sharing_deletes_the_threads_browser(private_thread, monkeypatch):
     thread, client = private_thread
     thread["metadata"]["browser"] = {"browser": "browser-1"}

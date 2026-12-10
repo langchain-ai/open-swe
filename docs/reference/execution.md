@@ -87,6 +87,14 @@ Unknown repository visibility also causes repository-scoped access.
 Reviewer and review-scout sandboxes explicitly scope tokens to the repository being examined.
 Member-started coding threads and global image builders normally use installation-wide access.
 
+A private thread's sandbox is the exception: it calls GitHub as the thread's owner, with the account they linked in Robin, never with Robin's app.
+That is a GitHub App user token, so it reaches what both the person and Robin's app can: the person's own permissions in organizations where Robin's app is installed, plus public repositories.
+It doesn't reach a private repository in an organization without the app.
+Its calls spend that person's GitHub quota rather than the sandbox GitHub budget.
+When the person has no working GitHub sign-in (never linked, or GitHub now refuses it and it can't be refreshed), the calls go without credentials and the thread is told, at most hourly, to have them connect GitHub under Connections.
+Sharing the thread makes its running sandbox ask again at once, so the workspace's runs get Robin's app token instead.
+Personal automations, though private to their creator, run on what others write and keep Robin's app token and their trigger's repository scope.
+
 Bindings, private-thread visibility, and narrow tokens do not hide source already captured in an image.
 Only preload repositories every admitted user is trusted to read.
 Separate trust groups need separate deployments, GitHub App installations, and appropriately restricted images.

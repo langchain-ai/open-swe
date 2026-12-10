@@ -35,6 +35,7 @@ from openswe.sandboxes.proxy_callback import SandboxProxyCallback
 from openswe.sandboxes.proxy_callback_routes import ProxyCallbackAnswer, ProxyCallbackDenial, router
 from openswe.sandboxes.tool_access import PROXY_CALLBACK_PATH
 from openswe.threads import index
+from tests.conftest import LangSmithUsers
 
 pytestmark = pytest.mark.usefixtures("registry_db")
 
@@ -267,6 +268,148 @@ async def _call(signer: _Signer, path: str = "/repos/acme/api/pulls") -> int:
 
 async def _notes(thread_id: str) -> list[str]:
     return [str(queued.content) for queued in await QueuedMessage.for_thread(thread_id)]
+
+
+async def test_a_private_threads_sandbox_uses_only_its_owners_own_github(
+    signer: _Signer,
+    minted: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    langsmith_users: LangSmithUsers,
+) -> None:
+    """On GitHub, a private thread's sandbox is always its owner's own account, the one they
+    linked in Robin, outside Robin's app and its budget. Without a working sign-in its calls
+    go without credentials, never Robin's token, and the thread is told once to have its
+    owner reconnect."""
+    _budget(monkeypatch, "enforce", per_hour=1)
+    linked: dict[str, str | None] = {"value": "ghu_linked"}
+    own = AsyncMock(side_effect=lambda _person: linked["value"])
+    monkeypatch.setattr(proxy_callback, "own_github_token", own)
+    owner = langsmith_users.add("octocat")
+    thread_id = await _thread(
+        "box-1",
+        owner_type="user",
+        owner_user_id=str(owner.id),
+        visibility="private",
+        github_token_repositories=["elsewhere/repo"],
+    )
+    api = _body("api.github.com", path="/repos/elsewhere/repo/pulls")
+    git = _body("github.com", path="/elsewhere/repo.git/info/refs")
+
+    async def headers(body: bytes) -> dict[str, str]:
+        return (await SandboxProxyCallback.answer(body, signer.sign(body))).headers
+
+    for _ in range(3):
+        assert await headers(api) == {"Authorization": "Bearer ghu_linked"}
+    assert (await headers(git))["Authorization"].startswith("Basic ")
+    assert own.await_args is not None and own.await_args.args[0].id == owner.id
+    assert (await SandboxGitHubCalls.window(thread_id)).total == 0
+
+    linked["value"] = None
+    assert await headers(api) == {}
+    assert await headers(git) == {}
+    minted.assert_not_awaited()
+    notes = await _notes(thread_id)
+    assert len(notes) == 1
+    assert "connect GitHub under Connections" in notes[0]
+
+
+async def test_a_personal_automation_keeps_robins_scoped_app_token(
+    signer: _Signer,
+    minted: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    langsmith_users: LangSmithUsers,
+) -> None:
+    """A personal automation is private to its creator but runs on what others write (an
+    issue's author, a commenter), so its sandbox keeps Robin's app token, narrowed to the
+    repository its trigger recorded, and never gets its creator's own."""
+    own = AsyncMock(return_value="ghu_creator")
+    monkeypatch.setattr(proxy_callback, "own_github_token", own)
+    creator = langsmith_users.add("octocat")
+    await _thread(
+        "box-1",
+        owner_type="user",
+        owner_user_id=str(creator.id),
+        automation_creator_user_id=str(creator.id),
+        thread_category="automation",
+        source="schedule",
+        visibility="private",
+        github_token_repositories=["acme/public-issues"],
+    )
+    body = _body("api.github.com", path="/repos/acme/public-issues/issues")
+
+    answer = await SandboxProxyCallback.answer(body, signer.sign(body))
+
+    assert answer.headers == {"Authorization": "Bearer scoped-token"}
+    own.assert_not_awaited()
+    assert minted.await_args is not None
+    assert minted.await_args.kwargs["repositories"] == ["acme/public-issues"]
+
+
+async def test_an_owner_who_links_github_after_starting_a_private_thread_gets_it_there(
+    minted: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    langsmith_users: LangSmithUsers,
+) -> None:
+    """A thread started before its owner linked GitHub records them as ``user:<id>``. Its
+    sandbox uses the account they have linked now, and until they link one the thread is
+    told to connect GitHub."""
+    own = AsyncMock()
+    monkeypatch.setattr(proxy_callback, "own_github_token", own)
+    linked = langsmith_users.add("octocat")
+    unlinked = langsmith_users.add("user:nobody")
+    for person, token in ((linked, "ghu_linked_later"), (unlinked, None)):
+        thread_id = await _thread(
+            f"box-{person.id}",
+            owner_type="user",
+            owner_user_id=str(person.id),
+            owner_login=f"user:{person.id}",
+            visibility="private",
+        )
+        stored = await index.get(thread_id)
+        assert stored is not None
+        reaches = await lifecycle.SandboxCredentialPolicy.reaches_github(thread_id, stored.metadata)
+        sandbox = proxy_callback.CallingSandbox(
+            name=f"box-{person.id}", thread_id=thread_id, metadata=stored.metadata
+        )
+        own.return_value = token
+        answer = await sandbox.headers_for("api.github.com")
+        if token:
+            assert reaches
+            assert answer.headers == {"Authorization": f"Bearer {token}"}
+        else:
+            assert not reaches
+            assert answer.headers == {}
+            notes = await _notes(thread_id)
+            assert len(notes) == 1 and "connect GitHub under Connections" in notes[0]
+    minted.assert_not_awaited()
+
+
+async def test_a_private_threads_sandbox_reaches_github_where_robins_app_is_not_installed(
+    minted: AsyncMock, langsmith_users: LangSmithUsers
+) -> None:
+    """``gh`` in a private thread's sandbox finds its token placeholder for repositories a
+    recent lookup didn't find Robin's app installed on: its owner's token still reads public
+    ones as them. A shared thread's reads those anonymously, and an owner with no linked
+    GitHub account gets none."""
+    await Repository.record_github_ids({"samples/demo": None}, checked_at=datetime.now(UTC))
+    owner = langsmith_users.add("octocat")
+    unlinked = langsmith_users.add("user:nobody")
+    private: dict[str, object] = {
+        "owner_type": "user",
+        "owner_user_id": str(owner.id),
+        "visibility": "private",
+        "github_token_repositories": ["samples/demo"],
+    }
+
+    async def reaches(**metadata: object) -> bool:
+        thread_id = await _thread(f"box-{uuid.uuid4()}", **metadata)
+        stored = await index.get(thread_id)
+        assert stored is not None
+        return await lifecycle.SandboxCredentialPolicy.reaches_github(thread_id, stored.metadata)
+
+    assert await reaches(**private)
+    assert not await reaches(**{**private, "visibility": "public"})
+    assert not await reaches(**{**private, "owner_user_id": str(unlinked.id)})
 
 
 def test_metering_gives_api_calls_a_callback_the_proxy_calls_every_time(

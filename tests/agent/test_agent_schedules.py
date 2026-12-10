@@ -24,6 +24,7 @@ from openswe.database.postgres import transaction
 from openswe.github.token_scope import GITHUB_TOKEN_REPOSITORIES_KEY
 from openswe.jobs import queue
 from openswe.jobs.queue import Job
+from openswe.sandboxes.personal_access import personal_thread
 from openswe.schedules import store as schedules
 from openswe.schedules.store import (
     GitHubTrigger,
@@ -460,6 +461,8 @@ async def test_a_person_without_github_creates_and_runs_a_scheduled_automation(
     assert (await schedules.launch_scheduled_agent_run(created["id"]))["status"] == "started"
     metadata = fake_client.threads.created[0]["metadata"]
     assert metadata["owner_user_id"] == metadata["automation_creator_user_id"] == str(owner.id)
+    # Its schedule started it on the creator's own prompt, so its sandbox may act as them.
+    assert personal_thread(metadata)
     configurable = fake_client.runs.created[0]["config"]["configurable"]
     assert configurable["user_id"] == str(owner.id)
     assert "github_login" not in configurable
@@ -690,6 +693,8 @@ async def test_github_issue_automations_match_the_repo_and_run_the_channels_prom
     assert opening["owner_type"] == "user"
     assert opening["owner_login"] == "alice"
     assert opening["owner_user_id"] == opening["automation_creator_user_id"] == str(owner.id)
+    # An outsider's issue is its input, so its sandbox keeps Robin's scoped app token.
+    assert not personal_thread(opening)
     assert _configurable(run)["github_login"] == "alice"
     assert _configurable(run)["user_email"] == "alice@example.com"
     # The run carries the prompt MDA's channel wrote.
@@ -1190,6 +1195,8 @@ async def test_slack_triggers_fire_on_matching_posts_once_and_within_their_limit
             assert saved["metadata"]["owner_type"] == "user"
             assert saved["metadata"]["visibility"] == "private"
             assert saved["metadata"]["owner_user_id"] == str(owner.id)
+            # A Slack message is its input, so its sandbox keeps Robin's app token.
+            assert not personal_thread(saved["metadata"])
     prompt = fake_client.runs.created[0]["input"]["messages"][-1]["content"]
     assert "#alerts" in prompt and "[FIRING] api latency" in prompt
 

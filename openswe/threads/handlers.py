@@ -22,6 +22,7 @@ from openswe.github.thread_token import invalidate_cached_github_token
 from openswe.message_queue import QueuedMessage, QueuedPreview
 from openswe.review.session import ReviewSession, ReviewSessionMetadata
 from openswe.sandboxes.browsers import ThreadBrowser
+from openswe.sandboxes.personal_access import refresh_sandbox_identity
 from openswe.slack.client import parse_github_pr_url
 from openswe.tasks.store import sidebar_memberships
 from openswe.threads.access import _authorized_thread, _readable_thread_metadata
@@ -399,6 +400,9 @@ async def share_thread(
         logger.warning("Could not share thread", extra={"thread_id": thread_id}, exc_info=True)
         raise HTTPException(502, "failed to share thread") from exc
     await invalidate_cached_github_token(thread_id)
+    # The thread's sandbox called GitHub as its owner, and LangSmith's proxy keeps that
+    # answer for minutes: have it ask again now, so the workspace's runs get Robin's app.
+    await refresh_sandbox_identity(thread_id, metadata)
     if browser is not None:
         await Topic.THREAD_BROWSERS.invalidate(key=thread_id)
     return await _thread_summary(

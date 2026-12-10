@@ -29,11 +29,16 @@ from langsmith.sandbox import (
     SandboxTokenVerifier,
 )
 from pydantic import JsonValue
-from runtime_api.sandbox_proxy import GITHUB_PROXY_RULES
+from runtime_api.sandbox_proxy import GITHUB_PROXY_RULES, GitHubProxyRule
 
 from openswe.dashboard.langsmith_oauth import langsmith_issuer
 from openswe.github.sandbox_budget import METERED_HOST, ProxiedCall, SandboxGitHubBudget
 from openswe.sandboxes.lifecycle import SandboxCredentialPolicy
+from openswe.sandboxes.personal_access import (
+    own_github_token,
+    personal_thread,
+    tell_reconnect_github,
+)
 from openswe.sandboxes.providers.langsmith import sandbox_proxy_config, service_identity_jwks_url
 from openswe.sandboxes.providers.langsmith_api import SandboxAPI
 from openswe.sandboxes.proxy_callback_routes import ProxyCallbackAnswer, ProxyCallbackDenial
@@ -44,6 +49,7 @@ from openswe.sandboxes.tool_access import (
     issue_tool_access,
     tools_base_url,
 )
+from openswe.tasks.schemas import ThreadMetadata
 from openswe.threads.index import ThreadSearch
 from openswe.threads.store import THREADS
 from openswe.utils.dashboard_links import sandbox_api_base_url
@@ -290,8 +296,9 @@ class CallingSandbox:
         ``ProxyCallbackDenial`` (429, with ``Retry-After``) when the budget refuses it, which
         the proxy answers the sandbox's request with.
         It runs before the token is resolved, which can itself spend quota, so a refused call
-        spends none. A call metering cannot count goes through."""
-        if host.lower().rstrip(".") != METERED_HOST:
+        spends none. A call metering cannot count goes through. A private thread's calls
+        spend its owner's own GitHub quota, not Robin's app's, so none of them is counted."""
+        if host.lower().rstrip(".") != METERED_HOST or personal_thread(self.metadata):
             return
         budget = await SandboxGitHubBudget.configured()
         if budget.mode == "off" or not await SandboxCredentialPolicy.reaches_github(
@@ -325,8 +332,9 @@ class CallingSandbox:
 
     async def headers_for(self, host: str) -> ProxyCallbackAnswer:
         """The headers a request to ``host`` from this sandbox carries: the thread's tool
-        channel capability, or a GitHub token scoped to the thread's repositories; none for a
-        thread that may not use GitHub or a host the callback does not answer for."""
+        channel capability, or a GitHub token scoped to the thread's repositories (a private
+        thread's owner's own, ``personal_github``); none for a thread that may not use GitHub
+        or a host the callback does not answer for."""
         host = host.lower().rstrip(".")
         tools = tools_base_url()
         if tools is not None and urlsplit(tools).hostname == host:
@@ -335,6 +343,8 @@ class CallingSandbox:
         rule = next((rule for rule in GITHUB_PROXY_RULES if rule.matches(host)), None)
         if rule is None:
             return ProxyCallbackAnswer()
+        if personal_thread(self.metadata):
+            return await self.personal_github(rule)
         access = await SandboxCredentialPolicy.proxy_token(self.thread_id, self.metadata)
         if not access.token:
             return ProxyCallbackAnswer()
@@ -342,3 +352,24 @@ class CallingSandbox:
             headers={"Authorization": rule.authorization(access.token)},
             expires_at=parse_iso(access.expires_at),
         )
+
+    async def personal_github(self, rule: GitHubProxyRule) -> ProxyCallbackAnswer:
+        """A private thread's GitHub credentials: its owner's own, the account they have
+        linked in Robin now (one who signed in without GitHub when the thread was made may
+        have linked it since), never Robin's app's. Without a working sign-in the request
+        goes without, and the thread is told to have its owner connect GitHub."""
+        metadata = ThreadMetadata.model_validate(dict(self.metadata))
+        if await SandboxCredentialPolicy(metadata).external():
+            return ProxyCallbackAnswer()
+        token = await own_github_token(await metadata.owner())
+        if token:
+            return ProxyCallbackAnswer(headers={"Authorization": rule.authorization(token)})
+        try:
+            await tell_reconnect_github(self.thread_id)
+        except Exception:
+            logger.warning(
+                "Could not tell the thread to reconnect GitHub",
+                extra={"agent_thread_id": self.thread_id},
+                exc_info=True,
+            )
+        return ProxyCallbackAnswer()
