@@ -193,11 +193,11 @@ ipcRenderer.on("desktop:tab-deactivated", () => {
 
 const THEME_TOKENS = [
   "--bg-surface-level-1",
-  "--bg-surface-level-2",
   "--bg-surface-level-2-hover",
+  "--bg-surface-level-4",
   "--text-primary",
-  "--text-secondary",
-  "--border-default",
+  "--text-tertiary",
+  "--border-muted",
   "--radius-md",
   "--font-sans",
 ];
@@ -220,7 +220,7 @@ function reportTheme() {
   tokens["--page-background"] = document.body
     ? hexColor(getComputedStyle(document.body).backgroundColor)
     : "";
-  tokens["--strip-background"] = hexColor(tokens["--bg-surface-level-2"]);
+  tokens["--strip-background"] = hexColor(tokens["--bg-surface-level-1"]);
   const serialized = JSON.stringify(tokens);
   if (serialized === reportedTheme) return;
   reportedTheme = serialized;

@@ -6,18 +6,18 @@ type MenuItem = Electron.MenuItemConstructorOptions;
 
 const THEME_TOKENS = [
   "--bg-surface-level-1",
-  "--bg-surface-level-2",
   "--bg-surface-level-2-hover",
+  "--bg-surface-level-4",
   "--text-primary",
-  "--text-secondary",
-  "--border-default",
+  "--text-tertiary",
+  "--border-muted",
   "--radius-md",
   "--font-sans",
   "--page-background",
   "--strip-background",
 ] as const;
 
-const STRIP_HEIGHT = 40;
+const STRIP_HEIGHT = 44;
 const ACTION_URL = "robin-tabs://";
 
 interface Options {
@@ -478,7 +478,7 @@ class AppTabs {
     // A view shown for the first time paints this before its page draws.
     strip.setBackgroundColor(
       this.color("--strip-background") ??
-        (this.options.dark?.() ? "#15171c" : "#f4f5f7"),
+        (this.options.dark?.() ? "#111521" : "#ffffff"),
     );
     this.watchCommandKey(strip);
     strip.webContents.setWindowOpenHandler(() => ({ action: "deny" }));

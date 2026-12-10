@@ -139,7 +139,7 @@ test("a new tab draws out of sight and only then covers the page", async () => {
   assert.deepEqual(window.views, [strips[0], first]);
   // Hidden under one tab, or its drag region catches the page's header clicks.
   assert.equal(strips[0].visible, false);
-  assert.deepEqual(strips[0].bounds, { x: 0, y: 0, width: 1200, height: 40 });
+  assert.deepEqual(strips[0].bounds, { x: 0, y: 0, width: 1200, height: 44 });
   assert.deepEqual(first.bounds, { x: 0, y: 0, width: 1200, height: 800 });
 
   tabs.setTheme(first, {
@@ -155,8 +155,8 @@ test("a new tab draws out of sight and only then covers the page", async () => {
   assert.deepEqual(window.views, [strips[0], second, first]);
   assert.equal(second.visible, true);
   assert.equal(strips[0].visible, true);
-  assert.deepEqual(first.bounds, { x: 0, y: 40, width: 1200, height: 760 });
-  assert.deepEqual(first.webContents.sent.at(-1), ["desktop:tabbed", true, 40]);
+  assert.deepEqual(first.bounds, { x: 0, y: 44, width: 1200, height: 756 });
+  assert.deepEqual(first.webContents.sent.at(-1), ["desktop:tabbed", true, 44]);
 
   // Loaded but still empty: the current page stays in front.
   second.webContents.emit("did-finish-load");
@@ -187,7 +187,7 @@ test("the tab strip follows the active docked sidebar without moving the page do
   await settle();
 
   assert.deepEqual(first.bounds, { x: 0, y: 0, width: 1200, height: 800 });
-  assert.deepEqual(strips[0].bounds, { x: 280, y: 0, width: 920, height: 40 });
+  assert.deepEqual(strips[0].bounds, { x: 280, y: 0, width: 920, height: 44 });
   assert.deepEqual(window.views, [second, first, strips[0]]);
   assert.equal(lastState().inset, 8);
 
@@ -199,7 +199,7 @@ test("the tab strip follows the active docked sidebar without moving the page do
   await tabs.activate(second);
   await settle();
   assert.equal(strips[0].bounds.x, 0);
-  assert.equal(second.bounds.y, 40);
+  assert.equal(second.bounds.y, 44);
   assert.equal(lastState().inset, 92);
 
   await tabs.activate(first);

@@ -8,26 +8,26 @@
     />
     <title>Tabs</title>
     <style>
-      /* Defaults until the front tab reports Robin's own tokens. */
+      /* Macaw's values until the front tab reports Robin's own tokens. */
       :root {
         color-scheme: light dark;
         --bg-surface-level-1: #ffffff;
-        --bg-surface-level-2: #f4f5f7;
-        --bg-surface-level-2-hover: #e9ebef;
-        --text-primary: #16191f;
-        --text-secondary: #5a6170;
-        --border-default: #e1e4ea;
+        --bg-surface-level-2-hover: #edf2f7;
+        --bg-surface-level-4: #e2e8f0;
+        --text-primary: #0f172a;
+        --text-tertiary: #475569;
+        --border-muted: #edf2f7;
         --radius-md: 6px;
         --font-sans: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
       }
       @media (prefers-color-scheme: dark) {
         :root {
-          --bg-surface-level-1: #1b1d23;
-          --bg-surface-level-2: #15171c;
-          --bg-surface-level-2-hover: #22252c;
-          --text-primary: #e8eaf0;
-          --text-secondary: #a0a7b5;
-          --border-default: #2c313c;
+          --bg-surface-level-1: #111521;
+          --bg-surface-level-2-hover: #282e42;
+          --bg-surface-level-4: #393f55;
+          --text-primary: #f5f8fb;
+          --text-tertiary: #cbd5e1;
+          --border-muted: #282e42;
         }
       }
       * {
@@ -38,9 +38,9 @@
         margin: 0;
         height: 100%;
         overflow: hidden;
-        background: var(--bg-surface-level-2);
-        color: var(--text-secondary);
-        font: 12px/1 var(--font-sans);
+        background: var(--bg-surface-level-1);
+        color: var(--text-tertiary);
+        font: 13px/1 var(--font-sans);
         -webkit-font-smoothing: antialiased;
         user-select: none;
         cursor: default;
@@ -50,7 +50,7 @@
         align-items: center;
         gap: 4px;
         padding: 0 8px 0 var(--inset, 92px);
-        border-bottom: 1px solid var(--border-default);
+        border-bottom: 1px solid var(--border-muted);
         -webkit-app-region: drag;
       }
       #tabs {
@@ -88,40 +88,22 @@
         flex: 1 1 0;
         padding: 0 4px 0 10px;
       }
-      .tab + .tab::before {
-        content: "";
-        position: absolute;
-        left: -2.5px;
-        top: 8px;
-        bottom: 8px;
-        width: 1px;
-        background: var(--border-default);
-        transition: opacity 120ms ease;
-      }
-      .tab[aria-selected="true"]::before,
-      .tab[aria-selected="true"] + .tab::before,
-      .tab:hover::before,
-      .tab:hover + .tab::before {
-        opacity: 0;
-      }
       .tab.dragging {
         z-index: 1;
         cursor: grabbing;
         transition: none;
       }
-      .tab:hover {
+      .tab:hover,
+      .tab[aria-selected="true"] {
         background: var(--bg-surface-level-2-hover);
-        color: var(--text-primary);
       }
       .tab[aria-selected="true"] {
-        background: var(--bg-surface-level-1);
         color: var(--text-primary);
-        box-shadow: 0 0 0 1px var(--border-default);
       }
       .title {
         flex: 1;
         min-width: 0;
-        line-height: 16px;
+        line-height: 18px;
         overflow: hidden;
         white-space: nowrap;
         text-overflow: ellipsis;
@@ -130,7 +112,7 @@
       .tab-number {
         display: none;
         flex: none;
-        color: var(--text-secondary);
+        color: var(--text-tertiary);
         font-variant-numeric: tabular-nums;
       }
       [data-show-tab-numbers] .tab-number {
@@ -150,14 +132,17 @@
         border: 0;
         border-radius: calc(var(--radius-md) - 2px);
         background: transparent;
-        color: var(--text-secondary);
+        color: var(--text-tertiary);
         opacity: 0;
       }
       .tab:hover .close,
       .tab[aria-selected="true"] .close {
         opacity: 1;
       }
-      .close:hover,
+      .close:hover {
+        background: var(--bg-surface-level-4);
+        color: var(--text-primary);
+      }
       .new:hover {
         background: var(--bg-surface-level-2-hover);
         color: var(--text-primary);
@@ -181,7 +166,7 @@
       }
       button:focus-visible,
       .tab:focus-visible {
-        outline: 2px solid var(--text-secondary);
+        outline: 2px solid var(--text-tertiary);
         outline-offset: -2px;
       }
     </style>
