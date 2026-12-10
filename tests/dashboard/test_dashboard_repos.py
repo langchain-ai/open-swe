@@ -400,18 +400,27 @@ async def test_access_checks_observe_removed_repositories_without_http_cache(
 ) -> None:
     monkeypatch.setattr(repos, "get_valid_access_token", AsyncMock(return_value="token"))
     allowed = True
+    not_modified = 0
 
     def handle(request: httpx2.Request) -> httpx2.Response:
+        nonlocal not_modified
         if request.url.path == "/user/installations":
             return httpx2.Response(200, json={"installations": [{"id": 123, "account": None}]})
+        etag = '"allowed"' if allowed else '"removed"'
+        if request.headers.get("If-None-Match") == etag:
+            not_modified += 1
+            return httpx2.Response(304, headers={"ETag": etag})
         return httpx2.Response(
             200,
             json={"repositories": [{"full_name": "Acme/API", "private": True}] if allowed else []},
-            headers={"Cache-Control": "public, max-age=3600"},
+            headers={"Cache-Control": "public, max-age=3600", "ETag": etag},
         )
 
     mock_github_sdk(monkeypatch, handle)
     assert await repos.accessible_repo_full_names("octocat") == {"acme/api"}
+    # An unchanged listing costs GitHub no quota and still reads as the full answer.
+    assert await repos.accessible_repo_full_names("octocat") == {"acme/api"}
+    assert not_modified == 1
     allowed = False
     assert await repos.accessible_repo_full_names("octocat") == set()
 

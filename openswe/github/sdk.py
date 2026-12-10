@@ -8,8 +8,7 @@ import httpx2
 from githubkit import GitHub
 from githubkit.auth import BaseAuthStrategy
 
-from openswe.github.metering import MeteredTransport
-from openswe.utils.http_pool import pooled_transport
+from openswe.github.revalidation import GITHUB_TRANSPORT
 
 GITHUB_API_VERSION: Literal["2022-11-28"] = "2022-11-28"
 
@@ -25,7 +24,9 @@ async def github_sdk[A: BaseAuthStrategy](
         # scoped by repository and permission in openswe.github.app.
         http_cache=False,
         auto_retry=False,
-        # Logged like every other GitHub request, so installation lookups are counted too.
-        async_transport=MeteredTransport(pooled_transport()),
+        # The transport every GitHub request shares: metered, held while a quota is spent,
+        # and revalidated by ETag, so a repeated listing GitHub says is unchanged costs no
+        # quota while a changed one, such as a removal, still comes back in full.
+        async_transport=GITHUB_TRANSPORT,
     ) as client:
         yield client
