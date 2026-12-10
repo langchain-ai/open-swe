@@ -28,12 +28,13 @@ from langchain_quickjs._ptc import (  # noqa: PLC2701 - lists code mode tools in
     filter_tools_for_ptc,
     is_valid_ptc_tool_name,
     render_ptc_prompt,
+    to_camel_case,
 )
 from langchain_quickjs.middleware import PersistenceMode, REPLState
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.runtime import Runtime
 from langgraph.types import Command
-from runtime_api.catalog import Catalog, SubagentSpec, ToolSpec
+from runtime_api.catalog import SEARCH_TOOLS, Catalog, SubagentSpec, ToolSpec
 from runtime_api.loop import ModelCall
 from runtime_api.provenance import Provenance
 
@@ -64,6 +65,94 @@ _CODE_TOOLS: Final = "code-tools:"
 # stays inline, and a result and console output moved to a file together can each be read back
 # whole with read_file.
 EVAL_MAX_RESULT_CHARS: Final = TOOL_RESULT_INLINE_CHARS * 4 // 5
+
+# Code tools the listing names with a line on what each does rather than their signatures,
+# which ``search_tools`` gives by name: the run's admin, settings and automation tools and
+# its rarer review, approval and thread tools. In Robin's production traces for the week to
+# 2026-12-08, each was called fewer than 300 times, or fewer than 700 for the approval and
+# event tools with the longest signatures, against thousands for the file, thread and pull
+# request tools listed whole; together their signatures were over half the listing. A tool
+# not named here is listed whole, as is any the run's ``search_tools`` cannot find.
+_LISTED_BRIEFLY: Final = frozenset(
+    {
+        "accept_proactive_offer",
+        "add_review_comment",
+        "allow_slack_bot",
+        "assign_human_reviewer",
+        "auto_assign_human_reviewer",
+        "bind_repository",
+        "bind_slack_channel",
+        "bind_slack_channel_prefix",
+        "configure_execution_defaults",
+        "create_automation",
+        "create_project",
+        "delete_automation",
+        "delete_organization_skill",
+        "delete_user_skill",
+        "discover_managed_tools",
+        "dismiss_human_review_request",
+        "expedite_pr_approval",
+        "expose_port",
+        "list_automations",
+        "list_event_types",
+        "list_integration_bindings",
+        "list_projects",
+        "list_slack_bots",
+        "listen_events",
+        "manage_feature_flags",
+        "manage_model_defaults",
+        "manage_review_approval_mode",
+        "manage_review_apps",
+        "manage_review_repos",
+        "manage_review_shadow",
+        "manage_sandbox_github_budget",
+        "merge_expedited_pr",
+        "note_on_diff",
+        "output_iframe",
+        "patch_settings",
+        "preview_app",
+        "propose_pr_review",
+        "propose_review_comment",
+        "publish_app",
+        "publish_execution_image",
+        "read_execution_defaults",
+        "read_execution_image",
+        "read_settings",
+        "read_usage",
+        "read_user_settings",
+        "rebuild_execution_image",
+        "recheck_pr_approval",
+        "remove_slack_bot",
+        "reorder_sidebar_threads",
+        "reorder_thread_pins",
+        "report_platform_issue",
+        "request_human_review",
+        "request_pr_review",
+        "request_rollout_check",
+        "save_organization_skill",
+        "save_user_instructions",
+        "save_user_settings",
+        "send_announcement",
+        "share_project",
+        "snapshotctl",
+        "submit_review_assessment_feedback",
+        "submit_thread_feedback",
+        "suggest_task",
+        "task_status",
+        "transcribe_audio",
+        "trigger_automation",
+        "unbind_repository",
+        "unbind_slack_channel",
+        "unbind_slack_channel_prefix",
+        "unshare_project",
+        "update_automation",
+        "update_project",
+        "upgrade_app_installs",
+        "upload_session",
+    }
+)
+# The longest purpose a tool listed briefly is given.
+_PURPOSE_CHARS: Final = 60
 
 ToolHandler = Callable[[ToolCallRequest], Awaitable[ToolMessage | Command]]
 ModelHandler = Callable[[ModelRequest], Awaitable[ModelResponse]]
@@ -421,6 +510,29 @@ class RunSubagentMiddleware(AgentMiddleware):
         return await RUN_GATEWAY.call(request, handler, run=current_run())
 
 
+def _brief_listing(tools: Sequence[BaseTool]) -> str:
+    """``tools`` as the listing names them: a line each on what it does, then how to call one."""
+    if not tools:
+        return ""
+    lines = "\n".join(f"- `tools.{to_camel_case(tool.name)}`: {_purpose(tool)}" for tool in tools)
+    return (
+        "\n\nAlso on `tools`, listed here by what each does without its signature. Before "
+        "calling one, get its parameters with `await tools.searchTools({ query: "
+        '"<name>" })`: searching a tool\'s exact name returns its full description and '
+        "JSON parameter schema first.\n\n"
+        f"{lines}"
+    )
+
+
+def _purpose(tool: BaseTool) -> str:
+    """The first sentence of ``tool``'s description, cut to ``_PURPOSE_CHARS``."""
+    line = (tool.description or "").strip().split("\n", 1)[0]
+    sentence = line.split(". ", 1)[0].removesuffix(".")
+    if len(sentence) <= _PURPOSE_CHARS:
+        return sentence
+    return f"{sentence[: _PURPOSE_CHARS - 1].rstrip()}…"
+
+
 @dataclass
 class _CodeToolsListing:
     tools: tuple[BaseTool, ...] = ()
@@ -533,7 +645,16 @@ class RunCodeInterpreter(CodeInterpreterMiddleware):
         ):
             return cached
         reference = render_ptc_prompt(exposed, tool_name=self._tool_name)
-        body = reference.strip().replace("]]>", "]]]]><![CDATA[>")
+        briefly = self._listed_briefly(exposed)
+        listed = (
+            render_ptc_prompt(
+                [tool for tool in exposed if tool.name not in briefly], tool_name=self._tool_name
+            )
+            + _brief_listing([tool for tool in exposed if tool.name in briefly])
+            if briefly
+            else reference
+        )
+        body = listed.strip().replace("]]>", "]]]]><![CDATA[>")
         text = (
             f'<dynamic-context kind="run" id="code-tools"><![CDATA[\n{body}\n]]></dynamic-context>'
             if body
@@ -541,6 +662,25 @@ class RunCodeInterpreter(CodeInterpreterMiddleware):
         )
         cached.tools, cached.reference, cached.text = exposed, reference, text
         return cached
+
+    def _listed_briefly(self, exposed: Sequence[BaseTool]) -> frozenset[str]:
+        """The tools of ``exposed`` the listing names without their signatures: those of
+        ``_LISTED_BRIEFLY`` that code can find with ``search_tools``, which searches the
+        backend's set, so the run's catalog operations, never the graph's or MCP tools."""
+        if not any(tool.name == SEARCH_TOOLS for tool in exposed):
+            return frozenset()
+        try:
+            catalog = self._toolsets.get().catalog
+        except BackendCallError, RuntimeError:
+            return frozenset()
+        if not catalog.search_tools:
+            return frozenset()
+        searchable = {spec.name for spec in catalog.operations if spec.code_name is not None}
+        return frozenset(
+            tool.name
+            for tool in exposed
+            if tool.name in _LISTED_BRIEFLY and tool.name in searchable
+        )
 
     async def awrap_model_call(self, request: ModelRequest, handler: ModelHandler) -> ModelResponse:
         if not await self._runs_code(request.state):

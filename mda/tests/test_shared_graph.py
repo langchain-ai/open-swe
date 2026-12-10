@@ -1937,6 +1937,83 @@ async def test_code_tools_list_each_runs_schema_in_a_message_not_the_system_prom
     ]
 
 
+async def test_rare_code_tools_are_listed_by_purpose_and_search_gives_their_schema(
+    monkeypatch: pytest.MonkeyPatch, backend_calls: BackendCalls, kept_tools: KeptTools
+) -> None:
+    """A rare tool is listed by what it does alone; searching its code name returns its schema."""
+    monkeypatch.setattr(search_tools, "_read", OrderedDict())
+    listings: list[str] = []
+    outputs: list[str] = []
+    rare = ToolSpec(
+        name="manage_feature_flags",
+        description="Read or set server-backed feature flags globally. " + "Details. " * 20,
+        parameters={
+            "type": "object",
+            "properties": {"rare_flag_parameter": {"type": "string"}},
+            "required": ["rare_flag_parameter"],
+        },
+        code_name="manageFeatureFlags",
+        grant="flags-grant",
+    )
+    common = ToolSpec(
+        name="get_thread",
+        description="Read one thread.",
+        parameters={
+            "type": "object",
+            "properties": {"common_thread_parameter": {"type": "string"}},
+            "required": ["common_thread_parameter"],
+        },
+        code_name="getThread",
+        grant="thread-grant",
+    )
+    kept_tools.tools.extend([rare.model_copy(update={"grant": None}), common])
+    original = GenericFakeChatModel._agenerate
+
+    async def generate(
+        model: GenericFakeChatModel, messages: list[BaseMessage], **kwargs: object
+    ) -> ChatResult:
+        listings.extend(
+            message.text
+            for message in messages
+            if isinstance(message.id, str) and message.id.startswith("code-tools:")
+        )
+        outputs.extend(message.text for message in messages if isinstance(message, ToolMessage))
+        return await original(model, messages)
+
+    monkeypatch.setattr(GenericFakeChatModel, "_agenerate", generate)
+    code = (
+        'const found = await tools.searchTools({ query: "manageFeatureFlags" });'
+        "JSON.stringify(found[0]);"
+    )
+    monkeypatch.setattr(
+        agent, "_DEFAULT_MODEL", _calling(ToolCall(name="eval", args={"code": code}, id="find"))
+    )
+    catalog = _catalog("lookup", "grant").model_copy(
+        update={
+            "operations": [rare, common],
+            "code_only": ["get_thread", "manage_feature_flags", "search_tools"],
+            "search_tools": True,
+            "tool_set": "brief-listing",
+        }
+    )
+    await _run(InMemoryStore(), "brief-listing", _context("agent", "brief-listing", catalog))
+
+    listing = listings[-1]
+    # The common tool keeps its signature; the rare one is a line saying what it does.
+    assert "tools.getThread(input: {" in listing and "common_thread_parameter" in listing
+    assert "tools.manageFeatureFlags(" not in listing and "rare_flag_parameter" not in listing
+    assert (
+        "- `tools.manageFeatureFlags`: Read or set server-backed feature flags globally\n]]>"
+        in listing
+    )
+    assert 'await tools.searchTools({ query: "<name>" })' in listing
+    # Searching its code name gives the schema to call it with.
+    found = next(output for output in outputs if "rare_flag_parameter" in output)
+    match = json.loads(found.removeprefix("<result>").removesuffix("</result>"))
+    assert match["code_name"] == "manageFeatureFlags"
+    assert match["parameters"] == rare.parameters
+
+
 @pytest.mark.parametrize("mode", ["code", "traditional"])
 @pytest.mark.parametrize("wrong_mode", [False, True])
 async def test_code_only_search_and_files_are_hidden_but_callable(
@@ -3085,3 +3162,41 @@ async def test_search_tools_says_when_nothing_matches_and_lists_the_rest_briefly
     found = await tool.ainvoke({"query": "+datadog search"})
     assert [("parameters" in match) for match in found] == [True] * 3 + [False] * 2
     assert all("\n" not in match["description"] for match in found[3:])
+
+
+async def test_rare_code_tools_are_listed_whole_without_a_search_to_find_them(
+    monkeypatch: pytest.MonkeyPatch, backend_calls: BackendCalls
+) -> None:
+    """A run whose code cannot search keeps every tool's signature in its listing."""
+    listings: list[str] = []
+    original = GenericFakeChatModel._agenerate
+
+    async def generate(
+        model: GenericFakeChatModel, messages: list[BaseMessage], **kwargs: object
+    ) -> ChatResult:
+        listings.extend(
+            message.text
+            for message in messages
+            if isinstance(message.id, str) and message.id.startswith("code-tools:")
+        )
+        return await original(model, messages)
+
+    monkeypatch.setattr(GenericFakeChatModel, "_agenerate", generate)
+    monkeypatch.setattr(
+        agent, "_DEFAULT_MODEL", GenericFakeChatModel(messages=iter([AIMessage("done")]))
+    )
+    rare = ToolSpec(
+        name="manage_feature_flags",
+        description="Read or set server-backed feature flags globally.",
+        parameters={"type": "object", "properties": {"rare_flag_parameter": {"type": "string"}}},
+        code_name="manageFeatureFlags",
+        grant="flags-grant",
+    )
+    catalog = _catalog("lookup", "grant").model_copy(
+        update={"operations": [rare], "code_only": ["manage_feature_flags"]}
+    )
+    await _run(InMemoryStore(), "whole-listing", _context("agent", "whole-listing", catalog))
+
+    assert "tools.manageFeatureFlags(input: {" in listings[-1]
+    assert "rare_flag_parameter" in listings[-1]
+    assert "searchTools" not in listings[-1]
