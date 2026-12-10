@@ -130,7 +130,7 @@ async def _approve(approval: HumanReviewRequest, *slack_ids: str) -> HumanReview
     async with HumanReviewRequest.locked(approval.id) as (_, row):
         assert row is not None
         for slack_id in slack_ids:
-            user = await User.for_person({"id": f"slack:{slack_id}", "platform": "slack"})
+            user = await User.for_person({"id": f"slack:{slack_id}"})
             assert user is not None
             row.participants.append(HumanReviewParticipant(user_id=user.id, decision="approve"))
     return await _reload(approval)

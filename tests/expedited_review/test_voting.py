@@ -189,7 +189,7 @@ async def _click(
     return await voting.handle_vote(
         current,
         decision=decision,
-        user=await User.for_person({"id": f"slack:{slack_user}", "platform": "slack"}),
+        user=await User.for_person({"id": f"slack:{slack_user}"}),
     )
 
 
@@ -703,7 +703,7 @@ async def test_a_copied_card_leaves_the_other_channel_once_it_closes_and_is_offe
     monkeypatch.setattr(voting, "sendable_channel", AsyncMock(return_value=_OtherChannel()))
     monkeypatch.setattr(voting, "still_internal", AsyncMock(return_value=True))
     approval = await open_approval()
-    grace = await User.for_person({"id": "slack:U_GRACE", "platform": "slack"})
+    grace = await User.for_person({"id": "slack:U_GRACE"})
 
     sent = await voting.request_copy(await _stored(approval), "C_OTHER", grace)
     again = await voting.request_copy(await _stored(approval), "C_OTHER", grace)
