@@ -38,6 +38,7 @@ from typing import Final, Literal
 from urllib.parse import parse_qs
 
 import httpx2
+from langgraph_sdk.errors import NotFoundError
 from pydantic import JsonValue, TypeAdapter, ValidationError
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -273,6 +274,16 @@ async def _not_found(send: Send, thread_id: str) -> None:
     await send_json(send, 404, {"detail": f"Thread {thread_id} not found"})
 
 
+async def _ensure_remote_thread(send: Send, thread_id: str) -> bool:
+    """Make sure MDA has the thread; ``False`` once it answered 404 for one it won't make."""
+    try:
+        await RUNTIMES.mda_runtime.ensure_remote_thread(thread_id)
+    except NotFoundError:
+        await _not_found(send, thread_id)
+        return False
+    return True
+
+
 class ThreadRouter:
     """ASGI middleware answering thread calls from the index and routing runs by runtime."""
 
@@ -474,7 +485,8 @@ class ThreadRouter:
         )
         mda = RUNTIMES.mda_runtime
         if cron:
-            await mda.ensure_remote_thread(thread_id)
+            if not await _ensure_remote_thread(send, thread_id):
+                return
         else:
             # The index answered whether the thread exists; MDA makes its own copy if
             # it has none, as when it never got one or swept it, in the same call.
@@ -491,6 +503,9 @@ class ThreadRouter:
             return
         except RunRefused as refused:
             await send_json(send, refused.status_code, {"detail": refused.detail})
+            return
+        except PermissionError as exc:
+            await send_json(send, 403, {"detail": str(exc)})
             return
         async with mda.http as client:
             await forward(
@@ -551,9 +566,11 @@ class ThreadRouter:
             if write is None:
                 return
             mda = RUNTIMES.mda_runtime
-            if channel_of(thread.metadata) is None:
-                # The channel created its threads there; the backend's own may need it.
-                await mda.ensure_remote_thread(thread_id)
+            # The channel created its threads there; the backend's own may need it.
+            if channel_of(thread.metadata) is None and not await _ensure_remote_thread(
+                send, thread_id
+            ):
+                return
             if not reads:
                 http = mda.http
             elif _HELD_READS.match(rest):

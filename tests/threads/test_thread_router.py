@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import httpx
 import httpx2
 import pytest
+from langgraph_sdk.errors import NotFoundError
 from managed_deepagents import CredentialStoreError
 from managed_deepagents._agent_auth import AgentAuthContext, ResolvePrincipalIdentity
 from pydantic import JsonValue
@@ -374,6 +375,44 @@ async def test_a_run_goes_to_mda_and_marks_the_thread_busy(
     assert path == f"/threads/{THREAD}/runs" and sent["assistant_id"] == "open-swe"
     # The index has the thread, so MDA makes its copy if it swept or never got one.
     assert sent["if_not_exists"] == "create"
+
+
+async def test_a_read_of_a_thread_mda_wont_make_is_not_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = _Harness(monkeypatch)
+    await index.create(THREAD, runtime="mda", metadata={"owner_login": "ada"})
+    request = httpx.Request("POST", "http://mda.test/threads")
+    missing = NotFoundError(
+        "thread not found", response=httpx.Response(404, request=request), body=None
+    )
+    monkeypatch.setattr(
+        harness.runtimes.mda_runtime, "ensure_remote_thread", AsyncMock(side_effect=missing)
+    )
+
+    status, body = await harness.request("GET", f"/threads/{THREAD}/runs?limit=1")
+
+    assert (status, body) == (404, {"detail": f"Thread {THREAD} not found"})
+    assert harness.read == []
+
+
+async def test_a_run_its_thread_may_not_start_is_forbidden(
+    monkeypatch: pytest.MonkeyPatch, secret: None
+) -> None:
+    harness = _Harness(monkeypatch)
+    await index.create(THREAD, runtime="mda", metadata={"owner_login": "ada"})
+
+    async def cancelled() -> None:
+        raise PermissionError("This worker was cancelled; create a new worker for further work")
+
+    harness.while_starting = cancelled
+    run = {"assistant_id": "agent", "input": {}, "config": {"configurable": {}}}
+
+    status, body = await harness.request("POST", f"/threads/{THREAD}/runs", run)
+
+    assert status == 403
+    assert body == {"detail": "This worker was cancelled; create a new worker for further work"}
+    assert harness.forwarded == []
 
 
 @pytest.mark.parametrize("available", [True, False])
