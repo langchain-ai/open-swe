@@ -20,8 +20,10 @@ progress is checkpointed, so the person can start it again.
 
 A provider can also refuse a reply or cut it off at its output limit, both as an
 answer rather than an error, or block the request by policy with an error (OpenAI's
-cybersecurity flag is a 400). A refusal or block goes once to the other provider, then
-ends the run with a reply saying so that keeps what the model wrote; a reply cut off at
+cybersecurity flag is a 400). A refusal or block is not sent to the other provider: the
+person picked this model, so they hear that its provider declined rather than getting
+another model's answer. The run ends with a reply saying so that keeps what the model
+wrote; a reply cut off at
 the output limit is logged, a subagent's says so to the agent that delegated, and a
 main-agent reply cut off without tool calls nudges the model to continue. A reply the
 provider ended at a tool call it could not complete goes once more to the model, then
@@ -147,9 +149,25 @@ MODEL_OUTAGE_MESSAGE: Final = (
     "the run in a few minutes to continue."
 )
 MODEL_REFUSAL_MESSAGE: Final = (
-    "The model provider blocked {reply}. Asking the same thing again will likely be "
+    "{provider} blocked {reply}. Asking the same thing again will likely be "
     "blocked too: rephrase the request or pick a different model, then retry."
 )
+
+
+def _provider_name(model: object) -> str:
+    """Who to name as having declined a reply."""
+    model = _chat_model(model)
+    if calls_openai(model):
+        name = "OpenAI"
+    elif isinstance(model, ChatAnthropic):
+        name = "Anthropic"
+    elif isinstance(model, ChatFireworks):
+        name = "Fireworks"
+    else:
+        return "The model provider"
+    return f"The model provider ({name})"
+
+
 RETRYABLE_STATUS_CODES: Final = frozenset({408, 409, 425, 429, 500, 502, 503, 504, 529})
 _TRANSIENT_EXCEPTIONS: Final[tuple[type[BaseException], ...]] = (
     anthropic.APIConnectionError,
@@ -502,8 +520,9 @@ async def call_with_fallback(
     after the first whether it goes to the fallback; a fallback that cannot be built
     leaves the retries to the call's own model. A provider that refuses the workspace
     the model answers with why; any other error that is not transient raises at once.
-    A refused reply or a request the provider blocks by policy goes once to the other
-    model, then answers with what the model wrote and that the provider blocked the rest.
+    A refused reply or a request the provider blocks by policy is not sent to the other
+    model: it answers at once with what the model wrote and that its provider blocked the
+    rest.
     Once the attempts or ``budget`` run out, the outage message answers instead.
     """
     if (unavailable := await RUN_GATEWAY.unavailable()) is not None:
@@ -521,6 +540,7 @@ async def call_with_fallback(
     made = 0
     for attempt in range(len(schedule) + 1):
         output = ModelOutput()
+        attempt_request = request
         delay = 0.0
         if last is not None:
             delay = schedule[attempt - 1]
@@ -534,8 +554,6 @@ async def call_with_fallback(
                     fallback_request = request.override(model=fallback())
                 except Exception:
                     logger.exception("Could not build the fallback model")
-            if fallback_request is None and isinstance(last, ModelRefusalError):
-                break
             on_fallback = attempt % 2 == 1 and fallback_request is not None
             attempt_request = fallback_request if on_fallback and fallback_request else request
             if last is not None:
@@ -563,13 +581,10 @@ async def call_with_fallback(
                     "Model refused the reply",
                     extra={"model_refusal": {"attempt": made, **exception_fields(exc)}},
                 )
-                refused = isinstance(last, ModelRefusalError)
-                last = refusal
-                # The reply that answers instead keeps what the model wrote.
+                # The reply that answers instead keeps what the model wrote. The other
+                # provider is not asked: the person hears that this one declined.
                 output.supersede()
-                if fallback is None or refused:
-                    break
-                continue
+                return _refusal_reply(refusal, attempt_request.model)
             if fallback is None or not is_transient(exc):
                 raise
             # The next attempt answers instead: what this one streamed is taken back.
@@ -578,22 +593,27 @@ async def call_with_fallback(
                 "Model call failed transiently",
                 extra={"model_call_retry": {"attempt": made, **exception_fields(exc)}},
             )
-            if isinstance(last, ModelRefusalError):
-                break
             last = exc
     assert last is not None  # every attempt failed, or the budget ran out after one
-    if isinstance(last, ModelRefusalError):
-        written = last.raw_message.text.strip() if last.raw_message is not None else ""
-        if not written:
-            return _failure_reply(MODEL_REFUSAL_MESSAGE.format(reply="this reply"), "refusal")
-        blocked = MODEL_REFUSAL_MESSAGE.format(reply="the rest of this reply")
-        return _failure_reply(f"{written}\n\n{blocked}", "refusal")
     logger.error(
         "Model call failed after retries across primary and fallback",
         exc_info=last,
         extra={"model_call_failure": {"attempts": made, **exception_fields(last)}},
     )
     return _failure_reply(MODEL_OUTAGE_MESSAGE, "outage")
+
+
+def _refusal_reply(refusal: ModelRefusalError, model: object) -> ModelResponse:
+    """The answer for a reply ``model``'s provider refused: what it wrote, then that it
+    declined the rest."""
+    provider = _provider_name(model)
+    written = refusal.raw_message.text.strip() if refusal.raw_message is not None else ""
+    if not written:
+        return _failure_reply(
+            MODEL_REFUSAL_MESSAGE.format(provider=provider, reply="this reply"), "refusal"
+        )
+    blocked = MODEL_REFUSAL_MESSAGE.format(provider=provider, reply="the rest of this reply")
+    return _failure_reply(f"{written}\n\n{blocked}", "refusal")
 
 
 def _failure_reply(text: str, kind: str) -> ModelResponse:

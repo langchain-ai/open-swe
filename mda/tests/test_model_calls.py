@@ -1617,13 +1617,15 @@ def _refusal(written: str) -> ModelRefusalError:
 
 
 @pytest.mark.parametrize("refusal", [_refusal(""), *_POLICY_BLOCKS])
-async def test_a_refused_reply_goes_once_to_the_fallback(refusal: BaseException) -> None:
+async def test_a_refused_reply_is_not_sent_to_the_fallback(refusal: BaseException) -> None:
     attempts = _Attempts(refusal)
 
     response = await _fallback_call(attempts)
 
-    assert response.result[0].content == "answered"
-    assert attempts.models == [_ANTHROPIC, _OPENAI]
+    reply = response.result[0]
+    assert is_model_failure_reply(reply)
+    assert reply.text.startswith("The model provider (Anthropic) blocked this reply.")
+    assert attempts.models == [_ANTHROPIC]
 
 
 @pytest.mark.parametrize("fallback", [None, lambda: _OPENAI])
@@ -1642,19 +1644,33 @@ async def test_a_refused_reply_ends_the_run_saying_so_and_keeps_what_was_written
 
     reply = answer.result[0]
     assert is_model_failure_reply(reply)
-    assert "provider blocked" in reply.text
+    assert "(Anthropic) blocked" in reply.text
     assert reply.text.startswith(written)
-    assert attempts.models == ([_ANTHROPIC] if fallback is None else [_ANTHROPIC, _OPENAI])
+    assert attempts.models == [_ANTHROPIC]
 
 
 @pytest.mark.parametrize("fallback", [None, lambda: _OPENAI])
+@pytest.mark.parametrize(
+    ("route", "provider"),
+    [
+        ("openai", "The model provider (OpenAI)"),
+        ("xai", "The model provider"),
+        ("baseten", "The model provider"),
+    ],
+)
 async def test_a_blocked_request_ends_the_run_saying_so(
-    fallback: Callable[[], BaseChatModel] | None,
+    fallback: Callable[[], BaseChatModel] | None, route: str, provider: str
 ) -> None:
     attempts = _Attempts(*_POLICY_BLOCKS)
+    model = ChatOpenAI(
+        model="test-model",
+        api_key=SecretStr("test"),
+        base_url=f"https://gateway.smith.langchain.com/{route}/v1",
+    )
+    requested_model = cast(BaseChatModel, model.bind()) if route == "openai" else model
 
     answer = await call_with_fallback(
-        ModelRequest(model=_OPENAI, messages=[]),
+        ModelRequest(model=requested_model, messages=[]),
         attempts,
         fallback,
         backoff_schedule=(0.0, 0.0, 0.0),
@@ -1662,8 +1678,8 @@ async def test_a_blocked_request_ends_the_run_saying_so(
 
     reply = answer.result[0]
     assert is_model_failure_reply(reply)
-    assert reply.text.startswith("The model provider blocked this reply.")
-    assert attempts.models == ([_OPENAI] if fallback is None else [_OPENAI, _OPENAI])
+    assert reply.text.startswith(f"{provider} blocked this reply.")
+    assert attempts.models == [requested_model]
 
 
 @pytest.mark.parametrize("error", _POLICY_BLOCKS)
@@ -1683,15 +1699,15 @@ def test_other_errors_keep_their_classification(error: BaseException, code: str 
     assert classify_exception(error) == code
 
 
-async def test_a_refused_reply_survives_a_transient_failure_on_failover() -> None:
-    attempts = _Attempts(_refusal("Here is the first half"), TimeoutError("stalled"))
+async def test_a_fallback_that_refuses_after_a_transient_failure_names_its_provider() -> None:
+    attempts = _Attempts(TimeoutError("stalled"), _refusal("Here is the first half"))
 
     answer = await _fallback_call(attempts)
 
     reply = answer.result[0]
     assert is_model_failure_reply(reply)
     assert reply.text.startswith("Here is the first half")
-    assert "provider blocked" in reply.text
+    assert "The model provider (OpenAI) blocked the rest of this reply." in reply.text
     assert attempts.models == [_ANTHROPIC, _OPENAI]
 
 
