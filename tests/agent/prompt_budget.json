@@ -3,9 +3,9 @@
   "headroom_chars": 200,
   "scenarios": {
     "non_admin": {
-      "total": 90525,
+      "total": 90894,
       "groups": {
-        "system": 52909,
+        "system": 53278,
         "context": 9044,
         "code_tools": 20659,
         "native_tools": 7913
@@ -21,11 +21,11 @@
           "Concise Style": 1015,
           "Custom Instructions": 25,
           "Dashboard Context": 197,
-          "Default Prompt": 691,
+          "Default Prompt": 847,
           "Dependencies": 2110,
           "External Untrusted Comments": 365,
           "General-Purpose and Software Work": 2811,
-          "Memory": 3571,
+          "Memory": 3784,
           "Operating Principles": 2774,
           "Output": 10,
           "Progress Updates": 1100,
@@ -125,9 +125,9 @@
       }
     },
     "admin": {
-      "total": 99629,
+      "total": 99998,
       "groups": {
-        "system": 56291,
+        "system": 56660,
         "context": 9044,
         "code_tools": 26381,
         "native_tools": 7913
@@ -144,11 +144,11 @@
           "Concise Style": 1015,
           "Custom Instructions": 25,
           "Dashboard Context": 197,
-          "Default Prompt": 691,
+          "Default Prompt": 847,
           "Dependencies": 2110,
           "External Untrusted Comments": 365,
           "General-Purpose and Software Work": 2811,
-          "Memory": 3571,
+          "Memory": 3784,
           "Operating Principles": 2774,
           "Output": 10,
           "Progress Updates": 1100,
