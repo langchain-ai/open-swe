@@ -41,6 +41,7 @@ from langchain_quickjs._format import (
 from langchain_quickjs._ptc import (
     FAILED_KEY,
     TOOLS_CALL,
+    TOOLS_HAS,
     TOOLS_NAMES,
     TOOLS_RESOLVES,
     UNRESOLVED_KEY,
@@ -94,6 +95,12 @@ def _clear_exception_references(exc: BaseException) -> None:
     exc.__traceback__ = None
     exc.__context__ = None
     exc.__cause__ = None
+
+
+_TOP_LEVEL_RETURN_HINT = (
+    " Code runs at the top level, not in a function: remove `return` and end "
+    "with the expression whose value you want."
+)
 
 
 @dataclass
@@ -184,7 +191,7 @@ class _SlotConfig:
     memory_limit: int | None = 64 * 1024 * 1024
     timeout: float | None = 5.0
     capture_console: bool = True
-    max_stdout_chars: int = 4000
+    max_stdout_chars: int = 40_000
     max_ptc_calls: int | None = 256
     subagents_enabled: bool = True
     max_subagent_concurrency: int = _DEFAULT_MAX_SUBAGENT_CONCURRENCY
@@ -258,6 +265,8 @@ class _Slot:
         # PTC tools by camel-case name. `install_tools` swaps this map; the
         # guest reaches it through `__tools_call` / `__tools_names`.
         self._tools: dict[str, BaseTool] = {}
+        # A tool's own name to its camel-case name, where the two differ.
+        self._tool_aliases: dict[str, str] = {}
         # Whether `globalThis.tools` has been defined. Without PTC it stays
         # undefined.
         self._tools_installed = False
@@ -319,6 +328,13 @@ class _Slot:
                 continue
             name_to_tool[camel] = tool
         self._tools = name_to_tool
+        # Search results and tool errors show a tool's own name, so code may
+        # call it by that name too. A camel-case name wins a clash.
+        self._tool_aliases = {
+            tool.name: camel
+            for camel, tool in name_to_tool.items()
+            if tool.name not in name_to_tool
+        }
         if not self._tools_installed:
             self._require_context().eval(
                 render_tools_namespace(resolves=self._config.resolve_tool is not None)
@@ -478,19 +494,29 @@ class _Slot:
         resolve_tool = self._config.resolve_tool
 
         def _names() -> list[str]:
-            return list(self._tools)
+            # A deferred tool stays callable but unlisted, so code can't read
+            # the names of tools that tool search has not shown the model.
+            return [
+                camel
+                for camel, tool in self._tools.items()
+                if (tool.extras or {}).get("defer_loading") is not True
+            ]
+
+        def _has(name: str) -> bool:
+            return name in self._tools or name in self._tool_aliases
 
         def _resolves(camel: str) -> bool:
             return resolve_tool is not None and resolve_tool(camel) is not None
 
-        async def _call(camel: str, raw_input: Any = None) -> Any:
+        async def _call(name: str, raw_input: Any = None) -> Any:
+            camel = self._tool_aliases.get(name, name)
             tool = self._tools.get(camel)
             if tool is None and resolve_tool is not None:
                 tool = resolve_tool(camel)
             if tool is None:
                 # A function captured before `install_tools` dropped it. Fail
                 # the eval as calling a missing `tools.*` would, not the run.
-                msg = f"tools.{camel} is no longer available"
+                msg = f"tools.{name} is no longer available"
                 raise _TaskBridgeError(TypeError(msg))
             if self._ptc_state is None:
                 msg = "PTC bridge called outside active eval"
@@ -529,6 +555,7 @@ class _Slot:
             return coerce_tool_output_for_ptc(result)
 
         ctx.register(TOOLS_NAMES, _names)
+        ctx.register(TOOLS_HAS, _has)
         ctx.register(TOOLS_CALL, _call, is_async=True)
         if resolve_tool is not None:
             ctx.register(TOOLS_RESOLVES, _resolves)
@@ -575,6 +602,8 @@ class _Slot:
         """Bind the current tools and `fs` on the owning worker."""
         if tools is not None:
             await self._ainstall_tools(tools)
+        elif not self._tools_installed and self._config.resolve_tool is not None:
+            await self._ainstall_tools(())
         if fs is not None:
             self._require_context().eval(_fs.install_source())
 
@@ -602,8 +631,9 @@ class _Slot:
             return EvalOutcome(
                 error_type="ConcurrentEval",
                 error_message=(
-                    "another eval call is still running; make one call at a "
-                    "time and use Promise.allSettled inside it for parallel work"
+                    "this code did not run: another REPL call is still running. "
+                    "Rerun it after that call returns, or combine both into one "
+                    "call and use Promise.allSettled inside it for parallel work."
                 ),
             )
         ctx = self._ensure_context()
@@ -710,6 +740,8 @@ class _Slot:
     def _record_js_error(self, outcome: EvalOutcome, e: JSError) -> None:
         outcome.error_type = e.name
         outcome.error_message = e.message
+        if e.name == "SyntaxError" and "'return' statement" in e.message:
+            outcome.error_message += _TOP_LEVEL_RETURN_HINT
         outcome.error_stack = e.stack
 
     def _dispose_context(self) -> None:

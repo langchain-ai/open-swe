@@ -2951,6 +2951,27 @@ async def test_a_tool_result_the_interpreter_cannot_take_fails_the_eval_not_the_
         await slot.aclose()
 
 
+async def test_eval_without_fresh_bindings_can_resolve_tools_on_a_cold_worker() -> None:
+    @tool
+    async def lookup() -> str:
+        """Return a value from a tool resolved by name."""
+        return "found"
+
+    slot = _Slot(
+        "resumed", _SlotConfig(resolve_tool=lambda name: lookup if name == "lookup" else None)
+    )
+    try:
+        resumed = await slot.eval_async("await tools.lookup({})")
+        assert resumed.result == "found", resumed.error_message
+
+        keys = "Object.keys(tools).join(',')"
+        assert (await slot.eval_async(keys, tools=[lookup])).result == "lookup"
+        assert (await slot.eval_async(keys)).result == "lookup"
+        assert (await slot.eval_async(keys, tools=[])).result == ""
+    finally:
+        await slot.aclose()
+
+
 async def test_a_tool_error_rejects_only_its_own_call() -> None:
     @tool
     def lookup(

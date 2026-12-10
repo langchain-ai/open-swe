@@ -453,15 +453,17 @@ UNRESOLVED_KEY = "__tools_unresolved"
 # Marks what `__tools_call` answers for a tool result with `status="error"`,
 # which the call then throws as an `Error` so its promise rejects.
 FAILED_KEY = "__tools_failed"
+TOOLS_HAS = "__tools_has"
 
 
 def render_tools_namespace(*, resolves: bool = False) -> str:
     """Return JS that defines `globalThis.tools` as a proxy over the host.
 
-    Python owns the tool map: a call is `__tools_call(name, input)` and the
-    installed names come from `__tools_names()`, so changing the tool set
-    never touches the guest. Any other name, including inherited
-    `Object.prototype` members, reads from a plain object.
+    Python owns the tool map: a call is `__tools_call(name, input)`,
+    `__tools_has(name)` says whether a name is a tool, and the listed names
+    come from `__tools_names()`, so changing the tool set never touches the
+    guest. Any other name, including inherited `Object.prototype` members,
+    reads from a plain object.
 
     With `resolves`, reading a name not installed asks `__tools_resolves`
     whether a `ToolResolver` finds it, and calls it if so. `then` and `toJSON`
@@ -496,10 +498,11 @@ def render_tools_namespace(*, resolves: bool = False) -> str:
         get = "has(name) || resolves(target, name)"
     else:
         get = "has(name)"
+    has = json.dumps(TOOLS_HAS)
     return (
         f"{{ {fn}"
         " const has = (name) => typeof name === 'string'"
-        f" && globalThis[{names}]().includes(name);"
+        f" && globalThis[{has}](name);"
         " globalThis.tools = new Proxy({}, {"
         " get(target, name) {"
         f" return {get} ? fn(name) : Reflect.get(target, name); }},"
