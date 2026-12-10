@@ -17,7 +17,7 @@ Navigating away hides it without answering the request; threads with pending req
 Requests still expire on their original deadline while hidden.
 **Allow in <folder> for this thread** lets that thread act in the folder without asking, for actions the runtime's reviewer clears and paths that cannot hold credentials.
 Grants live only in the running app: quitting or signing out ends them.
-Opt in under **Settings → Feature flags → Interface → Local access approval modes** to choose an app-wide approval mode from the composer on private threads: **Ask for approval** (default), **Approve for me** (auto-approves routine writes, transfers, and commands cleared by the reviewer; reads and listings outside a folder grant, credentials, and flagged actions still ask), or **Full access** (runs local actions without asking; widening permissions requires a native confirmation dialog).
+Choose an app-wide approval mode from the composer on private threads: **Ask for approval** (default), **Approve for me** (auto-approves routine writes, transfers, and commands cleared by the reviewer; reads and listings outside a folder grant, credentials, and flagged actions still ask), or **Full access** (runs local actions without asking; widening permissions requires a native confirmation dialog).
 
 The app serves these actions through a local-access bridge: it long-polls the backend for the run's `local_action` requests, asks you, runs what you approve, and posts the results back.
 It uses the shared `bridge-client` package.

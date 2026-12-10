@@ -637,7 +637,7 @@ test("auto mode approves classifier-cleared non-credential actions; full mode ap
   }
 });
 
-test("local access mode defaults disabled, confirms widening natively when enabled, and resets when disabled", async () => {
+test("local access mode defaults to ask, confirms widening natively, and persists across reloads", async () => {
   const dir = await mkdtemp(join(tmpdir(), "robin-local-mode-pref-"));
   const filename = join(dir, "local-access-mode.json");
   let prompts = 0;
@@ -650,14 +650,7 @@ test("local access mode defaults disabled, confirms widening natively when enabl
   };
   try {
     const pref = new LocalAccessModePreference(filename);
-    assert.deepEqual(pref.state, { enabled: false, mode: "ask" });
-
-    // Refuses widening while the feature flag is off.
-    assert.equal(await pref.choose("full", null, dialog, "Robin"), "ask");
-    assert.equal(prompts, 0);
-
-    pref.setEnabled(true);
-    assert.deepEqual(pref.state, { enabled: true, mode: "ask" });
+    assert.equal(pref.current, "ask");
 
     // Cancelled widening keeps the previous mode.
     assert.equal(await pref.choose("full", null, dialog, "Robin"), "ask");
@@ -667,10 +660,7 @@ test("local access mode defaults disabled, confirms widening natively when enabl
     confirmResponse = 1;
     assert.equal(await pref.choose("full", null, dialog, "Robin"), "full");
     assert.equal(prompts, 2);
-    assert.deepEqual(new LocalAccessModePreference(filename).state, {
-      enabled: true,
-      mode: "full",
-    });
+    assert.equal(new LocalAccessModePreference(filename).current, "full");
 
     // Narrowing requires no confirmation dialog.
     assert.equal(await pref.choose("ask", null, dialog, "Robin"), "ask");
@@ -679,20 +669,14 @@ test("local access mode defaults disabled, confirms widening natively when enabl
     // Failed persistence leaves both in-memory and saved state unchanged.
     await rm(dir, { recursive: true });
     await assert.rejects(() => pref.choose("full", null, dialog, "Robin"));
-    assert.deepEqual(pref.state, { enabled: true, mode: "ask" });
-    assert.throws(() => pref.setEnabled(false));
-    assert.deepEqual(pref.state, { enabled: true, mode: "ask" });
+    assert.equal(pref.current, "ask");
     await mkdir(dir, { recursive: true });
 
-    // Disabling the flag resets saved mode back to "ask".
-    assert.equal(await pref.choose("full", null, dialog, "Robin"), "full");
-    pref.setEnabled(false);
-    assert.deepEqual(new LocalAccessModePreference(filename).state, {
-      enabled: false,
-      mode: "ask",
-    });
-    pref.setEnabled(true);
-    assert.equal(pref.current, "ask");
+    // Legacy files with enabled: true preserve their mode; enabled: false stays ask.
+    await writeFile(filename, JSON.stringify({ enabled: true, mode: "auto" }));
+    assert.equal(new LocalAccessModePreference(filename).current, "auto");
+    await writeFile(filename, JSON.stringify({ enabled: false, mode: "full" }));
+    assert.equal(new LocalAccessModePreference(filename).current, "ask");
   } finally {
     await rm(dir, { recursive: true });
   }

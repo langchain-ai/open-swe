@@ -776,15 +776,19 @@ function configureDesktopIpc() {
   });
   ipcMain.handle("desktop:get-local-access-mode", (event) => {
     appTabIpc.requireTab(event);
-    return localAccessMode.state;
+    return { enabled: true, mode: localAccessMode.current };
   });
+  // Kept for older cached dashboards that check setLocalAccessModesEnabled and { enabled, mode }.
   ipcMain.handle(
     "desktop:set-local-access-modes-enabled",
     (event, enabled: unknown) => {
       appTabIpc.requireTab(event, true);
-      const next = localAccessMode.setEnabled(enabled);
-      sendToTabs("desktop:local-access-mode-changed", localAccessMode.state);
-      return next;
+      if (enabled === false) localAccessMode.set("ask");
+      sendToTabs("desktop:local-access-mode-changed", {
+        enabled: true,
+        mode: localAccessMode.current,
+      });
+      return true;
     },
   );
   ipcMain.handle(
@@ -804,7 +808,10 @@ function configureDesktopIpc() {
           approvalQueue.approveMatching((request) =>
             Boolean(request.autoApprovable),
           );
-        sendToTabs("desktop:local-access-mode-changed", localAccessMode.state);
+        sendToTabs("desktop:local-access-mode-changed", {
+          enabled: true,
+          mode: localAccessMode.current,
+        });
       }
       return updated;
     },

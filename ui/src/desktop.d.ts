@@ -113,11 +113,12 @@ declare global {
        */
       ensureLocalAccessBridge?: () => Promise<string>
       /** How this desktop app approves local actions on this device. */
-      getLocalAccessMode?: () => Promise<LocalAccessModeState>
+      getLocalAccessMode?: () => Promise<LocalAccessMode | LocalAccessModeState>
+      /** Legacy desktop builds only; unlocks the old local-access-modes flag before changing mode. */
       setLocalAccessModesEnabled?: (enabled: boolean) => Promise<boolean>
       setLocalAccessMode?: (mode: LocalAccessMode) => Promise<LocalAccessMode>
       onLocalAccessModeChanged?: (
-        callback: (state: LocalAccessModeState) => void
+        callback: (state: LocalAccessMode | LocalAccessModeState) => void
       ) => () => void
       /** Whether `~/.claude` and `~/.codex` exist on this machine; nothing in them is read. */
       detectAgentSetups?: () => Promise<{ claude: boolean; codex: boolean }>

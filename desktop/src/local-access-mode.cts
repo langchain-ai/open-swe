@@ -1,7 +1,6 @@
 const { readFileSync, renameSync, writeFileSync } = require("node:fs");
 
 type LocalAccessMode = "ask" | "auto" | "full";
-type LocalAccessModeState = { enabled: boolean; mode: LocalAccessMode };
 
 const MODE_RANK: Record<LocalAccessMode, number> = {
   ask: 0,
@@ -35,7 +34,6 @@ const WIDEN_PROMPT: Record<
 };
 
 class LocalAccessModePreference {
-  private isEnabled = false;
   private value: LocalAccessMode = "ask";
   private confirming = false;
 
@@ -45,17 +43,11 @@ class LocalAccessModePreference {
       if (
         typeof parsed === "object" &&
         parsed !== null &&
-        "enabled" in parsed &&
-        typeof parsed.enabled === "boolean"
+        !("enabled" in parsed && parsed.enabled === false) &&
+        "mode" in parsed &&
+        LocalAccessModePreference.isMode(parsed.mode)
       ) {
-        this.isEnabled = parsed.enabled;
-        if (
-          this.isEnabled &&
-          "mode" in parsed &&
-          LocalAccessModePreference.isMode(parsed.mode)
-        ) {
-          this.value = parsed.mode;
-        }
+        this.value = parsed.mode;
       }
     } catch (error) {
       if (error.code !== "ENOENT")
@@ -71,40 +63,21 @@ class LocalAccessModePreference {
     return MODE_RANK[to] > MODE_RANK[from];
   }
 
-  get enabled(): boolean {
-    return this.isEnabled;
-  }
-
-  /** Effective mode enforced by local access; always "ask" while the feature flag is off. */
   get current(): LocalAccessMode {
-    return this.isEnabled ? this.value : "ask";
+    return this.value;
   }
 
-  get state(): LocalAccessModeState {
-    return { enabled: this.isEnabled, mode: this.current };
-  }
-
-  private persist(next: LocalAccessModeState): void {
+  private persist(mode: LocalAccessMode): void {
     const temp = `${this.filename}.tmp`;
-    writeFileSync(temp, JSON.stringify(next), { mode: 0o600 });
+    writeFileSync(temp, JSON.stringify({ mode }), { mode: 0o600 });
     renameSync(temp, this.filename);
-    this.isEnabled = next.enabled;
-    this.value = next.mode;
-  }
-
-  setEnabled(enabled: unknown): boolean {
-    if (typeof enabled !== "boolean")
-      throw new Error("Invalid local access modes preference");
-    // Turning the experiment off resets mode to "ask" so re-enabling requires fresh confirmation.
-    this.persist({ enabled, mode: enabled ? this.value : "ask" });
-    return this.isEnabled;
+    this.value = mode;
   }
 
   set(mode: unknown): void {
     if (!LocalAccessModePreference.isMode(mode))
       throw new Error("Invalid local access mode");
-    if (!this.isEnabled) return;
-    this.persist({ enabled: this.isEnabled, mode });
+    this.persist(mode);
   }
 
   /**
@@ -119,7 +92,6 @@ class LocalAccessModePreference {
   ): Promise<LocalAccessMode> {
     if (!LocalAccessModePreference.isMode(next))
       throw new Error("Invalid local access mode");
-    if (!this.isEnabled) return "ask";
     if (next === this.value) return this.value;
     if (
       LocalAccessModePreference.isWidening(this.value, next) &&
