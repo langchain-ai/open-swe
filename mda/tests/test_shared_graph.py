@@ -1384,6 +1384,71 @@ async def test_a_run_whose_proxy_config_cannot_be_written_prepares_with_its_sand
         assert proxy_writes == [("sandbox-thread-1", _PROXY_CONFIG)]
 
 
+@pytest.mark.parametrize("status,retried", [(409, True), (400, False)])
+async def test_a_runs_proxy_probe_retries_a_fresh_sandbox_connection_close_but_not_400(
+    monkeypatch: pytest.MonkeyPatch,
+    backend_calls: BackendCalls,
+    proxy_writes: list[tuple[str, object]],
+    prepared: Prepared,
+    status: int,
+    retried: bool,
+) -> None:
+    """The idempotent proxy probe retries a 409 when a freshly booted sandbox closes the
+    connection in flight, without retrying a permanent 4xx error."""
+    resolve = mda_runtime._resolve_managed_sandbox
+    attempts = 0
+
+    def flaky(
+        sandbox: SandboxDefinition, config: ManagedRunConfig | None, *args: object
+    ) -> SandboxBackendProtocol:
+        backend = resolve(sandbox, config)
+        original = backend.aexecute
+
+        async def execute(command: str, timeout: int | None = None) -> ExecuteResponse:
+            nonlocal attempts
+            if command == "true":
+                attempts += 1
+                if attempts == 1:
+                    request = httpx.Request("POST", "https://sandbox.invalid/execute/stream/start")
+                    response = httpx.Response(status, request=request)
+                    err = SandboxClientError(
+                        "Sandbox closed the connection while the request was in flight."
+                    )
+                    err.__cause__ = httpx.HTTPStatusError(
+                        str(status), request=request, response=response
+                    )
+                    raise err
+            return await original(command, timeout=timeout)
+
+        backend.aexecute = AsyncMock(side_effect=execute)
+        return backend
+
+    monkeypatch.setattr(mda_runtime, "_resolve_managed_sandbox", flaky)
+    monkeypatch.setattr("rt.managed_sandbox.asyncio.sleep", AsyncMock())
+    monkeypatch.setattr(
+        agent, "_DEFAULT_MODEL", GenericFakeChatModel(messages=iter([AIMessage(content="done")]))
+    )
+
+    await _run(
+        InMemoryStore(),
+        "thread-1",
+        _context("agent", "token-1", _catalog("web_search", "g1", snapshot="a")),
+    )
+
+    if retried:
+        assert attempts >= 2
+        assert prepared == [("sandbox-thread-1", None)]
+        assert proxy_writes == [("sandbox-thread-1", _PROXY_CONFIG)]
+    else:
+        assert attempts == 1
+        assert prepared == [
+            (
+                None,
+                "SandboxClientError: Sandbox closed the connection while the request was in flight.",
+            )
+        ]
+
+
 @pytest.mark.parametrize("code_mode", [False, True])
 async def test_finished_runs_release_their_tools_and_interpreters(
     monkeypatch: pytest.MonkeyPatch, backend_calls: BackendCalls, code_mode: bool

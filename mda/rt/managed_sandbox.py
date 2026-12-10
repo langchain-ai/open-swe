@@ -220,23 +220,31 @@ class OpenedSandbox:
         await cls._managed(backend).aexecute(_NO_OP)
 
     @staticmethod
-    async def retried[T](attempt: Callable[[], Awaitable[T]], *, failing: str) -> T:
+    async def retried[T](
+        attempt: Callable[[], Awaitable[T]], *, failing: str, write: bool = False
+    ) -> T:
         """``attempt``'s result, retried while the sandbox service fails transiently, for as
         long as a partial outage lasts; raises its last error. ``failing`` logs each retry."""
         deadline = time.monotonic() + OPEN_MAX_ELAPSED_SECONDS
-        for backoff in OPEN_BACKOFF_SECONDS:
+        for index, backoff in enumerate(OPEN_BACKOFF_SECONDS):
             try:
                 return await attempt()
+            except GraphBubbleUp:
+                raise
             except Exception as exc:
                 delay = backoff * random.uniform(0.8, 1.2)
-                if not _transient(exc) or time.monotonic() + delay > deadline:
+                # Always allow one retry after a long first attempt (such as a 120s boot timeout)
+                # so a sandbox that rolled back to stopped gets a fresh start before failing.
+                if not _transient(exc, write=write) or (
+                    index > 0 and time.monotonic() + delay > deadline
+                ):
                     raise
                 logger.warning(failing, exc_info=True, extra={"delay_seconds": delay})
                 await asyncio.sleep(delay)
         return await attempt()
 
 
-def _transient(exc: BaseException) -> bool:
+def _transient(exc: BaseException, *, write: bool = False) -> bool:
     """Whether opening the sandbox again may succeed: the service, not the request, failed."""
     if isinstance(
         exc,
@@ -253,17 +261,22 @@ def _transient(exc: BaseException) -> bool:
         return True
     if isinstance(exc, SandboxClientError):
         # The SDK maps some 5xx answers to errors of its own, or to none, such as a 503.
+        # Proxy config writes run an idempotent no-op probe, so transient 409s from a freshly
+        # booted sandbox closing the in-flight connection are safe to retry there too.
         status = getattr(getattr(exc.__cause__, "response", None), "status_code", None)
-        return isinstance(status, int) and status >= 500
+        if isinstance(status, int):
+            return status in _RETRIED_WRITE_STATUS if write else status >= 500
     if isinstance(exc, ProxyConfigRefusedError):
         # MDA's proxy config write keeps the sandbox API's answer only in its message.
         refused = _REFUSED_STATUS.search(str(exc))
         return refused is not None and int(refused[1]) in _RETRIED_WRITE_STATUS
     if isinstance(exc, httpx.TransportError):
         return True
+    if exc.__cause__ is not None:
+        return _transient(exc.__cause__, write=write)
     if exc.__suppress_context__ and exc.__context__ is not None:
         # MDA's proxy config write hides what failed behind its own error, credentials and all.
-        return _transient(exc.__context__)
+        return _transient(exc.__context__, write=write)
     return False
 
 
@@ -312,6 +325,7 @@ async def booted_sandbox(runtime: Runtime) -> OpenedSandbox:
         await OpenedSandbox.retried(
             lambda: OpenedSandbox.write_proxy(backend),
             failing="Writing the sandbox's proxy config failed transiently; retrying",
+            write=True,
         )
     except GraphBubbleUp:
         raise
@@ -406,8 +420,12 @@ class ManagedSandboxMiddleware(AgentMiddleware):
         """Wait for ``run``'s thread to be bound to its sandbox and for the sandbox to boot;
         one that cannot boot ends the run."""
         await cls._bound(run)
+        backend = getattr(request.runtime, "backend", None)
         try:
-            await OpenedSandbox.open(getattr(request.runtime, "backend", None))
+            await OpenedSandbox.retried(
+                lambda: OpenedSandbox.open(backend),
+                failing="Booting the thread's sandbox failed transiently; retrying",
+            )
         except GraphBubbleUp, RunEndingError:
             raise
         except Exception as exc:

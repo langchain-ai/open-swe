@@ -10,7 +10,15 @@ from langchain_core.messages import ToolMessage
 from langchain_core.tools import BaseTool, StructuredTool
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.types import Command
-from langsmith.sandbox import ResourceTimeoutError, SandboxConnectionError
+from langsmith._httpx import httpx
+from langsmith.sandbox import (
+    ResourceTimeoutError,
+    SandboxAPIError,
+    SandboxClientError,
+    SandboxConnectionError,
+    SandboxNotReadyError,
+)
+from managed_deepagents.sandbox import SandboxMissingError
 from mcp.types import Tool
 from rt import managed_sandbox
 from rt.local_tools import LocalTool
@@ -61,6 +69,7 @@ class _Sandbox:
         binding.usable = self._usable
         monkeypatch.setattr(managed_sandbox, "_planned", lambda _runtime: (self.run, MagicMock()))
         monkeypatch.setattr(managed_sandbox, "run_id", lambda: "run-1")
+        monkeypatch.setattr(managed_sandbox, "OPEN_BACKOFF_SECONDS", (0.0, 0.0))
         monkeypatch.setattr(SandboxBinding, "of", lambda _run: binding)
         monkeypatch.setattr(OpenedSandbox, "open", self._open)
 
@@ -333,6 +342,73 @@ async def test_a_sandbox_that_stopped_answering_keeps_its_reason(
     with pytest.raises(SandboxUnreachableError):
         await _gate(_backend_operation()).awrap_tool_call(_request("web_search"), handler)
 
+    handler.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "first_failure,advance_seconds",
+    [
+        (ResourceTimeoutError("not ready after 120s (last_status: stopped)"), 125.0),
+        (SandboxNotReadyError("Sandbox 'sandbox-1' is stopped"), 1.0),
+        (RuntimeError("Could not start stopped sandbox 'sandbox-1'"), 5.0),
+    ],
+    ids=["timeout-after-deadline", "stopped-status", "wrapped-start-500"],
+)
+async def test_a_transient_boot_failure_is_retried_before_running_the_tool(
+    monkeypatch: pytest.MonkeyPatch, first_failure: Exception, advance_seconds: float
+) -> None:
+    """A transient boot failure retries the same sandbox (even once past the elapsed budget
+    after a long timeout) and runs the tool once it boots."""
+    if isinstance(first_failure, RuntimeError):
+        first_failure.__cause__ = SandboxAPIError("Internal Server Error")
+    sandbox = _Sandbox(monkeypatch)
+    sandbox.bound.set_result(None)
+    now = [1000.0]
+    monkeypatch.setattr(managed_sandbox.time, "monotonic", lambda: now[0])
+
+    async def flaky_open(_backend: object, *, wait: bool = True) -> str:  # noqa: ARG001
+        sandbox.opens += 1
+        if sandbox.opens == 1:
+            now[0] += advance_seconds
+            raise first_failure
+        return "sandbox-1"
+
+    monkeypatch.setattr(OpenedSandbox, "open", flaky_open)
+    handler = _handler()
+
+    result = await _gate(_backend_operation()).awrap_tool_call(_request("web_search"), handler)
+
+    assert isinstance(result, ToolMessage) and result.text == "ran"
+    assert sandbox.opens == 2
+    handler.assert_awaited_once()
+
+
+def _http_client_error(status: int) -> SandboxClientError:
+    request = httpx.Request("POST", "https://sandbox.invalid/boxes/sandbox-1/start")
+    response = httpx.Response(status, request=request)
+    err = SandboxClientError(f"HTTP {status}")
+    err.__cause__ = httpx.HTTPStatusError(str(status), request=request, response=response)
+    return err
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [SandboxMissingError("sandbox deleted"), _http_client_error(409)],
+    ids=["missing-sandbox", "non-write-409"],
+)
+async def test_a_permanent_boot_failure_is_not_retried(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    """A deleted bound sandbox or non-write 409 ends the run on the first attempt without retry."""
+    sandbox = _Sandbox(monkeypatch)
+    sandbox.bound.set_result(None)
+    sandbox.booted.set_exception(failure)
+    handler = _handler()
+
+    with pytest.raises(SandboxUnavailableError):
+        await _gate(_backend_operation()).awrap_tool_call(_request("web_search"), handler)
+
+    assert sandbox.opens == 1
     handler.assert_not_awaited()
 
 
