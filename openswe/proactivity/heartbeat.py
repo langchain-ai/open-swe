@@ -3,12 +3,10 @@
 Once an hour, one job beats for every opted-in person. A beat
 outside 5am to midnight on a weekday in their Slack timezone, or while Slack says they are out of
 office, does nothing. Without a Slack timezone, only UTC weekdays are eligible.
-Otherwise it gathers signals
-Robin already recorded since the last beat (``CheckInSignals``). When something
-changed, or ``FULL_CHECK_IN_AFTER`` has passed since the last beat, it starts a run in the
-person's hidden heartbeat thread. That run keeps the list of their work items in their user
-memory, checks each one, and offers help in the thread about it only when something there
-needs them; it never acts without the person saying yes, and says nothing otherwise.
+Otherwise it starts a run in the person's hidden heartbeat thread that goes through their work
+streams in their user memory and updates them, searches their data sources (starting from what
+Robin recorded since the last beat, ``CheckInSignals``) for where Robin can help, and suggests
+that help in the thread about it; it never acts without the person saying yes.
 """
 
 import logging
@@ -44,9 +42,6 @@ from openswe.utils.thread_participants import participant_search_filters
 logger = logging.getLogger(__name__)
 
 LOOKBACK: Final = timedelta(days=7)
-# A beat runs at least this often, even when no signal changed: a pull request can go
-# conflicting or stale without any event reaching Robin.
-FULL_CHECK_IN_AFTER: Final = timedelta(hours=3)
 # How far back the first beat looks.
 FIRST_CHECK_IN_SINCE: Final = timedelta(days=1)
 CHECK_IN_THREAD_TITLE: Final = "Robin heartbeat"
@@ -61,7 +56,7 @@ _SYSTEM: Final[SystemIdentity] = {
 }
 
 # How a beat ended for one person.
-type BeatOutcome = Literal["started", "checking_in", "nothing_changed", "busy", "away"]
+type BeatOutcome = Literal["started", "checking_in", "busy", "away"]
 
 
 @dataclass(frozen=True)
@@ -145,10 +140,10 @@ class ProactiveHeartbeat:
                 raise
 
     async def beat(self) -> BeatOutcome:
-        """Look over this person's work when something changed, or a while went by, while they work."""
+        """Look over this person's work while they work."""
         counts: dict[str, int] = {}
         if self.manual or await self._at_work():
-            outcome, counts = await self._check_in_if_due()
+            outcome, counts = await self._check_in_unless_busy()
         else:
             outcome = "away"
         logger.info(
@@ -174,7 +169,7 @@ class ProactiveHeartbeat:
             return self.now.astimezone(UTC).weekday() < 5
         return availability.on_shift(self.now)
 
-    async def _check_in_if_due(self) -> tuple[BeatOutcome, dict[str, int]]:
+    async def _check_in_unless_busy(self) -> tuple[BeatOutcome, dict[str, int]]:
         """How the beat ended, and the signals it gathered."""
         thread = await self.engine.own_thread(
             self.engine.user.typed_preferences.proactive_thread_id, unlisted=True
@@ -183,8 +178,6 @@ class ProactiveHeartbeat:
         signals = await CheckInSignals.gather(self.engine.user, threads, self._since())
         if thread is not None and self.engine.busy(thread):
             outcome: BeatOutcome = "busy"
-        elif not (signals.changed or self.manual or self._due_for_full_check_in()):
-            outcome = "nothing_changed"
         else:
             outcome = await self._check_in(
                 prompt(
@@ -218,9 +211,6 @@ class ProactiveHeartbeat:
             except ValueError:
                 logger.warning("Unreadable proactive_checked_at", extra={"value": checked_at})
         return self.now - FIRST_CHECK_IN_SINCE
-
-    def _due_for_full_check_in(self) -> bool:
-        return self.now - self._since() >= FULL_CHECK_IN_AFTER
 
     async def _check_in(self, check_in: str, thread: IndexedThread | None) -> BeatOutcome:
         """Start the beat's run in the hidden heartbeat thread, which the person never sees."""

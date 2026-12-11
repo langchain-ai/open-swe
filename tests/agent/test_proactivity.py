@@ -279,7 +279,7 @@ async def test_offers_go_to_the_thread_about_the_pull_request(
     assert len(check_ins.started) == 3
 
 
-async def test_quiet_beats_wait_until_a_few_hours_have_passed(
+async def test_every_beat_checks_in_even_when_nothing_changed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     thread = _thread(NOW - timedelta(hours=1), unlisted=True)
@@ -293,9 +293,7 @@ async def test_quiet_beats_wait_until_a_few_hours_have_passed(
     )
     engine = ProactivityEngine(user, "alice")
 
-    assert await ProactiveHeartbeat(engine, NOW).beat() == "nothing_changed"
-    assert await ProactiveHeartbeat(engine, NOW, manual=True).beat() == "checking_in"
-    assert await ProactiveHeartbeat(engine, NOW + timedelta(hours=3)).beat() == "checking_in"
+    assert await ProactiveHeartbeat(engine, NOW).beat() == "checking_in"
     assert check_ins.notified == []
 
 
@@ -452,7 +450,6 @@ async def test_signals_keep_only_what_the_person_can_read(
     assert asked_for == [[readable.id]]
     assert [pull.label for pull in signals.pull_requests] == [readable.label]
     assert signals.pull_requests[0].title == "Fix bbilling/b"
-    assert signals.changed
     (update,) = signals.pull_requests[0].updates
     assert "@bob changes_requested" in update
     assert "@robin-agent[bot]" in signals.review_requests[0]
@@ -474,7 +471,7 @@ async def test_signals_without_a_github_login_skip_pull_requests(
 
     signals = await CheckInSignals.gather(User(id=uuid7()), [], NOW)
 
-    assert not signals.changed and signals.pull_requests == []
+    assert signals.pull_requests == [] and signals.counts()["mentions"] == 0
 
 
 async def test_a_manual_run_beats_only_for_someone_opted_in(

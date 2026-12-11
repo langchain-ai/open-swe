@@ -55,18 +55,6 @@ class CheckInSignals:
     mentions: list[str] = field(default_factory=list)
     active_threads: int = 0
 
-    @property
-    def changed(self) -> bool:
-        """Whether someone else did something since ``since`` that the heartbeat should look at.
-
-        The person's own Robin threads don't count: they know about them, and the regular beat
-        still looks at them."""
-        return bool(
-            self.review_requests
-            or self.mentions
-            or any(pull.updates for pull in self.pull_requests)
-        )
-
     def counts(self) -> dict[str, int]:
         return {
             "pull_requests": len(self.pull_requests),
