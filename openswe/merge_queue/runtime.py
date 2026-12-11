@@ -5,7 +5,7 @@ import logging
 from collections.abc import Callable, Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from uuid import UUID, uuid7
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -26,6 +26,9 @@ JOB_KIND = "merge_queue_reconcile"
 logger = logging.getLogger(__name__)
 
 
+ConflictSource = Literal["main", "queue"]
+
+
 class QueueJob(BaseModel):
     model_config = ConfigDict(extra="forbid")
     queue_id: UUID
@@ -34,6 +37,7 @@ class QueueJob(BaseModel):
     retry_on_busy: bool = Field(default=False, exclude_if=lambda value: not value)
 
     enqueue_event_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    conflict_source: ConflictSource | None = Field(default=None, exclude=True)
 
     @property
     def validation_wakeup_key(self) -> str:

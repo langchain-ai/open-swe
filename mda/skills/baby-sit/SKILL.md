@@ -86,7 +86,7 @@ Use a private thread with the requester's GitHub authorization if a Slack thread
 
 Verify the dequeue, the affected head, and the collision with an earlier queue entry using queue or merge-group evidence.
 A clean merge into main does not identify the blocker.
-If the blocker is still queued, use a bounded cloud wakeup after 15 minutes to check it and main again, at most three times, and report if it is still blocked.
+If the blocker is still queued, use `schedule_thread_wakeup` with `delay_minutes=3` to check it and main again, at most three times, and report if it is still blocked.
 On every wakeup, verify the same removal is still the latest queue event and the affected PR is still open, ready and out of the queue, with the original head or the exact repair head pushed by this run.
 Do not modify the blocking PR or merge its branch into the affected PR.
 

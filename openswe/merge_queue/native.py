@@ -26,7 +26,7 @@ from openswe.merge_queue.dispatch import (
     WorkflowPolicyMismatch,
 )
 from openswe.merge_queue.models import Batch, Lease
-from openswe.merge_queue.runtime import JOB_KIND, QueueJob
+from openswe.merge_queue.runtime import JOB_KIND, ConflictSource, QueueJob
 from openswe.merge_queue.store import (
     LeaseLost,
     MergeQueue,
@@ -786,6 +786,40 @@ class NativeQueueRuntime:
                 exc_info=True,
             )
 
+    @staticmethod
+    def _conflict_source(
+        snapshot: NativeQueueSnapshot, request: ConflictRemoval
+    ) -> ConflictSource | None:
+        if request.reason not in {"conflict", "unmergeable"} or snapshot.queue is None:
+            return None
+        entries = snapshot.queue.entries.nodes
+        for entry in entries:
+            pull = entry.pull
+            if (
+                entry.id != request.entry_id
+                or pull.number != request.number
+                or pull.head_sha != request.head_sha
+                or pull.state != "OPEN"
+                or pull.branch != snapshot.branch
+                or snapshot.branch != "main"
+                or pull.base_ref_sha != snapshot.main_sha
+            ):
+                continue
+            if pull.mergeable == "CONFLICTING":
+                return "main"
+            if (
+                entry.state == "UNMERGEABLE"
+                and pull.mergeable == "MERGEABLE"
+                and any(
+                    prior.position < entry.position
+                    and prior.head_sha
+                    and prior.state != "UNMERGEABLE"
+                    for prior in entries
+                )
+            ):
+                return "queue"
+        return None
+
     async def _reconcile(self, queue: MergeQueue, repo: RepoClient, payload: QueueJob) -> None:
         warmup = payload.conflict is None
         ttl = timedelta(seconds=_SQUASH_WARMUP_SECONDS + 15) if warmup else _RECONCILE_LEASE
@@ -795,6 +829,7 @@ class NativeQueueRuntime:
                 raise LeaseLost("Queue work is waiting for the queue lease")
             return
         result: ConflictRemovalResult | None = None
+        conflict_source: ConflictSource | None = None
         recovery = None
         try:
             if warmup:
@@ -819,6 +854,7 @@ class NativeQueueRuntime:
                         )
                         if snapshot.repository_id != self.repository_id:
                             raise ValueError("Native queue repository identity changed")
+                        conflict_source = self._conflict_source(snapshot, payload.conflict)
                     request = payload.conflict.model_copy(
                         update={
                             "receipt_only": queue.paused
@@ -905,5 +941,8 @@ class NativeQueueRuntime:
             ):
                 async with asyncio.timeout(90):
                     await recovery.notify_conflict(
-                        payload.conflict, result, enqueue_event_id=payload.enqueue_event_id
+                        payload.conflict,
+                        result,
+                        enqueue_event_id=payload.enqueue_event_id,
+                        conflict_source=conflict_source,
                     )

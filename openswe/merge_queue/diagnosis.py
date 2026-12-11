@@ -41,7 +41,7 @@ from openswe.merge_queue.recovery import (
     ValidationCancellation,
     WatchdogEscalation,
 )
-from openswe.merge_queue.runtime import JOB_KIND, QueueJob
+from openswe.merge_queue.runtime import JOB_KIND, ConflictSource, QueueJob
 from openswe.merge_queue.store import (
     BatchHistory,
     LeaseLost,
@@ -333,6 +333,7 @@ class QueueRecovery:
         result: ConflictRemovalResult,
         *,
         enqueue_event_id: str | None = None,
+        conflict_source: ConflictSource | None = None,
     ) -> None:
         if self.config.recovery is None:
             return
@@ -410,22 +411,33 @@ class QueueRecovery:
                 f"Suggested fix: <@{operator.slack_user_id}> check its queue status before requeueing."
             )
         elif removed == expected:
-            text = (
-                f"Merge queue update: {who}, Robin dequeued {link}.\n"
-                f"Issue: {issue}\n"
-                f"Suggested fix: {fix}, pass checks, and requeue the PR."
-            )
-            if repair:
-                text += (
-                    " Robin may attempt an automatic repair, but don’t wait for it "
-                    "if the PR still needs a fix."
-                )
+            text = f"Merge queue update: {who}, Robin dequeued {link}.\n"
+            if conflict_source == "main":
                 if request.reason == "unmergeable":
                     text += (
-                        "\nIf another queued PR is blocking this one, the PR author or a queue "
-                        "operator can tag Robin here and ask it to watch this PR, update it "
-                        "from main if needed, and requeue it when safe. Include the PR link."
+                        "Issue: GitHub marked this PR unmergeable in the merge queue due to a "
+                        "conflict with main.\n"
                     )
+                else:
+                    text += "Issue: GitHub reported a conflict with main.\n"
+                if repair and enqueue_event_id and self.config.policy.validation is not None:
+                    text += (
+                        "Robin will attempt to update the PR from main and requeue it when "
+                        "safe, and will send an update here."
+                    )
+                else:
+                    text += "Resolve the conflict with main, pass checks, and requeue the PR."
+            elif conflict_source == "queue":
+                text += (
+                    "Issue: GitHub marked this PR unmergeable in the merge queue. "
+                    "It conflicts with an earlier queued PR.\n"
+                    "You can tag Robin here and ask it to watch this PR, update it from main "
+                    "once the blocker merges, and requeue it when safe."
+                )
+            else:
+                text += f"Issue: {issue}\nSuggested fix: {fix}, pass checks, and requeue the PR."
+                if repair:
+                    text += " Robin may investigate whether it can safely repair the conflict."
         else:
             assert removed is not None
             text = (

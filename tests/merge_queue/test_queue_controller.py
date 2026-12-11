@@ -21,7 +21,8 @@ from openswe.github.repositories import Repository
 from openswe.merge_queue.admission import CheckSource, QueuePolicy
 from openswe.merge_queue.configuration import QueueConfiguration
 from openswe.merge_queue.controller import QueueController
-from openswe.merge_queue.dispatch import ConflictRemoval
+from openswe.merge_queue.diagnosis import QueueRecovery
+from openswe.merge_queue.dispatch import ConflictRemoval, ConflictRemovalResult
 from openswe.merge_queue.native import NativeQueueRuntime
 from openswe.merge_queue.recovery import RecoveryDecision, RecoveryMember, RecoveryProposal
 from openswe.merge_queue.runtime import QueueJob
@@ -179,6 +180,66 @@ async def test_native_draft_entry_is_scheduled_for_removal(monkeypatch, stacked)
 
     requests = [QueueJob.model_validate(call.args[1]).conflict for call in schedule.await_args_list]
     assert [(request.number, request.reason) for request in requests] == [(1, "draft")]
+
+
+@pytest.mark.parametrize(
+    "numbers,mergeable,main,base,expected",
+    [
+        ((2,), "CONFLICTING", "b", "b", "main"),
+        ((1, 2), "MERGEABLE", "a", "a", "queue"),
+        ((2,), "MERGEABLE", "a", "a", None),
+        ((1, 2), "UNKNOWN", "a", "a", None),
+        ((1, 2), "MERGEABLE", "b", "a", None),
+        ((), "UNKNOWN", "b", "b", None),
+    ],
+)
+async def test_native_unmergeable_notice_uses_dequeue_snapshot(
+    monkeypatch, numbers, mergeable, main, base, expected
+):
+    response = native_response(numbers, main=main * 40)
+    if numbers:
+        entry = response["mergeQueue"]["entries"]["nodes"][-1]
+        entry.update(state="UNMERGEABLE", headCommit=None)
+        entry["pullRequest"].update(mergeable=mergeable, baseRefOid=base * 40)
+    queue = MagicMock(
+        spec=MergeQueue,
+        id=uuid7(),
+        bound_routing_id=uuid7(),
+        paused=False,
+        target_branch="main",
+        mode="native",
+    )
+    monkeypatch.setattr(MergeQueue, "load", AsyncMock(return_value=queue))
+    monkeypatch.setattr(QueueRecovery, "reconcile", AsyncMock())
+    notify = AsyncMock()
+    monkeypatch.setattr(QueueRecovery, "notify_conflict", notify)
+    repo = Mock(spec=RepoClient)
+    repo.native_queue.return_value = NativeQueueSnapshot.model_validate(response)
+    member = RecoveryMember(entry_id="entry-2", number=2, head_sha=f"{2:040x}")
+    result = ConflictRemovalResult(removed=member)
+    dispatch = Mock(remove_conflict=AsyncMock(return_value=result))
+    worker = NativeQueueRuntime(queue.id, 42, Mock(), config=Mock(), dispatcher=dispatch)
+    now = datetime.now(UTC)
+    request = ConflictRemoval(
+        **member.model_dump(),
+        reason="unmergeable",
+        repository_id=42,
+        main_sha="a" * 40,
+        enqueued_at=now,
+        expires_at=now + timedelta(minutes=5),
+    )
+    payload = QueueJob(
+        queue_id=queue.id,
+        routing_id=queue.bound_routing_id,
+        conflict=request,
+        conflict_source="queue",
+    )
+
+    await worker._reconcile(queue, repo, payload)
+
+    notify.assert_awaited_once_with(
+        request, result, enqueue_event_id=None, conflict_source=expected
+    )
 
 
 @pytest.mark.parametrize("unresolved,more", [(False, False), (True, False), (False, True)])

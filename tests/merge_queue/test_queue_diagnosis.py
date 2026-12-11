@@ -302,9 +302,9 @@ class TestRecoveryDelivery:
         assert slack.posts == 1
 
     @pytest.mark.parametrize(
-        "outcome, reason, repository, override, repair_enabled",
+        "outcome, reason, repository, override, repair_enabled, conflict_source",
         [
-            (outcome, reason, "langchain-ai/langchainplus", None, True)
+            (outcome, reason, "langchain-ai/langchainplus", None, True, None)
             for outcome in ("confirmed", "replacement", "uncertain", "forbidden")
             for reason in (
                 "conflict",
@@ -315,13 +315,16 @@ class TestRecoveryDelivery:
             )
         ]
         + [
-            ("confirmed", "unmergeable", "langchain-ai/langchainplus", False, False),
-            ("confirmed", "unmergeable", "acme/widgets", None, False),
-            ("confirmed", "unmergeable", "acme/widgets", True, True),
+            ("confirmed", "unmergeable", "langchain-ai/langchainplus", False, False, None),
+            ("confirmed", "unmergeable", "acme/widgets", None, False, None),
+            ("confirmed", "unmergeable", "acme/widgets", True, True, None),
+            ("confirmed", "unmergeable", "langchain-ai/langchainplus", None, True, "main"),
+            ("confirmed", "conflict", "langchain-ai/langchainplus", None, True, "main"),
+            ("confirmed", "unmergeable", "langchain-ai/langchainplus", None, True, "queue"),
         ],
     )
     async def test_conflict_notice_deduplicates_across_ticks(
-        self, monkeypatch, outcome, reason, repository, override, repair_enabled
+        self, monkeypatch, outcome, reason, repository, override, repair_enabled, conflict_source
     ):
         service, _, slack = await self.setup(monkeypatch)
         if override is not None:
@@ -329,6 +332,7 @@ class TestRecoveryDelivery:
             service.config.recovery = RecoverySettings.model_validate(settings.model_dump())
         service.config.repository, service.config.repository_id = repository, 42
         service.config.routing_id = uuid7()
+        service.config.policy = Mock(validation=Mock())
         repair_jobs = {}
 
         async def schedule(kind, payload, *, key, due_at, replace):
@@ -385,23 +389,33 @@ class TestRecoveryDelivery:
             forbidden=outcome == "forbidden",
         )
         with pytest.raises(TimeoutError):
-            await service.notify_conflict(request, result, enqueue_event_id="added")
+            await service.notify_conflict(
+                request, result, enqueue_event_id="added", conflict_source=conflict_source
+            )
         later = request.model_copy(update={"expires_at": request.expires_at + timedelta(minutes=1)})
-        await service.notify_conflict(later, result, enqueue_event_id="added")
+        await service.notify_conflict(
+            later, result, enqueue_event_id="added", conflict_source=conflict_source
+        )
         assert slack.posts == 1
         text = slack.messages[0]["text"]
         assert isinstance(text, str)
         assert "<@UAUTHOR>" in text
-        assert ("can tag Robin here" in text) == (
-            repair_enabled and outcome == "confirmed" and reason == "unmergeable"
+        assert ("can tag Robin here" in text) == (conflict_source == "queue")
+        assert ("conflicts with an earlier queued PR" in text) == (conflict_source == "queue")
+        assert ("due to a conflict with main" in text) == (
+            conflict_source == "main" and reason == "unmergeable"
         )
+        assert ("GitHub reported a conflict with main" in text) == (
+            conflict_source == "main" and reason == "conflict"
+        )
+        assert ("will attempt to update the PR from main" in text) == (conflict_source == "main")
         assert {
             "confirmed": "Robin dequeued",
             "replacement": "changed during automatic removal",
             "uncertain": "could not confirm",
             "forbidden": "permissions",
         }[outcome] in text
-        if outcome == "confirmed":
+        if outcome == "confirmed" and conflict_source is None:
             assert {
                 "conflict": "merge conflicts",
                 "unmergeable": "unmergeable",
@@ -415,7 +429,8 @@ class TestRecoveryDelivery:
             assert repair.enqueue_event_id == "added"
             assert report.report_only and report.notice_ts == repair.notice_ts
             assert report.recipient_id == "UAUTHOR"
-            assert "may attempt an automatic repair" in text
+            if conflict_source is None:
+                assert "may investigate" in text
             pull = DequeuedPull.model_validate(
                 {
                     "state": "OPEN",
