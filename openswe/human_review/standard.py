@@ -761,10 +761,12 @@ async def claim(request: HumanReviewRequest, user: User | None) -> Outcome:
         else "Auto-merge is off; a person must merge it."
     )
     if accepting:
-        return Outcome(f"You accepted the review of {label}. {merge_note}")
+        return Outcome(f"You accepted the review of {label}. {merge_note}", show_ephemeral=False)
     requested = await _request_github_review(added, reviewer.github_login)
     note = "" if requested else " GitHub did not add you as a requested reviewer."
-    return Outcome(f"You're down to review {label}. {merge_note}{note}")
+    return Outcome(
+        f"You're down to review {label}. {merge_note}{note}", show_ephemeral=not requested
+    )
 
 
 async def snooze(request: HumanReviewRequest, user: User | None, length: str) -> Outcome:

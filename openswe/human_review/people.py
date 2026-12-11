@@ -14,6 +14,7 @@ class Outcome:
 
     message: str = ""
     dm_card_success: bool = False
+    show_ephemeral: bool = True
 
 
 @dataclass(frozen=True, slots=True)

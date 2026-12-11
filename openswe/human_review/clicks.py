@@ -88,7 +88,7 @@ async def answer_click(
         and await ReviewCard(request).refresh_author_dm(None)
     ):
         return outcome
-    if ephemeral and outcome.message and not await tell(outcome.message):
+    if ephemeral and outcome.show_ephemeral and outcome.message and not await tell(outcome.message):
         logger.warning(
             "Could not answer a human review click",
             extra={"request_id": request_id, "slack_user": slack_user_id},
