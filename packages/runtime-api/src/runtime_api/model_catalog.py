@@ -54,12 +54,20 @@ SUPPORTED_MODELS: list[ModelOption] = [
         "can_be_default": False,
     },
     {
+        "id": "openai:gpt-6.3-astra",
+        "label": "GPT-6.3 Astra",
+        "efforts": ["low", "medium", "high", "xhigh", "max"],
+        "default_effort": "low",
+        "supports_images": True,
+        # Codex serves OpenAI models with a smaller window than the public API.
+        "context_window": 272_000,
+    },
+    {
         "id": "openai:gpt-6.2-astra",
         "label": "GPT-6.2 Astra",
         "efforts": ["low", "medium", "high", "xhigh", "max"],
         "default_effort": "low",
         "supports_images": True,
-        # Codex serves OpenAI models with a smaller window than the public API.
         "context_window": 272_000,
     },
     {
