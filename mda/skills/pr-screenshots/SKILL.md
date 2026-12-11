@@ -15,9 +15,9 @@ Never create download links for secrets or credentials.
 ## Capturing
 
 Take a screenshot for applicable UI-facing changes and share it with the user in the final delivery without committing it.
-Take screenshots with your `browser_*` tools when you have them: their browser opens your sandbox's servers at `http://localhost:<port>` and saves screenshots to your sandbox.
-Without them, use `agent-browser`.
-To capture several states or steps, keep one browser session open (either browser keeps its page between calls) and step through them, rather than rerunning a growing script from sign-in for each new screenshot.
+Take screenshots with your `browser_*` tools: their browser opens your sandbox's servers at `http://localhost:<port>` and saves screenshots to your sandbox.
+When the browser refuses a preview or other site, open the same page on your own dev server at `http://localhost:<port>` with the same tools; don't switch to another browser in the sandbox.
+To capture several states or steps, keep one browser session open (the browser keeps its page between calls) and step through them, rather than rerunning a growing script from sign-in for each new screenshot.
 
 ## In a pull request
 

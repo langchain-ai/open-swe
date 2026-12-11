@@ -13,7 +13,7 @@ The link carries no credential and never expires: whoever opens it signs in with
 
 You cannot open the URL yourself: it is behind the LangSmith login, so the bot has no session for it.
 Verify the service from inside the sandbox instead: `curl -fsS http://localhost:{{ port }}/` for liveness.
-For visual checks, open `http://localhost:{{ port }}/` with `browser_run` and look with `browser_snapshot` or `browser_screenshot` when you have those tools; otherwise use `agent-browser open http://localhost:{{ port }}/` followed by `agent-browser snapshot` or `agent-browser screenshot <path>`.
+For visual checks, open `http://localhost:{{ port }}/` with `browser_run` and look with `browser_snapshot` or `browser_screenshot` when you have those tools.
 Never go through the shared service URL.
 
 Every request reaches the service with the viewer's identity.
