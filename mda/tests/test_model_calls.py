@@ -40,6 +40,7 @@ from langchain_core.messages import (
 from langchain_core.outputs import ChatGenerationChunk
 from langchain_core.tools import tool
 from langchain_fireworks import ChatFireworks
+from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_google_genai.chat_models import ChatGoogleGenerativeAIError
 from langchain_openai import ChatOpenAI
 from langchain_openai.chat_models._client_utils import StreamChunkTimeoutError
@@ -206,6 +207,65 @@ async def test_personal_context_follows_shared_context_without_crossing_conversa
     assert messages == original
     replayed = await _forwarded(ReplayableHistoryMiddleware(), forwarded.messages, _OPENAI)
     assert replayed.messages == forwarded.messages
+
+
+async def test_vertex_gets_history_without_ai_studio_thought_signatures() -> None:
+    vertex = ChatGoogleGenerativeAI(
+        model="gemini-4-neon",
+        api_key=SecretStr("test"),
+        vertexai=True,
+        base_url="https://gw/vertex",
+    )
+    ai_studio = ChatGoogleGenerativeAI(model="gemini-4-neon", api_key=SecretStr("test"))
+    old = AIMessage(
+        content=[
+            {"type": "thinking", "thinking": "", "signature": "E1"},
+            {"type": "thinking", "thinking": "kept", "signature": "E2"},
+            {"type": "text", "text": "ok", "extras": {"signature": "E3"}},
+            {"type": "function_call_signature", "signature": "E4", "index": 0},
+        ],
+        additional_kwargs={"__gemini_function_call_thought_signatures__": {"a": "E5"}},
+        tool_calls=[{"name": "execute", "args": {}, "id": "a", "type": "tool_call"}],
+        response_metadata={"model_provider": "google_genai"},
+    )
+    marked = AIMessage(
+        content=[{"type": "text", "text": "ok", "extras": {"signature": "AY"}}],
+        response_metadata={"model_provider": "google_genai", "google_backend": "vertex"},
+    )
+    original = deepcopy(old)
+
+    to_vertex = await _forwarded(ReplayableHistoryMiddleware(), [old, marked], vertex)
+    to_ai_studio = await _forwarded(ReplayableHistoryMiddleware(), [old, marked], ai_studio)
+
+    stripped = cast(AIMessage, to_vertex.messages[0])
+    assert stripped.content == [
+        {"type": "thinking", "thinking": "kept"},
+        {"type": "text", "text": "ok", "extras": {}},
+    ]
+    assert stripped.additional_kwargs == {}
+    assert stripped.tool_calls == old.tool_calls
+    assert to_vertex.messages[1] is marked
+    assert to_ai_studio.messages[0] is old
+    assert old == original
+
+
+async def test_vertex_gemini_replies_are_marked() -> None:
+    vertex = ChatGoogleGenerativeAI(
+        model="gemini-4-neon",
+        api_key=SecretStr("test"),
+        vertexai=True,
+        base_url="https://gw/vertex",
+    )
+    reply = AIMessage(content="ok", response_metadata={"model_provider": "google_genai"})
+    request = ModelRequest(
+        model=vertex, messages=[HumanMessage("hi")], state=cast(AgentState, {"messages": []})
+    )
+
+    response = await ReplayableHistoryMiddleware().awrap_model_call(
+        request, AsyncMock(return_value=ModelResponse(result=[reply]))
+    )
+
+    assert cast(AIMessage, response.result[0]).response_metadata["google_backend"] == "vertex"
 
 
 async def test_unreplayable_thinking_blocks_are_dropped_only_for_anthropic() -> None:

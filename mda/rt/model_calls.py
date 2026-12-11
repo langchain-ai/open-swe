@@ -58,6 +58,7 @@ from langchain_core.exceptions import ModelError, ModelRefusalError
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, AnyMessage, HumanMessage, ToolMessage
 from langchain_fireworks import ChatFireworks
+from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_openai import ChatOpenAI
 from langgraph.runtime import Runtime
 from pydantic import BaseModel, Field, ValidationError
@@ -637,6 +638,62 @@ class _ModelCallGuard(AgentMiddleware):
 class ReplayableHistoryMiddleware(_ModelCallGuard):
     """Send each call a history the provider it goes to accepts, in a stable order."""
 
+    # Marks a Gemini reply Vertex AI wrote. Vertex rejects the request outright
+    # ("Invalid thought signature") when history replays a signature Google AI Studio
+    # issued, which every Gemini reply from before the move to Vertex carries.
+    VERTEX_KEY: Final = "google_backend"
+    _GEMINI_SIGNATURES: Final = "__gemini_function_call_thought_signatures__"
+
+    @staticmethod
+    def _calls_vertex(model: object) -> bool:
+        return isinstance(model, ChatGoogleGenerativeAI) and bool(model.vertexai)
+
+    @classmethod
+    def _without_foreign_signatures(cls, message: AnyMessage) -> AnyMessage:
+        """``message`` without thought signatures Vertex did not issue.
+
+        Gemini accepts a function call without one in history: langchain-google-genai
+        sends the documented skip-validation sentinel in its place.
+        """
+        if (
+            not isinstance(message, AIMessage)
+            or message.response_metadata.get("model_provider") != "google_genai"
+            or message.response_metadata.get(cls.VERTEX_KEY) == "vertex"
+        ):
+            return message
+        update: dict[str, object] = {}
+        if cls._GEMINI_SIGNATURES in message.additional_kwargs:
+            update["additional_kwargs"] = {
+                k: v for k, v in message.additional_kwargs.items() if k != cls._GEMINI_SIGNATURES
+            }
+        if isinstance(message.content, list) and any(
+            isinstance(block, dict)
+            and (
+                {"signature", "thought_signature"} & block.keys()
+                or "signature" in (block.get("extras") or {})
+            )
+            for block in message.content
+        ):
+            content: list[str | dict[str, object]] = []
+            for block in message.content:
+                if not isinstance(block, dict):
+                    content.append(block)
+                    continue
+                if block.get("type") == "function_call_signature":
+                    continue
+                block = {
+                    k: v for k, v in block.items() if k not in ("signature", "thought_signature")
+                }
+                if isinstance(extras := block.get("extras"), dict) and "signature" in extras:
+                    block["extras"] = {k: v for k, v in extras.items() if k != "signature"}
+                if block.get("type") in ("text", "thinking") and not (
+                    block.get("text") or block.get("thinking")
+                ):
+                    continue
+                content.append(block)
+            update["content"] = content
+        return message.model_copy(update=update) if update else message
+
     @staticmethod
     def _context_order(messages: Sequence[AnyMessage]) -> list[AnyMessage]:
         """Keep personal context last within each uninterrupted group of context messages."""
@@ -660,13 +717,24 @@ class ReplayableHistoryMiddleware(_ModelCallGuard):
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelResponse:
         model = _chat_model(request.model)
+        vertex = self._calls_vertex(model)
         messages = [
             _for_provider(message, model)
             for message in _in_call_order(self._context_order(request.messages))
         ]
+        if vertex:
+            messages = [self._without_foreign_signatures(message) for message in messages]
         if any(a is not b for a, b in zip(messages, request.messages, strict=True)):
             request = request.override(messages=messages)
-        return await handler(request)
+        response = await handler(request)
+        if vertex:
+            for reply in response.result:
+                if (
+                    isinstance(reply, AIMessage)
+                    and reply.response_metadata.get("model_provider") == "google_genai"
+                ):
+                    reply.response_metadata[self.VERTEX_KEY] = "vertex"
+        return response
 
 
 class ModelCallTimeoutMiddleware(_ModelCallGuard):
