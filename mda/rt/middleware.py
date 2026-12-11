@@ -37,6 +37,7 @@ from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from functools import partial
 from typing import Annotated, Final, NotRequired, cast
+from uuid import UUID
 
 import httpx
 from deepagents.backends.protocol import BackendProtocol
@@ -50,6 +51,8 @@ from langchain.agents.middleware.types import (
     OmitFromOutput,
     hook_config,
 )
+from langchain_core.callbacks import AsyncCallbackHandler
+from langchain_core.exceptions import ContextOverflowError
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
@@ -59,6 +62,7 @@ from langchain_core.messages import (
     messages_from_dict,
     messages_to_dict,
 )
+from langchain_core.outputs import LLMResult
 from langchain_core.tools import BaseTool
 from langgraph.config import get_config, get_stream_writer
 from langgraph.errors import GraphBubbleUp
@@ -406,6 +410,97 @@ def _ignore_failure(task: asyncio.Task[Inbox]) -> None:
 
 
 PreModelStep = Callable[[AgentState, Runtime], Awaitable[dict[str, object] | None]]
+
+
+async def report_model_failure(backend: OpenSweBackend, exc: BaseException, code: str) -> None:
+    """Tell the backend why a model call failed the run, before the run fails.
+
+    The run never reaches its end-of-run report, and the completion webhook sees only
+    the exception's class name; the failure reply reads the code recorded here.
+    """
+    try:
+        failed = ModelFailed(run_id=run_id(), code=code, error_type=type(exc).__name__)
+        backend.outbox.notify(MODEL_FAILED, failed)
+        await backend.outbox.drain()
+    except Exception:
+        # The run fails with the model's error either way, not with this one.
+        logger.exception("Could not report why the model call failed the run")
+
+
+def _current_run_id() -> str | None:
+    # A callback's own ``run_id`` argument shadows the helper's name.
+    try:
+        return run_id()
+    except RuntimeError:
+        return None
+
+
+class SummaryFailures(AsyncCallbackHandler):
+    """Reports a conversation summary's failed model call, which fails the run.
+
+    deepagents summarizes with the graph's own model, outside the run's model calls, so
+    a provider blocking the summary would otherwise reach the person as an unexplained
+    error: the completion webhook carries the exception's class name, never its message.
+    """
+
+    def __init__(self, backend: OpenSweBackend | None = None) -> None:
+        self._backend = backend
+        self._summaries: set[UUID] = set()
+        # The run, code and error last reported: a summary's retries fail alike, and
+        # their attempts share callback run ids, so those cannot tell them apart.
+        self._reported: tuple[str, str, str] | None = None
+
+    async def on_chat_model_start(
+        self,
+        serialized: dict[str, object],  # noqa: ARG002
+        messages: list[list[BaseMessage]],  # noqa: ARG002
+        *,
+        run_id: UUID,
+        metadata: dict[str, object] | None = None,
+        **kwargs: object,  # noqa: ARG002
+    ) -> None:
+        if (metadata or {}).get("lc_source") == "summarization":
+            self._summaries.add(run_id)
+
+    async def on_llm_end(self, response: LLMResult, *, run_id: UUID, **kwargs: object) -> None:  # noqa: ARG002
+        self._summaries.discard(run_id)
+
+    async def on_llm_error(
+        self,
+        error: BaseException,
+        *,
+        run_id: UUID,
+        **kwargs: object,  # noqa: ARG002
+    ) -> None:
+        if run_id not in self._summaries:
+            return
+        self._summaries.discard(run_id)
+        # The summarizer retries an over-long summary with less of the conversation.
+        if isinstance(error, ContextOverflowError):
+            return
+        code = classify_exception(error)
+        if code is None:
+            return
+        try:
+            backend = self._backend if self._backend is not None else OpenSweBackend()
+            reported = (_current_run_id() or "", code, type(error).__name__)
+        except BackendCallError:
+            logger.warning("Could not report why a conversation summary failed", exc_info=True)
+            return
+        if reported == self._reported:
+            return
+        self._reported = reported
+        logger.warning("A conversation summary's model call failed", exc_info=error)
+        await report_model_failure(backend, error, code)
+
+
+def with_summary_failures(model: BaseChatModel) -> BaseChatModel:
+    """``model``, reporting why a conversation summary it writes fails the run."""
+    callbacks = model.callbacks
+    if callbacks is not None and not isinstance(callbacks, list):
+        # A callback manager, which this model never has: leave it as built.
+        return model
+    return model.model_copy(update={"callbacks": [*(callbacks or []), SummaryFailures()]})
 
 
 class BackendRunMiddleware(AgentMiddleware[RunState]):
@@ -1005,22 +1100,10 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
         return await RUN_GATEWAY.call(request, call_planned, run=self._backend.run)
 
     async def _report_failure(self, exc: Exception) -> None:
-        """Tell the backend why the model call failed the run, before the run fails.
-
-        The run never reaches its end-of-run report, and the completion webhook sees only
-        the exception's class name; the failure reply reads the code recorded here.
-        """
         code = classify_exception(exc)
         logger.exception("Model call failed the run", extra={"model_call_failure": {"code": code}})
-        if code is None:
-            return
-        try:
-            failed = ModelFailed(run_id=run_id(), code=code, error_type=type(exc).__name__)
-            self._backend.outbox.notify(MODEL_FAILED, failed)
-            await self._backend.outbox.drain()
-        except Exception:
-            # The run fails with the model's error either way, not with this one.
-            logger.exception("Could not report why the model call failed the run")
+        if code is not None:
+            await report_model_failure(self._backend, exc, code)
 
     @hook_config(can_jump_to=["model", "end"])
     async def aafter_model(self, state: RunState, runtime: Runtime) -> dict[str, object] | None:  # noqa: ARG002

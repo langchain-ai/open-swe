@@ -86,6 +86,8 @@ from rt.middleware import (
     ReportRepliesMiddleware,
     RunState,
     RuntimeToolsMiddleware,
+    SummaryFailures,
+    with_summary_failures,
 )
 from rt.model_calls import MODEL_OUTAGE_MESSAGE, model_call_guards
 from rt.routing import Route, RouteClassifier
@@ -4098,6 +4100,90 @@ async def test_a_model_call_that_fails_the_run_reports_why_before_it_raises(
             ).model_dump(mode="json"),
         )
     ]
+
+
+class _SummaryModel(FakeListChatModel):
+    errors: list[Exception] = []
+
+    async def _agenerate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: AsyncCallbackManagerForLLMRun | None = None,
+        **kwargs: object,
+    ) -> ChatResult:
+        raise self.errors.pop(0) if len(self.errors) > 1 else self.errors[0]
+
+
+def _cyber_block() -> openai.APIError:
+    flagged = "This content was flagged for possible cybersecurity risk."
+    return openai.APIError(
+        flagged,
+        request=httpx2.Request("POST", "https://api.openai.com/v1/responses"),
+        body={"message": flagged},
+    )
+
+
+def _model_failed(code: str, error_type: str) -> tuple[str, dict[str, JsonValue]]:
+    failed = ModelFailed(run_id="run-1", code=code, error_type=error_type)
+    return ("model_failed", failed.model_dump(mode="json"))
+
+
+async def test_a_blocked_conversation_summary_reports_why_before_it_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from langchain.agents.middleware import SummarizationMiddleware
+
+    monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
+    reported: list[tuple[str, dict[str, JsonValue]]] = []
+    backend = _reporting_backend(monkeypatch, reported)
+    model = _SummaryModel(responses=[], errors=[_cyber_block()]).model_copy(
+        update={"callbacks": [SummaryFailures(backend)]}
+    )
+
+    # A call of the agent's own fails the run through its middleware, which reports it.
+    with pytest.raises(openai.APIError):
+        await model.ainvoke("hello")
+    assert reported == []
+
+    # deepagents summarizes with the graph's model, outside the run's model calls. Its
+    # retries fail alike and are reported once.
+    with pytest.raises(openai.APIError):
+        await SummarizationMiddleware(model=model)._acreate_summary([HumanMessage("hi")])
+    assert reported == [_model_failed("model_refused", "APIError")]
+
+
+async def test_a_summary_retried_after_an_overflow_reports_only_the_error_that_ends_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from langchain.agents.middleware import SummarizationMiddleware
+    from langchain_core.exceptions import ContextOverflowError
+
+    monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
+    reported: list[tuple[str, dict[str, JsonValue]]] = []
+    backend = _reporting_backend(monkeypatch, reported)
+    errors: list[Exception] = [ContextOverflowError("too long"), _cyber_block()]
+    model = _SummaryModel(responses=[], errors=errors).model_copy(
+        update={"callbacks": [SummaryFailures(backend)]}
+    )
+
+    # The summarizer recovers from the overflow with less of the conversation, so only
+    # the block that follows fails the run.
+    with pytest.raises(openai.APIError):
+        await SummarizationMiddleware(model=model)._acreate_summary(
+            [HumanMessage("hi"), AIMessage("hello"), HumanMessage("again"), AIMessage("yes")]
+        )
+    assert reported == [_model_failed("model_refused", "APIError")]
+
+
+def test_the_graphs_model_reports_failed_summaries_without_changing_the_shared_model() -> None:
+    model = FakeListChatModel(responses=["done"])
+
+    reporting = with_summary_failures(model)
+
+    assert model.callbacks is None
+    assert isinstance(reporting.callbacks, list)
+    assert [type(callback) for callback in reporting.callbacks] == [SummaryFailures]
 
 
 async def test_a_model_call_paused_for_a_connection_reports_no_failure(

@@ -63,6 +63,7 @@ from rt.middleware import (
     DescribedToolsMiddleware,
     ReportRepliesMiddleware,
     RuntimeToolsMiddleware,
+    with_summary_failures,
 )
 from rt.model_calls import OutputLimitContinuationMiddleware, model_call_guards
 from rt.models import build_model
@@ -178,7 +179,7 @@ class GraphInputs(BaseModel):
         return self._built(self.subagent_model)
 
     def _built(self, spec: ModelSpec | None) -> BaseChatModel | str:
-        return _DEFAULT_MODEL if spec is None else build_model(spec)
+        return _DEFAULT_MODEL if spec is None else with_summary_failures(build_model(spec))
 
 
 def _inputs(runtime: ManagedServerRuntime) -> GraphInputs:

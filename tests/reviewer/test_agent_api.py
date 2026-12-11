@@ -645,6 +645,10 @@ async def test_a_model_failure_leaves_its_code_for_the_failure_reply(
 ) -> None:
     from unittest.mock import AsyncMock
 
+    import httpx2
+    from langgraph_api.serde import json_dumpb, json_loads
+    from openai import APIError
+
     from openswe.agent_api.reviewer import ReviewerKind
     from openswe.completion import _failure_reason_code
     from openswe.threads.store import THREADS
@@ -657,15 +661,31 @@ async def test_a_model_failure_leaves_its_code_for_the_failure_reply(
         ReviewerKind(),
         RUN,
         "model_failed",
-        {"run_id": "run-1", "code": "context_too_long", "error_type": "BadRequestError"},
+        {"run_id": "run-1", "code": "model_refused", "error_type": "APIError"},
     )
 
-    assert update.await_args.args[0] == RUN.thread_id
-    # The reply trusts the record only for the exception the run failed with.
-    assert _failure_reason_code({"error": "BadRequestError"}, metadata, "run-1") == (
-        "context_too_long"
+    message = "This content was flagged for possible cybersecurity risk."
+    blocked = APIError(
+        message, request=httpx2.Request("POST", "https://provider.invalid"), body=None
     )
+    error = json_loads(json_dumpb(blocked))
+
+    assert error == {"error": "APIError", "message": "An internal error occurred"}
+    assert update.await_args.args[0] == RUN.thread_id
+    assert _failure_reason_code(error, metadata, "run-1") == "model_refused"
+    assert _failure_reason_code(error, metadata, "run-2") == "provider_unavailable"
     assert _failure_reason_code({"error": "ValueError"}, metadata, "run-1") is None
+
+
+@pytest.mark.parametrize(
+    "error_type",
+    ["ContextOverflowError", "AnthropicContextOverflowError", "FireworksContextOverflowError"],
+)
+def test_a_summary_still_too_long_ends_the_run_as_a_context_overflow(error_type: str) -> None:
+    from openswe.completion import _failure_reason_code
+
+    # A summary the provider rejects even shortened: no model call of the run recorded it.
+    assert _failure_reason_code({"error": error_type}, {}, "run-1") == "context_too_long"
 
 
 async def test_the_runtime_runs_only_the_backends_own_tools_that_read_nothing_of_it() -> None:
