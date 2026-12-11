@@ -12,7 +12,7 @@ from openswe.github import http as github_http
 from openswe.github import pull_request_actions as actions
 from openswe.github import squash_message
 from openswe.github.http import GitHubClient
-from openswe.github.pull_request_status import PullRequestClient
+from openswe.github.pull_request_status import BackgroundMergeRefused, PullRequestClient
 
 
 def _pull(number: int) -> PullRequestClient:
@@ -509,6 +509,72 @@ async def test_merge_and_auto_merge_fall_back_to_each_other(
             result = await actions.act_on_pull_request(pull, action)
             assert result.done and result.auto_merge is not auto_merge
             assert calls == (["auto-merge", "merge"] if auto_merge else ["merge", "auto-merge"])
+
+
+@pytest.mark.parametrize(
+    ("below", "result", "expected"),
+    [
+        ("closed", {"status": "merged", "details": {"message": "Merged", "sha": "b" * 40}}, None),
+        ("closed", {"status": "failed", "details": {"message": "Checks failed"}}, "Checks failed"),
+        ("open", None, "stacked on open pull requests"),
+    ],
+)
+@pytest.mark.parametrize("dashboard", [True, False])
+async def test_a_stacked_pull_request_merges_through_githubs_asynchronous_merge(
+    below: str, result: dict[str, object] | None, expected: str | None, dashboard: bool
+) -> None:
+    merges: list[tuple[str, dict[str, object]]] = []
+
+    def github(request: httpx2.Request) -> httpx2.Response:
+        path = request.url.path
+        if request.method == "PUT":
+            merges.append((path.rsplit("/", 1)[-1], json.loads(request.content)))
+            if path.endswith("/merge"):
+                return response(
+                    {
+                        "message": "Merging stacked PRs via this endpoint is not supported. "
+                        "Use the asynchronous merge endpoint instead."
+                    },
+                    405,
+                )
+            return response(
+                {"status": "pending", "details": {"message": "Enqueued", "uuid": "abc-123"}}, 202
+            )
+        if path == "/repos/acme/app/pulls/2":
+            return response({"stack": {"number": 9, "position": 2, "size": 3}})
+        if path == "/repos/acme/app/stacks/9":
+            return response(
+                {
+                    "pull_requests": [
+                        {"number": 1, "state": below},
+                        {"number": 2, "state": "open"},
+                        {"number": 3, "state": "open"},
+                    ]
+                }
+            )
+        assert path == "/repos/acme/app/pulls/2/merge-async/abc-123"
+        return response(result)
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(github)) as http:
+        pull = GitHubClient(http).repo("acme", "app").pull_request(2)
+        if dashboard:
+            merge = actions.act_on_pull_request(
+                pull, actions.MergeAction(action="merge", sha="a" * 40, merge_method="merge")
+            )
+        else:
+            merge = pull.merge(sha="a" * 40, method="merge")
+        if expected is None:
+            assert await merge
+        else:
+            with pytest.raises((HTTPException, BackgroundMergeRefused), match=expected):
+                await merge
+    direct = {"sha": "a" * 40, "merge_method": "merge"}
+    assert merges[0] == ("merge", direct)
+    assert merges[1:] == (
+        []
+        if below == "open"
+        else [("merge-async", {**direct, "merge_action": "direct_merge", "bypass_rules": False})]
+    )
 
 
 async def test_a_refused_merge_reports_githubs_refusal_when_auto_merge_also_fails() -> None:

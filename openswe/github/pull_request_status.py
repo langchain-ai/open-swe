@@ -23,6 +23,7 @@ from pydantic import (
     field_validator,
 )
 from pydantic.alias_generators import to_camel
+from tenacity import retry, retry_if_exception_type, stop_after_delay, wait_fixed
 
 from openswe.github.branch_config import BranchConfig
 from openswe.github.changed_files import CHANGED_FILES, FileList, PullRequestTips
@@ -323,6 +324,48 @@ ReviewDecision = Literal["approved", "changes_requested", "none"]
 ReviewerState = Literal["approved", "changes_requested", "dismissed", "commented"]
 PullRequestState = Literal["open", "closed", "merged"]
 MergeOutcome = Literal["merged", "auto_merge", "queued"]
+
+# GitHub's refusal of a direct merge it will only run through its asynchronous merge API.
+_BACKGROUND_MERGE_ONLY = re.compile(r"\basynchronous merge\b", re.IGNORECASE)
+# A stack can take minutes to merge; a caller waits this long before reporting it unconfirmed.
+_BACKGROUND_MERGE_WAIT_SECONDS = 30
+_BACKGROUND_MERGE_POLL_SECONDS = 1
+
+
+class BackgroundMergeRefused(Exception):
+    """GitHub refused, or Robin declined, a merge through GitHub's asynchronous merge API."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+class BackgroundMergePending(Exception):
+    """GitHub was still running a background merge when Robin stopped waiting for it."""
+
+
+class BackgroundMergeDetails(BaseModel):
+    message: str = ""
+    uuid: str | None = Field(default=None, pattern=r"^[0-9A-Fa-f-]{1,64}$")
+
+
+class StackedPull(BaseModel):
+    number: int
+    state: str
+
+
+class PullRequestStack(BaseModel):
+    """A GitHub stack's pull requests, bottom first."""
+
+    pull_requests: list[StackedPull]
+
+
+class BackgroundMerge(BaseModel):
+    """GitHub's answer about one asynchronous merge request."""
+
+    status: Literal["pending", "merged", "enqueued", "failed"]
+    details: BackgroundMergeDetails = BackgroundMergeDetails()
+
 
 _ANY_STATE: frozenset[PullRequestState] = frozenset({"open", "closed", "merged"})
 
@@ -1515,14 +1558,116 @@ class PullRequestClient:
     async def remove_requested_reviewers(self, logins: list[str]) -> None:
         await self.repo.delete(f"pulls/{self.number}/requested_reviewers", {"reviewers": logins})
 
-    async def merge(self, *, sha: str, method: str, commit_message: str | None = None) -> None:
-        """Merge ``sha`` with ``method``; GitHub refusing it raises ``GitHubError``."""
+    async def merge(
+        self, *, sha: str, method: str, commit_message: str | None = None
+    ) -> Literal["merged", "queued"]:
+        """Merge ``sha`` with ``method``; GitHub refusing it raises ``GitHubError``.
+
+        A pull request GitHub merges only in the background is merged as
+        ``merge_in_background`` does, raising as it does.
+        """
         payload: dict[str, object] = {"sha": sha, "merge_method": method}
         if commit_message is not None:
             payload["commit_message"] = commit_message
-        await self.repo.github.request(
-            "PUT", f"repos/{self.repo.full_name}/pulls/{self.number}/merge", json=payload
+        try:
+            await self.repo.github.request(
+                "PUT", f"repos/{self.repo.full_name}/pulls/{self.number}/merge", json=payload
+            )
+        except GitHubError as refused:
+            if not self.merges_only_in_background(refused.message):
+                raise
+            return await self.merge_in_background(
+                sha=sha, method=method, commit_message=commit_message
+            )
+        return "merged"
+
+    @staticmethod
+    def merges_only_in_background(refusal: str) -> bool:
+        """Whether GitHub refused a direct merge because it merges this pull request, a stacked
+        one, only through its asynchronous merge API."""
+        return _BACKGROUND_MERGE_ONLY.search(refusal) is not None
+
+    async def merge_in_background(
+        self,
+        *,
+        sha: str,
+        method: str,
+        commit_message: str | None = None,
+        bypass_rules: bool = False,
+    ) -> Literal["merged", "queued"]:
+        """Merge ``sha`` directly through GitHub's asynchronous merge API and wait for the result.
+
+        GitHub merges every open pull request below a stacked one with it, so a pull request
+        stacked on another is refused before GitHub is asked. GitHub refusing the merge raises
+        ``GitHubError`` or ``BackgroundMergeRefused``; ``BackgroundMergePending`` means it was
+        still merging when Robin stopped waiting. ``queued`` means it was already in a merge queue.
+        """
+        stack = (await self.pull()).get("stack")
+        if stack is not None and await self._stacked_on_open_pull(stack):
+            raise BackgroundMergeRefused(
+                "This pull request is stacked on open pull requests. Merge them first."
+            )
+        payload: dict[str, object] = {
+            "sha": sha,
+            "merge_method": method,
+            "merge_action": "direct_merge",
+            "bypass_rules": bypass_rules,
+        }
+        if commit_message is not None:
+            payload["commit_message"] = commit_message
+        try:
+            response = await self.repo.github.request(
+                "PUT",
+                f"repos/{self.repo.full_name}/pulls/{self.number}/merge-async",
+                json=payload,
+            )
+        except GitHubError as refused:
+            # 400 answers a pull request GitHub cannot merge, 409 a merge already under way.
+            if refused.response.status_code not in {400, 409}:
+                raise
+            response = refused.response
+        try:
+            result = BackgroundMerge.model_validate_json(response.content)
+        except ValidationError:
+            if response.is_success:
+                raise
+            raise GitHubError(response) from None
+        if result.status == "pending":
+            if result.details.uuid is None:
+                raise ValueError("GitHub accepted a background merge without naming it")
+            result = await self._background_merge_result(result.details.uuid)
+        if result.status == "merged":
+            return "merged"
+        if result.status == "enqueued":
+            return "queued"
+        raise BackgroundMergeRefused(result.details.message or "GitHub refused the merge.")
+
+    async def _stacked_on_open_pull(self, stack: object) -> bool:
+        """Whether an open pull request sits below this one in its GitHub stack."""
+        number = stack.get("number") if isinstance(stack, Mapping) else None
+        if not isinstance(number, int):
+            raise ValueError("GitHub answered a stacked pull request without its stack")
+        listed = PullRequestStack.model_validate(await self.repo.get(f"stacks/{number}"))
+        for pull in listed.pull_requests:
+            if pull.number == self.number:
+                return False
+            if pull.state == "open":
+                return True
+        raise ValueError("GitHub's stack does not list the pull request")
+
+    @retry(
+        retry=retry_if_exception_type(BackgroundMergePending),
+        wait=wait_fixed(_BACKGROUND_MERGE_POLL_SECONDS),
+        stop=stop_after_delay(_BACKGROUND_MERGE_WAIT_SECONDS),
+        reraise=True,
+    )
+    async def _background_merge_result(self, uuid: str) -> BackgroundMerge:
+        result = BackgroundMerge.model_validate(
+            await self.repo.get(f"pulls/{self.number}/merge-async/{uuid}")
         )
+        if result.status == "pending":
+            raise BackgroundMergePending(uuid)
+        return result
 
     async def enable_auto_merge(
         self,

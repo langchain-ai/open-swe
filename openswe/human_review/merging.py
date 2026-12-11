@@ -7,7 +7,11 @@ from typing import Literal
 import httpx2
 
 from openswe.github.http import GitHubAppUnavailable, GitHubClient, GitHubError
-from openswe.github.pull_request_status import PullRequestClient
+from openswe.github.pull_request_status import (
+    BackgroundMergePending,
+    BackgroundMergeRefused,
+    PullRequestClient,
+)
 from openswe.github.squash_message import SquashSource
 from openswe.human_review.requests import HumanReviewRequest
 
@@ -70,18 +74,24 @@ async def _merge(
         if method == "squash":
             source = await SquashSource.fetch(pull.repo.github.http, pr.owner, pr.repo, pr.number)
             message = source.message() if source is not None else None
-        await pull.merge(sha=head_sha, method=method, commit_message=message)
-    except GitHubError as refused:
+        outcome = await pull.merge(sha=head_sha, method=method, commit_message=message)
+    except (GitHubError, BackgroundMergeRefused) as refused:
         return MergeResult(
             "refused",
             f"GitHub refused the merge: {refused.message}. Robin never bypasses branch "
             "protection; ask a maintainer if the rules need someone else's approval.",
         )
-    except httpx2.HTTPError:
+    except BackgroundMergePending:
+        return MergeResult("error", "GitHub is still merging the pull request. Check it on GitHub.")
+    except httpx2.HTTPError, ValueError:
         logger.warning(
-            "Human review merge request did not complete",
+            "Human review merge could not be confirmed",
             extra={"request_id": str(request.id), "kind": request.kind},
             exc_info=True,
         )
-        return MergeResult("error", "GitHub did not answer the merge request. Try again.")
+        return MergeResult(
+            "error", "Could not confirm the merge. Check it on GitHub before retrying."
+        )
+    if outcome == "queued":
+        return MergeResult("not_ready", f"{pr.url} is already in its merge queue.")
     return MergeResult("merged", f"Merged {pr.url}.")
