@@ -1003,8 +1003,8 @@ class _StatusRead:
             return None
         return PullRequestClient.unresolved_in(nodes), cursor
 
-    def checks(self, sha: str) -> CommitCI | None:
-        """The latest check runs and statuses on ``sha``.
+    def checks(self, sha: str, repository: str) -> CommitCI | None:
+        """The latest check runs and statuses on ``sha`` in ``repository``.
 
         ``None`` when they were unreadable, not ``sha``'s, or ran past one page.
         """
@@ -1016,7 +1016,7 @@ class _StatusRead:
         if not isinstance(commit, Mapping) or commit.get("oid") != sha:
             return None
         try:
-            return CommitCI.from_graphql(commit)
+            return CommitCI.from_graphql(commit, repository)
         except ValidationError:
             logger.warning("Unreadable head commit checks", extra={"sha": sha}, exc_info=True)
             return None
@@ -1179,9 +1179,9 @@ class PullRequestClient:
         parsed = _CIPull.model_validate(pull)
         head = parsed.commits.nodes[-1].commit if parsed.commits.nodes else None
         if head is not None and head.get("oid") == parsed.head_ref_oid:
-            checks = CommitCI.from_graphql(head) or await self.repo.commit_ci_over_rest(
-                parsed.head_ref_oid, fresh=fresh
-            )
+            checks = CommitCI.from_graphql(
+                head, self.repo.full_name
+            ) or await self.repo.commit_ci_over_rest(parsed.head_ref_oid, fresh=fresh)
         else:
             checks = await self.repo.commit_ci(parsed.head_ref_oid, fresh=fresh)
         removals = parsed.timeline_items.nodes if parsed.timeline_items else []
@@ -1913,7 +1913,7 @@ class PullRequestClient:
         """``sha``'s check runs and statuses, falling back to REST for incomplete GraphQL reads."""
         if sha is None:
             return None
-        return read.checks(sha) or await self._rest_checks(sha)
+        return read.checks(sha, self.repo.full_name) or await self._rest_checks(sha)
 
     async def _rest_checks(
         self, sha: str | None, *, not_before: datetime | None = None

@@ -227,16 +227,21 @@ class _CICheckSuites(GraphqlNode):
     nodes: list[_CICheckSuite | None]
 
     @property
-    def complete(self) -> bool:
-        """Whether every run and its app are known, so app-pinned checks can be matched."""
-        return not self.page_info.has_next_page and all(
-            suite is not None
-            and suite.check_runs is not None
-            and not suite.check_runs.page_info.has_next_page
-            and None not in suite.check_runs.nodes
-            and (suite.app is not None or not suite.check_runs.nodes)
-            for suite in self.nodes
-        )
+    def gap(self) -> str | None:
+        """What keeps a run or its app unknown, so app-pinned checks can't be matched;
+        ``None`` when every one is known."""
+        if self.page_info.has_next_page:
+            return "more_suites"
+        for suite in self.nodes:
+            if suite is None or suite.check_runs is None:
+                return "withheld_suite"
+            if suite.check_runs.page_info.has_next_page:
+                return "more_runs"
+            if None in suite.check_runs.nodes:
+                return "withheld_run"
+            if suite.app is None and suite.check_runs.nodes:
+                return "withheld_app"
+        return None
 
 
 class _CIStatusContext(GraphqlNode):
@@ -888,12 +893,18 @@ class CommitCI:
     statuses: list[dict[str, Any]]
 
     @classmethod
-    def from_graphql(cls, commit: object) -> Self | None:
+    def from_graphql(cls, commit: object, repository: str) -> Self | None:
         """``COMMIT_CI_FRAGMENT``'s answer; ``None`` when it held more than one page or
         GitHub withheld a suite or run whole, which only REST can then list."""
         parsed = _CICommit.model_validate(commit)
         suites = parsed.check_suites
-        if suites is None or not suites.complete:
+        gap = "withheld_suites" if suites is None else suites.gap
+        if suites is None or gap is not None:
+            # Each caller then reads the commit's CI over REST, from the core quota.
+            logger.warning(
+                "Reading CI over REST: the GraphQL answer was incomplete",
+                extra={"repo_full_name": repository, "sha": parsed.oid, "ci_graphql_gap": gap},
+            )
             return None
         runs: list[dict[str, Any]] = []
         workflows: dict[int, tuple[int, str]] = {}
@@ -2164,7 +2175,9 @@ class RepoClient:
         commit = repository.get("object") if isinstance(repository, Mapping) else None
         if not isinstance(commit, Mapping):
             raise ValueError("GitHub answered without the commit")
-        return CommitCI.from_graphql(commit) or await self.commit_ci_over_rest(sha, fresh=fresh)
+        return CommitCI.from_graphql(commit, self.full_name) or await self.commit_ci_over_rest(
+            sha, fresh=fresh
+        )
 
     async def commit_ci_over_rest(
         self, sha: str, *, fresh: bool = False, not_before: datetime | None = None

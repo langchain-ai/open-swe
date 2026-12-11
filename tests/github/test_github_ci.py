@@ -246,7 +246,9 @@ def _graphql_run(run_id: int, status: str, conclusion: str | None) -> dict[str, 
     }
 
 
-def test_commit_ci_reads_graphql_in_rest_terms_without_superseded_reruns() -> None:
+def test_commit_ci_reads_graphql_in_rest_terms_without_superseded_reruns(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     suites = [
         _suite(1, [_graphql_run(10, "COMPLETED", "TIMED_OUT")]),
         _suite(2, [_graphql_run(20, "IN_PROGRESS", None)]),
@@ -264,7 +266,7 @@ def test_commit_ci_reads_graphql_in_rest_terms_without_superseded_reruns() -> No
         "checkSuites": {"pageInfo": {"hasNextPage": False}, "nodes": suites},
     }
 
-    ci = github_http.CommitCI.from_graphql(commit)
+    ci = github_http.CommitCI.from_graphql(commit, "o/r")
 
     assert ci is not None
     assert [
@@ -280,8 +282,12 @@ def test_commit_ci_reads_graphql_in_rest_terms_without_superseded_reruns() -> No
     ]
     assert github_ci.CommitChecks.of(ci).state == "failure"
 
+    assert not caplog.records
+
     suites[-1] = _suite(4, [], slug=None, more=True)
-    assert github_http.CommitCI.from_graphql(commit) is None
+    assert github_http.CommitCI.from_graphql(commit, "o/r") is None
+    # The CI fallback monitor counts this record; its fields name the cause.
+    assert [(r.repo_full_name, r.ci_graphql_gap) for r in caplog.records] == [("o/r", "more_runs")]
 
 
 def _withheld_fields(
