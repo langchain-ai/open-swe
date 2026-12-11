@@ -390,7 +390,7 @@ class User(Base):
         readable = await ttl_cache.cached(
             key,
             ACCESS_FRESH_MS / 1000,
-            lambda: self._reads_repository(repository),
+            lambda: self.can_read_repository_now(repository),
             serve_stale=False,
         )
         if not readable:
@@ -419,11 +419,14 @@ class User(Base):
             return (ACCESS_FRESH_MS - cached[1]) / 1000
         return None
 
-    async def _reads_repository(self, repository: str) -> bool:
+    async def can_read_repository_now(self, repository: str) -> bool:
+        """Check repository access with GitHub rather than trusting a cached grant."""
         from fastapi import HTTPException
 
         from openswe.dashboard.repo_access import require_repo_access_for_user
 
+        if not self.github_login:
+            return False
         try:
             await require_repo_access_for_user(self.github_login, repository)
         except HTTPException as exc:

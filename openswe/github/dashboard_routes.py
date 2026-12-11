@@ -1,5 +1,6 @@
 """Dashboard API for the repositories a user can reach through the GitHub App."""
 
+import time
 from typing import Any
 
 from fastapi import APIRouter
@@ -33,6 +34,9 @@ async def list_repos(
         cached = await read_cached_repos(login)
         if cached is not None:
             payload, age_ms = cached
+            swept_at_ms = payload.get("swept_at_ms")
+            if isinstance(swept_at_ms, int):
+                age_ms = time.time() * 1000 - swept_at_ms
             if age_ms > REPO_LIST_FRESH_MS:
                 schedule_repo_cache_refresh(login, lambda: build_repo_payload(login))
             return payload

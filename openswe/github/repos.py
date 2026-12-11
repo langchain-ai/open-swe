@@ -1,6 +1,7 @@
 """Dashboard API for the repos a user can reach through the GitHub App."""
 
 import logging
+import time
 from collections.abc import AsyncIterable
 from typing import Any, TypedDict
 
@@ -22,6 +23,12 @@ _SKIPPABLE_INSTALLATION_REPO_STATUS_CODES = frozenset({403, 404})
 # drops at once, while access lost on GitHub's side, such as leaving an org,
 # shows within this window.
 ACCESS_FRESH_MS = 60 * 1000
+# How long a listing's repositories stand between full sweeps. Within it, a listing
+# older than ``ACCESS_FRESH_MS`` is checked against the person's installations alone,
+# one call instead of a paginated sweep of each: an installation they lost, as by
+# leaving its org, drops at once, and a new one starts a full sweep. Access lost to a
+# single repository of an installation they keep shows within this window.
+ACCESS_SWEEP_MS = 10 * 60 * 1000
 
 
 class InstallationAccount(TypedDict):
@@ -38,6 +45,7 @@ class RepositorySummary(TypedDict):
     full_name: str
     private: bool
     archived: bool
+    installation_id: int
 
 
 def _github_api_http_exception(status_code: int) -> HTTPException:
@@ -73,14 +81,15 @@ async def _collect[T](items: AsyncIterable[T], *, cap: int = 1000) -> list[T]:
 
 
 async def fetch_user_installations_and_repos(
-    login: str,
+    login: str, *, repos: bool = True
 ) -> tuple[list[InstallationSummary], list[RepositorySummary]]:
-    """Resolve the installations and repos a user can access via the GitHub App."""
+    """Resolve the installations and repos a user can access via the GitHub App; only
+    the installations, with no repos, unless ``repos``."""
     token = await get_valid_access_token(login)
     if not token:
         raise HTTPException(401, github_reauth_message(login))
     try:
-        return await _fetch_with_token(token)
+        return await _fetch_with_token(token, repos=repos)
     except HTTPException as exc:
         if exc.status_code != 401:
             raise
@@ -88,7 +97,7 @@ async def fetch_user_installations_and_repos(
         if not token:
             raise HTTPException(401, github_reauth_message(login)) from exc
         try:
-            return await _fetch_with_token(token)
+            return await _fetch_with_token(token, repos=repos)
         except HTTPException as refreshed_exc:
             if refreshed_exc.status_code == 401:
                 raise HTTPException(401, github_reauth_message(login)) from refreshed_exc
@@ -96,7 +105,7 @@ async def fetch_user_installations_and_repos(
 
 
 async def _fetch_with_token(
-    token: str,
+    token: str, *, repos: bool = True
 ) -> tuple[list[InstallationSummary], list[RepositorySummary]]:
     headers = {"X-GitHub-Api-Version": GITHUB_API_VERSION}
     async with github_sdk(TokenAuthStrategy(token), timeout=10.0, connect_timeout=3.0) as client:
@@ -121,8 +130,10 @@ async def _fetch_with_token(
                     else None,
                 }
             )
+            if not repos:
+                continue
             try:
-                repos = await _collect(
+                listed = await _collect(
                     client.rest.paginate(
                         apps.async_list_installation_repos_for_authenticated_user,
                         installation_id=record["id"],
@@ -144,8 +155,9 @@ async def _fetch_with_token(
                     "full_name": repo["full_name"],
                     "private": repo["private"],
                     "archived": repo.get("archived", False),
+                    "installation_id": record["id"],
                 }
-                for repo in repos
+                for repo in listed
             )
     return installations, repositories
 
@@ -167,21 +179,31 @@ async def build_repo_payload(login: str) -> dict[str, Any]:
                 "full_name": r.get("full_name"),
                 "private": r.get("private", False),
                 "archived": r.get("archived", False),
+                "installation_id": r.get("installation_id"),
             }
             for r in repositories
             if r.get("full_name")
         ],
+        "swept_at_ms": int(time.time() * 1000),
     }
     await repo_cache.write_cached_repos(login, payload)
     return payload
 
 
 async def accessible_repo_full_names(login: str) -> frozenset[str]:
-    """Lowercased ``owner/name`` of repos the user can access, as of ``ACCESS_FRESH_MS`` ago at most."""
+    """Lowercased ``owner/name`` of repos the user can access, bounded by the last full sweep."""
     cached = await repo_cache.read_cached_repos(login)
-    if cached is not None and cached[1] <= ACCESS_FRESH_MS:
-        payload = cached[0]
-    else:
+    payload = None
+    if cached is not None:
+        listing, age_ms = cached
+        swept_at_ms = listing.get("swept_at_ms")
+        if isinstance(swept_at_ms, int):
+            deadline_ms = swept_at_ms + ACCESS_SWEEP_MS
+            if time.time() * 1000 <= deadline_ms:
+                payload = listing
+                if age_ms > ACCESS_FRESH_MS:
+                    payload = await _recheck_installations(login, listing, deadline_ms)
+    if payload is None:
         payload = await build_repo_payload(login)
     repositories = payload.get("repositories")
     return frozenset(
@@ -189,3 +211,32 @@ async def accessible_repo_full_names(login: str) -> frozenset[str]:
         for repo in (repositories if isinstance(repositories, list) else [])
         if isinstance(repo, dict) and isinstance(repo.get("full_name"), str)
     )
+
+
+async def _recheck_installations(
+    login: str, payload: dict[str, Any], deadline_ms: int
+) -> dict[str, Any] | None:
+    """Drop lost installations or return ``None`` if a full sweep is needed."""
+    repositories = payload.get("repositories")
+    if not isinstance(repositories, list) or not all(
+        isinstance(repo, dict) and isinstance(repo.get("installation_id"), int)
+        for repo in repositories
+    ):
+        return None
+    installations, _ = await fetch_user_installations_and_repos(login, repos=False)
+    current = {installation["id"] for installation in installations}
+    known = payload.get("installations")
+    if not isinstance(known, list) or current - {
+        entry.get("id") for entry in known if isinstance(entry, dict)
+    }:
+        return None
+    rechecked = {
+        **payload,
+        "installations": [entry for entry in known if entry.get("id") in current],
+        "repositories": [repo for repo in repositories if repo["installation_id"] in current],
+    }
+    # An installation webhook may have forgotten the listing while GitHub answered; its
+    # repositories are then stale, and a full sweep replaces them.
+    if not await repo_cache.recheck_cached_repos(login, payload, rechecked):
+        return None
+    return rechecked if time.time() * 1000 <= deadline_ms else None

@@ -73,6 +73,18 @@ async def write_cached_repos(login: str, payload: dict[str, Any]) -> None:
         logger.warning("repo list cache write failed", exc_info=True)
 
 
+async def recheck_cached_repos(login: str, read: dict[str, Any], rechecked: dict[str, Any]) -> bool:
+    """Replace the listing ``read`` with ``rechecked``, unless it changed or was forgotten
+    since; whether it did."""
+    try:
+        return await REPO_LIST_CACHE.swap(
+            login, "payload", read, {"payload": rechecked, "cached_at_ms": _now_ms()}
+        )
+    except Exception:
+        logger.warning("repo list cache recheck failed", exc_info=True)
+        return False
+
+
 def schedule_repo_cache_refresh(login: str, refresh: Callable[[], Awaitable[Any]]) -> None:
     """Rebuild a login's cached payload in the background, once at a time."""
     key = _cache_key(login)

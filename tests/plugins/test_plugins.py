@@ -770,10 +770,9 @@ async def test_people_cannot_change_a_collection_the_app_writes_even_over_http(
     for person, installation in ((ada, adas), (bob, bobs)):
         await PluginInstallations.share(installation, person, ["acme/app"])
 
-    async def readable(_user: User, repository: str) -> bool:
-        return repository == "acme/app"
-
-    monkeypatch.setattr(User, "can_read_repository", readable)
+    monkeypatch.setattr(
+        repo_access, "require_repo_access_for_user", AsyncMock(return_value="token")
+    )
     shared = DocumentScope(repository="acme/app")
     docs = PluginDocuments(older.app)
     await docs.put("captures", shared, "pulls/7/c1", {"status": "complete"}, by=ada)
@@ -830,6 +829,39 @@ async def test_people_cannot_change_a_collection_the_app_writes_even_over_http(
         await plugin_routes.api_put_plugin_document("notes", f"n-{person}", note, plugin)
 
     assert await docs.get("captures", shared, "pulls/7/c2") is None
+
+
+async def test_plugin_document_writes_do_not_trust_cached_repository_access(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openswe.github import repo_cache
+
+    ada = await _person("ada", "1")
+    installation_id = await _install(ada, _bundle(permissions=["storage"]))
+    await PluginInstallations.share(installation_id, ada, ["acme/app"])
+    plugin = await _installed(await PluginInstallations.get(installation_id, ada), ada)
+    monkeypatch.setattr(
+        repo_cache,
+        "read_cached_repos",
+        AsyncMock(return_value=({"repositories": [{"full_name": "acme/app"}]}, 0)),
+    )
+    github = AsyncMock(return_value="token")
+    monkeypatch.setattr(repo_access, "require_repo_access_for_user", github)
+    body = DocumentWrite(repository="acme/app", document={"body": "original"})
+    await plugin_routes.api_put_plugin_document("notes", "first", body, plugin)
+    assert await plugin.user.can_read_repository("acme/app")
+
+    github.side_effect = HTTPException(404)
+    with pytest.raises(HTTPException) as put_denied:
+        await plugin_routes.api_put_plugin_document("notes", "second", body, plugin)
+    assert put_denied.value.status_code == 403
+    with pytest.raises(HTTPException) as delete_denied:
+        await plugin_routes.api_delete_plugin_document("notes", "first", plugin, "acme/app")
+    assert delete_denied.value.status_code == 403
+
+    scope = DocumentScope(repository="acme/app")
+    assert await plugin.documents.get("notes", scope, "first") is not None
+    assert await plugin.documents.get("notes", scope, "second") is None
 
 
 async def test_a_repository_read_is_trusted_only_while_github_says_yes(

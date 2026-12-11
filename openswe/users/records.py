@@ -8,7 +8,7 @@ raises :class:`UnknownUser`: people come into being when they sign in.
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, ForeignKey, ScalarSelect, and_, delete, func, select
+from sqlalchemy import ColumnElement, ForeignKey, ScalarSelect, and_, delete, func, select, update
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute, Mapped, mapped_column
@@ -114,6 +114,20 @@ class UserRecords:
                     set_={"value": value, "updated_at": func.clock_timestamp()},
                 )
             )
+
+    async def swap(
+        self, login: str, field: str, expected: JsonObject, value: JsonObject, key: str = ""
+    ) -> bool:
+        """Replace the record with ``value`` only while its ``field`` still holds
+        ``expected``, so a delete or write since it was read wins; whether it did."""
+        async with postgres.session() as session:
+            swapped = await session.scalar(
+                update(UserRecord)
+                .where(self._where(login, key), UserRecord.value[field] == expected)
+                .values(value=value, updated_at=func.clock_timestamp())
+                .returning(UserRecord.key)
+            )
+            return swapped is not None
 
     async def add(self, login: str, value: JsonObject, key: str = "") -> None:
         """Write a record unless one already exists, keeping the existing one and its place."""

@@ -384,9 +384,9 @@ async def test_list_repos_follows_installation_and_repository_next_links(
     mock_github_sdk(monkeypatch, handle)
     payload = await dashboard_routes.list_repos(session={"sub": "octocat"})
     assert payload["repositories"] == [
-        {"full_name": "acme/first", "private": False, "archived": False},
-        {"full_name": "acme/later", "private": True, "archived": True},
-        {"full_name": "other/api", "private": True, "archived": False},
+        {"full_name": "acme/first", "private": False, "archived": False, "installation_id": 123},
+        {"full_name": "acme/later", "private": True, "archived": True, "installation_id": 123},
+        {"full_name": "other/api", "private": True, "archived": False, "installation_id": 456},
     ]
     assert await repos.accessible_repo_full_names("octocat") == {
         "acme/first",
@@ -425,13 +425,29 @@ async def test_access_checks_observe_removed_repositories_without_http_cache(
     assert await repos.accessible_repo_full_names("octocat") == set()
 
 
-@pytest.mark.asyncio
-async def test_list_repos_serves_stale_cache_and_schedules_refresh(monkeypatch) -> None:
-    cached = {"installations": [], "repositories": [{"full_name": "acme/api", "private": True}]}
+async def test_access_refreshes_expired_sweep_even_after_recent_recheck(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cached = {"swept_at_ms": 0, "repositories": [{"full_name": "acme/api", "installation_id": 1}]}
+    monkeypatch.setattr(repo_cache, "read_cached_repos", AsyncMock(return_value=(cached, 0)))
     monkeypatch.setattr(
-        dashboard_routes,
-        "read_cached_repos",
-        AsyncMock(return_value=(cached, dashboard_routes.REPO_LIST_FRESH_MS + 1)),
+        repos, "fetch_user_installations_and_repos", AsyncMock(return_value=([], []))
+    )
+
+    assert await repos.accessible_repo_full_names("octocat") == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recently_rechecked", [False, True])
+async def test_list_repos_serves_stale_cache_and_schedules_refresh(
+    monkeypatch: pytest.MonkeyPatch, recently_rechecked: bool
+) -> None:
+    cached = {"installations": [], "repositories": [{"full_name": "acme/api", "private": True}]}
+    if recently_rechecked:
+        cached["swept_at_ms"] = 0
+    age_ms = 0 if recently_rechecked else dashboard_routes.REPO_LIST_FRESH_MS + 1
+    monkeypatch.setattr(
+        dashboard_routes, "read_cached_repos", AsyncMock(return_value=(cached, age_ms))
     )
     fetch = AsyncMock(return_value=([], []))
     monkeypatch.setattr(repos, "fetch_user_installations_and_repos", fetch)
@@ -499,3 +515,50 @@ async def test_access_trusts_a_cached_listing_briefly_and_drops_it_on_installati
     monkeypatch.setattr(repos, "ACCESS_FRESH_MS", -1)
     await repos.accessible_repo_full_names("ada")
     assert fetch.await_count == 3
+
+    # Past ACCESS_FRESH_MS, a listing whose repositories name their installation is
+    # checked against the installations alone until ACCESS_SWEEP_MS, when it is swept.
+    def repo(name: str, installation_id: int) -> dict[str, object]:
+        return {
+            "full_name": name,
+            "private": True,
+            "archived": False,
+            "installation_id": installation_id,
+        }
+
+    swept = (
+        [{"id": 1, "account": None}, {"id": 2, "account": None}],
+        [repo("Acme/API", 1), repo("Beta/Web", 2)],
+    )
+    listings: dict[bool, list[tuple[list[dict[str, object]], list[dict[str, object]]]]] = {
+        True: [swept, swept, swept, swept],
+        False: [
+            (swept[0], []),
+            (swept[0][:1], []),
+            ([swept[0][0], {"id": 3, "account": None}], []),
+            (swept[0], []),
+        ],
+    }
+    forget_during_recheck = False
+
+    async def listing(login: str, *, repos: bool = True) -> object:
+        if forget_during_recheck and not repos:
+            await repo_cache.forget_cached_repos()
+        return listings[repos].pop(0)
+
+    monkeypatch.setattr(repos, "fetch_user_installations_and_repos", listing)
+    await repo_cache.forget_cached_repos()
+    both = {"acme/api", "beta/web"}
+    assert await repos.accessible_repo_full_names("ada") == both
+    assert await repos.accessible_repo_full_names("ada") == both
+    # Leaving Beta's org drops its repositories without a sweep.
+    assert await repos.accessible_repo_full_names("ada") == {"acme/api"}
+    # A new installation sweeps every installation's repositories.
+    assert await repos.accessible_repo_full_names("ada") == both
+    # A webhook forgetting the listing mid-recheck wins: the stale one isn't written back.
+    forget_during_recheck = True
+    assert await repos.accessible_repo_full_names("ada") == both
+    forget_during_recheck = False
+    monkeypatch.setattr(repos, "ACCESS_SWEEP_MS", -1)
+    assert await repos.accessible_repo_full_names("ada") == both
+    assert listings == {True: [], False: []}

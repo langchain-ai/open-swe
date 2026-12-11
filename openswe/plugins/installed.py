@@ -81,7 +81,7 @@ class InstalledPlugin:
         if not any(p in self.installation.manifest.permissions for p in permissions):
             raise PluginPermissionDenied(permissions[0])
 
-    async def repository(self, raw: str) -> RepoFullName:
+    async def repository(self, raw: str, *, fresh: bool = False) -> RepoFullName:
         """``raw`` as ``owner/repo``, when the person shared it with the plugin and can read it."""
         try:
             name = RepoFullName(normalize_repo_full_name(raw).lower())
@@ -89,7 +89,8 @@ class InstalledPlugin:
             raise RepositoryNotGranted(raw) from exc
         if name not in self.installation.repositories:
             raise RepositoryNotGranted(name)
-        if not await self.user.can_read_repository(name):
+        can_read = self.user.can_read_repository_now if fresh else self.user.can_read_repository
+        if not await can_read(name):
             raise RepositoryNotGranted(name)
         return name
 
@@ -102,12 +103,12 @@ class InstalledPlugin:
         accessible = await accessible_repo_full_names(self.user.github_login)
         return sorted(name for name in self.installation.repositories if name in accessible)
 
-    async def document_scope(self, repository: str | None) -> DocumentScope:
+    async def document_scope(self, repository: str | None, *, fresh: bool = False) -> DocumentScope:
         """Shared with readers of ``repository``, or private to this person without one."""
         self.require(PluginPermission.STORAGE)
         if repository is None:
             return DocumentScope(user_id=self.user.id)
-        return DocumentScope(repository=await self.repository(repository))
+        return DocumentScope(repository=await self.repository(repository, fresh=fresh))
 
     async def writable_scope(self, collection: str, repository: str | None) -> DocumentScope:
         """``document_scope``, when the person may also change ``collection`` there.
@@ -115,7 +116,7 @@ class InstalledPlugin:
         Data belongs to the app across its versions, so a rule the owner released binds an
         install still pinned to a version or preview without it.
         """
-        scope = await self.document_scope(repository)
+        scope = await self.document_scope(repository, fresh=True)
         if collection in PluginDocuments.REVIEW_RECORDS:
             raise CollectionWrittenByApp(collection)
         if self.installation.manifest.app_writes(collection):
