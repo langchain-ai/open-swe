@@ -1301,6 +1301,20 @@ class _MdaThreads(_SdkThreads):
             thread_id, metadata=dict(metadata), return_minimal=True, headers=write.headers
         )
 
+    async def seed_messages(self, thread_id: str, messages: list[dict[str, JsonValue]]) -> None:
+        """Seed a fresh thread without running its graph."""
+        write = await self.runtime.backend_write(thread_id)
+        async with self.runtime.http as client:
+            path = f"/threads/{thread_id}/state"
+            response = await client.post(
+                path, json={"values": {"messages": messages}}, headers=write.headers
+            )
+            response.raise_for_status()
+            response = await client.post(
+                path, json={"values": None, "as_node": "__end__"}, headers=write.headers
+            )
+            response.raise_for_status()
+
     async def delete(self, thread_id: str) -> None:
         write = await self.runtime.backend_write(thread_id)
         try:

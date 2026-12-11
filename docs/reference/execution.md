@@ -92,7 +92,8 @@ That is a GitHub App user token, so it reaches what both the person and Robin's 
 It doesn't reach a private repository in an organization without the app.
 Its calls spend that person's GitHub quota rather than the sandbox GitHub budget.
 When the person has no working GitHub sign-in (never linked, or GitHub now refuses it and it can't be refreshed), the calls go without credentials and the thread is told, at most hourly, to have them connect GitHub under Connections.
-Sharing the thread makes its running sandbox ask again at once, so the workspace's runs get Robin's app token instead.
+Sharing a private thread creates a separate shared copy of its title and conversation text.
+The original thread stays private, and the copy does not inherit its sandbox, browser, attachments, or tool results.
 Personal automations, though private to their creator, run on what others write and keep Robin's app token and their trigger's repository scope.
 
 Bindings, private-thread visibility, and narrow tokens do not hide source already captured in an image.

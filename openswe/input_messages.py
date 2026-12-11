@@ -4,6 +4,7 @@ import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from html import escape
+from itertools import takewhile
 from typing import Any, Final, Literal, NotRequired, TypedDict
 from xml.etree import ElementTree
 
@@ -174,11 +175,15 @@ def _content_texts(content: object) -> list[str]:
     ]
 
 
-def _input_message_elements(content: object) -> list[ElementTree.Element]:
+def _input_message_elements(
+    content: object, *, preserve_carriage_returns: bool = False
+) -> list[ElementTree.Element]:
     elements: list[ElementTree.Element] = []
     for text in _content_texts(content):
         if "<input-message" not in text:
             continue
+        if preserve_carriage_returns:
+            text = text.replace("\r", "&#13;")
         try:
             root = ElementTree.fromstring(text)
         except ElementTree.ParseError:
@@ -192,12 +197,40 @@ def _envelope_body(message: ElementTree.Element) -> str:
     return (message.text or "").strip() or (message.findtext("content") or "").strip()
 
 
-def input_message_text(content: object) -> str | None:
+def input_message_text(content: object, *, human_only: bool = False) -> str | None:
     """The authored text carried by a serialized input message, when present."""
     texts = [
-        body for message in _input_message_elements(content) if (body := _envelope_body(message))
+        body
+        for message in _input_message_elements(content)
+        if (not human_only or message.get("kind") == "human") and (body := _envelope_body(message))
     ]
     return "\n\n".join(texts) or None
+
+
+def _reply_comment(reply: ElementTree.Element) -> str:
+    if len(reply):
+        return (reply.findtext("comment") or "").strip()
+    lines = iter((reply.text or "").split("\n"))
+    for line in lines:
+        if line.startswith("comment: "):
+            return line.removeprefix("comment: ").strip()
+        if line == "comment:":
+            return "\n".join(
+                part[2:] for part in takewhile(lambda part: part.startswith("  "), lines)
+            ).strip()
+    return ""
+
+
+def input_message_reply_comments(content: object) -> list[str]:
+    """Read authored passage replies once across a message's repeated envelopes."""
+    for message in _input_message_elements(content, preserve_carriage_returns=True):
+        if message.get("kind") != "human":
+            continue
+        if comments := [
+            comment for reply in message.findall("reply") if (comment := _reply_comment(reply))
+        ]:
+            return comments
+    return []
 
 
 def input_message_timestamps(content: object) -> set[str]:

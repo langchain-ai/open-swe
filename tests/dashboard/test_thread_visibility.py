@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid7
@@ -8,7 +9,8 @@ import pytest
 from fastapi import HTTPException
 from langgraph_sdk.errors import NotFoundError
 
-from openswe.sandboxes.browsers import LangSmithBrowser, ThreadBrowser
+from openswe.input_messages import human_input, system_input
+from openswe.sandboxes.browsers import ThreadBrowser
 from openswe.schedules import store as schedules
 from openswe.threads import (
     access,
@@ -22,6 +24,7 @@ from openswe.threads import (
 from openswe.tools import threads as tools
 from openswe.ui_invalidations.topics import Topic
 from openswe.users import User
+from openswe.utils.dashboard_handoff import PassageReply, dashboard_input_context
 from openswe.utils.json_types import ThreadLike
 from tests.conftest import LangSmithUsers, serve_threads_from
 
@@ -430,55 +433,176 @@ async def test_filtered_hierarchy_bounds_run_summaries(
     assert search.summarized == 800
 
 
-async def test_owner_can_publish_thread_without_retaining_admin_capabilities(
-    private_thread, monkeypatch
-):
+@pytest.fixture
+async def sharing_store(private_thread, monkeypatch):
     thread, client = private_thread
-    thread["metadata"].update(admin_thread=True, unlisted=True, sandbox_id="sbx")
+    original = await store.THREADS.get(thread["thread_id"])
+    assert original is not None
+    created = None
+
+    async def get(thread_id):
+        return original if thread_id == original.thread_id else created
+
+    async def create(thread_id, *, title, metadata, if_exists):
+        nonlocal created
+        created = original.model_copy(
+            update={"thread_id": thread_id, "metadata": {**metadata, "title": title}}
+        )
+        return created
+
+    async def publish(thread_id, metadata):
+        assert created is not None and thread_id == created.thread_id
+        return created.model_copy(update={"metadata": {**created.metadata, **metadata}})
+
+    monkeypatch.setattr(store.THREADS, "get", get)
+    monkeypatch.setattr(store.THREADS, "create", AsyncMock(side_effect=create))
+    monkeypatch.setattr(store.THREADS, "update", AsyncMock(side_effect=publish))
+    monkeypatch.setattr(store.THREADS, "delete", AsyncMock())
+    monkeypatch.setattr(store.THREADS, "state_of", client.threads.get_state)
+    monkeypatch.setattr(
+        handlers,
+        "RUNTIMES",
+        SimpleNamespace(
+            runs_on=lambda _: SimpleNamespace(has_active_run=AsyncMock(return_value=False)),
+            mda=SimpleNamespace(seed_messages=AsyncMock()),
+        ),
+    )
+    return original, client
+
+
+async def test_owner_shares_only_title_and_conversation_text(sharing_store):
+    original, client = sharing_store
+    original.metadata.update(
+        title="Example",
+        sandbox_id="sbx",
+        browser_name="browser",
+        admin_thread=True,
+        source_context={"private": True},
+        repo_owner="acme",
+        repo_name="private",
+        continued_from_thread_id="other",
+        plan="private",
+        visibility="private",
+    )
+    wrote = human_input(
+        "Please help",
+        {
+            "kind": "human",
+            "sender_id": "github:alice",
+            "surface": "web",
+            "data": {"attached_file": {"sandbox_path": "/private/file"}},
+        },
+    )
+    replies = [
+        PassageReply(
+            source="file",
+            file="private.txt",
+            before="private before",
+            selection="private selection\ncomment: still private",
+            after="private after",
+            comment="Use <small> batches.\nThen retry.",
+        ),
+        PassageReply(source="terminal", selection="private output", comment="Check the count."),
+        PassageReply(source="file", selection="private selection\rcomment: still private"),
+    ]
+    reply_only = human_input("", dashboard_input_context("github:alice", None, replies))
+    mixed = human_input(
+        [{"type": "text", "text": "Thanks."}, {"type": "text", "text": "One more thing."}],
+        dashboard_input_context("github:alice", None, replies[:1]),
+    )
+    system = system_input(
+        "Private reminder", {"kind": "system", "sender_id": "system:reminder", "surface": "web"}
+    )
+    client.threads.get_state.return_value = {
+        "values": {
+            "messages": [
+                {**wrote, "type": "human"},
+                {**reply_only, "type": "human"},
+                {**mixed, "type": "human"},
+                {**system, "type": "human"},
+                {"type": "human", "content": "<dynamic-context>private prompt</dynamic-context>"},
+                {
+                    "type": "ai",
+                    "content": [
+                        {"type": "thinking", "text": "private reasoning"},
+                        {"type": "text", "text": "Here is an answer"},
+                        {"type": "image", "url": "private picture"},
+                    ],
+                    "tool_calls": [{"name": "private tool"}],
+                },
+                {"type": "tool", "content": "private output"},
+            ]
+        }
+    }
     shared = await handlers.share_thread("private-thread", "ALICE")
+
     assert summary.thread_is_readable(shared, "bob")
-    assert summary.thread_is_promptable(shared, "bob")
     assert shared["visibility"] == "public"
-    assert shared["admin_thread"] is False
-    assert shared["unlisted"] is False
-    assert shared["owner_login"] == "alice"
-    assert shared["sandbox_id"] == "sbx"
+    assert shared["title"] == "Example"
+    assert shared["owner_login"] == "ALICE"
+    for key in (
+        "sandbox_id",
+        "browser_name",
+        "admin_thread",
+        "source_context",
+        "repo_owner",
+        "repo_name",
+        "continued_from_thread_id",
+        "plan",
+    ):
+        assert key not in shared
+    copy_id = store.THREADS.create.await_args.args[0]
+    assert copy_id != original.thread_id
+    assert store.THREADS.create.await_args.kwargs["metadata"]["visibility"] == "private"
+    handlers.RUNTIMES.mda.seed_messages.assert_awaited_once_with(
+        copy_id,
+        [
+            {"type": "human", "content": "Please help"},
+            {"type": "human", "content": "Use <small> batches.\nThen retry.\n\nCheck the count."},
+            {
+                "type": "human",
+                "content": "Thanks.\n\nOne more thing.\n\nUse <small> batches.\nThen retry.",
+            },
+            {"type": "ai", "content": "Here is an answer"},
+        ],
+    )
+    store.THREADS.update.assert_awaited_once_with(
+        copy_id, {"visibility": "public", "unlisted": False}
+    )
+    assert original.metadata["visibility"] == "private"
+    assert original.metadata["sandbox_id"] == "sbx"
+    assert original.metadata["browser_name"] == "browser"
+    client.threads.update.assert_not_awaited()
 
 
-async def test_sharing_has_the_threads_sandbox_drop_its_owners_github(private_thread, monkeypatch):
-    """The sandbox called GitHub as its owner, and LangSmith's proxy keeps that answer for
-    minutes: sharing has it ask again before anyone else can steer the thread."""
-    thread, _client = private_thread
-    thread["metadata"]["sandbox_id"] = "sbx"
-    refresh = AsyncMock()
-    monkeypatch.setattr(handlers, "refresh_sandbox_identity", refresh)
+async def test_langsmith_only_owner_cannot_publish_unreadable_copy(sharing_store):
+    original, _ = sharing_store
+    subject = f"user:{uuid7()}"
+    original.metadata["owner_login"] = subject
 
-    await handlers.share_thread("private-thread", "alice")
+    with pytest.raises(HTTPException) as exc:
+        await handlers.share_thread(original.thread_id, subject)
 
-    refresh.assert_awaited_once()
-    assert refresh.await_args is not None
-    thread_id, metadata = refresh.await_args.args
-    assert thread_id == "private-thread" and metadata["sandbox_id"] == "sbx"
+    assert exc.value.status_code == 403
+    assert exc.value.detail == "Connect GitHub to share transcripts."
+    store.THREADS.create.assert_not_awaited()
+    assert original.metadata["visibility"] == "private"
 
 
-async def test_sharing_deletes_the_threads_browser(private_thread, monkeypatch):
-    thread, client = private_thread
-    thread["metadata"]["browser"] = {"browser": "browser-1"}
-    deleted: list[str] = []
-
-    async def delete(browser: LangSmithBrowser) -> None:
-        deleted.append(browser.name)
-
-    monkeypatch.setattr(LangSmithBrowser, "delete", delete)
-    monkeypatch.setattr(Topic.THREAD_BROWSERS, "invalidate", AsyncMock())
-
-    await handlers.share_thread("private-thread", "alice")
-
-    assert deleted == ["browser-1"]
-    # MDA keeps the name, so the panel can still open a fresh browser.
-    metadata = client.threads.update.call_args.kwargs["metadata"]
-    assert metadata["browser_name"] == "browser-1"
-    assert metadata["browser_opened"] is False
+@pytest.mark.parametrize("error", [RuntimeError, asyncio.CancelledError])
+async def test_failed_copy_never_publishes(sharing_store, error):
+    original, client = sharing_store
+    client.threads.get_state.return_value = {
+        "values": {"messages": [{"type": "human", "content": "hi"}]}
+    }
+    handlers.RUNTIMES.mda.seed_messages.side_effect = error
+    with pytest.raises(HTTPException if error is RuntimeError else error):
+        await handlers.share_thread("private-thread", "alice")
+    store.THREADS.update.assert_not_awaited()
+    store.THREADS.delete.assert_awaited_once()
+    deleted = store.THREADS.delete.await_args.args[0]
+    assert deleted.thread_id != original.thread_id
+    assert deleted.metadata["visibility"] == "private"
 
 
 async def test_a_run_starting_never_undoes_a_browse(private_thread, monkeypatch):
@@ -498,20 +622,6 @@ async def test_a_run_starting_never_undoes_a_browse(private_thread, monkeypatch)
     )
 
 
-async def test_sharing_waits_for_the_threads_browser_to_go(private_thread, monkeypatch):
-    thread, client = private_thread
-    thread["metadata"]["browser"] = {"browser": "browser-1"}
-    monkeypatch.setattr(
-        LangSmithBrowser, "delete", AsyncMock(side_effect=RuntimeError("LangSmith is down"))
-    )
-
-    with pytest.raises(HTTPException) as exc:
-        await handlers.share_thread("private-thread", "alice")
-
-    assert exc.value.status_code == 502
-    client.threads.update.assert_not_awaited()
-
-
 @pytest.mark.parametrize("login", ["bob", "admin"])
 async def test_only_owner_can_publish_even_when_admin_can_read(private_thread, login):
     _, client = private_thread
@@ -520,15 +630,13 @@ async def test_only_owner_can_publish_even_when_admin_can_read(private_thread, l
     client.threads.update.assert_not_awaited()
 
 
-@pytest.mark.parametrize("status", ["busy", "pending", "running"])
-async def test_publish_refuses_live_runs(private_thread, status):
-    thread, client = private_thread
-    if status == "busy":
-        thread["status"] = status
-    else:
-        client.runs.list.side_effect = lambda *_, **kw: (
-            [{"run_id": "r"}] if kw["status"] == status else []
-        )
+async def test_publish_refuses_live_runs(private_thread, monkeypatch):
+    _, client = private_thread
+    monkeypatch.setattr(
+        store.RUNTIMES,
+        "runs_on",
+        lambda _: SimpleNamespace(has_active_run=AsyncMock(return_value=True)),
+    )
     with pytest.raises(HTTPException) as exc:
         await handlers.share_thread("private-thread", "alice")
     assert exc.value.status_code == 409

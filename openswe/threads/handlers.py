@@ -9,23 +9,23 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
+from anyio import CancelScope
 from fastapi import HTTPException
 from langgraph.constants import END
 from langgraph_sdk.errors import NotFoundError
 from pydantic import JsonValue
+from runtime_api.provenance import Provenance
 
 from openswe.github.http import GitHubClient
 from openswe.github.pull_request_checks import PullRequestState, get_pull_request_check_states
 from openswe.github.pull_request_context import PullRequestFixScope, get_pull_request_context
 from openswe.github.pull_request_status import get_pull_request_statuses
-from openswe.github.thread_token import invalidate_cached_github_token
+from openswe.input_messages import input_message_reply_comments, input_message_text
 from openswe.message_queue import QueuedMessage, QueuedPreview
 from openswe.review.session import ReviewSession, ReviewSessionMetadata
-from openswe.sandboxes.browsers import ThreadBrowser
-from openswe.sandboxes.personal_access import refresh_sandbox_identity
 from openswe.slack.client import parse_github_pr_url
 from openswe.tasks.store import sidebar_memberships
-from openswe.threads.access import _authorized_thread, _readable_thread_metadata
+from openswe.threads.access import _authorized_thread, _readable_thread, _readable_thread_metadata
 from openswe.threads.creation import TITLE_LOCKED_KEY, create_thread
 from openswe.threads.identity import ThreadIdentity
 from openswe.threads.index import STOPPED_AT_KEY
@@ -43,6 +43,7 @@ from openswe.threads.runs import (
     _ASSISTANT_ID,
     QUEUED_BY_KEY,
 )
+from openswe.threads.runtimes import RUNTIMES
 from openswe.threads.store import THREADS
 from openswe.threads.summary import (
     _SANDBOX_CREATING_SENTINEL,
@@ -57,9 +58,9 @@ from openswe.threads.summary import (
     assert_thread_readable,
     thread_is_bot_triggered,
     thread_is_owner,
+    thread_is_readable,
     thread_source,
 )
-from openswe.ui_invalidations.topics import Topic
 from openswe.utils.json_types import JsonObject, as_json_object, as_thread_dict, thread_metadata
 from openswe.utils.thread_ops import (
     langgraph_client,
@@ -361,54 +362,103 @@ _CONTINUED_METADATA_KEYS = (
 async def share_thread(
     thread_id: str, requester_login: str, *, email: str | None = None
 ) -> dict[str, object]:
-    """Publish a private thread only at its owner's explicit request."""
-    client = langgraph_client()
-    thread = await _authorized_thread(thread_id, requester_login, email=email)
-    metadata = thread_metadata(thread)
-    if not thread_is_owner(metadata, requester_login):
+    """Publish only a copy of the private thread's conversation text."""
+    source = await _readable_thread(thread_id, login=requester_login, email=email)
+    if not thread_is_owner(source.metadata, requester_login):
         raise HTTPException(403, "only the thread owner can share it")
-    if metadata.get("visibility") != "private":
+    if source.metadata.get("visibility") != "private":
         raise HTTPException(409, "thread is not private")
-    if _thread_is_busy(thread):
+    if _thread_is_busy(source.as_langgraph()) or await RUNTIMES.runs_on(
+        source.runtime
+    ).has_active_run(thread_id):
         raise HTTPException(409, "stop the run before sharing this thread")
-    for status in ("pending", "running"):
-        if await client.runs.list(thread_id, status=status, limit=1):
-            raise HTTPException(409, "stop the run before sharing this thread")
-    metadata_update: dict[str, object] = {
-        "visibility": "public",
-        "admin_thread": False,
-        "unlisted": False,
-        "updated_at_ms": _now_ms(),
-    }
-    # The thread's browser keeps whatever the owner signed into: like the
-    # owner's GitHub token below, it must not pass to the workspace. Whether
-    # it was opened is best effort, so it is deleted whenever it has a name.
-    browser = ThreadBrowser.of(metadata)
-    if browser is not None:
-        try:
-            metadata_update.update(await browser.forget())
-        except Exception as exc:
-            logger.warning(
-                "Could not delete the thread's browser before sharing",
-                extra={"thread_id": thread_id},
-                exc_info=True,
-            )
-            raise HTTPException(502, "failed to clear the thread's browser") from exc
+
+    publication: JsonObject = {"visibility": "public", "unlisted": False}
+    if not thread_is_readable({"source": DASHBOARD_SOURCE, **publication}, requester_login, email):
+        raise HTTPException(403, "Connect GitHub to share transcripts.")
+
+    copy_id = str(uuid.uuid4())
+    now_ms = _now_ms()
+    title = source.metadata.get("title")
     try:
-        await client.threads.update(thread_id=thread_id, metadata=metadata_update)
-    except Exception as exc:
-        logger.warning("Could not share thread", extra={"thread_id": thread_id}, exc_info=True)
-        raise HTTPException(502, "failed to share thread") from exc
-    await invalidate_cached_github_token(thread_id)
-    # The thread's sandbox called GitHub as its owner, and LangSmith's proxy keeps that
-    # answer for minutes: have it ask again now, so the workspace's runs get Robin's app.
-    await refresh_sandbox_identity(thread_id, metadata)
-    if browser is not None:
-        await Topic.THREAD_BROWSERS.invalidate(key=thread_id)
-    return await _thread_summary(
-        {**as_thread_dict(thread), "metadata": {**metadata, **metadata_update}},
-        viewer_login=requester_login,
-    )
+        state = await THREADS.state_of(source, select=["values"])
+        messages = _shareable_messages(as_json_object(state.get("values")).get("messages"))
+        await THREADS.create(
+            copy_id,
+            title=title if isinstance(title, str) and title.strip() else "Shared transcript",
+            metadata=as_json_object(
+                {
+                    "source": DASHBOARD_SOURCE,
+                    "origin": DASHBOARD_SOURCE,
+                    "owner_type": "user",
+                    "owner_login": requester_login.strip(),
+                    "visibility": "private",
+                    "unlisted": True,
+                    "thread_category": "interactive",
+                    "trigger_kind": "user",
+                    "graph_id": _ASSISTANT_ID,
+                    "created_at_ms": now_ms,
+                    "updated_at_ms": now_ms,
+                    **await participant_metadata({}, login=requester_login),
+                }
+            ),
+            if_exists="raise",
+        )
+        if messages:
+            await RUNTIMES.mda.seed_messages(copy_id, messages)
+        published = await THREADS.update(copy_id, publication)
+        if published is None:
+            raise RuntimeError("Transcript copy is missing")
+    except (Exception, asyncio.CancelledError) as exc:
+        with CancelScope(shield=True):
+            try:
+                if (copy := await THREADS.get(copy_id)) is not None and copy.metadata.get(
+                    "visibility"
+                ) == "private":
+                    await THREADS.delete(copy)
+            except Exception:
+                logger.exception(
+                    "Could not delete incomplete transcript copy", extra={"thread_id": copy_id}
+                )
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        logger.exception("Could not share transcript", extra={"thread_id": thread_id})
+        raise HTTPException(502, "failed to share the transcript") from exc
+    return await _thread_summary(published.as_langgraph(), viewer_login=requester_login)
+
+
+def _shareable_messages(messages: object) -> list[dict[str, JsonValue]]:
+    copied: list[dict[str, JsonValue]] = []
+    for message in messages if isinstance(messages, list) else []:
+        if not isinstance(message, dict) or (role := message.get("type")) not in ("human", "ai"):
+            continue
+        if (
+            role == "human"
+            and (provenance := Provenance.of(message)) is not None
+            and not provenance.human
+        ):
+            continue
+        content = message.get("content")
+        blocks = content if isinstance(content, list) else [content]
+        texts: list[str] = []
+        raw_texts: list[str] = []
+        for block in blocks:
+            text = (
+                block.get("text")
+                if isinstance(block, dict) and block.get("type") == "text"
+                else block
+            )
+            if not isinstance(text, str) or not text.strip():
+                continue
+            if role == "human" and ("<input-message" in text or "<dynamic-context" in text):
+                raw_texts.append(text)
+                text = input_message_text(text, human_only=True)
+            if text:
+                texts.append(text)
+        texts.extend(input_message_reply_comments(raw_texts))
+        if texts:
+            copied.append({"type": role, "content": "\n\n".join(texts)})
+    return copied
 
 
 async def continue_thread_privately(
