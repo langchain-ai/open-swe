@@ -346,13 +346,15 @@ class BabySitWatches:
         return None if row is None else self._watch(row)
 
     async def list_active(
-        self, *, owner: str | None = None, repo: str | None = None
+        self, *, owner: str | None = None, repo: str | None = None, thread_id: str | None = None
     ) -> list[BabySitWatch]:
         query = self._select().where(
             PullRequest.task_state[_STATE_KEY]["active"].as_boolean().is_(True)
         )
         if owner and repo:
             query = query.where(Repository.key == f"{owner}/{repo}".strip().lower())
+        if thread_id:
+            query = query.where(Task.coordinator_thread_id == thread_id)
         async with postgres.session() as session:
             rows = (await session.execute(query.order_by(Repository.key, PullRequest.number))).all()
         return [self._watch(row) for row in rows]
@@ -681,6 +683,43 @@ async def _record_evaluation_error(
         f"*`/baby-sit` stopped:* {watch.pr_url} could not be evaluated after "
         f"{MAX_EVALUATION_ERRORS} attempts ({detail}).",
     )
+
+
+async def stop_after_refusal(thread_id: str) -> list[str]:
+    """Stop the watches that wake ``thread_id``, after its model provider blocked a run there.
+
+    The blocked request is often the conversation summary, which every later run on the
+    thread repeats, so each CI wakeup would fail the same way. Returns the stopped
+    watches' pull request URLs.
+    """
+    stopped = []
+    for found in await WATCHES.list_active(thread_id=thread_id):
+        try:
+            async with _watch_lock(found.key, wait=WATCH_LOCK_WAIT):
+                watch = await WATCHES.get(found.key)
+                if watch is None or not watch.active or watch.thread_id != thread_id:
+                    continue
+                await watch.stop()
+        except WatchBusy:
+            logger.warning(
+                "Could not stop a baby-sit watch after a blocked run",
+                extra={"watch_key": found.key},
+            )
+            continue
+        # Another agent run can't carry the note: it would be blocked the same way.
+        if not await _notify_watch(
+            watch,
+            f"*`/baby-sit` stopped:* the model provider blocked Robin's last run here, so "
+            f"waking it for {watch.pr_url}'s CI would fail the same way. Pick a different "
+            "model or start a new thread, then run `/baby-sit` again.",
+            notice=SlackNotice(kind="baby_sit_stopped", key=f"{watch.key}:{watch.created_at}"),
+        ):
+            logger.warning(
+                "Stopped a baby-sit watch after a blocked run without telling anyone",
+                extra={"watch_key": watch.key},
+            )
+        stopped.append(watch.pr_url)
+    return stopped
 
 
 async def evaluate_watch(key: str) -> str:

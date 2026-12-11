@@ -1072,3 +1072,26 @@ async def test_dequeue_waiting_on_same_head_gets_ready_wakeup(
     assert dispatch.await_count == 2
     assert "has finished CI without a failure" in dispatch.await_args.args[1]
     assert removal.id in dispatch.await_args.args[1]
+
+
+async def test_a_blocked_run_stops_the_watch_that_would_wake_its_thread(
+    registry_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    watch = await _start_watch()
+    notify = AsyncMock(return_value=True)
+    monkeypatch.setattr(baby_sit, "post_slack_thread_reply", notify)
+
+    assert await baby_sit.stop_after_refusal("another-thread") == []
+    assert await baby_sit.WATCHES.get(watch.key) is not None
+
+    assert await baby_sit.stop_after_refusal(watch.thread_id) == [
+        "https://github.com/acme/repo/pull/7"
+    ]
+    assert await baby_sit.WATCHES.get(watch.key) is None
+    notify.assert_awaited_once()
+    assert notify.await_args is not None
+    assert notify.await_args.args[:2] == ("C1", "1.2")
+    assert "model provider blocked" in notify.await_args.args[2]
+    assert notify.await_args.kwargs["notice"] == SlackNotice(
+        kind="baby_sit_stopped", key=f"acme/repo#7:{watch.created_at}"
+    )

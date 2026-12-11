@@ -28,6 +28,7 @@ from runtime_api.model_errors import LAST_MODEL_ERROR_KEY, code_for_error_type
 
 from openswe import event_claims
 from openswe.agent_cost import finalize_agent_invocation_usage
+from openswe.baby_sit import stop_after_refusal
 from openswe.config import ENV
 from openswe.dashboard.langsmith_oauth import LangSmithModelAccess
 from openswe.dashboard.ttft import DashboardRunTimeline
@@ -401,6 +402,22 @@ async def _spend_changed(metadata: dict[str, Any]) -> None:
 _CHANNELS_REPORTING_FAILURES = frozenset({"linear", "slack"})
 
 
+async def _stop_baby_sitting(thread_id: str) -> None:
+    """Keep CI watches from waking a thread whose model provider blocked its run."""
+    try:
+        stopped = await stop_after_refusal(thread_id)
+    except Exception:
+        logger.exception(
+            "Could not stop baby-sitting a blocked thread", extra={"thread_id": thread_id}
+        )
+        return
+    if stopped:
+        logger.info(
+            "Stopped baby-sitting after a blocked run",
+            extra={"run_completion": {"thread_id": thread_id, "pull_requests": stopped}},
+        )
+
+
 async def handle_run_completion(payload: dict[str, Any]) -> dict[str, str]:
     """Settle a completed run, enqueue cost refreshes, and post failure replies."""
     status = payload.get("status")
@@ -519,6 +536,8 @@ async def handle_run_completion(payload: dict[str, Any]) -> dict[str, str]:
         return {"status": "ignored", "reason": "failure reply already posted for run"}
 
     reason_code = _failure_reason_code(error, metadata, run_id)
+    if reason_code == "model_refused":
+        await _stop_baby_sitting(thread_id)
     review_failure = ReviewRunFailure.of(
         thread_id=thread_id,
         run_id=run_id,

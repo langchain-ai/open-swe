@@ -645,3 +645,22 @@ async def test_completion_waits_for_running_background_tasks(monkeypatch, status
     monkeypatch.setattr(slack_thinking, "set_slack_thread_status", set_status)
     await completion.handle_run_completion({"thread_id": "t1", "run_id": "run-1", "status": status})
     assert set_status.await_args.args == ("C1", "123.45", "Waiting for background tasks…")
+
+
+@pytest.mark.parametrize(("code", "stops"), [("model_refused", True), ("provider_timeout", False)])
+async def test_only_a_blocked_run_stops_baby_sitting_its_thread(
+    monkeypatch: pytest.MonkeyPatch, code: str, stops: bool
+) -> None:
+    metadata = _slack_metadata()
+    metadata["last_model_error"] = {"run_id": "run-1", "error_type": "APIError", "code": code}
+    monkeypatch.setattr(completion, "langgraph_client", lambda: _FakeClient(metadata))
+    monkeypatch.setattr(completion, "post_slack_thread_reply", AsyncMock(return_value=True))
+    monkeypatch.setattr(completion, "get_langsmith_error_url", AsyncMock(return_value=None))
+    stop = AsyncMock(return_value=["https://github.com/acme/repo/pull/7"])
+    monkeypatch.setattr(completion, "stop_after_refusal", stop)
+
+    await completion.handle_run_completion(
+        {"thread_id": "t1", "run_id": "run-1", "status": "error", "error": {"error": "APIError"}}
+    )
+
+    assert stop.await_count == int(stops)
