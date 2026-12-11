@@ -2126,6 +2126,9 @@ async def process_github_pr_comment(
             "pull_request_review": "review",
         }[event_type],
         "comment_id": comment_id,
+        "review_id": event.get("pull_request_review_id"),
+        "review_state": event.get("state", "") if event_type == "pull_request_review" else "",
+        "url": event.get("html_url", ""),
         "path": event.get("path", ""),
         "line": event.get("line") or event.get("original_line"),
     }
@@ -2293,6 +2296,11 @@ async def process_github_pr_comment(
                         "path": str(item.get("path", "")),
                         "line": str(item.get("line", "")),
                         "created_at": str(item.get("created_at", "")),
+                        **{
+                            key: str(item[key])
+                            for key in ("comment_id", "review_id", "review_state", "url")
+                            if item.get(key)
+                        },
                     },
                 },
             )

@@ -397,6 +397,7 @@ async def _fetch_pr_timeline(
                 "created_at": c.get("created_at", ""),
                 "type": "pr_comment",
                 "comment_id": c.get("id"),
+                "url": c.get("html_url", ""),
             }
         )
     for c in review_comments:
@@ -408,6 +409,7 @@ async def _fetch_pr_timeline(
                 "type": "review_comment",
                 "comment_id": c.get("id"),
                 "review_id": c.get("pull_request_review_id"),
+                "url": c.get("html_url", ""),
                 "path": c.get("path", ""),
                 "line": c.get("line") or c.get("original_line"),
             }
@@ -423,6 +425,8 @@ async def _fetch_pr_timeline(
                 "created_at": r.get("submitted_at", ""),
                 "type": "review",
                 "comment_id": r.get("id"),
+                "url": r.get("html_url", ""),
+                "review_state": r.get("state", ""),
             }
         )
 

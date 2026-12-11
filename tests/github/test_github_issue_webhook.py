@@ -695,6 +695,8 @@ async def test_process_github_pr_review_skips_only_empty_untagged_approvals(
             "body": body or f"_Submitted a review: {state}_",
             "author": "octocat",
             "created_at": "2026-09-28T15:05:34Z",
+            "review_state": state,
+            "url": "https://github.com/langchain-ai/open-swe/pull/3127#pullrequestreview-9",
         }
     ]
     if inline_feedback:
@@ -708,6 +710,7 @@ async def test_process_github_pr_review_skips_only_empty_untagged_approvals(
                 "created_at": "2026-09-28T15:05:30Z",
                 "path": "agent/server.py",
                 "line": 42,
+                "url": "https://github.com/langchain-ai/open-swe/pull/3127#discussion_r10",
             }
         )
     fetch_comments = AsyncMock(return_value=comments)
@@ -774,6 +777,17 @@ async def test_process_github_pr_review_skips_only_empty_untagged_approvals(
             succeed.assert_awaited_once_with(thread_id)
         if channel_owned:
             channel.adopt.assert_awaited_once()
+        contents = [str(m["content"]) for m in dispatch.call_args.kwargs["input"]["messages"]]
+        review = next(c for c in contents if 'comment_type="review"' in c)
+        assert f'review_state="{state}"' in review
+        assert (
+            'url="https://github.com/langchain-ai/open-swe/pull/3127#pullrequestreview-9"' in review
+        )
+        if inline_feedback:
+            inline = next(c for c in contents if 'comment_type="review_comment"' in c)
+            assert 'review_id="9"' in inline
+            assert 'comment_id="10"' in inline
+            assert "review_state" not in inline
     else:
         react.assert_not_awaited()
         dispatch.assert_not_awaited()
