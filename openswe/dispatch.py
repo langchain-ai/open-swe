@@ -334,12 +334,8 @@ COMPLETION_WEBHOOK_URL: str | None = _resolve_completion_webhook_url(
 )
 
 
-def _langgraph_url() -> str:
-    return ENV.LANGGRAPH_URL.get()
-
-
 def dispatch_client() -> LangGraphClient:
-    return get_client(url=_langgraph_url())
+    return get_client()
 
 
 def _slack_conversation_type(source: str, config: LangGraphRunConfig | None) -> str | None:

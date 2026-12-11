@@ -147,7 +147,7 @@ def test_upsert_stamps_visibility_and_owner_only_on_creation(
         threads.raise_not_found = False
 
     threads.create = create  # type: ignore[attr-defined]
-    monkeypatch.setattr(webhook_common, "get_client", lambda url: _FakeClient(threads))
+    monkeypatch.setattr(webhook_common, "get_client", lambda: _FakeClient(threads))
     monkeypatch.setattr(webhook_common.THREADS, "get", threads.indexed_get)
     monkeypatch.setattr(webhook_common.THREADS, "update", threads.indexed_update)
 
@@ -198,7 +198,7 @@ def test_upsert_stamps_an_adopted_channel_stub_once(
     monkeypatch: pytest.MonkeyPatch, stub: dict, visibility: str
 ) -> None:
     threads = _FakeThreadsClient(thread={"metadata": dict(stub)})
-    monkeypatch.setattr(webhook_common, "get_client", lambda url: _FakeClient(threads))
+    monkeypatch.setattr(webhook_common, "get_client", lambda: _FakeClient(threads))
     monkeypatch.setattr(webhook_common.THREADS, "get", threads.indexed_get)
     monkeypatch.setattr(webhook_common.THREADS, "update", threads.indexed_update)
     original_owner = User()
@@ -236,7 +236,7 @@ async def test_upsert_counts_linked_and_unregistered_slack_participants(
     linked_slack: bool,
 ) -> None:
     threads = _FakeThreadsClient(thread={"metadata": {}})
-    monkeypatch.setattr(webhook_common, "get_client", lambda url: _FakeClient(threads))
+    monkeypatch.setattr(webhook_common, "get_client", lambda: _FakeClient(threads))
     monkeypatch.setattr(webhook_common.THREADS, "get", threads.indexed_get)
     monkeypatch.setattr(webhook_common.THREADS, "update", threads.indexed_update)
     alice = User()
@@ -297,7 +297,7 @@ def test_github_followups_preserve_incident_lifecycle_metadata(monkeypatch, trig
             }
         }
     )
-    monkeypatch.setattr(webhook_common, "get_client", lambda url: _FakeClient(threads))
+    monkeypatch.setattr(webhook_common, "get_client", lambda: _FakeClient(threads))
     monkeypatch.setattr(webhook_common.THREADS, "get", threads.indexed_get)
     monkeypatch.setattr(webhook_common.THREADS, "update", threads.indexed_update)
     assert asyncio.run(
@@ -326,7 +326,7 @@ def test_upsert_records_a_token_scope_only_on_creation(
         threads.raise_not_found = False
 
     threads.create = create  # type: ignore[attr-defined]
-    monkeypatch.setattr(webhook_common, "get_client", lambda url: _FakeClient(threads))
+    monkeypatch.setattr(webhook_common, "get_client", lambda: _FakeClient(threads))
     monkeypatch.setattr(webhook_common.THREADS, "get", threads.indexed_get)
     monkeypatch.setattr(webhook_common.THREADS, "update", threads.indexed_update)
 
@@ -493,7 +493,7 @@ def _setup_slack_mention_fakes(
     client = _FakeLangGraphClientForProcess()
     monkeypatch.setattr(webhook_common.THREADS, "get", client.threads.indexed_get)
     monkeypatch.setattr(webhook_common.THREADS, "update", client.threads.indexed_update)
-    monkeypatch.setattr(webhook_common, "get_client", lambda url: client)
+    monkeypatch.setattr(webhook_common, "get_client", lambda: client)
     monkeypatch.setattr(slack_webhooks, "get_langgraph_client", lambda: client)
     monkeypatch.setattr(webhook_common.User, "login_for_slack", fake_login_for_slack_id)
     monkeypatch.setattr(webhook_common.User, "login_for_email", fake_login_for_email)

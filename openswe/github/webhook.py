@@ -223,7 +223,7 @@ async def trigger_pr_review_from_ref(
     thread_id = await succession.succeed(
         reviewer_thread_id(pr_ref.owner, pr_ref.repo, pr_ref.number), restart_deleted=True
     )
-    langgraph_client = common.get_client(url=common.LANGGRAPH_URL)
+    langgraph_client = common.get_client()
     if not await common.ensure_thread_exists_for_metadata(
         thread_id,
         langgraph_client,
@@ -444,7 +444,7 @@ async def _dispatch_first_review_from_pr_payload(payload: dict[str, Any], *, sou
         return
 
     thread_id = await succession.succeed(thread_id, restart_deleted=True)
-    langgraph_client = common.get_client(url=common.LANGGRAPH_URL)
+    langgraph_client = common.get_client()
     if not await common.ensure_thread_exists_for_metadata(
         thread_id,
         langgraph_client,
@@ -1017,7 +1017,7 @@ async def _process_github_head_update(
         return
 
     thread_id = await succession.succeed(thread_id, restart_deleted=True)
-    langgraph_client = common.get_client(url=common.LANGGRAPH_URL)
+    langgraph_client = common.get_client()
     if not await common.ensure_thread_exists_for_metadata(
         thread_id,
         langgraph_client,
@@ -2488,7 +2488,7 @@ async def process_github_review_finding_reply(payload: dict[str, Any]) -> None:
         reply_body=reply_body,
         pr_number=pr_number,
     )
-    langgraph_client = common.get_client(url=common.LANGGRAPH_URL)
+    langgraph_client = common.get_client()
     run = await common.dispatch_agent_run(
         thread_id,
         None,

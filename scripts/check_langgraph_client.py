@@ -8,6 +8,8 @@ REFERENCE = re.compile(
 REASON = "No new backend langgraph_client uses: everything must be on MDA now."
 # A reviewed exception, explained on the line it allows.
 EXEMPT = re.compile(r"# langgraph-client: \S")
+# ``url=`` as a get_client call's first argument: a name, attribute or no-argument call.
+_CLIENT_URL = re.compile(r"\bget_client\(\s*url=[\w.]+(?:\(\))?\s*(?:,\s*)?")
 IMPORT = re.compile(r"^\s*from\s+([\w.]+)\s+import\s+([\w\s,]+?)\s*$")
 
 
@@ -19,12 +21,24 @@ def _imported(line: str) -> tuple[str, set[str]] | None:
     return match.group(1), {name.strip() for name in match.group(2).split(",") if name.strip()}
 
 
+def _in_process(line: str) -> str:
+    """The line with its ``get_client`` call's ``url=`` dropped: the same client, reaching
+    this deployment's Agent Server in-process instead of through its public URL."""
+    return _CLIENT_URL.sub("get_client(", line.strip())
+
+
 def _keeps(added: str, removed: list[str]) -> bool:
     """Whether ``added`` keeps a reference a line its hunk removed already made: the same
-    line, moved or reindented, or the same import trimmed of other names. The removed line
-    it keeps is used up, so one removal never allows two additions."""
+    line, moved or reindented, or the same import trimmed of other names, or the same
+    ``get_client`` call without its ``url=``. The removed line it keeps is used up, so one
+    removal never allows two additions."""
     kept = next(
-        (index for index, line in enumerate(removed) if line.strip() == added.strip()), None
+        (
+            index
+            for index, line in enumerate(removed)
+            if line.strip() == added.strip() or _in_process(line) == added.strip()
+        ),
+        None,
     )
     if kept is None and (imported := _imported(added)) is not None:
         kept = next(

@@ -77,6 +77,26 @@ class LangGraphClientCheckTests(unittest.TestCase):
 """
         self.assertEqual(violations(diff.splitlines()), [f"openswe/example.py:2: {REASON}"])
 
+    def test_allows_dropping_url_to_go_in_process_but_not_a_new_call(self):
+        diff = """diff --git a/openswe/example.py b/openswe/example.py
+--- a/openswe/example.py
++++ b/openswe/example.py
+@@ -1 +1 @@
+-    return get_client(url=langgraph_url())
++    return get_client()
+@@ -10 +10,2 @@
+-client = get_client(url=LANGGRAPH_URL)
++client = get_client()
++other = get_client()
+@@ -20 +21 @@
+-client = get_client(url=LANGGRAPH_URL)
++client = get_client(headers=headers)
+"""
+        self.assertEqual(
+            violations(diff.splitlines()),
+            [f"openswe/example.py:{line}: {REASON}" for line in (11, 21)],
+        )
+
     def test_allows_sdk_imports_that_are_not_the_client(self):
         diff = """diff --git a/openswe/example.py b/openswe/example.py
 --- a/openswe/example.py

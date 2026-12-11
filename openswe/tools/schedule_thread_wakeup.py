@@ -24,7 +24,6 @@ from openswe.prompts import prompt
 from openswe.run_config import RunConfig
 from openswe.slack.client import get_active_slack_thread
 from openswe.threads.wake_budget import THREAD_WAKEUPS
-from openswe.utils.thread_ops import langgraph_url
 
 logger = logging.getLogger(__name__)
 
@@ -122,7 +121,7 @@ async def purge_expired_wakeup_crons(client: Any, *, now: datetime) -> int:
 async def cancel_thread_wakeups(thread_id: str) -> None:
     await queue.cancel_matching({"kind": WAKE_THREAD_JOB, "thread_id": thread_id})
     # Wakeups scheduled before the job queue are Agent Server crons.
-    client = get_client(url=langgraph_url())
+    client = get_client()
     cron_ids: list[str] = []
     offset = 0
     while True:
@@ -146,7 +145,7 @@ async def cancel_thread_wakeups(thread_id: str) -> None:
 async def _purge_expired_wakeups_best_effort() -> None:
     """Opportunistically purge expired wakeup crons; never raises."""
     try:
-        client = get_client(url=langgraph_url())
+        client = get_client()
         deleted = await purge_expired_wakeup_crons(client, now=datetime.now(UTC))
         if deleted:
             logger.info("Purged %d expired thread_wakeup cron(s)", deleted)
@@ -228,7 +227,7 @@ async def run_thread_wakeup(
         _object(payload.get("metadata")),
         source="wakeup",
     )
-    run = await get_client(url=langgraph_url()).runs.create(
+    run = await get_client().runs.create(
         thread_id,
         _AGENT_ASSISTANT_ID,
         # ty does not match a TypedDict against the SDK's TypedDict-like protocol.
@@ -278,7 +277,7 @@ async def schedule_thread_wakeup(
     if not thread_id:
         return {"success": False, "error": "No thread_id in current run config"}
 
-    client = get_client(url=langgraph_url())
+    client = get_client()
     wakeup_prompt = (
         prompt.strip() if isinstance(prompt, str) and prompt.strip() else _DEFAULT_WAKEUP_PROMPT
     )

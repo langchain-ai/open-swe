@@ -452,7 +452,7 @@ def test_process_github_review_finding_reply_dispatches_sanitized_reply_body(mon
     monkeypatch.setattr(webhook_common, "list_reviewer_findings", fake_list_findings)
     monkeypatch.setattr(webhook_common, "append_finding_interaction", fake_append_interaction)
     monkeypatch.setattr(webhook_common, "store_current_reviewer_run_id", fake_store_current_run_id)
-    monkeypatch.setattr(webhook_common, "get_client", lambda url: _FakeLangGraphClient())
+    monkeypatch.setattr(webhook_common, "get_client", lambda: _FakeLangGraphClient())
 
     asyncio.run(
         github_webhooks.process_github_review_finding_reply(
@@ -588,7 +588,7 @@ def test_trigger_pr_review_from_ref_creates_reviewer_run(monkeypatch, review_sou
     monkeypatch.setattr(
         webhook_common, "post_review_started_comment", fake_post_review_started_comment
     )
-    monkeypatch.setattr(webhook_common, "get_client", lambda url: _FakeLangGraphClient())
+    monkeypatch.setattr(webhook_common, "get_client", lambda: _FakeLangGraphClient())
 
     result = asyncio.run(
         trigger_re_review("langchain-ai", "open-swe", 1244, "octocat")

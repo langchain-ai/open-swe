@@ -8,14 +8,11 @@ from typing import Any
 from fastapi import HTTPException
 from langgraph_sdk import get_client
 
-from openswe.config import ENV
 from openswe.slack.events import claim_slack_event
 from openswe.slack.records import lookup_slack_thread_id
 from openswe.source_context import SourceContext
 
 logger = logging.getLogger(__name__)
-
-LANGGRAPH_URL = ENV.LANGGRAPH_URL.get()
 
 
 def _mapping_value(value: object, key: str) -> object:
@@ -38,7 +35,7 @@ async def _process_agent_session_stopped(
         return
     if not isinstance(thread_ts, str) or not thread_ts or thread_ts == "0":
         return
-    client = get_client(url=LANGGRAPH_URL)
+    client = get_client()
     thread_id = await lookup_slack_thread_id(channel_id, thread_ts)
     if not thread_id:
         return

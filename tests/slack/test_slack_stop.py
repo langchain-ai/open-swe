@@ -84,7 +84,7 @@ async def _add_thread(client: FakeClient, thread_ts: str = "1.000") -> str:
 
 
 def _patch_handler(monkeypatch: pytest.MonkeyPatch, client: FakeClient) -> None:
-    monkeypatch.setattr(slack_stop, "get_client", lambda url: client)
+    monkeypatch.setattr(slack_stop, "get_client", lambda: client)
     monkeypatch.setattr(slack_stop, "claim_slack_event", AsyncMock(return_value=True))
 
 

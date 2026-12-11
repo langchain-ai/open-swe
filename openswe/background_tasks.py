@@ -33,7 +33,6 @@ from openswe.utils.background_task_state import (
     RunningWorkKey,
     update_background_task_state,
 )
-from openswe.utils.thread_ops import langgraph_url
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +56,7 @@ _BACKGROUND_TASK_CONTEXT: InputMessageContext = {
 
 
 def _client():
-    return get_client(url=langgraph_url())
+    return get_client()
 
 
 def _polling_job_key(thread_id: str) -> str:

@@ -23,7 +23,7 @@ def langgraph_url() -> str:
 
 
 def langgraph_client():
-    return get_client(url=langgraph_url())
+    return get_client()
 
 
 async def queue_system_note_for_thread(thread_id: str, note: str) -> bool:
