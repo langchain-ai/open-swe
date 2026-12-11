@@ -15,6 +15,7 @@ from pydantic import BaseModel, JsonValue, model_validator
 from runtime_api.connections import ConnectionRef
 from runtime_api.provenance import Provenance
 from runtime_api.sandbox_setup import GitIdentity
+from runtime_api.skills import RunSkills
 
 # The runtime's own tool that finds the run's operations by what they do.
 SEARCH_TOOLS = "search_tools"
@@ -330,6 +331,10 @@ class RoutingRules(BaseModel):
     # The model each route stands for, which the dashboard shows, and the effort it runs at.
     route_model_ids: dict[str, str] = {}
     route_efforts: dict[str, str | None] = {}
+    # When the backend pre-classified the opening request in parallel with run startup.
+    preclassified_route: str | None = None
+    preclassified_persist: bool = True
+    preclassified_answers: dict[str, str] = {}
 
 
 # Held state: the context of a task the thread joined during the run, after its catalog
@@ -426,6 +431,11 @@ class Catalog(BaseModel):
     # The same tools by name alone, as the run's context carries them (``names_only``):
     # the run reads their specs as it starts (``runtime_api.tool_search.TOOL_SPECS``).
     tool_names: list[str] = []
+    # Per-run operation grants, carried beside ``tool_names`` so a cached tool set needs no
+    # round trip to the backend to stamp grants.
+    tool_grants: dict[str, str] = {}
+    # Skill repositories resolved at run start, so MDA mounts them without an extra call.
+    skills: RunSkills | None = None
     # MCP servers the run connects to itself; ``search_tools`` finds only the backend's
     # tools, so theirs are offered to each model call.
     mcp_servers: list[McpServerSpec] = []
@@ -477,6 +487,9 @@ class Catalog(BaseModel):
     # once per process to search and resolve them itself (``runtime_api.tool_search``).
     # Every backend names one; a run with none finds nothing.
     tool_set: str | None = None
+    # Pre-computed ``Prepared`` payload when the backend readied the turn during ``start_run``,
+    # eliminating the separate ``/agent-api/prepare`` round trip from MDA.
+    prepared: dict[str, JsonValue] | None = None
 
     def names_only(self) -> Catalog:
         """This catalog as a run's context carries it: its tools by name alone.
@@ -485,7 +498,13 @@ class Catalog(BaseModel):
         the run, so the specs stay with the backend, which the run reads them from.
         """
         return self.model_copy(
-            update={"operations": [], "tool_names": [tool.name for tool in self.operations]}
+            update={
+                "operations": [],
+                "tool_names": [tool.name for tool in self.operations],
+                "tool_grants": {
+                    tool.name: tool.grant for tool in self.operations if tool.grant is not None
+                },
+            }
         )
 
     @property

@@ -249,7 +249,12 @@ class SandboxCreateConfig:
         options = self.langsmith_options()
         if options.snapshot_id is None:
             return options
-        snapshot_id = (await EXECUTION_DEFAULTS.load()).snapshot_id
+        current = ExecutionProfile.current()
+        snapshot_id = (
+            current.create.snapshot_id
+            if current is not None and current.uses_defaults
+            else (await EXECUTION_DEFAULTS.load()).snapshot_id
+        )
         return options.model_copy(update={"snapshot_id": snapshot_id})
 
     def record_boot(self, thread_id: str) -> None:
@@ -283,6 +288,11 @@ async def _proxy_token(
 
 
 _STALE_BOOTS: dict[str, ExecutionProfile] = {}
+
+
+def has_stale_boot(thread_id: str) -> bool:
+    """Whether ``thread_id`` has an unreported stale-image boot waiting."""
+    return thread_id in _STALE_BOOTS
 
 
 def take_stale_boot(thread_id: str) -> ExecutionProfile | None:
@@ -458,9 +468,7 @@ class TaskWorkerSandbox:
                 )
             for target_id, binding in ((thread_id, worker), (host_id, host)):
                 if binding.owner_user_id is None:
-                    await client.threads.update(
-                        target_id, metadata={"owner_user_id": str(owner.id)}
-                    )
+                    await THREADS.update(target_id, {"owner_user_id": str(owner.id)})
         return host_id
 
     async def attach(self) -> SandboxBackendProtocol:
@@ -470,9 +478,9 @@ class TaskWorkerSandbox:
         current_host = ThreadMetadata.model_validate(await get_sandbox_metadata(host_id))
         if current_host.sandbox_id != backend.id:
             raise RuntimeError("The coordinator's sandbox changed while the worker was attaching")
-        await client.threads.update(
-            thread_id=self.thread_id,
-            metadata={
+        await THREADS.update(
+            self.thread_id,
+            {
                 "sandbox_id": backend.id,
                 SANDBOX_PROXY_CONFIG_METADATA_KEY: current_host.sandbox_base_proxy_config,
             },

@@ -2792,8 +2792,8 @@ async def test_the_agent_is_told_once_what_the_new_sandboxs_checkout_refresh_did
     await setup.done()
     # A subagent's model call leaves the report for the agent's.
     with subagent_of("task-1"):
-        assert await files.abefore_model({"messages": []}, MagicMock()) is None
-    update = await files.abefore_model({"messages": []}, MagicMock())
+        assert await files.checkout_refresh_before_model({"messages": []}) is None
+    update = await files.checkout_refresh_before_model({"messages": []})
 
     assert update is not None
     messages = update["messages"]
@@ -2801,7 +2801,7 @@ async def test_the_agent_is_told_once_what_the_new_sandboxs_checkout_refresh_did
     [note] = messages
     assert '<dynamic-context kind="run" id="checkout-refresh">' in note.text
     assert "org/repo: skipped, uncommitted changes" in note.text
-    assert await files.abefore_model({"messages": [note]}, MagicMock()) is None
+    assert await files.checkout_refresh_before_model({"messages": [note]}) is None
 
 
 @pytest.mark.parametrize(

@@ -122,7 +122,30 @@ class ThreadStoreOverClient(ThreadStore):
             updated_at=now,
         )
 
-    async def update(self, thread_id: str, metadata: Mapping[str, Any]) -> IndexedThread | None:
+    async def create(
+        self,
+        thread_id: str,
+        *,
+        title: str,
+        metadata: Mapping[str, Any],
+        if_exists: Any = "do_nothing",
+    ) -> IndexedThread:
+        client = proxy.langgraph_client()
+        created = await client.threads.create(
+            thread_id=thread_id,
+            if_exists=if_exists,
+            metadata={**dict(metadata), "title": title},
+        )
+        raw = await client.threads.get(thread_id) if hasattr(client.threads, "get") else created
+        return self.indexed(thread_id, raw if isinstance(raw, Mapping) else {"metadata": metadata})
+
+    async def update(
+        self,
+        thread_id: str,
+        metadata: Mapping[str, Any],
+        *,
+        previous: Mapping[str, object] | None = None,
+    ) -> IndexedThread | None:
         # The code under test ignores the updated thread, and some fakes cannot read one back.
         await proxy.langgraph_client().threads.update(thread_id=thread_id, metadata=dict(metadata))
         return None

@@ -440,6 +440,12 @@ class TokenRun:
         writes its proxy config. A run still opening its sandbox (``Prepare.bind_later``)
         reports it afterwards (``bind_sandbox``).
         """
+        from openswe.agent_api.client import StartedRun
+
+        invocation_id = RunConfig.from_config(self.config).invocation_id
+        inflight_route = (
+            StartedRun.take_inflight_route(invocation_id) if invocation_id is not None else None
+        )
         bind_later = request.in_sandbox and request.bind_later
         preparation = await self.kind.preparation(
             self.config,
@@ -472,6 +478,24 @@ class TokenRun:
             {**self.config, "run_name": "before_agent"}, prepared, events=emitted
         )
         result = result.model_copy(update={"events": [jsonable(e) for e in emitted]})
+        if inflight_route is not None and not inflight_route.cancelled():
+            try:
+                decision = await inflight_route
+            except asyncio.CancelledError:
+                if not inflight_route.cancelled():
+                    raise
+                decision = None
+            except Exception:
+                logger.debug("In-flight route pre-classification failed", exc_info=True)
+                decision = None
+            if decision is not None and decision.route is not None:
+                result = result.model_copy(
+                    update={
+                        "preclassified_route": decision.route,
+                        "preclassified_persist": decision.persist,
+                        "preclassified_answers": dict(decision.answers),
+                    }
+                )
         return await self._asked_ahead(request, result)
 
     async def _asked_ahead(self, request: Prepare, prepared: Prepared) -> Prepared:

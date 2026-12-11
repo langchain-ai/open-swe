@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from openswe.dashboard.settings_records import SettingsRecords
 from openswe.database import postgres
 from openswe.sandboxes.providers.langsmith import LangSmithCreateOptions
+from openswe.utils import ttl_cache
 from openswe.utils.json_types import JsonObject
 from openswe.utils.time import parse_iso
 
@@ -23,6 +24,7 @@ _records = SettingsRecords("execution")
 # every call a run makes to the backend binds its profile.
 _kept: OrderedDict[str, ExecutionProfile] = OrderedDict()
 _KEPT_LIMIT: Final = 256
+_KEEP_CACHE_TTL_SECONDS: Final = 3600.0
 
 
 class SandboxAuthority(BaseModel):
@@ -81,10 +83,16 @@ class ExecutionProfile(BaseModel):
 
     async def keep(self) -> str:
         digest = self.digest()
-        key = f"run:{digest}"
-        if await _records.get(key) is None:
-            await _records.put(key, self.model_dump(mode="json"))
-        return digest
+
+        async def _persist() -> str:
+            key = f"run:{digest}"
+            if await _records.get(key) is None:
+                await _records.put(key, self.model_dump(mode="json"))
+            return digest
+
+        return await ttl_cache.cached(
+            f"execution-profile-kept:{digest}", _KEEP_CACHE_TTL_SECONDS, _persist
+        )
 
     @classmethod
     async def kept(cls, digest: str) -> Self:

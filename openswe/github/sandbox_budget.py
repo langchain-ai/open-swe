@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
 from openswe import event_claims
-from openswe.dashboard.settings import SandboxGitHubBudgetMode
+from openswe.dashboard.settings import SandboxGitHubBudgetMode, Settings
 from openswe.dashboard.settings_cache import cached_instance_settings
 from openswe.database import postgres
 from openswe.database.orm import NOW, Base
@@ -66,7 +66,7 @@ class SandboxGitHubBudget(BaseModel):
     @classmethod
     async def configured(cls) -> SandboxGitHubBudget:
         """The budget an instance admin set; a value it cannot read leaves metering off."""
-        settings = await cached_instance_settings()
+        settings = Settings.current() or await cached_instance_settings()
         try:
             return cls.model_validate(
                 {

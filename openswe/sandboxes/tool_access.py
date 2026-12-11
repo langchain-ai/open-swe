@@ -2,7 +2,6 @@
 
 import jwt
 from fastapi import HTTPException
-from langgraph_sdk import get_client
 from pydantic import BaseModel, Field, ValidationError
 
 from openswe.config import ENV
@@ -64,12 +63,9 @@ async def authenticate_tool_access(token: str | None) -> ToolAccess:
         access = ToolAccess.model_validate(claims)
     except (jwt.PyJWTError, ValidationError) as exc:
         raise HTTPException(401, "Invalid sandbox capability") from exc
-    try:
-        thread = await get_client().threads.get(access.thread_id)
-    except Exception as exc:
-        if getattr(getattr(exc, "response", None), "status_code", None) == 404:
-            raise HTTPException(401, "Invalid sandbox capability") from exc
-        raise
-    if (thread.get("metadata") or {}).get("sandbox_id") != access.sandbox_id:
+    from openswe.threads.store import THREADS
+
+    thread = await THREADS.get(access.thread_id)
+    if thread is None or thread.metadata.get("sandbox_id") != access.sandbox_id:
         raise HTTPException(401, "Invalid sandbox capability")
     return access

@@ -20,6 +20,7 @@ import logging
 import os
 import socket
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -206,6 +207,66 @@ def since_last_reply[T](messages: Sequence[T]) -> Sequence[T]:
     return messages
 
 
+_TOOL_SPEC_CACHE: Final[OrderedDict[str, dict[str, ToolSpec]]] = OrderedDict()
+_TOOL_SPEC_CACHE_LIMIT: Final = 32
+_SUMMARIZATION_EVENT: Final = "_summarization_event"
+
+
+def _strip_large_media(message: HumanMessage) -> HumanMessage:
+    """Drop inline base64/data-URL bytes ``prepare`` never reads, preserving block types."""
+    content = message.content
+    if not isinstance(content, list):
+        return message
+    changed = False
+    slimmed: list[str | dict[object, object]] = []
+    for block in content:
+        if isinstance(block, dict) and block.get("type") in {"image", "image_url"}:
+            changed = True
+            slimmed.append({"type": "image"})
+        else:
+            slimmed.append(block)
+    return message.model_copy(update={"content": slimmed}) if changed else message
+
+
+def prepare_call[Call: RunCall](
+    request: type[Call],
+    run_id: str | None,
+    state: Mapping[str, object],
+    *,
+    graph: Graph,
+    **extra: JsonValue,
+) -> Call:
+    """A ``Prepare`` call carrying only what the backend's preparation actually reads.
+
+    Agent preparation only reads visible human messages (opening request, latest sender,
+    dynamic-context hashes, and whether an image block is present), never AI replies,
+    tool outputs, or image bytes. Sending only those avoids serializing megabytes of
+    conversation history on long threads.
+    """
+    messages = _messages(state.get("messages"))
+    held = held_state(state)
+    if graph == "agent":
+        event = state.get(_SUMMARIZATION_EVENT)
+        cutoff = event.get("cutoff_index") if isinstance(event, Mapping) else None
+        if isinstance(cutoff, int) and cutoff > 0:
+            messages = messages[cutoff:]
+        messages = [_strip_large_media(m) for m in messages if isinstance(m, HumanMessage)]
+        held = {
+            key: value
+            for key, value in held.items()
+            if key not in (_SUMMARIZATION_EVENT, VISIBLE_FROM)
+        }
+    return request.model_validate(
+        {
+            "run_id": run_id,
+            "messages": messages_to_dict(messages),
+            "state": held,
+            "namespace": list(_namespace.get()),
+            **extra,
+        }
+    )
+
+
 def run_call[Call: RunCall](
     request: type[Call], run_id: str | None, state: Mapping[str, object], **extra: JsonValue
 ) -> Call:
@@ -213,9 +274,7 @@ def run_call[Call: RunCall](
     return request.model_validate(
         {
             "run_id": run_id,
-            "messages": _json_dicts.validate_python(
-                messages_to_dict(_messages(state.get("messages")))
-            ),
+            "messages": messages_to_dict(_messages(state.get("messages"))),
             "state": held_state(state),
             "namespace": list(_namespace.get()),
             **extra,
@@ -275,6 +334,7 @@ class Run:
     """
 
     def __init__(self, context: RunContext) -> None:
+        self.graph: Graph = context.graph
         # What every run of its kind does, whatever its catalog says.
         self._kind = KINDS[context.graph]
         # Dispatch sends the catalog it planned the run with in every run's context.
@@ -374,8 +434,36 @@ class Run:
         catalog = self.catalog
         if not catalog.needs_tool_specs or self._token is None:
             return
+        digest = catalog.tool_set
+        cached = _TOOL_SPEC_CACHE.get(digest) if digest is not None else None
+        if (
+            digest is not None
+            and cached is not None
+            and all(name in cached for name in catalog.tool_names)
+        ):
+            grants = catalog.tool_grants
+            disabled = frozenset(catalog.disabled)
+            if all(name in disabled or name in grants for name in catalog.tool_names):
+                _TOOL_SPEC_CACHE.move_to_end(digest)
+                restored = [
+                    cached[name].model_copy(update={"grant": grants.get(name)})
+                    for name in catalog.tool_names
+                ]
+                updated = catalog.model_copy(update={"operations": restored})
+                if self.adopted is not None:
+                    self.adopted = updated
+                else:
+                    self._planned = updated
+                return
         names = ToolNames(run_id=run_id, names=catalog.tool_names)
         listed = await call(self.backend, TOOL_SPECS, names)
+        if digest:
+            entry = _TOOL_SPEC_CACHE.setdefault(digest, {})
+            for spec in listed.tools:
+                entry[spec.name] = spec.model_copy(update={"grant": None})
+            _TOOL_SPEC_CACHE.move_to_end(digest)
+            while len(_TOOL_SPEC_CACHE) > _TOOL_SPEC_CACHE_LIMIT:
+                _TOOL_SPEC_CACHE.popitem(last=False)
         updated = catalog.model_copy(update={"operations": listed.tools})
         if self.adopted is not None:
             self.adopted = updated

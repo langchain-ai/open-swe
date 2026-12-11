@@ -104,20 +104,22 @@ from rt.backend import (
     RunLocal,
     human_messages,
     namespace,
+    prepare_call,
     reporting,
-    run_call,
     since_last_reply,
     subagent_of,
 )
 from rt.first_output import FirstOutput
 from rt.gateway import RUN_GATEWAY
 from rt.git_evidence import turn_git
-from rt.loop import RunLoop
+from rt.input_messages import dynamic_context_hash, dynamic_context_hashes_from_messages
+from rt.loop import RunLoop, visible_messages
 from rt.managed_sandbox import OpenedSandbox
 from rt.model_calls import OutputLimitContinuationMiddleware, call_with_fallback
 from rt.models import build_model
 from rt.offload import RequestedOffload
 from rt.outbox import OUTBOX_KEY, carry
+from rt.routing import Route
 from rt.sandbox_binding import SandboxBinding
 from rt.sandbox_setup import sandbox_setup
 from rt.tools import STATE_KEY, run_id, tool_report
@@ -403,6 +405,9 @@ def _ignore_failure(task: asyncio.Task[Inbox]) -> None:
         task.exception()
 
 
+PreModelStep = Callable[[AgentState, Runtime], Awaitable[dict[str, object] | None]]
+
+
 class BackendRunMiddleware(AgentMiddleware[RunState]):
     """Prepare the run on the backend, read its inbox, and run its loop around each model call."""
 
@@ -416,6 +421,7 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
         open_sandbox: Callable[[Runtime], Awaitable[OpenedSandbox]] | None = None,
         boot_sandbox: Callable[[Runtime], Awaitable[OpenedSandbox]] | None = None,
         read_ahead: Sequence[Callable[[], None]] = (),
+        pre_model: Sequence[PreModelStep] = (),
     ) -> None:
         self._backend = backend
         self._run_loop = RunLoop(backend)
@@ -431,6 +437,8 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
         self._boot_sandbox = boot_sandbox
         # What later hooks read from the backend, started while the run prepares.
         self._read_ahead = read_ahead
+        # Lightweight pre-model steps folded into this node to avoid extra graph supersteps.
+        self._pre_model = pre_model
         self._prepared_inbox = RunLocal(_PreparedInbox)
         self._inbox_ahead = RunLocal(_InboxAhead)
 
@@ -569,31 +577,59 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
             binding.start(self._backend, run_id(), opening)
         try:
             opened = OpenedSandbox() if binds_later else await self._proxied(runtime, await opening)
-            # Not behind the outbox: what an earlier run left unsent changes nothing here.
-            prepared = await call(
-                self._backend,
-                PREPARE,
-                run_call(
-                    Prepare,
-                    run_id(),
+            pre = self._backend.run.catalog.prepared
+            receipts = self._backend.outbox.receiving()
+            pre_prepared = (
+                self._from_pre_prepared(
+                    Prepared.model_validate(pre),
                     state,
-                    in_sandbox=True,
-                    sandbox_id=opened.sandbox_id,
-                    sandbox_error=opened.error,
-                    # What the first model call would ask next comes back with the preparation.
-                    inbox=self._inbox_read().model_dump(mode="json")
-                    if self._inbox is not None
-                    else None,
-                    bind_later=binds_later,
-                ),
+                    has_unsent_receipts=bool(receipts.queued or receipts.events),
+                )
+                if binds_later and pre is not None
+                else None
             )
+            if pre_prepared is not None:
+                prepared = pre_prepared
+            else:
+                # Not behind the outbox: what an earlier run left unsent changes nothing here.
+                prepared = await call(
+                    self._backend,
+                    PREPARE,
+                    prepare_call(
+                        Prepare,
+                        run_id(),
+                        state,
+                        graph=self._backend.run.graph,
+                        in_sandbox=True,
+                        sandbox_id=opened.sandbox_id,
+                        sandbox_error=opened.error,
+                        # What the first model call would ask next comes back with the preparation.
+                        inbox=self._inbox_read().model_dump(mode="json")
+                        if self._inbox is not None
+                        else None,
+                        bind_later=binds_later,
+                    ),
+                )
             await loading
             self._prepared_inbox.get(self._backend.run).keep(prepared.inbox)
             # What the backend's preparation writes wins over where a turn starts from.
             starting = self._loop.starting()
             held = {**state.get(STATE_KEY, {}), **prepared.update}
+            route_task: asyncio.Future[Route] | None = classifying
+            if prepared.preclassified_route is not None:
+                if classifying is not None:
+                    classifying.cancel()
+                done_route: asyncio.Future[Route] = asyncio.get_running_loop().create_future()
+                done_route.set_result(
+                    Route(
+                        prepared.preclassified_route,
+                        persist=prepared.preclassified_persist,
+                        answers=dict(prepared.preclassified_answers),
+                    )
+                )
+                route_task = done_route
             with self._labeled():
-                routed = await self._loop.routed(held, state["messages"], classifying)
+                routed = await self._loop.routed(held, state["messages"], route_task)
             prepared.update.update(routed)
             # The route the classifier chose, next to the model a person picked on the trace.
             if (route := self._backend.run.route) not in (None, "default"):
@@ -617,6 +653,45 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
         if (thread_id := self._thread_id()) is not None:
             update["open_swe_thread"] = thread_id
         return update, opened.error is None
+
+    @staticmethod
+    def _from_pre_prepared(
+        prepared: Prepared,
+        state: RunState,
+        *,
+        has_unsent_receipts: bool = False,
+    ) -> Prepared | None:
+        """Validate and filter pre-prepared context against checkpointed ``state``.
+
+        Returns ``None`` to fall back to ``/agent-api/prepare`` when the checkpoint has no
+        baseline system prompt or when execution instructions changed since it was rendered.
+        """
+        held_before = state.get(STATE_KEY, {})
+        if not isinstance(held_before.get("rendered_system_prompt"), str):
+            return None
+        if (
+            prepared.execution_prompt is not None
+            and held_before.get("rendered_execution_prompt") != prepared.execution_prompt
+        ):
+            return None
+        updates: dict[str, object] = {}
+        if has_unsent_receipts and prepared.inbox is not None:
+            updates["inbox"] = None
+        visible = dynamic_context_hashes_from_messages(
+            [{"content": message.content} for message in visible_messages(state)]
+        )
+        if visible and prepared.messages:
+            kept: list[dict[str, JsonValue]] = []
+            for raw in prepared.messages:
+                data = raw.get("data")
+                content = data.get("content") if isinstance(data, Mapping) else None
+                context_hash = dynamic_context_hash(content) if isinstance(content, str) else None
+                if context_hash is not None and context_hash in visible:
+                    continue
+                kept.append(raw)
+            if len(kept) != len(prepared.messages):
+                updates["messages"] = kept
+        return prepared.model_copy(update=updates) if updates else prepared
 
     def _started(self, state: RunState, prepared: Prepared) -> RunStarted:
         """The run's start, for the transcript to open its turn and the thread to record it."""
@@ -676,7 +751,54 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
         self._backend.outbox.adopt(state)
         if self._loop.rules.offload_conversation:
             return self._carrying(state, await self._offload(state, runtime))
-        return self._carrying(state, await self._before_model(state))
+        update = await self._before_model(state)
+        if update is not None and update.get("jump_to") == "end":
+            return self._carrying(state, update)
+        if self._pre_model:
+            merged: dict[str, object] = dict(update) if update is not None else {}
+            current = cast(
+                AgentState,
+                {
+                    **state,
+                    **merged,
+                    **(
+                        {
+                            "messages": add_messages(
+                                [*cast("list[BaseMessage]", state.get("messages", []))],
+                                [*cast("list[BaseMessage]", merged["messages"])],
+                            )
+                        }
+                        if "messages" in merged
+                        else {}
+                    ),
+                },
+            )
+            for step in self._pre_model:
+                step_update = await step(current, runtime)
+                if not step_update:
+                    continue
+                if "messages" in step_update:
+                    added = cast("list[BaseMessage]", step_update["messages"])
+                    existing = cast("list[BaseMessage]", merged.get("messages", []))
+                    merged["messages"] = [*existing, *added]
+                    current = cast(
+                        AgentState,
+                        {
+                            **current,
+                            "messages": add_messages(
+                                [*cast("list[BaseMessage]", current.get("messages", []))],
+                                [*added],
+                            ),
+                        },
+                    )
+                for key, value in step_update.items():
+                    if key != "messages":
+                        merged[key] = value
+                        current = cast(AgentState, {**current, key: value})
+                if merged.get("jump_to") == "end":
+                    break
+            update = merged or None
+        return self._carrying(state, update)
 
     async def _offload(self, state: RunState, runtime: Runtime) -> dict[str, object]:
         """Summarize the conversation now, as the run was asked to, and end the run."""

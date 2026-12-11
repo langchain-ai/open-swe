@@ -1405,13 +1405,29 @@ def remember_slack_user_timezone(user_id: str, timezone: str) -> None:
 
 async def get_slack_user_timezone(user_id: str) -> str:
     """The person's Slack timezone name, or an empty string when Slack does not say."""
+    from datetime import timedelta
+
+    from langgraph_api.cache import cache_get, cache_set
+
+    shared_key = f"openswe:slack-user-timezone:v1:{user_id}"
 
     async def load() -> str:
+        try:
+            shared = await cache_get(shared_key)
+            if isinstance(shared, str):
+                return shared
+        except Exception:
+            logger.debug("Shared Slack timezone cache read failed", exc_info=True)
         info = await get_slack_user_info(user_id)
         if info is None:
             raise SlackUserLookupFailed(user_id)
         timezone = info.get("tz")
-        return timezone.strip() if isinstance(timezone, str) else ""
+        value = timezone.strip() if isinstance(timezone, str) else ""
+        try:
+            await cache_set(shared_key, value, timedelta(seconds=_SLACK_USER_TIMEZONE_TTL_SECONDS))
+        except Exception:
+            logger.debug("Shared Slack timezone cache write failed", exc_info=True)
+        return value
 
     try:
         return await ttl_cache.cached(

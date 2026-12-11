@@ -18,6 +18,7 @@ while its thread lived on: that thread is unbound, and its runs let MDA create a
 (``ThreadSandbox.replace_expired``).
 """
 
+import asyncio
 import logging
 from collections.abc import Mapping, Sequence
 
@@ -172,10 +173,12 @@ class ManagedSandbox(BaseModel):
         ):
             sandbox_metadata = await get_sandbox_metadata(thread_id)
             sandbox_id = None
-        config = await SandboxCreateConfig.for_thread(sandbox_metadata, thread_id=sandbox_thread)
-        env_vars = SandboxProxyCallback.env_vars(
-            github=await SandboxCredentialPolicy.reaches_github(sandbox_thread, sandbox_metadata)
+        config, reaches_github, metered = await asyncio.gather(
+            SandboxCreateConfig.for_thread(sandbox_metadata, thread_id=sandbox_thread),
+            SandboxCredentialPolicy.reaches_github(sandbox_thread, sandbox_metadata),
+            SandboxGitHubBudget.meters(),
         )
+        env_vars = SandboxProxyCallback.env_vars(github=reaches_github)
         if not isinstance(sandbox_id, str):
             # MDA creates it with this config, the workspace's cloud identity rules in it.
             replaced = owner is None and isinstance(sandbox_metadata.get(SANDBOX_REPLACED_KEY), str)
@@ -185,15 +188,18 @@ class ManagedSandbox(BaseModel):
                 recreate_if_missing=replaced,
                 bind_after_prepare=bind_after_prepare,
                 proxy_config=SandboxProxyCallback.proxy_config(
-                    config.proxy_config, metered=await SandboxGitHubBudget.meters()
+                    config.proxy_config, metered=metered
                 ),
                 env_vars=env_vars,
             )
+        recreation = asyncio.create_task(config.recreation_options())
         try:
             federated = await FederatedRules.of(
                 sandbox_thread, sandbox_metadata, sandbox_id, env_vars=env_vars
             )
         except Exception as exc:
+            recreation.cancel()
+            await asyncio.gather(recreation, return_exceptions=True)
             if isinstance(exc, httpx2.HTTPStatusError) and exc.response.status_code == 404:
                 raise SandboxDeletedError(
                     sandbox_thread,
@@ -212,10 +218,10 @@ class ManagedSandbox(BaseModel):
         proxy_config = SandboxProxyCallback.proxy_config(
             config.proxy_config,
             federated_rules=federated,
-            metered=await SandboxGitHubBudget.meters(),
+            metered=metered,
         )
         return cls(
-            create=await config.recreation_options(),
+            create=await recreation,
             thread_id=owner,
             sandbox_id=sandbox_id,
             bind_after_prepare=bind_after_prepare,

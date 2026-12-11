@@ -67,6 +67,8 @@ class ExecutionDefaultsStore:
         await Topic.SETTINGS.invalidate()
         from openswe.execution_images import EXECUTION_IMAGES
 
+        EXECUTION_IMAGES.forget_published()
+
         try:
             await EXECUTION_IMAGES.ensure_refresh_cron()
         except Exception:

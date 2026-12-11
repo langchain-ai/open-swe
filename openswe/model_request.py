@@ -1,9 +1,10 @@
 import asyncio
 import contextvars
+import re
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Final, Literal
 
 from langchain_core.messages import BaseMessage, HumanMessage
 from langchain_typesafe import Choice
@@ -18,6 +19,51 @@ from openswe.utils.jev import JEV, JevDecision
 from openswe.utils.tracing import traced_where_called
 
 MAX_MODEL_REQUEST_CHARS = 8_000
+# Static tier/effort/provider cues; model-specific names are derived from ``requested_models``.
+_GENERIC_MODEL_OR_EFFORT_CUE: Final = re.compile(
+    r"(?:/(?:model|effort|perf|fast)\b"
+    r"|\b(?:model|effort|reason\w*|think\w*|perf\w*|perfrom\w*|balanc\w*|fast\w*|tier"
+    r"|op+us|son+et|haik\w*|claud\w*|anthro\w*|gpt\w*|codex\w*|opena\w*|gemi\w*|googl\w*"
+    r"|grok\w*|xai|fabl\w*|deepse\w*|llam\w*|qwen\w*|kimi\w*|minim\w*|glm\w*"
+    r"|o[134]\b|xhigh|extra[\s-]?high|max\w*|high|low|med\w*|min\w*|none|zero|switch)\b)",
+    re.IGNORECASE,
+)
+_WORD_TOKEN: Final = re.compile(r"[a-zA-Z][a-zA-Z0-9]{1,}")
+_CATALOG_CUE_CACHE: Final[dict[frozenset[tuple[str, str]], re.Pattern[str] | None]] = {}
+
+
+class ModelRequestCue:
+    """Fast pre-check for whether a message could plausibly name a model, tier, or effort."""
+
+    @classmethod
+    def matches(cls, text: str, requested_models: Mapping[str, ModelOption]) -> bool:
+        if _GENERIC_MODEL_OR_EFFORT_CUE.search(text):
+            return True
+        pattern = cls._catalog_pattern(requested_models)
+        return pattern is not None and pattern.search(text) is not None
+
+    @classmethod
+    def _catalog_pattern(
+        cls, requested_models: Mapping[str, ModelOption]
+    ) -> re.Pattern[str] | None:
+        key = frozenset(
+            (model_id, option["label"]) for model_id, option in requested_models.items()
+        )
+        if key in _CATALOG_CUE_CACHE:
+            return _CATALOG_CUE_CACHE[key]
+        tokens: set[str] = set()
+        for model_id, option in requested_models.items():
+            for source in (model_id, option["label"], *option["efforts"]):
+                for match in _WORD_TOKEN.findall(source):
+                    if len(match) >= 3:
+                        tokens.add(re.escape(match.lower()))
+        pattern = (
+            re.compile(r"\b(?:" + "|".join(sorted(tokens)) + r")\b", re.IGNORECASE)
+            if tokens
+            else None
+        )
+        _CATALOG_CUE_CACHE[key] = pattern
+        return pattern
 
 
 @dataclass(frozen=True)
@@ -89,7 +135,7 @@ async def infer_requested_model(
     effort_decision: JevDecision | None = None,
 ) -> ModelRequestIntent | None:
     task = original_human_task(messages, slack_event_ts=slack_event_ts)
-    if not task:
+    if not task or not ModelRequestCue.matches(task[:MAX_MODEL_REQUEST_CHARS], requested_models):
         return ModelRequestIntent()
     criteria = {
         model_id: prompt("model-request/available", label=option["label"], model_id=model_id)

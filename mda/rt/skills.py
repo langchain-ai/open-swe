@@ -80,6 +80,8 @@ class RunSkillRepos:
         self._runs = RunLocal(_NamedRepos)
 
     async def named(self) -> RunSkills | None:
+        if (carried := self.backend.run.catalog.skills) is not None:
+            return carried
         run = self._runs.get(self.backend.run)
         async with run.lock:
             if not run.asked:
@@ -96,6 +98,7 @@ class _HubRun:
         self.opened = False
         self.backend: ContextHubBackend | None = None
         self.lock = asyncio.Lock()
+        self.ahead: asyncio.Task[ContextHubBackend | None] | None = None
 
 
 class HubSkillRoute(BackendProtocol):
@@ -105,6 +108,26 @@ class HubSkillRoute(BackendProtocol):
         self._repos = repos
         self._personal = personal
         self._runs = RunLocal(_HubRun)
+
+    def read_ahead(self) -> None:
+        """Start opening this run's Hub snapshot alongside ``before_agent``."""
+        run_obj = self._repos.backend.run
+        if not run_obj.has_run or run_obj.awaiting_adoption:
+            return
+        run = self._runs.get(run_obj)
+        if run.opened or run.ahead is not None:
+            return
+        run.ahead = asyncio.create_task(self._opened())
+        run.ahead.add_done_callback(self._log_ahead_failure)
+
+    async def warm(self) -> None:
+        """Open this run's Hub snapshot ahead of directory listing."""
+        await self._opened()
+
+    @staticmethod
+    def _log_ahead_failure(task: asyncio.Task[ContextHubBackend | None]) -> None:
+        if not task.cancelled() and (error := task.exception()) is not None:
+            logger.debug("Prefetching skills Hub snapshot failed", exc_info=error)
 
     async def _opened(self) -> ContextHubBackend | None:
         run = self._runs.get(self._repos.backend.run)
@@ -211,6 +234,7 @@ class RunSkillsMiddleware(SkillsMiddleware):
     trace_policy = MIDDLEWARE_TRACE_POLICY
 
     def __init__(self, files: BackendProtocol, *, thread_prompt: bool = False) -> None:
+        self._files = files
         self._thread_prompt = ThreadPromptMiddleware() if thread_prompt else None
         super().__init__(backend=files, sources=list(SKILL_ROUTES), system_prompt=prompt("skills"))
 
@@ -299,6 +323,11 @@ class RunSkillsMiddleware(SkillsMiddleware):
     async def abefore_agent(
         self, state: SkillsState, runtime: Runtime, config: RunnableConfig
     ) -> SkillsStateUpdate | None:
+        routes = getattr(self._files, "routes", None)
+        if isinstance(routes, dict):
+            hubs = [route for route in routes.values() if isinstance(route, HubSkillRoute)]
+            if len(hubs) > 1:
+                await asyncio.gather(*(hub.warm() for hub in hubs), return_exceptions=True)
         return await super().abefore_agent(
             cast(SkillsState, {**state, "skills_metadata": None}), runtime, config
         )

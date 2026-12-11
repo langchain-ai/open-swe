@@ -486,6 +486,9 @@ class RunLoop:
         """Start classifying the turn's route while the run prepares, where the thread's
         held state leaves its route to the classifier or its trace awaits a shadow answer."""
         held = _held(state)
+        rules = self.rules.routing
+        if rules is not None and rules.preclassified_route is not None:
+            return None
         if not (self._classifies(held) or self._shadows(held)):
             return None
         return asyncio.ensure_future(self._classifier.classify(_messages(state)))
@@ -512,7 +515,7 @@ class RunLoop:
         self,
         held: Mapping[str, object],
         messages: Sequence[BaseMessage],
-        classifying: asyncio.Task[Route] | None,
+        classifying: asyncio.Future[Route] | None,
     ) -> dict[str, JsonValue]:
         """The held state the turn's route sets as the run starts, the routed model's id and
         effort with it: the turn's start reports them, and its replies are signed with them.
@@ -522,7 +525,8 @@ class RunLoop:
         """
         shadowed: dict[str, JsonValue] = {}
         if self._shadows(held):
-            # The classification is for the trace alone; the arm routes as it always does.
+            # The classification is for the trace alone; finish in the background if still
+            # in flight so it never blocks the first model call.
             shadowed = await self._shadowed(messages, classifying)
             classifying = None
         try:
@@ -543,11 +547,20 @@ class RunLoop:
         return update
 
     async def _shadowed(
-        self, messages: Sequence[BaseMessage], classifying: asyncio.Task[Route] | None
+        self, messages: Sequence[BaseMessage], classifying: asyncio.Future[Route] | None
     ) -> dict[str, JsonValue]:
         """What the classifier says about the thread's first request, for the trace; the
         run's model is untouched. A failure, no task type from Jev, or a message that asks
         for nothing leaves it for a later turn."""
+        rules = self.rules.routing
+        if rules is not None and rules.preclassified_route is not None:
+            pre = Route(
+                rules.preclassified_route,
+                persist=rules.preclassified_persist,
+                answers=dict(rules.preclassified_answers),
+            )
+            self._backend.run.classified = pre.trace_metadata
+            return {_SHADOWED: True} if pre.task_type not in (None, TaskRoute.NO_TASK) else {}
         try:
             classified = await (classifying or self._classifier.classify(messages))
         except Exception:
@@ -587,6 +600,14 @@ class RunLoop:
             route = "fast"
         elif held.get("model_route_attempted_for") == run_id():
             return None
+        elif rules.preclassified_route is not None:
+            pre = Route(
+                rules.preclassified_route,
+                persist=rules.preclassified_persist,
+                answers=dict(rules.preclassified_answers),
+            )
+            route, persist = pre.route, pre.persist
+            self._backend.run.classified = pre.trace_metadata
         else:
             classified = await (classifying or self._classifier.classify(messages))
             route, persist = classified.route, classified.persist

@@ -112,11 +112,12 @@ def _cache_key(thread_id: str) -> str:
     return f"thread-settings:{thread_id}"
 
 
-async def load_thread_settings(client: Any, thread_id: str) -> ThreadSettings:
+async def load_thread_settings(_client: Any, thread_id: str) -> ThreadSettings:
     """The thread's stored settings, or an empty mapping when it has none yet."""
+    from openswe.utils.thread_reads import read_thread
 
     async def _load() -> ThreadSettings:
-        thread = await client.threads.get(thread_id=thread_id)
+        thread = await read_thread(thread_id)
         metadata = thread.get("metadata") or {}
         stored = metadata.get(THREAD_SETTINGS_KEY)
         return normalize_thread_settings(stored)[0] if isinstance(stored, dict) else {}
@@ -129,13 +130,20 @@ async def load_thread_settings(client: Any, thread_id: str) -> ThreadSettings:
 
 
 async def store_thread_settings(
-    client: Any, thread_id: str, settings: ThreadSettings, *, strict: bool = False
+    _client: Any, thread_id: str, settings: ThreadSettings, *, strict: bool = False
 ) -> None:
     """Persist the thread's settings, replacing any previous snapshot."""
+    from pydantic import JsonValue
+
+    from openswe.threads.store import THREADS
+
     try:
-        await client.threads.update(
-            thread_id=thread_id, metadata={THREAD_SETTINGS_KEY: dict(settings)}
-        )
+        payload: dict[str, JsonValue] = {
+            THREAD_SETTINGS_KEY: TypeAdapter(dict[str, JsonValue]).validate_python(dict(settings))
+        }
+        updated = await THREADS.update(thread_id, payload)
+        if updated is None and strict:
+            raise LookupError(f"Thread {thread_id} is not indexed")
     except Exception:
         if strict:
             raise

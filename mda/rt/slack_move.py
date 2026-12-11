@@ -19,7 +19,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from functools import partial
 from typing import Final
 
-from langchain.agents.middleware.types import AgentMiddleware, AgentState, hook_config
+from langchain.agents.middleware.types import AgentMiddleware, AgentState
 from langchain.tools import ToolRuntime
 from langchain_core.messages import AIMessage, HumanMessage, ToolCall, ToolMessage
 from langchain_core.tools import BaseTool, StructuredTool
@@ -124,8 +124,9 @@ class SlackMoveMiddleware(AgentMiddleware):
             args_schema=convert_to_openai_tool(tool)["function"]["parameters"],
         )
 
-    @hook_config(can_jump_to=["end"])
-    async def abefore_model(self, state: AgentState, runtime: Runtime) -> dict[str, object] | None:
+    async def breakout_before_model(
+        self, state: AgentState, runtime: Runtime
+    ) -> dict[str, object] | None:
         messages = state["messages"]
         last = messages[-1] if messages else None
         marker = (

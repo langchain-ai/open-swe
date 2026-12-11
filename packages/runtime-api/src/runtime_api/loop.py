@@ -172,6 +172,13 @@ class Prepared(PhaseResult):
     # Who the turn is attributed to, which the run hands back with ``run_started``: a later
     # run, with a token of its own, may send that report for it.
     sender: RunSender | None = None
+    # Opening route pre-classified on the backend while the run started, if ready in time.
+    preclassified_route: str | None = None
+    preclassified_persist: bool = True
+    preclassified_answers: dict[str, str] = {}
+    # Current execution instructions section when pre-prepared, to detect admin edits against
+    # the checkpoint's ``rendered_execution_prompt``.
+    execution_prompt: str | None = None
 
 
 class ModelCall(BaseModel):

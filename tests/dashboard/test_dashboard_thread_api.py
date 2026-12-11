@@ -2675,7 +2675,13 @@ async def test_proxy_commands_leaves_a_sends_timing_for_the_run_it_started(monke
             sent.append(start)
             return "run-1"
 
-        async def update(self, thread_id: str, metadata: Mapping[str, object]) -> None:
+        async def update(
+            self,
+            thread_id: str,
+            metadata: Mapping[str, object],
+            *,
+            previous: Mapping[str, object] | None = None,
+        ) -> None:
             updates.append(metadata)
 
     class IdleThreads:

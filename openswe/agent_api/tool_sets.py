@@ -27,18 +27,24 @@ from sqlalchemy.orm import Mapped, mapped_column
 from openswe.database import postgres
 from openswe.database.orm import NOW, Base
 from openswe.users.models import User
+from openswe.utils import ttl_cache
 
 # Past the life of any run token, so no run outlives the tools it names.
 RETAINED: Final = timedelta(days=3)
 # How stale a kept set's last start may be before a run starting with it marks it
 # again; marking every start would write the same row for each run.
 _MARKED_WITHIN: Final = timedelta(hours=1)
+_LOCAL_KEPT_TTL_SECONDS: Final = _MARKED_WITHIN.total_seconds() / 2
 PURGE_JOB: Final = "tool_sets_purge"
 PURGE_SCHEDULE: Final = "41 * * * *"
 # How many sets a process keeps read: a set never changes under its digest, so each
 # run's searches and lookups read it once, and a set may come to a megabyte.
 _READ_LIMIT: Final = 32
+_DIGEST_CACHE_LIMIT: Final = 64
 _specs = TypeAdapter(list[ToolSpec])
+_digest_cache: OrderedDict[
+    tuple[tuple[int, ...], tuple[str, ...]], tuple[tuple[ToolSpec, ...], str]
+] = OrderedDict()
 
 
 class KeptToolSet(Base):
@@ -75,7 +81,10 @@ class ToolSet:
 
     def __init__(self, tools: Sequence[ToolSpec], excluded: Iterable[str] = ()) -> None:
         self.tools = sorted(
-            (tool.model_copy(update={"grant": None}) for tool in tools),
+            (
+                tool if tool.grant is None else tool.model_copy(update={"grant": None})
+                for tool in tools
+            ),
             key=lambda tool: tool.name,
         )
         self.excluded = sorted(set(excluded))
@@ -89,7 +98,19 @@ class ToolSet:
 
     @property
     def digest(self) -> str:
-        return hashlib.sha256(self._canonical()).hexdigest()
+        key = (tuple(id(tool) for tool in self.tools), tuple(self.excluded))
+        if (entry := _digest_cache.get(key)) is not None:
+            cached_tools, cached_digest = entry
+            if len(cached_tools) == len(self.tools) and all(
+                a is b for a, b in zip(cached_tools, self.tools, strict=True)
+            ):
+                _digest_cache.move_to_end(key)
+                return cached_digest
+        value = hashlib.sha256(self._canonical()).hexdigest()
+        _digest_cache[key] = (tuple(self.tools), value)
+        while len(_digest_cache) > _DIGEST_CACHE_LIMIT:
+            _digest_cache.popitem(last=False)
+        return value
 
     async def keep(self) -> str:
         """Keep this set, and return the digest a run's token names it by.
@@ -98,28 +119,32 @@ class ToolSet:
         in use; only a new set is sent to the database.
         """
         digest = self.digest
-        cls = KeptToolSet
-        async with postgres.transaction() as conn:
-            marked = await conn.execute(
-                update(cls)
-                .where(cls.digest == digest, cls.updated_at < func.now() - _MARKED_WITHIN)
-                .values(updated_at=NOW)
-            )
-            kept = marked.rowcount > 0 or await conn.scalar(
-                select(cls.id).where(cls.digest == digest)
-            )
-            if not kept:
-                await conn.execute(
-                    insert(cls)
-                    .values(
-                        id=uuid7(),
-                        digest=digest,
-                        tools=_specs.dump_python(self.tools, mode="json"),
-                        excluded=self.excluded,
-                    )
-                    .on_conflict_do_nothing(index_elements=[cls.digest])
+
+        async def _persist() -> str:
+            cls = KeptToolSet
+            async with postgres.transaction() as conn:
+                marked = await conn.execute(
+                    update(cls)
+                    .where(cls.digest == digest, cls.updated_at < func.now() - _MARKED_WITHIN)
+                    .values(updated_at=NOW)
                 )
-        return digest
+                kept = marked.rowcount > 0 or await conn.scalar(
+                    select(cls.id).where(cls.digest == digest)
+                )
+                if not kept:
+                    await conn.execute(
+                        insert(cls)
+                        .values(
+                            id=uuid7(),
+                            digest=digest,
+                            tools=_specs.dump_python(self.tools, mode="json"),
+                            excluded=self.excluded,
+                        )
+                        .on_conflict_do_nothing(index_elements=[cls.digest])
+                    )
+            return digest
+
+        return await ttl_cache.cached(f"tool-set-kept:{digest}", _LOCAL_KEPT_TTL_SECONDS, _persist)
 
     @classmethod
     async def kept(cls, digest: str) -> Self:

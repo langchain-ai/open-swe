@@ -13,11 +13,10 @@ from datetime import datetime
 from typing import Literal, Self
 
 import httpx2
-from pydantic import BaseModel
+from pydantic import BaseModel, JsonValue
 
 from openswe.sandboxes.providers.langsmith_api import SandboxAPI
 from openswe.ui_invalidations.topics import Topic
-from openswe.utils.thread_ops import langgraph_client
 
 # Creating and starting wait for Chrome to answer.
 _BROWSER_START_TIMEOUT_SECONDS = 180.0
@@ -206,7 +205,7 @@ class ThreadBrowser(BaseModel):
 
     async def report(self, thread_id: str) -> None:
         """Record what MDA reported: the name, and that it is opened once the agent browses."""
-        update: dict[str, object] = {_NAME_KEY: self.browser}
+        update: dict[str, JsonValue] = {_NAME_KEY: self.browser}
         if self.opened:
             update[_OPENED_KEY] = True
         await _update(thread_id, update)
@@ -219,8 +218,10 @@ class ThreadBrowser(BaseModel):
         return window
 
 
-async def _update(thread_id: str, metadata: dict[str, object]) -> None:
-    await langgraph_client().threads.update(thread_id=thread_id, metadata=metadata)
+async def _update(thread_id: str, metadata: Mapping[str, JsonValue]) -> None:
+    from openswe.threads.store import THREADS
+
+    await THREADS.update(thread_id, metadata)
     await Topic.THREAD_BROWSERS.invalidate(key=thread_id)
 
 

@@ -77,7 +77,7 @@ from openswe.threads.access import (
 from openswe.threads.attachments import PendingAttachment
 from openswe.threads.creation import create_thread
 from openswe.threads.identity import ThreadIdentity
-from openswe.threads.index import MDA_TENANT_KEY
+from openswe.threads.index import MDA_TENANT_KEY, SandboxAlreadyBoundError, ThreadExistsError
 from openswe.threads.principals import STARTED_BY_ID, STARTED_BY_NAME, Principal, ThreadType
 from openswe.threads.start_request import StartRequest
 from openswe.threads.store import MAC_THREAD, THREADS
@@ -348,6 +348,7 @@ async def create_dashboard_thread_record(
     metadata: dict[str, Any] = {
         "source": DASHBOARD_SOURCE,
         "origin": DASHBOARD_SOURCE,
+        "unlisted": False,
         "owner_type": "user",
         "owner_login": login.strip(),
         **(
@@ -385,16 +386,18 @@ async def create_dashboard_thread_record(
     if tenant_id:
         metadata[MDA_TENANT_KEY] = tenant_id
 
-    client = langgraph_client()
-    await create_thread(
-        client,
-        thread_id,
-        title=initial_title,
-        metadata=metadata,
-        if_exists=if_exists,
-    )
-    thread = await client.threads.get(thread_id)
-    return as_thread_dict(thread)
+    try:
+        thread = await THREADS.create(
+            thread_id,
+            title=initial_title,
+            metadata=metadata,
+            if_exists=if_exists,
+        )
+    except ThreadExistsError as exc:
+        raise HTTPException(409, f"Thread {thread_id} already exists") from exc
+    except SandboxAlreadyBoundError as exc:
+        raise HTTPException(409, f"Sandbox {exc} is already bound to another thread") from exc
+    return as_thread_dict(thread.as_langgraph())
 
 
 async def _build_dashboard_configurable(
@@ -836,19 +839,60 @@ async def _requested_visibility(
 
 
 @dataclass(frozen=True)
-class _ThreadHistory:
+class ThreadHistory:
     """What the graph already holds of a thread's conversation, read from its state.
 
     Only the state carries the dynamic context a run injected, so this reads
     ``values.messages``; callers start it early so it overlaps their other lookups.
     """
 
+    RECENT_IDS_KEY: Final[str] = "recent_message_ids"
+    RECENT_IDS_LIMIT: Final[int] = 50
+
     read: bool = False
     context_hashes: frozenset[str] | None = None
     message_ids: frozenset[str] = frozenset()
+    ordered_message_ids: tuple[str, ...] = ()
 
     @classmethod
-    async def of(cls, thread_id: str) -> _ThreadHistory:
+    def recent_ids(cls, metadata: Mapping[str, object]) -> list[str] | None:
+        raw = metadata.get(cls.RECENT_IDS_KEY)
+        if not isinstance(raw, list):
+            return None
+        return [item for item in raw if isinstance(item, str)]
+
+    @classmethod
+    def with_message_id(
+        cls, metadata: Mapping[str, object], message_id: str | None
+    ) -> list[JsonValue] | None:
+        if not message_id:
+            return None
+        existing: list[JsonValue] = list(cls.recent_ids(metadata) or ())
+        if message_id in existing:
+            return existing[-cls.RECENT_IDS_LIMIT :]
+        return [*existing[-(cls.RECENT_IDS_LIMIT - 1) :], message_id]
+
+    @classmethod
+    def needed(
+        cls,
+        metadata: Mapping[str, object],
+        *,
+        creating: bool,
+        client_configurable: Mapping[str, object],
+    ) -> bool:
+        if creating:
+            return False
+        if metadata.get("source") == "slack" or isinstance(
+            client_configurable.get("review_chat_pr_url"), str
+        ):
+            return True
+        pr_url = _LinkedPullRequest.model_validate(metadata).pr_url
+        if pr_url and not metadata.get("latest_run_id"):
+            return True
+        return cls.recent_ids(metadata) is None
+
+    @classmethod
+    async def of(cls, thread_id: str) -> ThreadHistory:
         """The thread's history, empty when its state cannot be read."""
         try:
             state = await THREADS.state(thread_id, select=["values.messages"])
@@ -861,6 +905,13 @@ class _ThreadHistory:
         messages = values.get("messages") if isinstance(values, dict) else None
         if not isinstance(messages, list):
             return cls(read=True)
+        ordered = tuple(
+            message_id
+            for message in messages
+            if isinstance(message, Mapping)
+            and isinstance(message_id := message.get("id"), str)
+            and message.get("type") in (None, "human", "user")
+        )
         return cls(
             read=True,
             context_hashes=frozenset(dynamic_context_hashes_from_messages(messages)),
@@ -869,14 +920,18 @@ class _ThreadHistory:
                 for message in messages
                 if isinstance(message, Mapping) and isinstance(message_id := message.get("id"), str)
             ),
+            ordered_message_ids=ordered,
         )
+
+
+_ThreadHistory = ThreadHistory
 
 
 async def _attributed_run_messages(
     login: str,
     *,
     metadata: Mapping[str, Any],
-    history: _ThreadHistory,
+    history: ThreadHistory,
     content: Any,
     email: str | None,
     review_chat_pr_url: str | None = None,
@@ -987,20 +1042,28 @@ async def _enrich_run_start_command(
         params = {}
         command["params"] = params
 
-    # The state read is the slowest lookup before dispatch, and nothing below
-    # changes the conversation or the profile, so both run alongside the checks
-    # and any sandbox move.
-    history = None if creating else asyncio.ensure_future(_ThreadHistory.of(thread_id))
+    client_config = params.get("config")
+    if not isinstance(client_config, dict):
+        client_config = {}
+    client_configurable = client_config.get("configurable")
+    if not isinstance(client_configurable, dict):
+        client_configurable = {}
+
+    client_message_id = _command_message_id(params)
+    # The state read is the slowest lookup before dispatch; skip it whenever metadata already
+    # answers deduplication and no surface notice requires scanning prior messages.
+    history = (
+        asyncio.ensure_future(ThreadHistory.of(thread_id))
+        if ThreadHistory.needed(
+            metadata,
+            creating=creating,
+            client_configurable=client_configurable,
+        )
+        else None
+    )
     profile_read = asyncio.ensure_future(get_profile(login))
     try:
         await _ensure_dashboard_github_token(login)
-
-        client_config = params.get("config")
-        if not isinstance(client_config, dict):
-            client_config = {}
-        client_configurable = client_config.get("configurable")
-        if not isinstance(client_configurable, dict):
-            client_configurable = {}
 
         chosen_model, chosen_effort = normalize_model_choice(
             client_configurable.get("agent_model_id"),
@@ -1138,7 +1201,7 @@ async def _enrich_run_start_command(
             owner_id=Principal.of_login(login, email).sender_id,
         )
 
-        prior = await history if history is not None else _ThreadHistory()
+        prior = await history if history is not None else ThreadHistory()
         profile = await profile_read or {}
         attached_paths = await DashboardImageBody.stage_files(
             thread_id, command_attachments, message_id=_command_message_id(params)
@@ -1170,16 +1233,24 @@ async def _enrich_run_start_command(
     )
     # Attachments are kept under the id the graph will carry, so the id is minted here
     # when the client did not send a usable one.
-    client_message_id = _command_message_id(params)
+    recent_ids = ThreadHistory.recent_ids(metadata)
+    seen_ids = prior.message_ids | frozenset(recent_ids or ())
     message_id = (
         client_message_id
-        if client_message_id and client_message_id not in prior.message_ids
+        if client_message_id and client_message_id not in seen_ids
         else str(uuid.uuid7())
     )
     structured[-1]["id"] = message_id
     run_input = params.get("input")
     if isinstance(run_input, dict):
         run_input["messages"] = [*held_results, *context_messages, *structured]
+    # Seed historical message ids from ordered state if missing, without recording this
+    # turn's ``message_id`` until the run actually starts (so refused/requeued starts keep it).
+    seeded_recent_ids = (
+        list(prior.ordered_message_ids[-(ThreadHistory.RECENT_IDS_LIMIT - 1) :])
+        if recent_ids is None and prior.read
+        else None
+    )
     metadata_update: dict[str, Any] = {
         # A relay keeps the thread answering where its person is.
         **({} if relayed_from else {"source": DASHBOARD_SOURCE}),
@@ -1188,6 +1259,11 @@ async def _enrich_run_start_command(
         "model_selection": model_selection,
         **await participant_metadata(metadata, login=login, email=email),
         "injected_dynamic_context_hashes": sorted(injected),
+        **(
+            {ThreadHistory.RECENT_IDS_KEY: seeded_recent_ids}
+            if seeded_recent_ids is not None
+            else {}
+        ),
     }
     if command_images and run_model and run_effort:
         overrides["agent_model_id"] = run_model
@@ -1206,14 +1282,10 @@ async def _enrich_run_start_command(
     if _is_thread_resolved(metadata):
         metadata_update["resolved"] = False
         metadata_update["resolved_at_ms"] = None
+    previous_metadata = dict(metadata)
+    if seeded_recent_ids is not None:
+        metadata[ThreadHistory.RECENT_IDS_KEY] = seeded_recent_ids
     metadata = {**metadata, **metadata_update}
-    await THREADS.update(thread_id, metadata_update)
-
-    # Offloading starts a run with no human message of its own.
-    if not offloading:
-        await PendingAttachment.store(
-            thread_id, _pending_attachments(command_attachments, message_id)
-        )
 
     overrides["model_selection"] = model_selection
     review_page_pr_url = client_configurable.get("review_chat_pr_url")
@@ -1228,13 +1300,19 @@ async def _enrich_run_start_command(
     overrides["model_selection_changed"] = (
         client_configurable.get("model_selection_changed") is True
     )
-    merged_configurable = await _build_dashboard_configurable(
-        thread_id,
-        login,
-        metadata,
-        profile=profile,
-        overrides=overrides,
-        plugin_tools=client_configurable.get("plugin_dock") is True,
+    _, _, merged_configurable = await asyncio.gather(
+        THREADS.update(thread_id, metadata_update, previous=previous_metadata),
+        PendingAttachment.store(thread_id, _pending_attachments(command_attachments, message_id))
+        if not offloading
+        else asyncio.sleep(0),
+        _build_dashboard_configurable(
+            thread_id,
+            login,
+            metadata,
+            profile=profile,
+            overrides=overrides,
+            plugin_tools=client_configurable.get("plugin_dock") is True,
+        ),
     )
 
     run_metadata = with_invocation_id(
@@ -1545,7 +1623,7 @@ async def _enrich_system_run_start_command(
     # unless that id is taken: the graph would overwrite the earlier message.
     client_message_id = _command_message_id(params)
     if client_message_id and (
-        creating or client_message_id not in (await _ThreadHistory.of(thread_id)).message_ids
+        creating or client_message_id not in (await ThreadHistory.of(thread_id)).message_ids
     ):
         structured[-1]["id"] = client_message_id
     run_input = params.get("input")

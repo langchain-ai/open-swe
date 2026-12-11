@@ -205,7 +205,9 @@ def test_a_bare_breakout_moves_the_thread_before_any_model_call(
     backend = _backend(monkeypatch, SlackMovePlan(root_text="`/breakout`: Fix it", via_mda=True))
     marked = HumanMessage(content="/breakout", additional_kwargs={SLACK_MOVE_MARKER: True})
 
-    update = asyncio.run(_middleware().abefore_model({"messages": [marked]}, cast(Any, object())))
+    update = asyncio.run(
+        _middleware().breakout_before_model({"messages": [marked]}, cast(Any, object()))
+    )
 
     assert update is not None
     assert update["jump_to"] == "end"
@@ -227,7 +229,9 @@ def test_a_bare_breakout_into_another_channel_moves_the_thread_there(
     backend = _backend(monkeypatch, plan)
     marked = HumanMessage(content="/breakout #eng", additional_kwargs={SLACK_MOVE_MARKER: "C2"})
 
-    update = asyncio.run(_middleware().abefore_model({"messages": [marked]}, cast(Any, object())))
+    update = asyncio.run(
+        _middleware().breakout_before_model({"messages": [marked]}, cast(Any, object()))
+    )
 
     assert update is not None
     assert update["jump_to"] == "end"
@@ -242,7 +246,7 @@ def test_any_other_turn_calls_the_model(monkeypatch: pytest.MonkeyPatch, channel
     backend = _backend(monkeypatch, SlackMovePlan(root_text="x", via_mda=True))
 
     update = asyncio.run(
-        _middleware().abefore_model(
+        _middleware().breakout_before_model(
             {"messages": [HumanMessage(content="/breakout")]}, cast(Any, object())
         )
     )

@@ -181,10 +181,8 @@ async def _callback_client(monkeypatch: pytest.MonkeyPatch) -> tuple[httpx.Async
     monkeypatch.setenv("DASHBOARD_API_BASE_URL", "https://agent.example.test")
     client = MagicMock()
     client.threads.get = AsyncMock(return_value={"metadata": {"sandbox_id": "sandbox-a"}})
-    monkeypatch.setattr(tool_access, "get_client", lambda: client)
-    with monkeypatch.context() as issuing:
-        serve_threads_from(issuing, client.threads.get)
-        issued = await tool_access.issue_tool_access("thread-a", "sandbox-a")
+    serve_threads_from(monkeypatch, client.threads.get)
+    issued = await tool_access.issue_tool_access("thread-a", "sandbox-a")
     assert issued is not None
     app = FastAPI()
     app.include_router(tool_routes.router)

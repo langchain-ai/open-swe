@@ -8,7 +8,6 @@ import pytest
 from fastapi import HTTPException
 from langgraph_sdk.errors import NotFoundError
 
-from openswe.sandboxes import browsers
 from openswe.sandboxes.browsers import LangSmithBrowser, ThreadBrowser
 from openswe.schedules import store as schedules
 from openswe.threads import (
@@ -483,18 +482,20 @@ async def test_sharing_deletes_the_threads_browser(private_thread, monkeypatch):
 
 
 async def test_a_run_starting_never_undoes_a_browse(private_thread, monkeypatch):
-    _, client = private_thread
-    monkeypatch.setattr(browsers, "langgraph_client", lambda: client)
+    from openswe.threads.store import THREADS
+
+    updated = AsyncMock()
+    monkeypatch.setattr(THREADS, "update", updated)
     monkeypatch.setattr(Topic.THREAD_BROWSERS, "invalidate", AsyncMock())
 
     await ThreadBrowser(browser="browser-1", opened=False).report("private-thread")
-    assert client.threads.update.call_args.kwargs["metadata"] == {"browser_name": "browser-1"}
+    assert updated.call_args.args == ("private-thread", {"browser_name": "browser-1"})
 
     await ThreadBrowser(browser="browser-1", opened=True).report("private-thread")
-    assert client.threads.update.call_args.kwargs["metadata"] == {
-        "browser_name": "browser-1",
-        "browser_opened": True,
-    }
+    assert updated.call_args.args == (
+        "private-thread",
+        {"browser_name": "browser-1", "browser_opened": True},
+    )
 
 
 async def test_sharing_waits_for_the_threads_browser_to_go(private_thread, monkeypatch):

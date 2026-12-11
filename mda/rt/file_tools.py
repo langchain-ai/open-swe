@@ -36,7 +36,6 @@ from langchain_core.messages import ToolCall, ToolMessage
 from langchain_core.tools import BaseTool, StructuredTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.prebuilt.tool_node import ToolCallRequest
-from langgraph.runtime import Runtime
 from langgraph.types import Command
 from langsmith import get_current_run_tree, trace, tracing_context
 from langsmith.sandbox import SandboxRetryableConnectionError
@@ -212,10 +211,9 @@ class FileToolsMiddleware(AgentMiddleware):
             args_schema=convert_to_openai_tool(template)["function"]["parameters"],
         )
 
-    async def abefore_model(
+    async def checkout_refresh_before_model(
         self,
         state: AgentState,  # noqa: ARG002
-        runtime: Runtime,  # noqa: ARG002
     ) -> dict[str, object] | None:
         """Tell the agent, once, what bringing the new sandbox's checkouts up to date did."""
         # A subagent shares the run's setup but not the agent's conversation: leave the

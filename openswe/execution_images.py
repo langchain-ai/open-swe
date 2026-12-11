@@ -195,14 +195,28 @@ class ExecutionImages:
     async def state(self, *, session: AsyncSession | None = None) -> ImageState:
         return ImageState.model_validate(await self.records.get("image", session=session) or {})
 
+    _PUBLISHED_CACHE_KEY = "execution-images:published"
+    _PUBLISHED_TTL_SECONDS = 15.0
+
     async def published(self) -> tuple[ExecutionDefaults, ImageState]:
         """The defaults and the image state from one statement, so a publication can't split them."""
-        async with postgres.session() as session:
-            records = await self.records.for_keys(["", "image"], session=session)
-        return (
-            ExecutionDefaults.stored(records.get("")),
-            ImageState.model_validate(records.get("image") or {}),
-        )
+        from openswe.utils import ttl_cache
+
+        async def _load() -> tuple[ExecutionDefaults, ImageState]:
+            async with postgres.session() as session:
+                records = await self.records.for_keys(["", "image"], session=session)
+            return (
+                ExecutionDefaults.stored(records.get("")),
+                ImageState.model_validate(records.get("image") or {}),
+            )
+
+        return await ttl_cache.cached(self._PUBLISHED_CACHE_KEY, self._PUBLISHED_TTL_SECONDS, _load)
+
+    @classmethod
+    def forget_published(cls) -> None:
+        from openswe.utils import ttl_cache
+
+        ttl_cache.invalidate(cls._PUBLISHED_CACHE_KEY)
 
     async def lock_state(self, *, session: AsyncSession) -> ImageState:
         await self.records.lock(session=session)
@@ -210,6 +224,7 @@ class ExecutionImages:
 
     async def save_state(self, state: ImageState, *, session: AsyncSession) -> None:
         await self.records.patch("image", state.model_dump(mode="json"), session=session)
+        self.forget_published()
 
     async def ensure_refresh_cron(self) -> str | None:
         definition = await EXECUTION_DEFAULTS.load()

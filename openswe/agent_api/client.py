@@ -6,14 +6,20 @@ the run starts, into that context, and the deployment calls back with the token 
 and run hooks.
 """
 
+import asyncio
 import logging
-from collections.abc import Mapping
+import time
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Final, Literal, NotRequired, TypedDict, get_args
 from urllib.parse import urlsplit
 
 from pydantic import JsonValue, TypeAdapter
 from runtime_api.catalog import Catalog
+from runtime_api.classifier import Jev
+from runtime_api.route_questions import TaskDecision, TaskRoute
 
 from openswe.agent_api.tokens import RemoteRun, runtime_tokens_configured, sign_runtime_token
 from openswe.config import ENV
@@ -40,6 +46,32 @@ MDA_RUNTIME: Final = "mda"
 
 _json_object = TypeAdapter(dict[str, JsonValue])
 _hosted_graph = TypeAdapter(HostedGraph)
+_PRECLASSIFY_TASK: ContextVar[str | None] = ContextVar("preclassify_task", default=None)
+_PRECLASSIFY_FUTURE: ContextVar[asyncio.Task[TaskDecision | None] | None] = ContextVar(
+    "preclassify_future", default=None
+)
+_INFLIGHT_ROUTES: Final[dict[str, tuple[float, asyncio.Task[TaskDecision | None]]]] = {}
+_INFLIGHT_ROUTE_TTL_SECONDS: Final = 15.0
+
+
+@contextmanager
+def with_preclassify_task(task: str | None) -> Iterator[None]:
+    """Attach an opening request's text so ``start_remote_run`` can classify its route early."""
+    token = _PRECLASSIFY_TASK.set(task)
+    try:
+        yield
+    finally:
+        _PRECLASSIFY_TASK.reset(token)
+
+
+@contextmanager
+def with_preclassify_future(task: asyncio.Task[TaskDecision | None] | None) -> Iterator[None]:
+    """Attach an already-running opening route classification started before ``start_run``."""
+    token = _PRECLASSIFY_FUTURE.set(task)
+    try:
+        yield
+    finally:
+        _PRECLASSIFY_FUTURE.reset(token)
 
 
 # The run context the MDA deployment builds its graph from. The token's and the
@@ -124,6 +156,44 @@ class StartedRun:
             context["invocation_id"] = self.invocation_id
         return context
 
+    @staticmethod
+    async def preclassify_route(
+        task: str,
+        configurable: Mapping[str, JsonValue],
+        metadata: Mapping[str, JsonValue],
+    ) -> TaskDecision | None:
+        """Classify an opening Auto-routed request in parallel with run startup."""
+        from openswe.dashboard.langsmith_oauth import LangSmithModelAccess
+        from openswe.prompts import prompt
+
+        try:
+            bearer = LangSmithModelAccess.for_run(
+                {"configurable": dict(configurable), "metadata": dict(metadata)}
+            )
+            return await TaskRoute.decide(task, prompt=prompt, jev=Jev(token=bearer.token))
+        except Exception:
+            logger.debug("Pre-classifying run route failed; MDA will classify", exc_info=True)
+            return None
+
+    @staticmethod
+    def store_inflight_route(invocation_id: str, task: asyncio.Task[TaskDecision | None]) -> None:
+        now = time.monotonic()
+        expired = [
+            key
+            for key, (stored_at, _) in _INFLIGHT_ROUTES.items()
+            if now - stored_at > _INFLIGHT_ROUTE_TTL_SECONDS
+        ]
+        for key in expired:
+            _, stale = _INFLIGHT_ROUTES.pop(key)
+            if not stale.done():
+                stale.cancel()
+        _INFLIGHT_ROUTES[invocation_id] = (now, task)
+
+    @staticmethod
+    def take_inflight_route(invocation_id: str) -> asyncio.Task[TaskDecision | None] | None:
+        entry = _INFLIGHT_ROUTES.pop(invocation_id, None)
+        return None if entry is None else entry[1]
+
 
 async def start_remote_run(
     configurable: dict[str, JsonValue],
@@ -138,25 +208,7 @@ async def start_remote_run(
     back with the token rather than reading it. A run whose catalog cannot be resolved is
     not started: resolving it raises here, to whoever asked for the run.
     """
-    if RunConfig.unlinked(configurable):
-        from openswe.threads.identity import ThreadIdentity
-
-        user_id = configurable.get("user_id")
-        if not isinstance(user_id, str):
-            raise PermissionError("LangSmith-authenticated runs require a user identity")
-        with apm_span("start_run.authorize", {}):
-            await ThreadIdentity(f"user:{user_id}").authorize()
-    elif (
-        assistant_id == "agent"
-        and configurable.get("source") in {"dashboard", "slack", "web", "schedule"}
-        and not configurable.get("started_by_id")
-        and isinstance(login := configurable.get("github_login"), str)
-        and login
-    ):
-        from openswe.threads.identity import ThreadIdentity
-
-        with apm_span("start_run.authorize", {}):
-            await ThreadIdentity(login).authorize()
+    preclassify_task = _PRECLASSIFY_TASK.get()
     if assistant_id not in HOSTED_GRAPHS:
         raise RemoteRuntimeConfigurationError(f"Managed Deep Agents does not host {assistant_id}")
     graph = _hosted_graph.validate_python(assistant_id)
@@ -169,22 +221,107 @@ async def start_remote_run(
     # The webapp must not import the agent stack at startup.
     from openswe.agent_api.hosted import run_kinds
     from openswe.agent_api.run_catalog import RunCatalog
+    from openswe.dashboard.settings_cache import cached_settings
+    from openswe.execution import ExecutionProfile
     from openswe.utils.thread_reads import shared_thread_reads
 
-    # Before the catalog, whose credential checks compare with it, and from the same read.
-    async with shared_thread_reads():
+    async def _authorize() -> None:
+        if RunConfig.unlinked(configurable):
+            from openswe.threads.identity import ThreadIdentity
+
+            user_id = configurable.get("user_id")
+            if not isinstance(user_id, str):
+                raise PermissionError("LangSmith-authenticated runs require a user identity")
+            with apm_span("start_run.authorize", {}):
+                await ThreadIdentity(f"user:{user_id}").authorize()
+        elif (
+            assistant_id == "agent"
+            and configurable.get("source") in {"dashboard", "slack", "web", "schedule"}
+            and not configurable.get("started_by_id")
+            and isinstance(login := configurable.get("github_login"), str)
+            and login
+        ):
+            from openswe.threads.identity import ThreadIdentity
+
+            with apm_span("start_run.authorize", {}):
+                await ThreadIdentity(login).authorize()
+
+    async def _resolve_auth() -> RunAuth | None:
         with apm_span("start_run.auth", {}):
             try:
-                auth = await RunAuth.at_start(
+                return await RunAuth.at_start(
                     RunConfig.parse(configurable), run_metadata=metadata, thread_id=thread_id
                 )
             except Exception:
                 logger.warning("Could not resolve the run's auth; signing none", exc_info=True)
-                auth = None
-        with RunAuth.bind(auth), apm_span("start_run.catalog.resolve", {"graph": graph}):
-            catalog = await RunCatalog.of(run_kinds()[graph], run)
-    with RunAuth.bind(auth), apm_span("start_run.catalog.start", {"graph": graph}):
-        started = await catalog.start()
+                return None
+
+    # Before the catalog, whose credential checks compare with it, and from the same read.
+    async with shared_thread_reads():
+        _, auth, execution, defaults = await asyncio.gather(
+            _authorize(),
+            _resolve_auth(),
+            ExecutionProfile.resolve(),
+            cached_settings(),
+        )
+        preclassify: asyncio.Task[TaskDecision | None] | None = _PRECLASSIFY_FUTURE.get()
+        owns_preclassify = preclassify is None
+        if (
+            preclassify is None
+            and preclassify_task
+            and graph == "agent"
+            and defaults.model_routing_enabled
+            and not defaults.model_routing_split
+        ):
+            preclassify = asyncio.create_task(
+                StartedRun.preclassify_route(preclassify_task, configurable, metadata)
+            )
+        try:
+            with RunAuth.bind(auth), ExecutionProfile.bind(execution), defaults.bind():
+                with apm_span("start_run.catalog.resolve", {"graph": graph}):
+                    catalog = await RunCatalog.of(run_kinds()[graph], run)
+                with apm_span("start_run.catalog.start", {"graph": graph}):
+                    started = await catalog.start()
+            routing = started.catalog.loop.routing
+            invocation_id = RunConfig.parse(configurable).invocation_id
+            if preclassify is not None:
+                if routing is not None and routing.mode == "auto":
+                    if preclassify.done():
+                        decision = preclassify.result() if not preclassify.cancelled() else None
+                        if decision is not None and decision.route is not None:
+                            started = type(started)(
+                                catalog=started.catalog.model_copy(
+                                    update={
+                                        "loop": started.catalog.loop.model_copy(
+                                            update={
+                                                "routing": routing.model_copy(
+                                                    update={
+                                                        "preclassified_route": decision.route,
+                                                        "preclassified_persist": decision.persist,
+                                                        "preclassified_answers": dict(
+                                                            decision.answers
+                                                        ),
+                                                    }
+                                                )
+                                            }
+                                        )
+                                    }
+                                ),
+                                settings=started.settings,
+                            )
+                    elif invocation_id is not None:
+                        StartedRun.store_inflight_route(invocation_id, preclassify)
+                    elif owns_preclassify:
+                        preclassify.cancel()
+                        await asyncio.gather(preclassify, return_exceptions=True)
+                elif owns_preclassify:
+                    preclassify.cancel()
+                    await asyncio.gather(preclassify, return_exceptions=True)
+        except BaseException:
+            if preclassify is not None and owns_preclassify:
+                preclassify.cancel()
+                await asyncio.gather(preclassify, return_exceptions=True)
+            raise
     # Signed, so every later call reads the settings the run started with.
     run = run.model_copy(update={"settings": started.settings.model_copy(update={"auth": auth})})
     with apm_span("start_run.sign_token", {}):
@@ -206,7 +343,10 @@ async def remote_run_context(
 ) -> RemoteRunContext:
     """Everything an MDA run needs, since a run takes either context or configurable."""
     started = await start_remote_run(
-        configurable, metadata=metadata, thread_id=thread_id, assistant_id=assistant_id
+        configurable,
+        metadata=metadata,
+        thread_id=thread_id,
+        assistant_id=assistant_id,
     )
     with apm_span("start_run.context", {}):
         return started.context()

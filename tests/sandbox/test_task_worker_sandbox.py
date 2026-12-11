@@ -53,13 +53,20 @@ def shared_sandbox(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, objec
     async def read_metadata(thread_id: str) -> dict[str, object]:
         return metadata[thread_id]
 
-    async def update(thread_id: str, *, metadata: dict[str, object]) -> None:
+    async def update(
+        thread_id: str,
+        metadata: dict[str, object],
+        *,
+        previous: dict[str, object] | None = None,
+    ) -> None:
+        del previous
         shared_metadata[thread_id].update(metadata)
 
     shared_metadata = metadata
     monkeypatch.setattr(TaskMembership, "context_for_thread", context)
     monkeypatch.setattr(lifecycle, "get_sandbox_metadata", read_metadata)
     monkeypatch.setattr(lifecycle.client.threads, "update", update)
+    monkeypatch.setattr("openswe.threads.store.THREADS.update", update)
     monkeypatch.setattr(lifecycle, "configure_git_identity", AsyncMock())
     monkeypatch.setattr(
         lifecycle, "thread_token_repositories", AsyncMock(return_value=["langchain-ai/open-swe"])
@@ -99,7 +106,6 @@ async def test_worker_attaches_to_replaced_host_without_guest_proxy_identity(
             snapshot_id=None, create_params={"proxy_config": proxy_config}
         ),
     )
-    monkeypatch.setattr("openswe.threads.store.THREADS.update", AsyncMock())
     await SANDBOX_EXECUTION.bind("coordinator", host_sandbox_id, profile, {})
     backend = MagicMock(id=host_sandbox_id)
     connect = AsyncMock(return_value=backend)

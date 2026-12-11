@@ -375,19 +375,24 @@ class RunToolsMiddleware(AgentMiddleware):
         *,
         subagent: str | None = None,
         backend_tools: BackendTools | None = None,
+        after_load: Callable[[AgentState], Awaitable[dict[str, object] | None]] | None = None,
     ) -> None:
         self._toolsets = toolsets
         self._subagent = subagent
         self._backend_tools = backend_tools
+        self._after_load = after_load
         # The ``task`` tool as each run describes its subagents, by the description.
         self._task_tools = RunLocal[dict[tuple[int, str], BaseTool]](dict)
         self._turns = RunLocal[TurnOrder](TurnOrder)
 
-    async def abefore_model(self, state: AgentState, runtime: Runtime) -> None:  # noqa: ARG002
+    async def abefore_model(self, state: AgentState, runtime: Runtime) -> dict[str, object] | None:  # noqa: ARG002
         # In a node of its own: a person asked to grant a connection resumes this node
         # alone, not the model call, whose outer wrappers, such as summarization, would
         # do their work again.
         await self._toolsets.load(state)
+        if self._after_load is None:
+            return None
+        return await self._after_load(state)
 
     async def awrap_model_call(self, request: ModelRequest, handler: ModelHandler) -> ModelResponse:
         tools = await self._toolsets.load(request.state)
@@ -622,7 +627,7 @@ class RunCodeInterpreter(CodeInterpreterMiddleware):
         restored = await super().abefore_agent(prepared, runtime)
         return {**update, **(restored or {})} or None
 
-    async def abefore_model(self, state: REPLState, runtime: Runtime) -> dict[str, object] | None:  # noqa: ARG002
+    async def listing_before_model(self, state: REPLState) -> dict[str, object] | None:
         if not self._listed_in_messages or not await self._runs_code(state):
             return None
         listing = self._listing().text

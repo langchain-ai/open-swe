@@ -9,6 +9,7 @@ the context names only: every tool is kept by digest (``run_tool_sets``), which
 
 import asyncio
 import logging
+from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
@@ -24,10 +25,12 @@ from runtime_api.catalog import (
     FilesSpec,
     ModelSpec,
     RunModels,
+    SandboxSpec,
     SubagentSpec,
     ToolSpec,
 )
 from runtime_api.models import FallbackModels, model_spec
+from runtime_api.skills import RunSkills
 
 from openswe.agent_api.connections import operation_connections
 from openswe.agent_api.git_metadata import trace_actor
@@ -111,6 +114,10 @@ class RunStart:
     settings: RunSettings
 
 
+_SPEC_CACHE: Final[OrderedDict[tuple[object, ...], ToolSpec]] = OrderedDict()
+_SPEC_CACHE_LIMIT: Final = 1024
+
+
 class RunCatalog:
     """A run's catalog as its kind resolves it, before MDA starts the run."""
 
@@ -123,6 +130,9 @@ class RunCatalog:
         execution: ExecutionProfile | None = None,
         visibility: str | None = None,
         fallbacks: FallbackModels | None = None,
+        defaults: Settings | None = None,
+        sandbox_task: asyncio.Task[SandboxSpec] | None = None,
+        skills_task: asyncio.Task[RunSkills | None] | None = None,
     ) -> None:
         self.kind = kind
         self.run = run
@@ -132,34 +142,80 @@ class RunCatalog:
         self.visibility = visibility
         # Each provider's backup model, from the defaults the run started on.
         self.fallbacks = fallbacks if fallbacks is not None else Settings({}).fallbacks
+        self.defaults = defaults
+        self._sandbox_task = sandbox_task
+        self._skills_task = skills_task
         self.feature_flags: dict[str, JsonValue] = {}
+
+    @staticmethod
+    async def _resolve_skills(kind: RunKind, config: RunnableConfig) -> RunSkills | None:
+        try:
+            return await (await kind.skills(config)).listed()
+        except Exception:
+            logger.warning("Could not resolve run skill repositories at start", exc_info=True)
+            return None
 
     @classmethod
     async def of(cls, kind: RunKind, run: RemoteRun) -> RunCatalog:
         # Resolved from the run as dispatch stamped it, never from the settings it decides.
         config = run_config(run, settled=False)
         with apm_span("start_run.catalog.execution", {}):
-            execution = await ExecutionProfile.resolve()
+            current_execution = ExecutionProfile.current()
+            current_defaults = Settings.current()
+            if current_execution is None and current_defaults is None:
+                execution, defaults = await asyncio.gather(
+                    ExecutionProfile.resolve(),
+                    cached_settings(),
+                )
+            else:
+                execution = (
+                    current_execution
+                    if current_execution is not None
+                    else await ExecutionProfile.resolve()
+                )
+                defaults = (
+                    current_defaults if current_defaults is not None else await cached_settings()
+                )
             config["configurable"] = {
                 **(config.get("configurable") or {}),
                 "execution": await execution.keep(),
             }
         surface = ToolSurface()
         # The kind's lookups consult the thread's ownership and access many times over.
-        defaults = await cached_settings()
         with ExecutionProfile.bind(execution), defaults.bind():
             async with shared_thread_reads():
-                with apm_span("start_run.catalog.kind", {}):
-                    await kind.catalog(config, surface)
-                with apm_span("start_run.catalog.prepare", {}):
-                    await surface.prepare()
-                with apm_span("start_run.catalog.visibility", {}):
-                    visibility = await cls.thread_visibility(run.thread_id)
-                catalog = cls(kind, run, surface, config, execution, visibility, defaults.fallbacks)
+                # Sandbox and skills only need the thread/config/execution already resolved above,
+                # so overlap them with ``kind.catalog`` instead of running them serially after it.
+                sandbox_task = asyncio.create_task(RunSandbox(config, reviews=kind.reviews).spec())
+                skills_task = asyncio.create_task(cls._resolve_skills(kind, config))
                 try:
-                    catalog.feature_flags = await catalog._feature_flags()
-                except Exception:
-                    logger.warning("Could not snapshot run feature flags", exc_info=True)
+                    with apm_span("start_run.catalog.kind", {}):
+                        await kind.catalog(config, surface)
+                    with apm_span("start_run.catalog.prepare", {}):
+                        await surface.prepare()
+                    with apm_span("start_run.catalog.visibility", {}):
+                        visibility = await cls.thread_visibility(run.thread_id)
+                    catalog = cls(
+                        kind,
+                        run,
+                        surface,
+                        config,
+                        execution,
+                        visibility,
+                        defaults.fallbacks,
+                        defaults,
+                        sandbox_task=sandbox_task,
+                        skills_task=skills_task,
+                    )
+                    try:
+                        catalog.feature_flags = await catalog._feature_flags()
+                    except Exception:
+                        logger.warning("Could not snapshot run feature flags", exc_info=True)
+                except BaseException:
+                    sandbox_task.cancel()
+                    skills_task.cancel()
+                    await asyncio.gather(sandbox_task, skills_task, return_exceptions=True)
+                    raise
         return catalog
 
     @staticmethod
@@ -182,7 +238,12 @@ class RunCatalog:
 
     async def start(self) -> RunStart:
         """What MDA builds the run from, and the settings its calls read."""
-        with ExecutionProfile.bind(self.execution):
+        from contextlib import nullcontext
+
+        with (
+            ExecutionProfile.bind(self.execution),
+            self.defaults.bind() if self.defaults is not None else nullcontext(),
+        ):
             tools, catalog = await asyncio.gather(self._keep_tool_set(), self.granted())
             settings = self.settings().model_copy(update={"tools": tools})
         return RunStart(catalog=catalog.model_copy(update={"tool_set": tools}), settings=settings)
@@ -233,22 +294,46 @@ class RunCatalog:
         from_code: bool,
         clients: set[str] | None = None,
     ) -> list[ToolSpec]:
-        return [
-            ToolSpec(
+        specs: list[ToolSpec] = []
+        client_names = clients or ()
+        for described in descriptions:
+            tool = tools.get(described.name)
+            if tool is None:
+                continue
+            connections = operation_connections(described.name, config)
+            conn_key = tuple(connections)
+            is_client = described.name in client_names
+            cache_key = (
+                id(tool),
+                described.name,
+                described.description,
+                from_code,
+                is_client,
+                conn_key,
+            )
+            cached = _SPEC_CACHE.get(cache_key)
+            if cached is not None and cached.parameters == described.parameters:
+                _SPEC_CACHE.move_to_end(cache_key)
+                specs.append(cached)
+                continue
+            injections = Injections.of(tool)
+            spec = ToolSpec(
                 name=described.name,
                 description=described.description,
                 parameters=described.parameters,
-                reads=(injections := Injections.of(tools[described.name])).reads,
+                reads=injections.reads,
                 reads_all=injections.reads_all,
                 code_name=code_name(described.name) if from_code else None,
                 seconds=call_seconds(described.name),
-                connections=operation_connections(described.name, config),
-                runtime_runs=described.name not in (clients or ()) and runtime_runs(described.name),
+                connections=connections,
+                runtime_runs=not is_client and runtime_runs(described.name),
                 runs_last=runs_last(described.name),
             )
-            for described in descriptions
-            if described.name in tools
-        ]
+            _SPEC_CACHE[cache_key] = spec
+            while len(_SPEC_CACHE) > _SPEC_CACHE_LIMIT:
+                _SPEC_CACHE.popitem(last=False)
+            specs.append(spec)
+        return specs
 
     def tool_set(self) -> ToolSet:
         """Every tool the run may call, which the backend keeps for the run to read."""
@@ -410,14 +495,43 @@ class RunCatalog:
             }
         return snapshot
 
+    async def _pre_prepare(self, catalog: Catalog) -> dict[str, JsonValue] | None:
+        """Ready an eligible follow-up agent turn during ``start_run`` so MDA skips ``/agent-api/prepare``."""
+        if self.kind.assistant_id != "agent" or self.agent_turn is None:
+            return None
+        from openswe.server import PrepareAgentRunMiddleware
+
+        return await PrepareAgentRunMiddleware.pre_prepare(
+            self.config, self.agent_turn, catalog.inbox
+        )
+
     async def granted(self) -> Catalog:
         """The catalog, with who the run acts for, the sandbox MDA creates for it, and the
         grant of each operation to the run."""
-        run_sandbox = RunSandbox(self.config, reviews=self.kind.reviews)
-        with apm_span("start_run.catalog.sandbox", {}):
-            spec = await run_sandbox.spec()
         with apm_span("start_run.catalog.build", {}):
             catalog = self.build()
+
+        async def _safe_pre_prepare() -> dict[str, JsonValue] | None:
+            try:
+                return await self._pre_prepare(catalog)
+            except Exception:
+                logger.warning("Pre-preparing turn failed; MDA will call prepare", exc_info=True)
+                return None
+
+        with apm_span("start_run.catalog.sandbox", {}):
+            if self._sandbox_task is not None and self._skills_task is not None:
+                spec, run_skills, pre_prepared = await asyncio.gather(
+                    self._sandbox_task, self._skills_task, _safe_pre_prepare()
+                )
+            else:
+                run_sandbox = RunSandbox(self.config, reviews=self.kind.reviews)
+                spec, run_skills, pre_prepared = await asyncio.gather(
+                    run_sandbox.spec(),
+                    self._resolve_skills(self.kind, self.config),
+                    _safe_pre_prepare(),
+                )
+        if not spec.bind_after_prepare or spec.external:
+            pre_prepared = None
         metadata = self.config.get("metadata") or {}
         return catalog.model_copy(
             update={
@@ -450,6 +564,8 @@ class RunCatalog:
                     *([f"tool_mode:{self.surface.tool_mode}"] if self.surface.tool_mode else []),
                 ],
                 "sandbox": spec,
+                "skills": run_skills,
+                "prepared": pre_prepared,
                 "memory": RunMemoryScope.for_run(self.config),
                 "operations": [
                     operation.model_copy(

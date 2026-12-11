@@ -86,7 +86,6 @@ async def test_capability_carries_binding_and_is_revoked_on_rebinding(
 ) -> None:
     client = MagicMock()
     client.threads.get = AsyncMock(return_value={"metadata": {"sandbox_id": "sandbox-a"}})
-    monkeypatch.setattr(tool_access, "get_client", lambda: client)
     serve_threads_from(monkeypatch, client.threads.get)
     issued = await tool_access.issue_tool_access("thread-a", "sandbox-a")
     assert issued is not None
@@ -128,7 +127,6 @@ async def test_the_tool_channel_capability_reaches_the_sandbox_through_its_proxy
 
     client = MagicMock()
     client.threads.get = AsyncMock(return_value={"metadata": {"sandbox_id": "sandbox-a"}})
-    monkeypatch.setattr(tool_access, "get_client", lambda: client)
     serve_threads_from(monkeypatch, client.threads.get)
     sandbox = CallingSandbox(name="sandbox-a", thread_id="thread-a", metadata={})
 
@@ -173,7 +171,7 @@ async def test_invalid_claims_never_reach_thread_lookup(
 ) -> None:
     client = MagicMock()
     client.threads.get = AsyncMock()
-    monkeypatch.setattr(tool_access, "get_client", lambda: client)
+    serve_threads_from(monkeypatch, client.threads.get)
     token = jwt.encode(
         {
             "aud": tool_access.TOOLS_AUDIENCE,

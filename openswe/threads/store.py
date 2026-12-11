@@ -14,9 +14,11 @@ import base64
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable, Mapping, MutableMapping, Sequence
-from contextlib import nullcontext
-from typing import Final, NamedTuple
+from collections.abc import Awaitable, Callable, Iterator, Mapping, MutableMapping, Sequence
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
+from dataclasses import dataclass
+from typing import Final, Literal, NamedTuple
 
 import httpx
 import httpx2
@@ -94,10 +96,52 @@ _REPLAY_ONLY: Final[Mapping[str, tuple[str, ...]]] = {
 }
 
 
+# Index-only bookkeeping fields MDA never reads from its copy of thread metadata.
+_BACKEND_ONLY_MDA_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        MDA_TENANT_KEY,
+        "agent_settings",
+        "dashboard_started_runs",
+        "injected_dynamic_context_hashes",
+        "latest_run_id",
+        "latest_run_status",
+        "recent_message_ids",
+        "sandbox_federated_rules",
+        "updated_at_ms",
+    }
+)
+
+
+@dataclass
+class PostRunMetadata:
+    """Metadata merged into ``index.set_status(..., 'busy')``, tracking whether the write landed."""
+
+    build: Callable[[str], Mapping[str, JsonValue]]
+    applied: bool = False
+
+
+_POST_RUN_METADATA: ContextVar[PostRunMetadata | None] = ContextVar(
+    "post_run_metadata", default=None
+)
+
+
+@contextmanager
+def with_post_run_metadata(
+    builder: Callable[[str], Mapping[str, JsonValue]] | None,
+) -> Iterator[PostRunMetadata | None]:
+    """Attach metadata merged into ``index.set_status(..., 'busy')`` when a run starts."""
+    state = PostRunMetadata(builder) if builder is not None else None
+    token = _POST_RUN_METADATA.set(state)
+    try:
+        yield state
+    finally:
+        _POST_RUN_METADATA.reset(token)
+
+
 def for_mda(metadata: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
     """Metadata as MDA keeps it: there every Open SWE graph is ``open-swe``, and the
     thread's tenant is MDA's own ``ls_mda_tenant_id``."""
-    copied = {key: value for key, value in metadata.items() if key != MDA_TENANT_KEY}
+    copied = {key: value for key, value in metadata.items() if key not in _BACKEND_ONLY_MDA_KEYS}
     if "graph_id" in copied:
         copied["graph_id"] = MDA_GRAPH_ID
     return copied
@@ -209,8 +253,13 @@ class ThreadStore:
 
     async def get(self, thread_id: str) -> IndexedThread | None:
         """The indexed thread; one only the Agent Server knows is indexed on first use."""
+        from openswe.utils.thread_reads import cached_indexed_thread, seed_thread_read
+
+        if (cached := cached_indexed_thread(thread_id)) is not None:
+            return cached
         indexed = await index.get(thread_id)
         if indexed is not None:
+            seed_thread_read(indexed)
             return indexed
         local = await RUNTIMES.local.indexed(thread_id)
         if local is None:
@@ -226,7 +275,7 @@ class ThreadStore:
                 "graph_id": local.metadata.get("graph_id"),
             },
         )
-        return await index.create(
+        created = await index.create(
             thread_id,
             runtime=local.runtime,
             metadata=local.metadata,
@@ -235,15 +284,22 @@ class ThreadStore:
             created_at=local.created_at,
             updated_at=local.updated_at,
         )
+        seed_thread_read(created)
+        return created
 
     async def create(
-        self, thread_id: str, *, title: str, metadata: Mapping[str, JsonValue]
+        self,
+        thread_id: str,
+        *,
+        title: str,
+        metadata: Mapping[str, JsonValue],
+        if_exists: Literal["raise", "do_nothing"] = "do_nothing",
     ) -> IndexedThread:
         """A titled thread of the backend's own on MDA, unless ``thread_id`` is one already,
-        which keeps its metadata."""
+        which keeps its metadata when ``if_exists`` is ``do_nothing``."""
         from openswe.tasks.schemas import ThreadMetadata
 
-        if (known := await self.get(thread_id)) is not None:
+        if if_exists == "do_nothing" and (known := await self.get(thread_id)) is not None:
             return known
         metadata = await MdaRuntime.new_thread_metadata(
             await ThreadMetadata.for_new_thread(metadata)
@@ -252,17 +308,36 @@ class ThreadStore:
             thread_id,
             runtime="mda",
             metadata={**metadata, "title": title, RUNTIME_METADATA_KEY: MDA_RUNTIME},
-            if_exists="do_nothing",
+            if_exists=if_exists,
         )
         await RUNTIMES.mda.create(thread_id, for_mda(thread.metadata))
         return thread
 
     async def update(
-        self, thread_id: str, metadata: Mapping[str, JsonValue]
+        self,
+        thread_id: str,
+        metadata: Mapping[str, JsonValue],
+        *,
+        previous: Mapping[str, object] | None = None,
     ) -> IndexedThread | None:
+        from openswe.utils.thread_reads import seed_thread_read
+
         updated = await index.update(thread_id, metadata)
-        if updated is not None and metadata:
-            self.copies.start(updated, metadata)
+        if updated is not None:
+            seed_thread_read(updated)
+            if metadata:
+                if updated.runtime != "mda":
+                    self.copies.start(updated, metadata)
+                else:
+                    mda_patch = for_mda(metadata)
+                    if previous is not None:
+                        mda_patch = {
+                            key: value
+                            for key, value in mda_patch.items()
+                            if previous.get(key) != value
+                        }
+                    if mda_patch:
+                        self.copies.start(updated, mda_patch)
         return updated
 
     async def run_payload(
@@ -272,15 +347,19 @@ class ThreadStore:
         *,
         thread_metadata: Mapping[str, JsonValue],
         graph_id: str,
+        thread: IndexedThread | None = None,
     ) -> dict[str, JsonValue]:
         """``payload`` rewritten for the thread's MDA graph, once its metadata copies landed.
 
         Working out the run can write the thread's metadata, such as its settings, and
         MDA's run create waits only about a second for the thread's row a copy holds.
         """
-        rewritten = await RUNTIMES.mda_runtime.run_payload(
-            thread_id, payload, thread_metadata=thread_metadata, graph_id=graph_id
-        )
+        from openswe.utils.thread_reads import shared_thread_reads
+
+        async with shared_thread_reads(seed=thread):
+            rewritten = await RUNTIMES.mda_runtime.run_payload(
+                thread_id, payload, thread_metadata=thread_metadata, graph_id=graph_id
+            )
         with apm_span("start_run.copies_settled", {"thread_id": thread_id}):
             await self.copies.settled(thread_id)
         return rewritten
@@ -715,6 +794,7 @@ class ThreadStore:
             mda.run_body(thread_id, start, write=write),
             thread_metadata=thread.metadata,
             graph_id=mda_graph_for(thread.metadata),
+            thread=thread,
         )
         run_id = await mda.create_run(
             thread_id,
@@ -723,8 +803,15 @@ class ThreadStore:
             write=write,
             trace_headers=trace_headers,
         )
+        post_metadata = _POST_RUN_METADATA.get()
         try:
-            await index.set_status(thread_id, "busy")
+            await index.set_status(
+                thread_id,
+                "busy",
+                metadata=post_metadata.build(run_id) if post_metadata is not None else None,
+            )
+            if post_metadata is not None:
+                post_metadata.applied = True
         except Exception:
             # The run exists; its completion webhook and the reconcile job settle the status.
             logger.warning(

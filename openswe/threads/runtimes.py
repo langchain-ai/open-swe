@@ -1031,17 +1031,72 @@ class MdaRuntime:
         sender = run_metadata.get(SENDER_USER_KEY)
         if sender is not None and (sender != billed or actor not in (None, sender)):
             run_metadata.pop(SENDER_USER_KEY)
-        with apm_span("start_run.trace_access", {}):
-            trace_access, trace_project = await self.trace_access(thread_id)
-            if trace_project is not None:
-                trace_project = await self._available_trace_project(trace_project)
+        trace_task: asyncio.Task[tuple[dict[str, JsonValue], str | None]] | None = None
+
+        async def _load_trace_access() -> tuple[dict[str, JsonValue], str | None]:
+            with apm_span("start_run.trace_access", {}):
+                access, project = await self.trace_access(thread_id)
+                if project is not None:
+                    project = await self._available_trace_project(project)
+                return access, project
+
+        if ENV.ROBIN_TRACE_PROJECT_GROUPS.is_set():
+            trace_access, trace_project = await _load_trace_access()
+        else:
+            trace_task = asyncio.create_task(_load_trace_access())
+            trace_access, trace_project = {}, None
+        raw_config_metadata = config.get("metadata")
+        from openswe.dashboard.ttft import DashboardRunTimeline
+        from openswe.threads.runs import QUEUED_BY_KEY
+
+        token_metadata = {k: run_metadata[k] for k in _TOKEN_METADATA_KEYS if k in run_metadata}
+        if isinstance(run_metadata.get(QUEUED_BY_KEY), str):
+            token_metadata[DashboardRunTimeline.QUEUED_KEY] = True
+        preclassify_task = (
+            self._opening_task_text(payload.get("input"))
+            if (
+                assistant_id == "agent"
+                and not thread_metadata.get("latest_run_id")
+                and not thread_metadata.get("model_route")
+                and configurable.get("model_selection") != "explicit"
+                and configurable.get("source") != "incidents_agent"
+            )
+            else None
+        )
+        from openswe.agent_api.client import with_preclassify_task
+
+        try:
+            with with_preclassify_task(preclassify_task):
+                context = dict(
+                    await remote_run_context(
+                        configurable,
+                        metadata={
+                            **token_metadata,
+                            # Where the run traces, for the backend's own calls for it to trace there
+                            # too: empty for the default project, absent when routing is off.
+                            **(
+                                {TRACE_PROJECT_KEY: trace_project or ""}
+                                if ENV.ROBIN_TRACE_PROJECT_GROUPS.is_set()
+                                else {}
+                            ),
+                        },
+                        thread_id=thread_id,
+                        assistant_id=assistant_id,
+                    )
+                )
+            if trace_task is not None:
+                trace_access, trace_project = await trace_task
+        except BaseException:
+            if trace_task is not None:
+                trace_task.cancel()
+                await asyncio.gather(trace_task, return_exceptions=True)
+            raise
         for key in list(run_metadata):
             if key == TRACE_PROJECT_KEY or key.startswith("owner_ls_group_"):
                 del run_metadata[key]
         run_metadata.update(trace_access)
         if trace_project is not None:
             run_metadata[TRACE_PROJECT_KEY] = trace_project
-        raw_config_metadata = config.get("metadata")
         if isinstance(raw_config_metadata, dict):
             config["metadata"] = {
                 **{
@@ -1055,29 +1110,6 @@ class MdaRuntime:
                 **trace_access,
                 "created_by": None,
             }
-        from openswe.dashboard.ttft import DashboardRunTimeline
-        from openswe.threads.runs import QUEUED_BY_KEY
-
-        token_metadata = {k: run_metadata[k] for k in _TOKEN_METADATA_KEYS if k in run_metadata}
-        if isinstance(run_metadata.get(QUEUED_BY_KEY), str):
-            token_metadata[DashboardRunTimeline.QUEUED_KEY] = True
-        context = dict(
-            await remote_run_context(
-                configurable,
-                metadata={
-                    **token_metadata,
-                    # Where the run traces, for the backend's own calls for it to trace there
-                    # too: empty for the default project, absent when routing is off.
-                    **(
-                        {TRACE_PROJECT_KEY: trace_project or ""}
-                        if ENV.ROBIN_TRACE_PROJECT_GROUPS.is_set()
-                        else {}
-                    ),
-                },
-                thread_id=thread_id,
-                assistant_id=assistant_id,
-            )
-        )
         for key in list(context):
             if key.startswith("owner_ls_group_"):
                 del context[key]
@@ -1108,6 +1140,38 @@ class MdaRuntime:
             rewritten.pop("config", None)
         with apm_span("start_run.validate_payload", {}):
             return _object.validate_python(rewritten)
+
+    @staticmethod
+    def _opening_task_text(run_input: object) -> str | None:
+        """The opening human task text from a run's input payload, for route pre-classification."""
+        from runtime_api.provenance import Provenance
+
+        from openswe.input_messages import input_message_text
+
+        if not isinstance(run_input, Mapping):
+            return None
+        messages = run_input.get("messages")
+        if not isinstance(messages, list):
+            return None
+        for message in reversed(messages):
+            if not isinstance(message, Mapping):
+                continue
+            role = message.get("role") or message.get("type")
+            if role not in ("user", "human"):
+                continue
+            if (provenance := Provenance.of(message)) is not None and not provenance.human:
+                continue
+            content = message.get("content")
+            if (
+                isinstance(content, str)
+                and "<dynamic-context" in content
+                and "<input-message" not in content
+            ):
+                continue
+            text = input_message_text(content)
+            if text:
+                return text
+        return None
 
     @staticmethod
     def run_body(

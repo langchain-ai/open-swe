@@ -43,7 +43,6 @@ from langchain_quickjs.middleware import REPLState
 from langgraph.config import get_config
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
-from langgraph.runtime import Runtime
 from langgraph.store.memory import InMemoryStore
 from langgraph.types import Command
 from langgraph_sdk.auth.types import AuthContext, BaseUser, ThreadsCreate, ThreadsRead
@@ -2025,9 +2024,9 @@ async def test_code_tools_list_each_runs_schema_in_a_message_not_the_system_prom
             if isinstance(middleware, RunCodeInterpreter)
         )
         state: REPLState = {"messages": cast(list[AnyMessage], messages)}
-        assert await interpreter.abefore_model(state, Runtime()) is None
+        assert await interpreter.listing_before_model(state) is None
         state["_summarization_event"] = {"cutoff_index": len(messages)}
-        restored = await interpreter.abefore_model(state, Runtime())
+        restored = await interpreter.listing_before_model(state)
         assert restored is not None
         assert isinstance(restored["messages"], list)
         assert len(restored["messages"]) == 1
@@ -2035,7 +2034,7 @@ async def test_code_tools_list_each_runs_schema_in_a_message_not_the_system_prom
         assert isinstance(message, HumanMessage)
         assert message.text == prompts[-1]
         state["messages"] = [*messages, message]
-        assert await interpreter.abefore_model(state, Runtime()) is None
+        assert await interpreter.listing_before_model(state) is None
         if len(prompts) % 2:
             run = current_run()
             run.adopted = run.catalog.model_copy(

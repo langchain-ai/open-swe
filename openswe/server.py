@@ -54,6 +54,7 @@ from langchain_core.tools import BaseTool
 from langchain_core.tools import tool as as_tool
 from langchain_quickjs._ptc import is_valid_ptc_tool_name, to_camel_case
 from langsmith.sandbox import SandboxRetryableConnectionError
+from pydantic import JsonValue, TypeAdapter
 from runtime_api.models import DEFAULT_LLM_MAX_TOKENS, make_model, provider_model_kwargs
 
 from openswe.agent_api.tokens import AGENT_TURN_KEY, AgentTurnSettings
@@ -1212,17 +1213,24 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
             **kwargs,
         )
 
-    def _recent_context_audience(self, cfg: RunConfig) -> RecentContextAudience | None:
+    @staticmethod
+    def _audience_for(
+        cfg: RunConfig,
+        *,
+        source: str,
+        profile_login: str | None,
+        credential_login: str,
+    ) -> RecentContextAudience | None:
         if (
             cfg.background_task_completion
-            or not self._profile_login
+            or not profile_login
             or (cfg.slack_thread is not None and cfg.slack_thread.triggering_bot_id)
         ):
             return None
-        private_owner = (self._credential_login or "").lower() == self._profile_login.lower()
-        if self._source == "dashboard":
+        private_owner = credential_login.lower() == profile_login.lower()
+        if source == "dashboard":
             return "private" if private_owner else None
-        if self._source != "slack" or cfg.slack_thread is None:
+        if source != "slack" or cfg.slack_thread is None:
             return None
         channel_context = cfg.slack_thread.channel_context
         if is_dm_channel(channel_context):
@@ -1236,6 +1244,14 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
         ):
             return "shared_slack"
         return None
+
+    def _recent_context_audience(self, cfg: RunConfig) -> RecentContextAudience | None:
+        return self._audience_for(
+            cfg,
+            source=self._source,
+            profile_login=self._profile_login,
+            credential_login=self._credential_login or "",
+        )
 
     def _prepare_config_fingerprint(self) -> Any:
         cfg = RunConfig.from_config(self._config)
@@ -1487,8 +1503,17 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
         # What the run reads about its thread and its sender is the same whatever model it
         # asked for, so a thread's first turn reads it while it classifies that.
         resolving_token = asyncio.create_task(self._github_token())
-        triggering_user_identity_task = asyncio.create_task(
-            self._triggering_user_identity(as_json_object(self._config), resolving_token)
+        needs_identity = not self._profile_login or (
+            self._source == "slack"
+            and cfg.slack_thread is not None
+            and bool(cfg.slack_thread.triggering_bot_id)
+        )
+        triggering_user_identity_task = (
+            asyncio.create_task(
+                self._triggering_user_identity(as_json_object(self._config), resolving_token)
+            )
+            if needs_identity
+            else None
         )
         sandbox_metadata = asyncio.create_task(self._sandbox_metadata())
         participants = asyncio.create_task(
@@ -1503,7 +1528,7 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
         defaults_task = asyncio.create_task(cached_settings())
         reads: list[asyncio.Task[object]] = [
             resolving_token,
-            triggering_user_identity_task,
+            *([triggering_user_identity_task] if triggering_user_identity_task is not None else []),
             sandbox_metadata,
             participants,
             *([rendered_prompt] if rendered_prompt is not None else []),
@@ -1545,7 +1570,7 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
         configurable: dict[str, object],
         *,
         resolving_token: asyncio.Task[str],
-        triggering_user_identity_task: asyncio.Task[CollaboratorIdentity | None],
+        triggering_user_identity_task: asyncio.Task[CollaboratorIdentity | None] | None,
         sandbox_metadata: asyncio.Task[tuple[Mapping[str, object], Mapping[str, object]]],
         participants: asyncio.Task[list[ThreadParticipant]],
         rendered_prompt: asyncio.Task[SystemPrompt] | None,
@@ -1569,18 +1594,21 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
         # preparation where MDA opened the sandbox first, or by ``bind_sandbox`` where MDA
         # opens it behind preparation.
         if external_sandbox and not slack_files_pending(bound):
-            await triggering_user_identity_task
+            if triggering_user_identity_task is not None:
+                await triggering_user_identity_task
             work_dir = external_work_dir
         elif not external_sandbox and (
             self._sandbox_pending
             or (self._sandbox_id is not None and not slack_files_pending(bound))
         ):
-            await triggering_user_identity_task
+            if triggering_user_identity_task is not None:
+                await triggering_user_identity_task
             work_dir = sandbox_setup.WORK_DIR
         else:
-            _identity, sandbox_backend = await self._attach_sandbox(
-                triggering_user_identity_task, bound
+            identity_task = triggering_user_identity_task or asyncio.create_task(
+                self._triggering_user_identity(as_json_object(self._config), resolving_token)
             )
+            _identity, sandbox_backend = await self._attach_sandbox(identity_task, bound)
             if not external_sandbox and isinstance(sandbox_backend, TimeoutLangSmithSandbox):
                 sandbox_backend.reset_git_identity(
                     await ThreadMetadata.model_validate(bound).git_identity()
@@ -1696,7 +1724,7 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
         self,
         state: PrepareRunState,
         cfg: RunConfig,
-        identity: asyncio.Task[CollaboratorIdentity | None],
+        identity: asyncio.Task[CollaboratorIdentity | None] | None,
     ) -> list[ThreadParticipant]:
         """The thread's participants, when the turn has a sender to describe them to."""
         bot_id = (
@@ -1709,7 +1737,18 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
         )
         if subject_id is None:
             return []
-        triggering_user_identity = await identity
+        if self._profile_login and not bot_id:
+            triggering_user_identity: CollaboratorIdentity | None = CollaboratorIdentity(
+                display_name=(
+                    (cfg.slack_thread.triggering_user_name if cfg.slack_thread else "")
+                    or self._profile_login
+                ),
+                commit_name=self._profile_login,
+                commit_email="",
+                github_login=self._profile_login,
+            )
+        else:
+            triggering_user_identity = await identity if identity is not None else None
         async with aphase(self._thread_id, "prepare.participants"):
             return await _thread_participants(
                 self._thread_id,
@@ -1774,6 +1813,211 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
             repo_guidance=default_repo is not None or external_sandbox,
         )
 
+    @classmethod
+    async def pre_prepare(
+        cls,
+        config: RunnableConfig,
+        turn: AgentTurnSettings,
+        inbox_spec: InboxSpec | None,
+    ) -> dict[str, JsonValue] | None:
+        """Ready an eligible follow-up turn during ``start_run`` so MDA skips ``/agent-api/prepare``."""
+        cfg = RunConfig.from_config(config)
+        run_metadata = config.get("metadata") or {}
+        if (
+            turn.reaches_sandbox
+            or cfg.offload_conversation
+            or cfg.thread_id is None
+            or run_metadata.get("event_match_ids")
+            or cfg.source not in {"dashboard", "web", "slack"}
+            or turn.profile_user_id is None
+        ):
+            return None
+        from runtime_api.loop import MODEL_SELECTION_KEY, Inbox, InboxItems, Prepared
+
+        from openswe.agent_api.run_state import as_messages, dump_messages
+        from openswe.dashboard.ttft import DashboardRunTimeline
+        from openswe.sandboxes.lifecycle import has_stale_boot
+        from openswe.threads.inbox import ThreadInbox
+
+        thread = await THREADS.get(cfg.thread_id)
+        if thread is None:
+            return None
+        bound = dict(thread.metadata)
+        if slack_files_pending(bound) or has_stale_boot(cfg.thread_id):
+            return None
+        if not bound.get("latest_run_id"):
+            return None
+        stored = bound.get(THREAD_SETTINGS_KEY)
+        if not isinstance(stored, Mapping) or not stored.get("model_handoff_complete"):
+            return None
+        if bound.get("repo_explicitly_none") is True and cfg.repo is not None:
+            return None
+        if cfg.source == "slack" and cfg.slack_thread and cfg.slack_thread.triggering_bot_id:
+            return None
+        profile_login = turn.profile_login
+        if not profile_login:
+            return None
+        defaults = Settings.current() or await cached_settings()
+        models = available_requested_models(fable_enabled=turn.fable_enabled, include_hidden=True)
+        raw_requested = stored.get("requested_model")
+        requested_model = (
+            raw_requested if isinstance(raw_requested, str) and raw_requested in models else None
+        )
+        requested_effort: str | None = None
+        if requested_model:
+            option = models[requested_model]
+            raw_effort = stored.get("effort")
+            requested_effort = (
+                raw_effort if isinstance(raw_effort, str) else option["default_effort"]
+            )
+        reroute = (
+            not requested_model
+            and cfg.source == "dashboard"
+            and cfg.model_selection == "auto"
+            and cfg.model_selection_changed
+        )
+        attribution_model_id, attribution_effort = turn.route_models.get(
+            "default", (cfg.resolved_agent_model_id or "", cfg.resolved_agent_effort)
+        )
+        # Only eligible when ``turn.profile_user_id`` is present on dashboard/web/slack, where
+        # the message envelope carries ``sender_id="user:<id>"``.
+        subject_id = f"user:{turn.profile_user_id}"
+        sender_identity = CollaboratorIdentity(
+            display_name=(
+                (cfg.slack_thread.triggering_user_name if cfg.slack_thread else "") or profile_login
+            ),
+            commit_name=profile_login,
+            commit_email="",
+            github_login=profile_login,
+        )
+        # Queued runs wait behind an active run that may consume owed inbox items first;
+        # leave ``inbox`` unset so MDA reads the inbox at execution time.
+        is_queued = thread.status == "busy" or bool(
+            run_metadata.get(DashboardRunTimeline.QUEUED_KEY)
+        )
+        inbox_reader = ThreadInbox(
+            cfg.thread_id,
+            background_requester_id=cfg.background_requester_id,
+            requester_id=turn.profile_user_id,
+        )
+        participants_task = asyncio.create_task(
+            _thread_participants(
+                cfg.thread_id,
+                config,
+                sender_identity,
+                sender_person_id=subject_id,
+                sender_display_name=(
+                    cfg.slack_thread.triggering_user_name if cfg.slack_thread else ""
+                ),
+                sender_timezone=(
+                    cfg.slack_thread.triggering_user_timezone if cfg.slack_thread else ""
+                ),
+                sender_slack_user_id=(
+                    cfg.slack_thread.triggering_user_id if cfg.slack_thread else ""
+                ),
+            )
+        )
+        inbox_task = (
+            asyncio.create_task(inbox_reader.read(inbox_spec))
+            if inbox_spec is not None and not is_queued
+            else None
+        )
+        audience = cls._audience_for(
+            cfg,
+            source=cfg.source or "dashboard",
+            profile_login=profile_login,
+            credential_login=turn.credential_login or "",
+        )
+        recent_threads_task = (
+            asyncio.create_task(
+                recent_thread_context_section(
+                    audience=audience,
+                    login=profile_login,
+                    email=cfg.user_email or None,
+                    exclude_thread_id=cfg.thread_id,
+                    slack_team_id=(cfg.slack_thread.team_id if cfg.slack_thread else None),
+                    slack_channel_id=(cfg.slack_thread.channel_id if cfg.slack_thread else None),
+                )
+            )
+            if audience is not None
+            else None
+        )
+        participants = await participants_task
+        taken = await inbox_task if inbox_task is not None else None
+        recent_threads = await recent_threads_task if recent_threads_task is not None else ""
+        ordered = sorted(
+            participants,
+            key=lambda candidate: (candidate.identity.display_name.lower(), candidate.person_id),
+        )
+        sender_messages = [person_introduction(p.as_person()) for p in ordered]
+        turn_context = TurnContext(
+            working_dir=sandbox_setup.WORK_DIR,
+            source="background_task"
+            if cfg.background_task_completion
+            else (cfg.source or "dashboard"),
+            slack_context=cfg.slack_context,
+            slack_reply_route=_initial_reply_surface(cfg) == SLACK_REPLY_SURFACE,
+            automation_slack_reply=cfg.source == "schedule"
+            and cfg.automation_slack_reply is not None,
+            slack_ask=cfg.slack_ask_mode,
+            slack_by_the_way=cfg.slack_ask_mode and bool(cfg.slack_by_the_way_thread_ts),
+            slack_breakout=cfg.slack_breakout is True,
+            slack_follow_up_suggestions=_slack_concierge_run(cfg)
+            or defaults.get("slack_follow_up_suggestions") is True,
+            implementation_walkthrough_enabled=defaults.get("implementation_walkthrough_enabled")
+            is True,
+            local_access=bool(cfg.local_access_bridge_id),
+            moved_off_mac=bound.get(MOVED_OFF_MAC_KEY) is True,
+            sandbox_replaced=isinstance(bound.get(SANDBOX_REPLACED_KEY), str),
+            external_sandbox=False,
+            tool_catalog_note=catalog_note(
+                turn.tool_discovery_failures,
+                turn.connectable_managed_services,
+                turn.loading_mcp_connections,
+                pending=turn.mcp_pending,
+            ),
+            recent_threads=recent_threads,
+            repo_guidance=True,
+            repo_guidance_context=False,
+        )
+        added = [*sender_messages, *turn_context.messages(set())]
+        update: dict[str, JsonValue] = {
+            "work_dir": sandbox_setup.WORK_DIR,
+            "requested_model": requested_model,
+            "requested_effort": requested_effort,
+            MODEL_SELECTION_KEY: (
+                "explicit"
+                if cfg.model_selection == "explicit" or requested_model or turn.explicit_model
+                else "auto"
+            ),
+            "selected_model_id": attribution_model_id,
+            "selected_effort": attribution_effort,
+            **(
+                {"model_route": "default"}
+                if requested_model
+                else {"model_route": None}
+                if reroute
+                else {}
+            ),
+        }
+        inbox = (
+            Inbox(
+                messages=dump_messages(as_messages(taken.messages)),
+                items=InboxItems(queued=taken.queued, events=taken.events),
+            )
+            if taken is not None
+            else None
+        )
+        execution = ExecutionProfile.current()
+        prepared = Prepared(
+            update=update,
+            messages=dump_messages(as_messages(added)) if added else [],
+            inbox=inbox,
+            sender=agent_sender(config, turn),
+            execution_prompt=execution.prompt() if execution is not None else "",
+        )
+        return TypeAdapter(dict[str, JsonValue]).validate_python(prepared.model_dump(mode="json"))
+
 
 def agent_sender(config: RunnableConfig, turn: AgentTurnSettings) -> RunSender:
     """Who an agent run's invocation is attributed to: whoever sent what started it."""
@@ -1824,9 +2068,9 @@ async def record_agent_run(
 
     async def on_thread() -> None:
         try:
-            await client.threads.update(
-                thread_id=thread_id,
-                metadata={
+            await THREADS.update(
+                thread_id,
+                {
                     "agent_kind": "agent",
                     "model": model_id,
                     "effort": effort,
@@ -1920,6 +2164,7 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
         (credential_login, _),
         task_coordination,
         (thread_settings, settings_changed),
+        existing_task,
     ) = await asyncio.gather(
         _timed(thread_id, "factory.github_login", resolve_github_login(as_json_object(config))),
         credential_scope,
@@ -1927,6 +2172,9 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
             thread_id, "factory.task_coordination", TaskCoordinationMiddleware.for_thread(thread_id)
         ),
         _timed(thread_id, "factory.thread_settings", _thread_settings(thread_id)),
+        _timed(thread_id, "factory.thread_task", Task.of_thread(thread_id))
+        if cfg.source != "incidents_agent"
+        else asyncio.sleep(0, None),
     )
 
     new_thread = not thread_settings
@@ -1947,11 +2195,7 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
             "factory.settings_defaults",
             asyncio.gather(
                 cached_settings(),
-                _cached_profile(
-                    profile_login
-                    if reset_model_selection or not thread_settings.get("model_id")
-                    else None
-                ),
+                _cached_profile(profile_login),
             ),
         ),
         _timed(thread_id, "factory.admin_thread", _admin_thread(config, profile_login)),
@@ -2092,17 +2336,14 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
             subagent_model_id = per_thread_model
             subagent_effort = per_thread_effort
 
-    async with aphase(thread_id, "factory.sender_profile"):
-        sender_profile = profile if profile is not None else await _cached_profile(profile_login)
+    sender_profile = profile
     sender_draft_prs = None if sender_profile is None else profile_draft_prs(sender_profile)
+    indexed_thread = await _timed(thread_id, "factory.indexed_thread", THREADS.get(thread_id))
+    indexed_metadata = indexed_thread.metadata if indexed_thread is not None else None
     try:
         # Most runs continue a thread whose task exists; only a new one takes the creation lock.
-        if (
-            cfg.source != "incidents_agent"
-            and (await _timed(thread_id, "factory.thread_task", Task.of_thread(thread_id))) is None
-        ):
-            indexed = await THREADS.get(thread_id)
-            title = indexed.metadata.get("title") if indexed is not None else None
+        if cfg.source != "incidents_agent" and existing_task is None:
+            title = indexed_metadata.get("title") if indexed_metadata is not None else None
             await Task.for_thread(
                 thread_id,
                 title=title if isinstance(title, str) and title.strip() else "Untitled",
@@ -2118,9 +2359,8 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
             repo_instructions = await _resolve_repo_custom_instructions(
                 await _resolve_prompt_default_repo(cfg)
             )
-    indexed_thread = await _timed(thread_id, "factory.indexed_thread", THREADS.get(thread_id))
     indexed_settings = (
-        indexed_thread.metadata.get(THREAD_SETTINGS_KEY) if indexed_thread is not None else None
+        indexed_metadata.get(THREAD_SETTINGS_KEY) if indexed_metadata is not None else None
     )
     # A person watching a run on the model they pinned, in the picker or by asking for it in
     # a message, would rather see its provider's error than be switched to another
@@ -2130,7 +2370,7 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
     pinned = not adaptive_model_routing and (
         (
             cfg.model_selection
-            or (indexed_thread.metadata.get("model_selection") if indexed_thread else None)
+            or (indexed_metadata.get("model_selection") if indexed_metadata else None)
         )
         == "explicit"
         or bool(thread_settings.get("requested_model"))
@@ -2233,10 +2473,10 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
         slack_breakout_thread,
     ]
     recovery_thread = (
-        indexed_thread is not None and indexed_thread.metadata.get("merge_queue_recovery") is True
+        indexed_metadata is not None and indexed_metadata.get("merge_queue_recovery") is True
     )
     watchdog_thread = (
-        indexed_thread is not None and indexed_thread.metadata.get("merge_queue_watchdog") is True
+        indexed_metadata is not None and indexed_metadata.get("merge_queue_watchdog") is True
     )
     withheld = [
         *(
@@ -2387,8 +2627,8 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
             and thread_settings.get(
                 "explicit_model",
                 cfg.model_selection is None
-                and indexed_thread is not None
-                and indexed_thread.metadata.get("model_selection") == "explicit",
+                and indexed_metadata is not None
+                and indexed_metadata.get("model_selection") == "explicit",
             )
         ),
         coordinator_thread_id=task_coordination.coordinator_thread_id,

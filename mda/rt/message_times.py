@@ -35,7 +35,10 @@ class MessageTimesMiddleware(AgentMiddleware):
 
     trace_policy = MIDDLEWARE_TRACE_POLICY
 
-    async def abefore_model(self, state: AgentState, runtime: Runtime) -> dict[str, object] | None:
+    async def abefore_model(self, state: AgentState, runtime: Runtime) -> dict[str, object] | None:  # noqa: ARG002
+        return await self.stamp_before_model(state)
+
+    async def stamp_before_model(self, state: AgentState) -> dict[str, object] | None:
         """Time what the model is about to read for the first time, as of now."""
         untimed = [
             message
@@ -94,3 +97,9 @@ class MessageTimesMiddleware(AgentMiddleware):
     @staticmethod
     def _now() -> str:
         return datetime.now(UTC).isoformat()
+
+
+class FoldedMessageTimesMiddleware(MessageTimesMiddleware):
+    """MessageTimesMiddleware whose ``before_model`` stamping runs inside another node."""
+
+    abefore_model = AgentMiddleware.abefore_model
