@@ -2356,6 +2356,10 @@
             "title": "Settled",
             "type": "boolean"
           },
+          "wakeup_pending": {
+            "title": "Wakeup Pending",
+            "type": "boolean"
+          },
           "workers": {
             "items": {
               "$ref": "#/components/schemas/WorkerActivity"
@@ -2369,6 +2373,7 @@
           "running",
           "awaiting_delivery",
           "background_work",
+          "wakeup_pending",
           "workers",
           "settled"
         ],
@@ -28143,7 +28148,7 @@
     },
     "/dashboard/api/threads/{thread_id}/workers/cancel": {
       "post": {
-        "description": "Stop every worker of the thread's task that is still running, without it reporting back.",
+        "description": "Cancel queued wakeups and stop active workers without letting them report back.",
         "operationId": "api_cancel_thread_workers_dashboard_api_threads__thread_id__workers_cancel_post",
         "parameters": [
           {

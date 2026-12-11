@@ -3,7 +3,8 @@
 The ``oswe`` CLI serves its thread's sandbox from the user's machine, and workers
 share that sandbox, so it keeps serving until the coordinator has nothing left
 to run: no live run, no task message on its way, no worker that may still
-report, and no background command or monitor whose completion wakes it.
+report, no background command or monitor whose completion wakes it, and no
+wakeup it scheduled for itself.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -13,6 +14,7 @@ from langgraph_sdk.errors import NotFoundError
 from pydantic import BaseModel, computed_field
 
 from openswe.database import postgres
+from openswe.jobs import WAKE_THREAD_JOB, queue
 from openswe.tasks import store
 from openswe.tasks.events import finished_delivery_id
 from openswe.tasks.messages import TaskMessage
@@ -112,6 +114,7 @@ class CoordinatorActivity(BaseModel):
     running: bool
     awaiting_delivery: bool
     background_work: bool
+    wakeup_pending: bool
     workers: list[WorkerActivity]
 
     @computed_field
@@ -122,6 +125,7 @@ class CoordinatorActivity(BaseModel):
             not self.running
             and not self.awaiting_delivery
             and not self.background_work
+            and not self.wakeup_pending
             and not any(worker.active for worker in self.workers)
         )
 
@@ -135,12 +139,25 @@ class CoordinatorActivity(BaseModel):
             for key in (RUNNING_BACKGROUND_TASKS_KEY, RUNNING_MONITORS_KEY)
         )
 
+    @staticmethod
+    async def has_pending_wakeup(thread_id: str) -> bool:
+        """Whether the thread scheduled a wakeup that has not fired yet."""
+        return bool(await queue.find({"kind": WAKE_THREAD_JOB, "thread_id": thread_id}, limit=1))
+
     @classmethod
     async def of(cls, thread_id: str, *, after: str | None = None) -> Self:
         """The thread's activity; ``runs`` are the ids of those created after ``after``."""
         # Read before the runs: a finished command stays tracked until its completion run exists.
         background_work = await cls.has_background_work(thread_id)
         newer, latest = await cls.runs_after(thread_id, after)
+        while True:
+            wakeup_pending = await cls.has_pending_wakeup(thread_id)
+            if wakeup_pending or (latest is not None and latest.live):
+                break
+            observed, newest = await cls.runs_after(thread_id, after)
+            if newest == latest:
+                break
+            newer, latest = observed, newest
         running = latest is not None and latest.live
         lost_before = datetime.now(UTC) - LOST_AFTER
         idle_since = latest.ended_at if latest is not None else None
@@ -184,6 +201,7 @@ class CoordinatorActivity(BaseModel):
             running=running,
             awaiting_delivery=awaiting,
             background_work=background_work,
+            wakeup_pending=wakeup_pending,
             workers=[
                 WorkerActivity.from_runs(
                     delegation,
@@ -217,6 +235,12 @@ class CoordinatorActivity(BaseModel):
             if len(page) < limit or after is None:
                 return newer[:1], newer[0] if newer else None
             offset += limit
+
+    @classmethod
+    async def stop(cls, thread_id: str) -> Self:
+        await queue.cancel_matching({"kind": WAKE_THREAD_JOB, "thread_id": thread_id})
+        await (await cls.of(thread_id)).stop_workers()
+        return await cls.of(thread_id)
 
     async def stop_workers(self) -> None:
         """Cancel the workers still active, as a person stopping the task: they report nothing."""

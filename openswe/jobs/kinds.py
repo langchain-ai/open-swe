@@ -50,7 +50,7 @@ from openswe.human_review.settling import CLOSE_JOB as HUMAN_REVIEW_CLOSE
 from openswe.human_review.settling import SETTLE_JOB as HUMAN_REVIEW_SETTLE
 from openswe.human_review.settling import CloseTarget, SettleTarget
 from openswe.human_review.standard import run_deadline, settle_pull_request, settle_repository
-from openswe.jobs import queue
+from openswe.jobs import WAKE_THREAD_JOB, queue
 from openswe.jobs.cron_import import import_agent_server_crons
 from openswe.jobs.queue import Job
 from openswe.jobs.worker import WORKER, JobWorker
@@ -117,7 +117,7 @@ from openswe.threads.stalls import fail_stalled_runs
 from openswe.threads.status import RECONCILE_JOB as THREAD_STATUS_RECONCILE
 from openswe.threads.status import RECONCILE_SCHEDULE, reconcile_busy_threads
 from openswe.threads.workflow_approval import WORKER_RETRY_JOB, deliver_worker_retry
-from openswe.tools.schedule_thread_wakeup import WAKE_THREAD_JOB, run_thread_wakeup
+from openswe.tools.schedule_thread_wakeup import run_thread_wakeup
 from openswe.webhooks.event_subscriptions import EventSubscription
 
 logger = logging.getLogger(__name__)

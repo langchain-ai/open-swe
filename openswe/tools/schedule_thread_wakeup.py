@@ -19,7 +19,7 @@ from openswe.dispatch import (
     prepare_run_config,
 )
 from openswe.input_messages import RunInput, build_run_input
-from openswe.jobs import queue
+from openswe.jobs import WAKE_THREAD_JOB, queue
 from openswe.prompts import prompt
 from openswe.run_config import RunConfig
 from openswe.slack.client import get_active_slack_thread
@@ -42,8 +42,6 @@ _MAX_WAKEUP_DAYS = 30
 _MAX_DELAY_MINUTES = _MAX_WAKEUP_DAYS * 24 * 60
 _END_TIME_PADDING_SECONDS = 90
 
-WAKEUP_KIND = "thread_wakeup"
-WAKE_THREAD_JOB = "thread_wakeup"
 _WAKEUP_SENDER_ID = "system:thread-wakeup"
 _WAKEUP_LOCKS: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 _PURGE_PAGE_SIZE = 100
@@ -87,7 +85,7 @@ async def find_expired_wakeup_cron_ids(client: Any, *, now: datetime) -> list[st
     offset = 0
     while True:
         page = await client.crons.search(
-            metadata={"kind": WAKEUP_KIND},
+            metadata={"kind": WAKE_THREAD_JOB},
             limit=_PURGE_PAGE_SIZE,
             offset=offset,
         )
@@ -122,7 +120,7 @@ async def purge_expired_wakeup_crons(client: Any, *, now: datetime) -> int:
 
 
 async def cancel_thread_wakeups(thread_id: str) -> None:
-    await queue.cancel_matching({"kind": WAKEUP_KIND, "thread_id": thread_id})
+    await queue.cancel_matching({"kind": WAKE_THREAD_JOB, "thread_id": thread_id})
     # Wakeups scheduled before the job queue are Agent Server crons.
     client = get_client(url=langgraph_url())
     cron_ids: list[str] = []
@@ -130,7 +128,7 @@ async def cancel_thread_wakeups(thread_id: str) -> None:
     while True:
         page = await client.crons.search(
             thread_id=thread_id,
-            metadata={"kind": WAKEUP_KIND},
+            metadata={"kind": WAKE_THREAD_JOB},
             limit=_PURGE_PAGE_SIZE,
             offset=offset,
         )
@@ -161,7 +159,7 @@ async def _schedule_wakeup(
 ) -> dict[str, Any]:
     run_config = prepare_run_config(
         {"configurable": configurable},
-        {"kind": WAKEUP_KIND, "thread_id": thread_id},
+        {"kind": WAKE_THREAD_JOB, "thread_id": thread_id},
     )
     run_input = build_run_input(
         prompt,
@@ -187,7 +185,7 @@ async def _schedule_wakeup(
             }
         ),
         due_at=fire_time,
-        metadata={"kind": WAKEUP_KIND, "thread_id": thread_id},
+        metadata={"kind": WAKE_THREAD_JOB, "thread_id": thread_id},
     )
     return {
         "success": True,
