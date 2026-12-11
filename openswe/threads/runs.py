@@ -575,6 +575,7 @@ async def start_dashboard_thread(
     run_configurable: dict[str, Any] | None = None,
     handed_off_from: str | None = None,
     on_behalf_of: uuid.UUID | None = None,
+    model_choice: tuple[str, str] | None = None,
     use_personal_model: bool = False,
 ) -> str:
     """Start a person's dashboard thread; the first repo is the one its sandbox opens in.
@@ -582,7 +583,9 @@ async def start_dashboard_thread(
     ``context`` sends ``prompt`` as someone other than the person, such as a system.
     ``run_metadata`` and ``run_configurable`` are added to the first run's.
     ``handed_off_from`` names the agent thread that started it, which its first run
-    reports back to. ``on_behalf_of`` as ``create_durable_run``.
+    reports back to. ``on_behalf_of`` as ``create_durable_run``. ``model_choice`` pins
+    the thread, from its first run, to that model and effort; without it,
+    ``use_personal_model`` pins the person's default model, else the thread is on Auto.
     """
     identity = ThreadIdentity(login)
     if identity.user_id is not None and repos:
@@ -596,7 +599,7 @@ async def start_dashboard_thread(
         repo_configs.append(repo_config)
     await _ensure_dashboard_github_token(login)
     primary = repo_configs[0] if repo_configs else {}
-    model_id, effort = (
+    model_id, effort = model_choice or (
         await identity.personal_model_choice(await get_settings())
         if use_personal_model
         else (None, None)

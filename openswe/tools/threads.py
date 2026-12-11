@@ -19,7 +19,7 @@ from runtime_api.provenance import Provenance
 from openswe.audit_logs.tools import audit_tool
 from openswe.dashboard.admin import is_admin
 from openswe.dashboard.oauth import enforce_github_login_gate
-from openswe.dashboard.options import SUPPORTED_MODEL_IDS, model_supports_effort
+from openswe.dashboard.options import SUPPORTED_MODEL_IDS, SUPPORTED_MODELS, model_supports_effort
 from openswe.github.pull_requests import PullRequest
 from openswe.input_messages import input_message_text
 from openswe.invocation import resolve_invocation_id
@@ -1500,9 +1500,13 @@ async def start_thread(
     instructions: str,
     repos: list[str] | None = None,
     visibility: Literal["workspace", "private"] = "workspace",
+    model_id: str | None = None,
+    effort: str | None = None,
     state: Annotated[dict[str, Any] | None, InjectedState] = None,
 ) -> dict[str, Any]:
     """Implement the `start_thread` tool."""
+    from openswe.tasks.service import model_choice
+
     actor = await _actor(state)
     if actor is None:
         return _failure(_NO_WRITER)
@@ -1515,6 +1519,14 @@ async def start_thread(
     if len(instructions) > _MAX_MESSAGE_CHARS:
         return _failure(f"instructions must be at most {_MAX_MESSAGE_CHARS} characters")
     clean_repos = list(dict.fromkeys(repo.strip() for repo in repos or () if repo.strip()))
+    if model_id and not effort:
+        # A named model runs at its own default effort, even the workspace default model.
+        effort = next((m["default_effort"] for m in SUPPORTED_MODELS if m["id"] == model_id), None)
+    try:
+        # Checked as a worker's pick is, but with no thread to inherit from.
+        picked = await model_choice({}, model_id, effort) if model_id or effort else None
+    except ValueError as exc:
+        return _failure(str(exc))
     try:
         thread_id = await start_dashboard_thread(
             actor.login,
@@ -1526,6 +1538,7 @@ async def start_thread(
             repos=clean_repos,
             visibility="private" if visibility == "private" else "public",
             handed_off_from=RunConfig.from_config(_config()).thread_id,
+            model_choice=picked,
             use_personal_model=True,
         )
     except HTTPException as exc:

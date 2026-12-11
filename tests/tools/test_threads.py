@@ -10,11 +10,13 @@ from fastapi import HTTPException
 from langchain_core.messages import HumanMessage
 
 from openswe import run_config
+from openswe.dashboard.options import SUPPORTED_MODELS
 from openswe.input_messages import human_input, person_introduction
 from openswe.message_queue import QueuedMessage
 from openswe.slack import allowed_bots
 from openswe.threads.index import IndexedThread
 from openswe.utils.dashboard_handoff import dashboard_input_context
+from tests.support.models import TestModels
 
 threads_tool = importlib.import_module("openswe.tools.threads")
 slack_channels = importlib.import_module("openswe.slack.tools.channels")
@@ -1608,6 +1610,95 @@ async def test_start_thread_uses_personal_model_on_the_first_handed_off_run(
     assert create.call_args.kwargs["model_selection"] == ("explicit" if expected_model else "auto")
     assert create.call_args.kwargs["model_id"] == expected_model
     assert dispatch.call_args.args[2].get("agent_model_id") == expected_model
+
+
+_DEFAULT_OPTION = next(m for m in SUPPORTED_MODELS if m["id"] == TestModels.ANTHROPIC_ALT)
+
+
+@pytest.mark.parametrize(
+    ("pick", "pinned"),
+    [
+        ((TestModels.GOOGLE, "high"), (TestModels.GOOGLE, "high")),
+        # Not the workspace's effort for its default model, which differs here.
+        (
+            (TestModels.ANTHROPIC_ALT, None),
+            (TestModels.ANTHROPIC_ALT, _DEFAULT_OPTION["default_effort"]),
+        ),
+    ],
+    ids=["picked", "model-only"],
+)
+async def test_start_thread_runs_on_the_picked_model_from_its_first_run(
+    monkeypatch: pytest.MonkeyPatch,
+    pick: tuple[str, str | None],
+    pinned: tuple[str, str],
+) -> None:
+    from openswe.dashboard.settings import Settings
+    from openswe.slack.routed_work import RoutedWork
+    from openswe.tasks import service
+    from openswe.threads import runs as thread_runs
+    from openswe.threads.identity import ThreadIdentity
+    from openswe.users.preferences import UserPreferences
+
+    workspace_effort = next(
+        e for e in _DEFAULT_OPTION["efforts"] if e != _DEFAULT_OPTION["default_effort"]
+    )
+    settings = Settings(
+        {
+            "default_agent_model": TestModels.ANTHROPIC_ALT,
+            "default_agent_reasoning_effort": workspace_effort,
+            "model_selection_enabled": True,
+        }
+    )
+    monkeypatch.setattr(service, "get_settings", AsyncMock(return_value=settings))
+    monkeypatch.setattr(thread_runs, "get_settings", AsyncMock(return_value=settings))
+    # The pick wins over the person's own default model.
+    monkeypatch.setattr(
+        ThreadIdentity,
+        "user",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                typed_preferences=UserPreferences(default_thread_model=TestModels.ANTHROPIC)
+            )
+        ),
+    )
+    monkeypatch.setattr(threads_tool, "_actor", AsyncMock(return_value=_actor()))
+    monkeypatch.setattr(threads_tool, "_config", lambda: {"configurable": {"thread_id": "origin"}})
+    monkeypatch.setattr(thread_runs, "_ensure_dashboard_github_token", AsyncMock())
+    record = AsyncMock(return_value={"thread_id": "started", "metadata": {}})
+    monkeypatch.setattr(thread_runs, "create_dashboard_thread_record", record)
+    monkeypatch.setattr(thread_runs, "_build_dashboard_configurable", AsyncMock(return_value={}))
+    dispatch = AsyncMock(return_value={"run_id": "first-run"})
+    monkeypatch.setattr(thread_runs, "dispatch_agent_run", dispatch)
+    monkeypatch.setattr(RoutedWork, "hand_off", AsyncMock())
+
+    started = await threads_tool.start_thread(
+        "Deflake", "Fix the flaky login test", model_id=pick[0], effort=pick[1]
+    )
+
+    assert started["success"] is True
+    created = record.await_args.kwargs
+    assert (created["model_id"], created["effort"]) == pinned
+    assert created["model_selection"] == "explicit"
+    assert dispatch.await_args.args[2] == {"agent_model_id": pinned[0], "agent_effort": pinned[1]}
+
+
+async def test_start_thread_refuses_an_unavailable_model_before_creating_a_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openswe.dashboard.settings import Settings
+    from openswe.tasks import service
+    from openswe.threads import runs as thread_runs
+
+    monkeypatch.setattr(service, "get_settings", AsyncMock(return_value=Settings({})))
+    monkeypatch.setattr(threads_tool, "_actor", AsyncMock(return_value=_actor()))
+    record = AsyncMock()
+    monkeypatch.setattr(thread_runs, "create_dashboard_thread_record", record)
+
+    started = await threads_tool.start_thread("Deflake", "Fix it", model_id="unsupported-model")
+
+    assert started["success"] is False
+    assert "choose one of" in started["error"]
+    record.assert_not_awaited()
 
 
 @pytest.mark.usefixtures("detail_client")
