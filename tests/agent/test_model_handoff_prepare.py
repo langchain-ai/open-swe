@@ -24,7 +24,7 @@ from openswe.utils.jev import JevDecision
 from openswe.utils.thread_settings import ThreadSettings
 from tests.support.models import TestModels
 
-_NO_MAX_MODEL = TestModels.pick(provider="openai", effort="none", without_effort="max")
+_NO_MAX_MODEL = TestModels.pick(effort="xhigh", without_effort="max")
 
 
 @dataclass
@@ -395,7 +395,7 @@ async def test_later_run_traces_saved_choice_without_classification(
     [
         (TestModels.PERFORMANCE, "max", False),
         (None, "low", False),
-        (_NO_MAX_MODEL, "none", False),
+        (_NO_MAX_MODEL, "xhigh", False),
         (_NO_MAX_MODEL, "max", True),
         (None, "max", True),
     ],

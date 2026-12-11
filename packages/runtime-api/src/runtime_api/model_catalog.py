@@ -65,7 +65,7 @@ SUPPORTED_MODELS: list[ModelOption] = [
     {
         "id": "openai:gpt-6.2-sol",
         "label": "GPT-6.2 Sol",
-        "efforts": ["none", "low", "medium", "high", "xhigh"],
+        "efforts": ["low", "medium", "high", "xhigh", "max"],
         "default_effort": "xhigh",
         "supports_images": True,
         "context_window": 272_000,
