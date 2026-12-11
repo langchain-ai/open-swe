@@ -1,5 +1,5 @@
 import asyncio
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -9,10 +9,12 @@ from fastapi import HTTPException
 from openswe import event_claims
 from openswe.database import postgres
 from openswe.slack import client as slack_client
+from openswe.slack import dashboard_routes as slack_dashboard_routes
 from openswe.slack import mda_forwarding
 from openswe.slack import records as slack_records
 from openswe.slack.channels import SlackChannel
 from openswe.slack.client import SlackThreadMappingError, slack_thread_mutation_lock
+from openswe.slack.dm import CONCIERGE_TS
 from openswe.slack.payloads import SlackChannelContext
 from openswe.slack.records import (
     bind_slack_thread_id,
@@ -27,6 +29,8 @@ from openswe.slack.records import (
 )
 from openswe.thread_ids import mda_successor_thread_id
 from openswe.threads import index
+from openswe.threads.runtimes import RUNTIMES
+from openswe.users import User, UserPreferencesPatch
 from openswe.webhooks.common import PROVISIONAL_VISIBILITY_KEY, ThreadRecord
 
 
@@ -314,3 +318,47 @@ async def test_message_mapping_tracks_latest_reply_in_exact_run() -> None:
     assert run_two is not None and (run_two.thread_ts, run_two.message_ts) == ("1.0", "1.2")
     current = await lookup_slack_thread_run_mapping("C1", "1.0")
     assert current is not None and current.run_id == "run-two"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("registry_db")
+async def test_deleted_concierge_thread_recovers_without_forgetting_slack_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ALLOWED_GITHUB_USERS", "alice")
+    monkeypatch.setenv("ALLOWED_GITHUB_ORGS", "")
+    user = await User.sign_in("github", "1", login="alice")
+    await user.merge_preferences(UserPreferencesPatch(concierge_mode=True))
+    await user.link("slack", "U1")
+    monkeypatch.setattr(slack_dashboard_routes, "open_dm", AsyncMock(return_value="D1"))
+    now = datetime.now(UTC)
+    legacy = index.IndexedThread(
+        thread_id="legacy-thread",
+        runtime="local",
+        metadata={},
+        status="idle",
+        created_at=now,
+        updated_at=now,
+    )
+    legacy_lookup = AsyncMock(return_value=legacy)
+    monkeypatch.setattr(type(RUNTIMES.local), "indexed", legacy_lookup)
+
+    await bind_slack_thread_id("D1", CONCIERGE_TS, legacy.thread_id)
+    await store_slack_run_mapping("D1", CONCIERGE_TS, "old-run")
+    with pytest.raises(SlackThreadMappingError):
+        await mda_forwarding.claim_concierge("A1", "T1", "D1", owner_login="alice")
+    assert await lookup_slack_thread_id("D1", CONCIERGE_TS) == legacy.thread_id
+
+    await index.delete(legacy.thread_id)
+    legacy_lookup.return_value = None
+    assert await slack_dashboard_routes.api_concierge(
+        {"sub": "alice", "user_id": str(user.id)}
+    ) == {"thread_id": None, "channel_id": "D1"}
+
+    reclaimed = await mda_forwarding.claim_concierge("A1", "T1", "D1", owner_login="alice")
+    assert await lookup_slack_thread_id("D1", CONCIERGE_TS) == reclaimed
+    assert await slack_dashboard_routes.api_concierge(
+        {"sub": "alice", "user_id": str(user.id)}
+    ) == {"thread_id": reclaimed, "channel_id": "D1"}
+
+    assert await lookup_slack_run_message_mapping("D1", "old-run") is not None

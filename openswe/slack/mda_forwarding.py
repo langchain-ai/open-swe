@@ -25,6 +25,7 @@ from openswe.slack.records import bind_slack_thread_id, lookup_slack_thread_id
 from openswe.threads import index
 from openswe.threads.router import adopt_channel_run
 from openswe.threads.runtimes import RUNTIMES
+from openswe.threads.store import THREADS
 from openswe.webhooks.common import (
     PROVISIONAL_VISIBILITY_KEY,
 )
@@ -147,7 +148,9 @@ async def claim_concierge(
 ) -> str:
     """Make a concierge DM MDA's: its thread id."""
     thread_id = concierge_thread_id(app_id, team_id, channel_id)
-    await bind_slack_thread_id(channel_id, CONCIERGE_TS, thread_id)
+    bound = await lookup_slack_thread_id(channel_id, CONCIERGE_TS)
+    missing = bound if bound and bound != thread_id and await THREADS.get(bound) is None else None
+    await bind_slack_thread_id(channel_id, CONCIERGE_TS, thread_id, replacing=missing)
     await _adopt(thread_id, owner_login)
     return thread_id
 

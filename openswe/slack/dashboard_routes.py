@@ -29,10 +29,9 @@ from openswe.slack.http import SlackClient, slack_http_errors, slack_identity
 from openswe.slack.links import SlackLink
 from openswe.slack.records import lookup_slack_thread_id
 from openswe.slack.user_options import SlackUserDirectory, SlackUserOption
+from openswe.threads.store import THREADS
 from openswe.threads.summary import assert_thread_readable
 from openswe.users import User
-from openswe.utils.json_types import thread_metadata
-from openswe.utils.thread_ops import langgraph_client
 
 router = APIRouter(tags=["slack"])
 router.include_router(connect_router)
@@ -91,8 +90,11 @@ async def api_concierge(
     channel_id = await open_dm(user.slack_user_id)
     thread_id = await lookup_slack_thread_id(channel_id, CONCIERGE_TS) if channel_id else None
     if thread_id:
-        thread = await langgraph_client().threads.get(thread_id)
-        assert_thread_readable(thread_metadata(thread), session["sub"], session.get("email"))
+        thread = await THREADS.get(thread_id)
+        if thread is None:
+            thread_id = None
+        else:
+            assert_thread_readable(thread.metadata, session["sub"], session.get("email"))
     return {"thread_id": thread_id, "channel_id": channel_id}
 
 

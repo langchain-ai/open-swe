@@ -70,6 +70,7 @@ from openswe.slack.workflow_approval import PushApprovalRefused, PushApprover
 from openswe.threads import index
 from openswe.threads.router import channel_run_metadata, channel_run_starting
 from openswe.threads.runtimes import RUNTIMES
+from openswe.threads.store import THREADS
 from openswe.threads.workflow_approval import WORKFLOW_PUSH_RETRY_KEY
 from openswe.users import User
 from openswe.users.shared_reads import SharedUserReads
@@ -213,7 +214,8 @@ async def _conversation(message: SlackMessage, root_ts: str) -> Literal["mda", "
     """Who holds the conversation of the Slack thread at ``root_ts``."""
     if await mda_forwarding.owned_thread(message.channel_id, root_ts) is not None:
         return "mda"
-    if await lookup_slack_thread_id(message.channel_id, root_ts) is not None:
+    bound = await lookup_slack_thread_id(message.channel_id, root_ts)
+    if bound is not None and (root_ts != CONCIERGE_TS or await THREADS.get(bound) is not None):
         return "backend"
     # A conversation that moved to another Slack thread took its thread along, and MDA
     # handed it to that Slack thread, so this one starts on the backend again.
