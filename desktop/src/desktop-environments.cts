@@ -7,6 +7,16 @@ type Cached = { response: Promise<unknown>; at: number };
 /** How long one backend's answer stands before the next link asks again. */
 const MAX_AGE_MS = 10 * 60_000;
 
+/** A path at or under a workspace-scoped Robin mount, `/o/<workspace>/robin`. */
+const WORKSPACE_MOUNT = /^\/o\/[^/?#]+\/robin(?:[/?#]|$)/;
+
+/** `value` as a URL when it is an absolute http(s) URL. */
+function httpUrl(value: unknown): URL | null {
+  if (typeof value !== "string" || !URL.canParse(value)) return null;
+  const url = new URL(value);
+  return ["http:", "https:"].includes(url.protocol) ? url : null;
+}
+
 /**
  * What each backend's `/dashboard/api/desktop/environments` says, by backend URL:
  * its alternate environments and the origins that serve its dashboard (its
@@ -44,7 +54,14 @@ export class DesktopEnvironments {
     });
   }
 
-  /** `path` on the dashboard's public base URL, falling back to `backendUrl`; keeps any base path prefix. */
+  /**
+   * `path` on the base URL the backend sends its links to (`dashboard_link_base_url`,
+   * such as Robin mounted in LangSmith), else on the dashboard's public base URL,
+   * else on `backendUrl`; keeps any base path prefix.
+   *
+   * When the links go to a workspace-scoped mount (`/o/<workspace>/robin`), a
+   * workspace-scoped page keeps its own workspace on that mount's origin.
+   */
   static dashboardPageUrl(
     payload: unknown,
     backendUrl: string,
@@ -52,13 +69,21 @@ export class DesktopEnvironments {
   ): string {
     if (!path.startsWith("/") || path.startsWith("//"))
       throw new Error("Invalid dashboard path");
-    const advertised = (payload as { dashboard_base_url?: unknown } | null)
-      ?.dashboard_base_url;
-    let base = new URL(backendUrl);
-    if (typeof advertised === "string" && URL.canParse(advertised)) {
-      const candidate = new URL(advertised);
-      if (["http:", "https:"].includes(candidate.protocol)) base = candidate;
-    }
+    const advertised = payload as {
+      dashboard_base_url?: unknown;
+      dashboard_link_base_url?: unknown;
+    } | null;
+    const linkBase = httpUrl(advertised?.dashboard_link_base_url);
+    let base =
+      linkBase ??
+      httpUrl(advertised?.dashboard_base_url) ??
+      new URL(backendUrl);
+    if (
+      linkBase &&
+      WORKSPACE_MOUNT.test(linkBase.pathname) &&
+      WORKSPACE_MOUNT.test(path)
+    )
+      base = new URL("/", linkBase);
     base.search = "";
     base.hash = "";
     if (!base.pathname.endsWith("/")) base.pathname += "/";

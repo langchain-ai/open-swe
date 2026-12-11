@@ -126,6 +126,39 @@ test("builds dashboard page links on the advertised base URL", () => {
   assert.throws(() => page(null, "https://api.example", "agents/abc"));
 });
 
+test("builds dashboard page links on the advertised link base URL", () => {
+  const page = DesktopEnvironments.dashboardPageUrl;
+  const payload = {
+    dashboard_base_url: "https://robin.example",
+    dashboard_link_base_url: "https://smith.example/o/inc/robin",
+  };
+  assert.equal(
+    page(payload, "https://api.example/", "/o/ws/robin/agents/abc?x=1#y"),
+    "https://smith.example/o/ws/robin/agents/abc?x=1#y",
+  );
+  assert.equal(
+    page(payload, "https://api.example/", "/agents/abc"),
+    "https://smith.example/o/inc/robin/agents/abc",
+  );
+  assert.equal(
+    page(
+      { ...payload, dashboard_link_base_url: "https://links.example/robin" },
+      "https://api.example/",
+      "/o/ws/robin/agents/abc",
+    ),
+    "https://links.example/robin/o/ws/robin/agents/abc",
+  );
+  assert.equal(
+    page(
+      { ...payload, dashboard_link_base_url: "javascript:alert(1)" },
+      "https://api.example/",
+      "/o/ws/robin/agents/abc",
+    ),
+    "https://robin.example/o/ws/robin/agents/abc",
+  );
+  assert.throws(() => page(payload, "https://api.example/", "//evil.example"));
+});
+
 test("falls back to the backend when the environments request fails", async () => {
   const { environments } = backend([new Error("offline")]);
   assert.equal(
