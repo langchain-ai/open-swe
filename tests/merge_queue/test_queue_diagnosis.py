@@ -11,10 +11,11 @@ from langchain_core.messages import ToolMessage
 from pydantic import JsonValue
 from tenacity import wait_none
 
+from openswe.github.pull_request_status import DequeuedPull
 from openswe.merge_queue import diagnosis
 from openswe.merge_queue.configuration import QueueConfiguration
 from openswe.merge_queue.controller import QueueController
-from openswe.merge_queue.diagnosis import QueueBusy, QueueRecovery
+from openswe.merge_queue.diagnosis import ConflictRepair, QueueBusy, QueueRecovery
 from openswe.merge_queue.dispatch import ConflictRemoval, ConflictRemovalResult
 from openswe.merge_queue.models import Lease
 from openswe.merge_queue.recovery import (
@@ -60,6 +61,7 @@ class SlackDelivery:
                 "metadata": kwargs["metadata"],
                 "text": kwargs["text"],
                 "channel": kwargs["channel"],
+                **({"thread_ts": kwargs["thread_ts"]} if "thread_ts" in kwargs else {}),
             }
         )
         raise TimeoutError("Slack accepted the message but the response was lost")
@@ -281,8 +283,31 @@ class TestRecoveryDelivery:
     async def test_conflict_notice_deduplicates_across_ticks(self, monkeypatch, outcome, reason):
         service, _, slack = await self.setup(monkeypatch)
         service.config.repository, service.config.repository_id = "acme/widgets", 42
+        service.config.routing_id = uuid7()
+        service.config.recovery = service.config.recovery.model_copy(
+            update={"repair_conflicts": True}
+        )
+        repair_jobs = {}
+
+        async def schedule(kind, payload, *, key, due_at, replace):
+            assert kind == diagnosis.REPAIR_JOB
+            assert not replace
+            work = ConflictRepair.model_validate(payload)
+            if work.report_only:
+                assert due_at == work.deadline
+            else:
+                assert (
+                    now + timedelta(seconds=15)
+                    <= due_at
+                    <= datetime.now(UTC) + timedelta(seconds=15)
+                )
+            repair_jobs.setdefault(key, work)
+
+        monkeypatch.setattr(diagnosis.jobs, "schedule", schedule)
         service.queue.id = uuid7()
-        service.operator = AsyncMock(return_value=Mock(slack_user_id="UOPERATOR"))
+        monkeypatch.setattr(
+            QueueRecovery, "operator", AsyncMock(return_value=Mock(slack_user_id="UOPERATOR"))
+        )
         connection = AsyncMock()
         connection.__aenter__.return_value.repo = Mock(
             return_value=Mock(
@@ -295,6 +320,7 @@ class TestRecoveryDelivery:
         monkeypatch.setattr(
             diagnosis.User, "for_login", AsyncMock(return_value=Mock(slack_user_id="UAUTHOR"))
         )
+        now = datetime.now(UTC)
         request = ConflictRemoval(
             reason=reason,
             candidate_sha="d" * 40 if reason == "unproven_squash" else None,
@@ -317,13 +343,16 @@ class TestRecoveryDelivery:
             forbidden=outcome == "forbidden",
         )
         with pytest.raises(TimeoutError):
-            await service.notify_conflict(request, result)
+            await service.notify_conflict(request, result, enqueue_event_id="added")
         later = request.model_copy(update={"expires_at": request.expires_at + timedelta(minutes=1)})
-        await service.notify_conflict(later, result)
+        await service.notify_conflict(later, result, enqueue_event_id="added")
         assert slack.posts == 1
         text = slack.messages[0]["text"]
         assert isinstance(text, str)
         assert "<@UAUTHOR>" in text
+        assert ("can tag Robin here" in text) == (
+            outcome == "confirmed" and reason == "unmergeable"
+        )
         assert {
             "confirmed": "Robin dequeued",
             "replacement": "changed during automatic removal",
@@ -338,6 +367,67 @@ class TestRecoveryDelivery:
                 "unproven_squash": "could not prove",
                 "unresolved_threads": "review conversation",
             }[reason] in text
+        if outcome == "confirmed" and reason in {"conflict", "unmergeable"}:
+            repair, report = sorted(repair_jobs.values(), key=lambda work: work.report_only)
+            assert repair.request == later
+            assert repair.enqueue_event_id == "added"
+            assert report.report_only and report.notice_ts == repair.notice_ts
+            assert report.recipient_id == "UAUTHOR"
+            assert "may attempt an automatic repair" in text
+            pull = DequeuedPull.model_validate(
+                {
+                    "state": "OPEN",
+                    "isDraft": False,
+                    "headRefOid": request.head_sha,
+                    "baseRefName": "main",
+                    "headRepository": {"nameWithOwner": "acme/widgets"},
+                    "isInMergeQueue": False,
+                    "isMergeQueueEnabled": True,
+                    "timelineItems": {
+                        "nodes": [
+                            {
+                                "__typename": "AddedToMergeQueueEvent",
+                                "id": "added",
+                                "createdAt": now,
+                            },
+                            {
+                                "__typename": "RemovedFromMergeQueueEvent",
+                                "id": "removed",
+                                "createdAt": now,
+                                "actor": {"databaseId": 314},
+                            },
+                        ]
+                    },
+                }
+            )
+            assert repair.removal_id(pull, "acme/widgets", 314) == "removed"
+            assert repair.removal_id(pull, "acme/widgets", 315) is None
+            assert (
+                repair.model_copy(update={"enqueue_event_id": "previous-add"}).removal_id(
+                    pull, "acme/widgets", 314
+                )
+                is None
+            )
+            service.queue.mode = "native"
+            monkeypatch.setattr(MergeQueue, "load", AsyncMock(return_value=service.queue))
+            monkeypatch.setattr(QueueConfiguration, "load", AsyncMock(return_value=service.config))
+            repo = connection.__aenter__.return_value.repo.return_value
+            repo.pull_request.return_value.dequeue_state = AsyncMock(
+                return_value=pull.model_copy(update={"is_in_merge_queue": True})
+            )
+            monkeypatch.setattr(QueueController, "open_repo", Mock(return_value=connection))
+            connection.__aenter__.return_value = repo
+            service.config.check_app_id = None
+            service.config.mode = "native"
+            job = Mock(payload=report.model_dump(mode="json"))
+            with pytest.raises(TimeoutError):
+                await service.run_conflict_repair(job)
+            await service.run_conflict_repair(job)
+            assert slack.posts == 2
+            assert slack.messages[-1]["thread_ts"] == slack.messages[0]["ts"]
+            assert "back in the merge queue" in slack.messages[-1]["text"]
+        else:
+            assert not repair_jobs
         if outcome == "uncertain":
             with pytest.raises(TimeoutError):
                 await service.notify_conflict(later, ConflictRemovalResult(removed=removed))

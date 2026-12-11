@@ -717,6 +717,28 @@ class QueueRemoval(GraphqlNode):
     created_at: datetime
 
 
+class QueueTimelineEvent(QueueRemoval):
+    kind: Literal["AddedToMergeQueueEvent", "RemovedFromMergeQueueEvent"] = Field(
+        validation_alias="__typename"
+    )
+    actor_id: int | None = Field(None, validation_alias=AliasPath("actor", "databaseId"))
+
+
+class DequeuedPull(GraphqlNode):
+    state: _GraphqlPullState
+    is_draft: bool
+    head_ref_oid: str
+    base_ref_name: str
+    head_repository: str | None = Field(
+        None, validation_alias=AliasPath("headRepository", "nameWithOwner")
+    )
+    is_in_merge_queue: bool | None
+    is_merge_queue_enabled: bool | None
+    events: list[QueueTimelineEvent | None] = Field(
+        validation_alias=AliasPath("timelineItems", "nodes")
+    )
+
+
 class _QueueRemovals(GraphqlNode):
     nodes: list[QueueRemoval | None]
 
@@ -1604,6 +1626,33 @@ class PullRequestClient:
         pull = _graphql_pull(data)
         queued = pull.get("isInMergeQueue") if pull is not None else None
         return queued if isinstance(queued, bool) else None
+
+    async def dequeue_state(self) -> DequeuedPull | None:
+        data = await self.repo.graphql(
+            """
+            query($owner: String!, $repo: String!, $number: Int!) {
+              repository(owner: $owner, name: $repo) {
+                pullRequest(number: $number) {
+                  state isDraft headRefOid baseRefName isInMergeQueue isMergeQueueEnabled
+                  headRepository { nameWithOwner }
+                  timelineItems(last: 2, itemTypes: [ADDED_TO_MERGE_QUEUE_EVENT,
+                                                      REMOVED_FROM_MERGE_QUEUE_EVENT]) {
+                    nodes {
+                      __typename
+                      ... on AddedToMergeQueueEvent { id createdAt }
+                      ... on RemovedFromMergeQueueEvent {
+                        id createdAt actor { ... on Bot { databaseId } }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            """,
+            {"number": self.number},
+        )
+        pull = _graphql_pull(data)
+        return DequeuedPull.model_validate(pull) if pull is not None else None
 
     async def queue_state(self) -> QueuePull:
         """Fail closed on unreadable or changing PR/review snapshots."""

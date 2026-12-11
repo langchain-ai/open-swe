@@ -40,8 +40,10 @@ Always resolve the target to a canonical `https://github.com/<owner>/<repo>/pull
    It stays active while queued and ends on merge or close.
 7. At cloud startup, query `isInMergeQueue` through GitHub GraphQL.
    If already queued, report that the watch will follow the queue and end this run without diagnosing head checks, even if optional checks failed.
-   If cloud checks are only pending, report the current state and end the run.
-   Do not start a shell polling loop and do not call `schedule_thread_wakeup`.
+   If cloud checks are only pending, report the current state.
+   For [opt-in queue-conflict recovery](#opt-in-recovery-for-a-conflict-with-another-queued-pr), schedule the bounded recovery recheck before ending the run.
+   Otherwise, end the run without scheduling a wakeup.
+   Do not start a shell polling loop.
 8. If checks fail, continue with failure diagnosis in this run.
    If the local watch times out while checks remain pending, report the timeout and latest complete check state.
 
@@ -74,6 +76,30 @@ Always resolve the target to a canonical `https://github.com/<owner>/<repo>/pull
    Re-read `isInMergeQueue` to verify the outcome; if the mutation response is uncertain, read first rather than repeating it.
    Report recovery or a blocker in the origin thread and keep watching a successfully requeued PR through merge.
    Repeated removals on one unchanged head are bounded; new evidence is required for every requeue.
+
+### Opt-in recovery for a conflict with another queued PR
+
+When the PR author or a verified queue operator explicitly asks to watch, update if needed, and requeue after a queue-only conflict, follow this path before normal watch startup.
+A bare acknowledgment or watch-only request does not authorize an update or requeue.
+If the requester's identity or authority cannot be verified, ask the author to opt in rather than acting through shared credentials.
+Use a private thread with the requester's GitHub authorization if a Slack thread cannot act under their identity.
+
+Verify the dequeue, the affected head, and the collision with an earlier queue entry using queue or merge-group evidence.
+A clean merge into main does not identify the blocker.
+If the blocker is still queued, use a bounded cloud wakeup after 15 minutes to check it and main again, at most three times, and report if it is still blocked.
+On every wakeup, verify the same removal is still the latest queue event and the affected PR is still open, ready and out of the queue, with the original head or the exact repair head pushed by this run.
+Do not modify the blocking PR or merge its branch into the affected PR.
+
+If the blocker leaves without landing, verify the collision is gone against current main and the queue before requeueing unchanged.
+If it lands, check the new main and push a normal merge commit only for an unambiguous mechanical resolution that preserves both changes.
+Never rebase a published branch or force-push.
+Start or reuse the baby-sit watch for the affected PR's CI and queue status, but do not rely on its green-CI wakeup to resume a dequeue that predates the watch.
+If CI is pending, use `schedule_thread_wakeup` in this same thread for a recovery recheck in 15 minutes, at most three CI rechecks total.
+Include the canonical PR URL, original removal ID, exact expected head (the repair head if pushed), and remaining CI rechecks in the wakeup prompt.
+On that wakeup, recheck the scoped PR state and verify the original collision is still resolved, then follow the checks and normal enqueue steps above without pushing another repair.
+If CI is still pending at the limit or the wakeup cannot be scheduled, report that the PR remains out of the queue and stop.
+This opt-in does not authorize unrelated fixes or CI reruns.
+If the evidence is missing, the fix is ambiguous, or GitHub denies access, report the blocker and stop.
 
 ## Failure diagnosis
 

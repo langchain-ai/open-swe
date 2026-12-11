@@ -146,6 +146,10 @@ class NativePull(Snapshot):
     head_branch: str | None = Field(default=None, validation_alias="headRefName")
     base_ref_sha: GitSHA | None = Field(default=None, validation_alias="baseRefOid")
 
+    enqueue_event_id: str | None = Field(
+        default=None, validation_alias=AliasPath("timelineItems", "nodes", 0, "id")
+    )
+
     @property
     def target_branch(self) -> str:
         return self.stack_base or self.branch

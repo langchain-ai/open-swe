@@ -67,7 +67,12 @@ class NativeQueueRuntime:
         self, repo: RepoClient, queue: MergeQueue, *, proof_prefix: int | None = None
     ) -> NativeQueueSnapshot:
         return await repo.native_queue(
-            queue.target_branch, squash_timeout=5, proof_prefix=proof_prefix
+            queue.target_branch,
+            squash_timeout=5,
+            proof_prefix=proof_prefix,
+            include_enqueue_events=bool(
+                self.config and self.config.recovery and self.config.recovery.repair_conflicts
+            ),
         )
 
     async def _timeout(self, repo: RepoClient, policy: QueuePolicy | None = None) -> int:
@@ -733,7 +738,10 @@ class NativeQueueRuntime:
                 await jobs.schedule(
                     JOB_KIND,
                     QueueJob(
-                        queue_id=queue.id, routing_id=queue.bound_routing_id, conflict=request
+                        queue_id=queue.id,
+                        routing_id=queue.bound_routing_id,
+                        conflict=request,
+                        enqueue_event_id=pull.enqueue_event_id,
                     ).model_dump(mode="json"),
                     due_at=now
                     if reason in {"conflict", "unmergeable"}
@@ -872,4 +880,6 @@ class NativeQueueRuntime:
                 and recovery is not None
             ):
                 async with asyncio.timeout(90):
-                    await recovery.notify_conflict(payload.conflict, result)
+                    await recovery.notify_conflict(
+                        payload.conflict, result, enqueue_event_id=payload.enqueue_event_id
+                    )

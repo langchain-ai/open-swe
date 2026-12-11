@@ -2087,7 +2087,7 @@ class MergeQueue(Record):
             batch = await self._batch(session, batch_id)
             if saved := batch.policy.get("recovery"):
                 result = RecoveryThread.model_validate(saved)
-                if result.settings != settings:
+                if not result.settings.same_binding_as(settings):
                     raise PermissionError("Recovery destination or operator changed")
                 return result
             failed = await session.scalar(
@@ -2125,7 +2125,9 @@ class MergeQueue(Record):
         async with self._locked(lease) as (session, _, _):
             batch = await self._batch(session, batch_id)
             saved = RecoveryThread.model_validate(batch.policy.get("recovery"))
-            if saved.thread_id != state.thread_id or saved.settings != state.settings:
+            if saved.thread_id != state.thread_id or not saved.settings.same_binding_as(
+                state.settings
+            ):
                 raise PermissionError("Recovery thread binding changed")
             batch.policy = {**batch.policy, "recovery": state.model_dump(mode="json")}
 

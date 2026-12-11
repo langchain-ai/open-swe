@@ -33,6 +33,8 @@ class QueueJob(BaseModel):
     conflict: ConflictRemoval | None = Field(default=None, exclude_if=lambda value: value is None)
     retry_on_busy: bool = Field(default=False, exclude_if=lambda value: not value)
 
+    enqueue_event_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
     @property
     def validation_wakeup_key(self) -> str:
         return f"merge-queue-validation-wakeup:{self.queue_id}:{self.routing_id}"

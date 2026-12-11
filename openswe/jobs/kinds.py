@@ -59,6 +59,7 @@ from openswe.mcp.cards import RESUME_JOB as MANAGED_TOOLS_CARD_RESUME
 from openswe.mcp.cards import ConnectCard, ConsentWait
 from openswe.merge_queue.controller import start_queue
 from openswe.merge_queue.diagnosis import JOB as MERGE_QUEUE_RECOVERY
+from openswe.merge_queue.diagnosis import REPAIR_JOB as MERGE_QUEUE_CONFLICT_REPAIR
 from openswe.merge_queue.diagnosis import QueueRecovery
 from openswe.merge_queue.runtime import JOB_KIND as MERGE_QUEUE_RECONCILE
 from openswe.merge_queue.runtime import reconcile_queue
@@ -130,6 +131,7 @@ SEGMENT_WORKER: Final = JobWorker(max_in_flight=2)
 SEGMENT_WORKER.register(SEGMENT_JOB)(SegmentDelivery.deliver)
 WORKER.register(MERGE_QUEUE_RECONCILE)(reconcile_queue)
 WORKER.register(MERGE_QUEUE_RECOVERY)(QueueRecovery.run)
+WORKER.register(MERGE_QUEUE_CONFLICT_REPAIR)(QueueRecovery.run_conflict_repair)
 WORKER.register(REQUIRED_CHECK_REFRESH)(refresh_required_checks)
 WORKER.register(GITHUB_QUOTA_SAMPLE)(InstallationQuota.sample)
 WORKER.register(GATEWAY_SPEND_SAMPLE)(SharedKeySpend.sample)

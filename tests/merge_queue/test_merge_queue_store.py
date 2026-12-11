@@ -3596,6 +3596,7 @@ class TestNativeRecovery:
                 check_app_id=456,
                 allow_main_advance=advancing,
                 workflow_digest=None,
+                recovery=None,
             ),
             dispatcher=gateway,
         )
@@ -4153,7 +4154,8 @@ class TestNativeRecovery:
             )
         restarted = await MergeQueue.load(queue.id, queue.bound_routing_id)
         assert restarted is not None
-        service = QueueRecovery(Mock(recovery=settings), restarted)
+        enabled = settings.model_copy(update={"repair_conflicts": True})
+        service = QueueRecovery(Mock(recovery=enabled), restarted)
         history = await restarted.history(work.batch.id)
         state = state.model_copy(
             update={
@@ -4169,6 +4171,8 @@ class TestNativeRecovery:
         await service.reconcile(lease)
         repeated = await jobs.get(f"{RECOVERY_JOB}:{work.batch.id}")
         assert repeated is not None and repeated.id == first.id and repeated.due_at == first.due_at
+
+        assert await restarted.ensure_recovery_thread(work.batch.id, enabled, lease) == state
 
     async def test_requested_followup_survives_state_change_delivery(self, queue, monkeypatch):
         from openswe.jobs import queue as jobs
@@ -4294,6 +4298,8 @@ async def test_conflict_job_retries_contention_and_respects_pause(queue, state):
         ),
         baseRefName="lower-pr" if state == "stack" else "main",
     )
+    if state == "CONFLICTING":
+        entry["pullRequest"]["timelineItems"] = {"nodes": [{"id": "exact-enqueue"}]}
     snapshot = NativeQueueSnapshot.model_validate(response)
     repo = Mock(spec=RepoClient)
     repo.native_queue.return_value = snapshot
@@ -4334,6 +4340,16 @@ async def test_conflict_job_retries_contention_and_respects_pause(queue, state):
         await worker.reconcile(payload)
     gateway.remove_conflict.assert_not_called()
     await queue.release(lease)
+    if reason == "conflict":
+        gateway.remove_conflict.side_effect = [TimeoutError, ConflictRemovalResult(removed=None)]
+        with pytest.raises(TimeoutError):
+            await worker.reconcile(payload)
+        await queue.set_paused(True, actor=operator.id)
+        retry = QueueJob.model_validate((await jobs.get(key)).payload)
+        assert retry.enqueue_event_id == "exact-enqueue"
+        await worker.reconcile(retry)
+        assert gateway.remove_conflict.call_args.args[0].receipt_only
+        return
     await worker.reconcile(payload)
     gateway.remove_conflict.assert_awaited_once_with(payload.conflict)
     await queue.set_paused(True, actor=operator.id)

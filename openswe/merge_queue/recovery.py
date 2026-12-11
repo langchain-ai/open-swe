@@ -15,6 +15,13 @@ class RecoverySettings(BaseModel):
 
     channel_id: str = Field(pattern=r"^[CG][A-Z0-9]+$")
     operator_id: UUID
+    repair_conflicts: bool = Field(default=False, exclude_if=lambda value: not value)
+
+    def same_binding_as(self, other: RecoverySettings | None) -> bool:
+        return other is not None and (self.channel_id, self.operator_id) == (
+            other.channel_id,
+            other.operator_id,
+        )
 
 
 class RecoveryThread(BaseModel):

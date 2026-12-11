@@ -147,6 +147,16 @@ A failed validation binds one durable MDA/Slack thread to its sequence.
 The dashboard investigation is private to its configured operator; outcome notices are posted to the configured Slack channel.
 The minute reconciler recovers missed job deliveries; keyed jobs deliver changes and scheduled investigations to the same owner.
 The `merge-queue-recovery` skill uses read tools for diagnosis and guarded tools for exact-PR deferral, policy-enabled workflow exceptions, retries, and rare escalation.
+Conflict repair is separately opt-in: set `recovery.repair_conflicts` to `true` only if the configured operator should authorize automated pushes to PR branches and normal requeueing.
+The operator must have those GitHub permissions; the queue controller's read-only credential cannot be used for either write.
+Robin starts a private, repository-scoped repair thread only for an exact, confirmed conflict or unmergeable removal by the configured dispatch bot.
+It correlates the exact enqueue event observed before the dequeue with the latest removal instead of matching timestamps.
+It skips changed heads, manual removals and other removal reasons (including failed validation deferrals).
+The repair agent only pushes an unambiguous conflict resolution.
+It waits for checks and required review on the verified head before normal queue entry, without bypassing any branch protections.
+Ambiguous repairs and blocked requeues are left for the operator.
+Robin replies to the original Slack notice with the verified PR status, at the end of the two-hour repair window.
+
 For a confirmed pre-existing flake in a quarantine-aware LangChainPlus job, the recovery agent can quarantine the exact tracked test in Homebase before requesting a retry.
 The quarantine is shared with CI, not limited to the batch.
 Quarantine alone does not waive required checks: the new run fetches a fresh quarantine snapshot and requires passing validation or a separately recorded workflow exception before landing.

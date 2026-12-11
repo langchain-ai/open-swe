@@ -1581,10 +1581,11 @@ class RepoClient:
         squash_timeout: float | None = None,
         prove_squashes: bool = True,
         proof_prefix: int | None = None,
+        include_enqueue_events: bool = False,
     ) -> NativeQueueSnapshot:
         """Read a bounded, complete queue view; candidate ancestry determines membership."""
         data = await self.graphql(
-            """query($owner:String!,$repo:String!,$branch:String!,$ref:String!) {
+            """query($owner:String!,$repo:String!,$branch:String!,$ref:String!,$enqueue:Boolean!) {
               repository(owner:$owner,name:$repo) {
                 databaseId nameWithOwner
                 ref(qualifiedName:$ref) { name target { oid } }
@@ -1605,13 +1606,17 @@ class RepoClient:
                           pageInfo { hasNextPage }
                         }
                         headRepository { nameWithOwner }
+                        timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,
+                                                        REMOVED_FROM_MERGE_QUEUE_EVENT]) @include(if:$enqueue) {
+                          nodes { ... on AddedToMergeQueueEvent { id } }
+                        }
                       }
                     }
                   }
                 }
               }
             }""",
-            {"branch": branch, "ref": f"refs/heads/{branch}"},
+            {"branch": branch, "ref": f"refs/heads/{branch}", "enqueue": include_enqueue_events},
         )
         snapshot = NativeQueueSnapshot.model_validate(data.get("repository"))
         if snapshot.repository.lower() != self.full_name.lower() or snapshot.branch != branch:
