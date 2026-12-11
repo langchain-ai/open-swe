@@ -174,6 +174,7 @@ The deployment's `.env`, forwarded as deployment secrets by `mda deploy`:
 | `LANGSMITH_GATEWAY_BASE_URL` | Optional regional or self-hosted gateway host; defaults to `https://gateway.smith.langchain.com` |
 | `LANGSMITH_GATEWAY_API_KEY` | Gateway key, the backend's; falls back to `LANGSMITH_API_KEY` |
 | `MDA_SERVICE_SECRET` | Shared with the backend: MDA signs each call its channels make to the backend's endpoints with it, as Standard Webhooks does |
+| `DD_API_KEY` | Optional, the backend's: the Agent Server runs under Datadog APM (`DD_SERVICE=openswe-mda`, the backend's `DD_ENV`), so a request's spans continue from the backend's `openswe` spans into this deployment and back |
 
 The backend:
 
