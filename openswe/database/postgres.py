@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from operator import attrgetter
@@ -188,6 +188,34 @@ async def connection() -> AsyncIterator[AsyncConnection]:
 async def transaction() -> AsyncIterator[AsyncConnection]:
     async with engine().begin() as conn:
         yield conn
+
+
+@asynccontextmanager
+async def reads() -> AsyncGenerator[AsyncConnection]:
+    """A connection whose statements each run on their own, with no BEGIN or COMMIT.
+
+    For plain reads: at READ COMMITTED every statement already takes its own snapshot,
+    and a SELECT without FOR UPDATE holds no lock, so a transaction around reads only
+    adds two round trips. Not for writes, or for reads that must lock or share a
+    snapshot.
+    """
+    async with engine().connect() as conn:
+        # Client-side for asyncpg: no statement is sent. The pool restores the
+        # default isolation level when the connection is returned.
+        await conn.execution_options(isolation_level="AUTOCOMMIT")
+        yield conn
+
+
+@asynccontextmanager
+async def read_session(
+    existing: AsyncSession | None = None,
+) -> AsyncGenerator[AsyncSession]:
+    """Borrow a caller-owned session, or read through ``reads()`` with no transaction."""
+    if existing is not None:
+        yield existing
+        return
+    async with reads() as conn, AsyncSession(bind=conn, expire_on_commit=False) as orm:
+        yield orm
 
 
 def read_only_transaction() -> AbstractAsyncContextManager[AsyncConnection]:

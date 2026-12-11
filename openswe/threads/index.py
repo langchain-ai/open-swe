@@ -17,7 +17,7 @@ from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from openswe.agent_api.client import MDA_RUNTIME, RUNTIME_METADATA_KEY
-from openswe.database.postgres import transaction
+from openswe.database.postgres import reads, transaction
 from openswe.github.pull_request_key import PullRequestKey
 from openswe.sandboxes.this_mac import MacSandbox
 from openswe.thread_ids import mda_successor_thread_id
@@ -471,7 +471,8 @@ async def get(
     thread_id: str, *, conn: AsyncConnection | None = None, for_update: bool = False
 ) -> IndexedThread | None:
     if conn is None:
-        async with transaction() as connection:
+        # A lock outlives its statement only inside a transaction; a plain read needs none.
+        async with transaction() if for_update else reads() as connection:
             return await get(thread_id, conn=connection, for_update=for_update)
     locked = " FOR UPDATE" if for_update else ""
     row = (

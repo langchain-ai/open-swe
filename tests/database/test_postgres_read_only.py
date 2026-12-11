@@ -1,9 +1,13 @@
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
+
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from openswe.database import postgres
+from openswe.threads import index
 from openswe.users.models import User
 from openswe.users.records import UserRecord, UserRecords
 from openswe.utils.json_types import JsonObject
@@ -66,3 +70,55 @@ async def test_optional_preferences_leave_a_shared_transaction_usable(
         preferences = await user_preferences.get_user_preferences("alice", session=session)
         assert preferences["default_visibility"] == "private"
         assert await session.scalar(text("SELECT 1")) == 1
+
+
+async def _driver_in_transaction(conn: AsyncConnection) -> bool:
+    raw = await conn.get_raw_connection()
+    return raw.driver_connection.is_in_transaction()
+
+
+async def test_reads_run_each_statement_without_a_transaction(registry_db: None) -> None:
+    async with postgres.reads() as conn:
+        assert (await conn.execute(text("SELECT 1"))).scalar_one() == 1
+        assert not await _driver_in_transaction(conn)
+
+
+async def test_a_connection_used_for_reads_goes_back_to_the_pool_transactional(
+    registry_db: None,
+) -> None:
+    async with postgres.reads() as conn:
+        await conn.execute(text("SELECT 1"))
+        used = (await conn.get_raw_connection()).driver_connection
+
+    async with postgres.transaction() as conn:
+        await conn.execute(text("SELECT 1"))
+        assert (await conn.get_raw_connection()).driver_connection is used
+        assert await _driver_in_transaction(conn)
+
+
+async def test_a_thread_read_takes_no_transaction_unless_it_locks(
+    registry_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await index.create("t1", runtime="mda", metadata={"title": "Fix it"})
+    opened: list[str] = []
+    monkeypatch.setattr(
+        index, "transaction", _recording(postgres.transaction, "transaction", opened)
+    )
+    monkeypatch.setattr(index, "reads", _recording(postgres.reads, "reads", opened))
+
+    assert (await index.get("t1")) is not None
+    assert (await index.get("t1", for_update=True)) is not None
+
+    assert opened == ["reads", "transaction"]
+
+
+def _recording(
+    factory: Callable[[], AbstractAsyncContextManager[AsyncConnection]],
+    name: str,
+    opened: list[str],
+) -> Callable[[], AbstractAsyncContextManager[AsyncConnection]]:
+    def open_() -> AbstractAsyncContextManager[AsyncConnection]:
+        opened.append(name)
+        return factory()
+
+    return open_

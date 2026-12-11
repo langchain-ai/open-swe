@@ -214,7 +214,7 @@ class User(Base):
 
     @classmethod
     async def _get(cls, user_id: UUID, *, session: AsyncSession | None = None) -> Self | None:
-        async with postgres.session(session) as session:
+        async with postgres.read_session(session) as session:
             return await cls._load(session, user_id)
 
     @classmethod
@@ -657,7 +657,7 @@ class User(Base):
     async def _for_identity(
         cls, provider: Provider, external_id: str, *, session: AsyncSession | None = None
     ) -> Self | None:
-        async with postgres.session(session) as session:
+        async with postgres.read_session(session) as session:
             return await session.scalar(
                 cls._with_identities(select(cls))
                 .join(cls.identities)
@@ -745,7 +745,7 @@ class User(Base):
     async def _for_login(
         cls, provider: Provider, login: str, *, session: AsyncSession | None = None
     ) -> Self | None:
-        async with postgres.session(session) as session:
+        async with postgres.read_session(session) as session:
             return await session.scalar(
                 cls._with_identities(select(cls))
                 .join(cls.identities)
