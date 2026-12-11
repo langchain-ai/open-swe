@@ -9,6 +9,13 @@ the sandbox belongs to while that thread is still bound to it. The proxy keeps a
 for ``CALLBACK_TTL_SECONDS``, except while the sandbox GitHub budget meters API calls
 (``openswe.github.sandbox_budget``): then ``api.github.com`` has its own callback, which the
 proxy calls for every request, and each call is counted before it is answered.
+
+The Agent Auth connections the thread's owner, or Robin's bot for a shared thread, turned on
+for the sandbox (``openswe.connections.sandbox_use``) have a callback of their own after
+GitHub's. The callback answers their hosts with the connection's token, read from Agent Auth
+for each answer, and only for requests on port 443: the callback is told the request's port,
+not its scheme, and the proxy reports 80 for plain HTTP. The sandbox's environment only ever
+holds placeholders.
 """
 
 import logging
@@ -16,6 +23,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from typing import ClassVar, Final, NoReturn, Self
 from urllib.parse import quote, urlsplit
 
@@ -31,8 +39,12 @@ from langsmith.sandbox import (
 from pydantic import JsonValue
 from runtime_api.sandbox_proxy import GITHUB_PROXY_RULES, GitHubProxyRule
 
+from openswe.connections.hosts import CallbackHosts, EnvPlaceholders, HostPattern
+from openswe.connections.sandbox_use import EnabledConnection, ThreadConnections
+from openswe.connections.tokens import ConnectionTokens
 from openswe.dashboard.langsmith_oauth import langsmith_issuer
 from openswe.github.sandbox_budget import METERED_HOST, ProxiedCall, SandboxGitHubBudget
+from openswe.sandboxes.cloud_identity import federated_cloud
 from openswe.sandboxes.lifecycle import SandboxCredentialPolicy
 from openswe.sandboxes.personal_access import (
     own_github_token,
@@ -44,6 +56,7 @@ from openswe.sandboxes.providers.langsmith_api import SandboxAPI
 from openswe.sandboxes.proxy_callback_routes import ProxyCallbackAnswer, ProxyCallbackDenial
 from openswe.sandboxes.tool_access import (
     PROXY_CALLBACK_PATH,
+    SANDBOX_FEDERATED_RULES_KEY,
     TOOLS_HEADER,
     TOOLS_URL_ENV,
     issue_tool_access,
@@ -61,12 +74,18 @@ logger = logging.getLogger(__name__)
 # How long LangSmith's proxy keeps an answer for a host: how long a sandbox its thread
 # moved off can still use the thread's credentials, and a token GitHub refused stays in use.
 CALLBACK_TTL_SECONDS: Final = 300
+# The proxy ignores a credential answer's expiry and Agent Auth refreshes a token only a
+# minute before it expires, so a longer cache would serve a connection's expired token.
+CONNECTION_CALLBACK_TTL_SECONDS: Final = 60
 # More threads than this bound to one sandbox are not read; such a sandbox gets nothing.
 _BOUND_SCAN: Final = 200
 _LOOKUP_SECONDS: Final = 10.0
 _NAME_CACHE_LIMIT: Final = 4096
 # While LangSmith does not serve the sandbox callback keys, how often to look again.
 _CALLBACK_KEYS_RECHECK_SECONDS: Final = 300.0
+# The only port a connection's token is answered on: LangSmith's proxy reports 80 for a
+# plain-HTTP request and 443 for HTTPS, and tells the callback no scheme.
+_CONNECTION_PORT: Final = 443
 
 
 class SandboxProxyCallback:
@@ -90,10 +109,7 @@ class SandboxProxyCallback:
     def hosts() -> list[str]:
         """The hosts whose requests the callback answers for: GitHub's, and the tool
         channel's where the backend has one."""
-        hosts = [host for rule in GITHUB_PROXY_RULES for host in rule.hosts]
-        tools = tools_base_url()
-        tools_host = urlsplit(tools).hostname if tools else None
-        return [*hosts, *([tools_host] if tools_host else [])]
+        return CallbackHosts.shared()
 
     @classmethod
     def proxy_config(
@@ -102,14 +118,17 @@ class SandboxProxyCallback:
         *,
         federated_rules: Sequence[dict[str, JsonValue]] | None = None,
         metered: bool = False,
+        connections: Sequence[EnabledConnection] = (),
     ) -> dict[str, JsonValue]:
         """The proxy config of a thread's sandbox: the custom settings of
         ``base_proxy_config``, the sandbox's cloud identity rules (``federated_rules``, or the
         base config's for a sandbox not yet created), and this callback for the hosts it
         answers for. ``metered`` puts ``api.github.com`` first on a callback of its own that
         the proxy calls for every request, as the first callback matching a host answers for
-        it. Without a public origin there is no callback, and commands reach those hosts
-        without credentials."""
+        it. The ``connections`` turned on for the sandbox list their hosts on one after
+        GitHub's, but for those GitHub's covers or a GCP cloud identity rule answers. Without
+        a public origin there is no callback, and commands reach those hosts without
+        credentials."""
         config = sandbox_proxy_config(
             None, base_proxy_config=base_proxy_config, federated_rules=federated_rules
         )
@@ -123,9 +142,16 @@ class SandboxProxyCallback:
             "ttl_seconds": CALLBACK_TTL_SECONDS,
             "full_request": True,
         }
+        connection_hosts = cls.connection_hosts(connections, config.get("rules"))
+        answering: dict[str, JsonValue] = {
+            "match_hosts": [str(host) for host in connection_hosts],
+            "url": url,
+            "ttl_seconds": CONNECTION_CALLBACK_TTL_SECONDS,
+        }
         config["callbacks"] = [
             *([metering] if metered else []),
             {"match_hosts": list(cls.hosts()), "url": url, "ttl_seconds": CALLBACK_TTL_SECONDS},
+            *([answering] if connection_hosts else []),
             *(
                 callback
                 for callback in (callbacks if isinstance(callbacks, list) else [])
@@ -135,15 +161,73 @@ class SandboxProxyCallback:
         return config
 
     @classmethod
-    def env_vars(cls, *, github: bool) -> dict[str, str]:
+    def connection_hosts(
+        cls, connections: Sequence[EnabledConnection], rules: object
+    ) -> list[HostPattern]:
+        """The host patterns the connections' callback lists, once each: all of theirs but
+        those GitHub's or the tool channel's callback covers, as the first callback matching
+        a host answers it, and those a GCP cloud identity rule among ``rules`` answers."""
+        shared = cls.hosts()
+        return list(
+            dict.fromkeys(
+                pattern
+                for connection in connections
+                for pattern in connection.hosts
+                if not any(fnmatchcase(pattern, other) for other in shared)
+                and not cls.cloud_identity_host(rules, pattern)
+            )
+        )
+
+    @staticmethod
+    def cloud_identity_host(rules: object, host: str) -> bool:
+        """Whether a GCP cloud identity rule among ``rules`` answers ``host``, or every host
+        a ``*.``-pattern ``host`` covers: a host under googleapis.com that the rule's
+        ``match_hosts`` covers, every one where it lists none. A wildcard the rule covers
+        only in part is not, so the connection's callback lists it and refuses the hosts
+        the rule does cover when asked for them."""
+        if not isinstance(rules, list):
+            return False
+        try:
+            pattern = HostPattern.parse(host)
+        except ValueError:
+            return False
+        if pattern.domain != "googleapis.com" and not pattern.domain.endswith(".googleapis.com"):
+            return False
+        for rule in rules:
+            if federated_cloud(rule) != "gcp" or not isinstance(rule, dict):
+                continue
+            narrowed = rule.get("match_hosts")
+            if not isinstance(narrowed, list) or not narrowed:
+                return True
+            for raw in narrowed:
+                if raw in ("*", "**"):
+                    return True
+                try:
+                    if isinstance(raw, str) and HostPattern.parse(raw).covers(pattern):
+                        return True
+                except ValueError:
+                    continue
+        return False
+
+    @classmethod
+    def env_vars(
+        cls,
+        *,
+        github: bool,
+        connections: Sequence[EnabledConnection] = (),
+        cloud_rules: object = None,
+    ) -> dict[str, str]:
         """What commands in a thread's sandbox find in their environment, beside the
         credentials the callback injects on the wire: the sandbox's scripts read the tool
         channel's URL from it, and ``gh``, which refuses to run without a token there, finds a
         placeholder the callback replaces where it answers with one (``github``). Without a
         token to replace it the placeholder is empty, which ``gh`` reads as none, instead of
         one GitHub refuses. LangSmith merges a sandbox's environment key by key and keeps one
-        a snapshot carried, so the placeholder is always named. None of it is a credential;
-        without a callback there is none of it."""
+        a snapshot carried, so the placeholder is always named. A CLI of one of the
+        ``connections`` that wants a token in its environment finds a placeholder too where
+        the callback lists its host (``connection_hosts``, with the sandbox's ``cloud_rules``),
+        which the callback's header replaces on the wire; one for a connection since turned
+        off can linger. None of it is a credential; without a callback there is none of it."""
         if cls.url() is None:
             return {}
         env_vars = {
@@ -153,6 +237,15 @@ class SandboxProxyCallback:
         }
         if (tools := tools_base_url()) is not None:
             env_vars[TOOLS_URL_ENV] = tools
+        listed = set(cls.connection_hosts(connections, cloud_rules))
+        env_vars.update(EnvPlaceholders.for_hosts(list(listed)))
+        env_vars.update(
+            {
+                c.env_var: EnvPlaceholders.VALUE
+                for c in connections
+                if c.env_var is not None and listed.intersection(c.hosts)
+            }
+        )
         return env_vars
 
     @classmethod
@@ -167,7 +260,7 @@ class SandboxProxyCallback:
         sandbox = await CallingSandbox.of(callback.identity)
         if callback.request is not None:
             await sandbox.meter(callback.host, callback.request)
-        return await sandbox.headers_for(callback.host)
+        return await sandbox.headers_for(callback.host, port=callback.port)
 
     @staticmethod
     async def _jwks_served(url: str) -> bool | None:
@@ -330,11 +423,12 @@ class CallingSandbox:
             429, refusal.message(), headers={"Retry-After": str(refusal.retry_after())}
         )
 
-    async def headers_for(self, host: str) -> ProxyCallbackAnswer:
-        """The headers a request to ``host`` from this sandbox carries: the thread's tool
-        channel capability, or a GitHub token scoped to the thread's repositories (a private
-        thread's owner's own, ``personal_github``); none for a thread that may not use GitHub
-        or a host the callback does not answer for."""
+    async def headers_for(self, host: str, *, port: int = _CONNECTION_PORT) -> ProxyCallbackAnswer:
+        """The headers a request to ``host`` on ``port`` from this sandbox carries: the
+        thread's tool channel capability, a GitHub token scoped to the thread's repositories
+        (a private thread's owner's own, ``personal_github``), or, on port 443 only, the token
+        of a connection turned on for the sandbox (``connection_headers``); none for a thread
+        that may not use GitHub or a host the callback does not answer for."""
         host = host.lower().rstrip(".")
         tools = tools_base_url()
         if tools is not None and urlsplit(tools).hostname == host:
@@ -342,7 +436,9 @@ class CallingSandbox:
             return ProxyCallbackAnswer(headers={TOOLS_HEADER: access[1]} if access else {})
         rule = next((rule for rule in GITHUB_PROXY_RULES if rule.matches(host)), None)
         if rule is None:
-            return ProxyCallbackAnswer()
+            if port != _CONNECTION_PORT:
+                return ProxyCallbackAnswer()
+            return await self.connection_headers(host)
         if personal_thread(self.metadata):
             return await self.personal_github(rule)
         access = await SandboxCredentialPolicy.proxy_token(self.thread_id, self.metadata)
@@ -352,6 +448,57 @@ class CallingSandbox:
             headers={"Authorization": rule.authorization(access.token)},
             expires_at=parse_iso(access.expires_at),
         )
+
+    async def connection_headers(self, host: str) -> ProxyCallbackAnswer:
+        """The header of the connection turned on for this sandbox that answers ``host``,
+        with the token its owner (the thread's owner in a personal thread, Robin's bot
+        otherwise) holds in Agent Auth, read now. None where the sandbox's GCP cloud identity
+        answers ``host``, no connection does, or there is no token; nothing here fails the
+        proxy's callback, and the token is never logged."""
+        try:
+            recorded = self.metadata.get(SANDBOX_FEDERATED_RULES_KEY)
+            rules = recorded.get("rules") if isinstance(recorded, dict) else None
+            if SandboxProxyCallback.cloud_identity_host(rules, host):
+                return ProxyCallbackAnswer()
+            connections = await ThreadConnections.for_sandbox(self.metadata)
+            connection = ThreadConnections.answering(connections, host)
+            if connection is None:
+                return ProxyCallbackAnswer()
+            if connection.owner == "person":
+                ls_user_id = await self.owner_ls_user_id()
+                if ls_user_id is None:
+                    return ProxyCallbackAnswer()
+                token = await ConnectionTokens.for_person(ls_user_id, connection.slug, host)
+            else:
+                token = await ConnectionTokens.for_bot(connection.slug, host)
+            if token is None:
+                return ProxyCallbackAnswer()
+            return ProxyCallbackAnswer(
+                headers={connection.header: connection.header_value(token.value)},
+                expires_at=token.expires_at,
+            )
+        except Exception as exc:
+            # No traceback: its frames and messages could carry the token.
+            logger.warning(
+                "Could not answer a sandbox connection host",
+                extra={
+                    "agent_thread_id": self.thread_id,
+                    "host": host,
+                    "error": type(exc).__name__,
+                },
+            )
+            return ProxyCallbackAnswer()
+
+    async def owner_ls_user_id(self) -> str | None:
+        """The LangSmith user the thread's owner is: the one LangSmith account linked by
+        the owner it pins by id, whose opt-ins the sandbox follows. Never the recorded
+        ``owner_ls_user_id``, which could name someone else, nor the login, which can be
+        reassigned."""
+        metadata = ThreadMetadata.model_validate(dict(self.metadata))
+        if metadata.owner_type != "user" or metadata.owner_user_id is None:
+            return None
+        owner = await metadata.owner_if_any()
+        return (owner.langsmith_user_id or None) if owner is not None else None
 
     async def personal_github(self, rule: GitHubProxyRule) -> ProxyCallbackAnswer:
         """A private thread's GitHub credentials: its owner's own, the account they have

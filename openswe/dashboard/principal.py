@@ -78,6 +78,7 @@ class DashboardPrincipal:
             "profile",
             "my-mcps",
             "my-managed-tools",
+            "my-connections",
             "my-credentials/langsmith",
             "threads",
             "projects",

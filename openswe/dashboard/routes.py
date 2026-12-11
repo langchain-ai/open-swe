@@ -6,6 +6,7 @@ from openswe.analytics.routes import router as analytics_router
 from openswe.announcements.routes import router as announcements_router
 from openswe.audit_logs.routes import router as audit_logs_router
 from openswe.bridge.routes import router as bridge_router
+from openswe.connections.routes import router as connections_router
 from openswe.dashboard.agent_instructions import router as agent_instructions_router
 from openswe.dashboard.auth_routes import router as auth_router
 from openswe.dashboard.client_errors import router as client_errors_router
@@ -59,6 +60,7 @@ router.include_router(slack_router)
 router.include_router(settings_router)
 router.include_router(execution_defaults_router)
 router.include_router(mcp_router)
+router.include_router(connections_router)
 router.include_router(routing_router)
 router.include_router(repos_router)
 router.include_router(pull_requests_router)

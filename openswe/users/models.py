@@ -134,6 +134,13 @@ class User(Base):
         return int(external_id) if external_id.isdigit() else None
 
     @property
+    def langsmith_user_id(self) -> str:
+        """The LangSmith user id of the one LangSmith account linked, or ``""`` without
+        exactly one."""
+        ids = [item.external_id for item in self.identities if item.provider == "langsmith"]
+        return ids[0] if len(ids) == 1 else ""
+
+    @property
     def slack_user_id(self) -> str:
         return self._identity_field("slack", "external_id")
 

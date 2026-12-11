@@ -713,6 +713,11 @@ class MdaRuntime:
             return None
         return await asyncio.to_thread(agent_auth.read_secret, credential_id)
 
+    async def workspace_agent_auth(self) -> AgentAuth | None:
+        """Agent Auth in the deployment's workspace, with no deployment's ownership; ``None``
+        without a key or workspace."""
+        return await self._agent_auth()
+
     async def _agent_auth(self, *, deployment_id: str | None = None) -> AgentAuth | None:
         """Agent Auth in the deployment's workspace, asked with the key the backend calls
         MDA with; ``None`` without either. ``deployment_id`` to read what it owns."""

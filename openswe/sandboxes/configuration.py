@@ -9,6 +9,7 @@ from typing import ClassVar, Self, TypedDict
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationInfo, field_validator
 from runtime_api.catalog import SandboxCreate
 
+from openswe.config import ENV
 from openswe.github.repo_names import normalize_repo_full_name
 from openswe.sandboxes.cloud_identity import validate_access_delegation, validate_cloud_identity
 
@@ -16,6 +17,21 @@ logger = logging.getLogger(__name__)
 
 # The validation context of a saved record (``ExecutionConfiguration.stored``).
 _STORED = {"stored": True}
+DEFAULT_SANDBOX_IDLE_TTL_SECONDS = 2 * 60 * 60  # 2 hours
+
+
+class SandboxIdleTTL:
+    @staticmethod
+    def seconds() -> int:
+        """Seconds a sandbox idles before it stops; 0 when it never does."""
+        name = "DEFAULT_SANDBOX_IDLE_TTL_SECONDS"
+        raw = ENV[name].optional()
+        if not raw:
+            return DEFAULT_SANDBOX_IDLE_TTL_SECONDS
+        try:
+            return int(raw)
+        except ValueError as e:
+            raise ValueError(f"{name} must be an integer, got {raw!r}") from e
 
 
 class SandboxResources(TypedDict, total=False):

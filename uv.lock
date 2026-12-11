@@ -2283,6 +2283,7 @@ dependencies = [
     { name = "open-swe-runtime-api" },
     { name = "openai" },
     { name = "pillow" },
+    { name = "publicsuffixlist" },
     { name = "pygments" },
     { name = "pyjwt" },
     { name = "pyyaml" },
@@ -2334,6 +2335,7 @@ requires-dist = [
     { name = "open-swe-runtime-api", editable = "packages/runtime-api" },
     { name = "openai", specifier = ">=3.10.0" },
     { name = "pillow", specifier = ">=13" },
+    { name = "publicsuffixlist", specifier = "==1.1.2.20261209" },
     { name = "pygments", specifier = ">=2.21.0" },
     { name = "pyjwt", specifier = ">=2.13.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.1.1" },
@@ -2711,6 +2713,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/9b/ca/25afc144934014700c52e05103c2421997482d561f3101ff352e1292fb81/protobuf-6.33.6-cp39-abi3-manylinux2014_s390x.whl", hash = "sha256:c96c37eec15086b79762ed265d59ab204dabc53056e3443e702d2681f4b39ce3", size = 339381, upload-time = "2026-03-18T19:04:54.616Z" },
     { url = "https://files.pythonhosted.org/packages/16/92/d1e32e3e0d894fe00b15ce28ad4944ab692713f2e7f0a99787405e43533a/protobuf-6.33.6-cp39-abi3-manylinux2014_x86_64.whl", hash = "sha256:e9db7e292e0ab79dd108d7f1a94fe31601ce1ee3f7b79e0692043423020b0593", size = 323436, upload-time = "2026-03-18T19:04:55.768Z" },
     { url = "https://files.pythonhosted.org/packages/c4/72/02445137af02769918a93807b2b7890047c32bfb9f90371cbc12688819eb/protobuf-6.33.6-py3-none-any.whl", hash = "sha256:77179e006c476e69bf8e8ce866640091ec42e1beb80b213c3900006ecfba6901", size = 170656, upload-time = "2026-03-18T19:04:59.826Z" },
+]
+
+[[package]]
+name = "publicsuffixlist"
+version = "1.1.2.20261209"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/47/3e/099f3cb85f77b3ef543275b88d630357739a032614f148ef7f84f73a921e/publicsuffixlist-1.1.2.20261209.tar.gz", hash = "sha256:77139508ebf8f30289850ef1113f454b6ea37c770c2dd39eaab0b0a978394fe9", size = 110322, upload-time = "2026-12-09T16:24:38.281Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e1/fa/3941d2fc58fbba53e86e2c92ebee12f1971addd4e45ba66ce3af148f6f67/publicsuffixlist-1.1.2.20261209-py3-none-any.whl", hash = "sha256:36ce3ea5ff84db1c604aaa8c0d749d464fc93bb629904f80e280725fb7c91b7c", size = 113205, upload-time = "2026-12-09T16:24:36.935Z" },
 ]
 
 [[package]]

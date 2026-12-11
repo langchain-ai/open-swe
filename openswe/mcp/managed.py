@@ -152,6 +152,15 @@ class ManagedServer(BaseModel):
     icon_url: str | None = None
     icon_dark_url: str | None = None
 
+    connection_slug: str | None = None
+    """The Agent Auth connection the server's credential lives in; servers sharing one
+    connect once. None when it needs no credential, or LMT predates connection slugs."""
+    credential_status: str | None = None
+    """LMT's own word for the caller's credential: connected, needs_connect,
+    needs_reconnect or unavailable."""
+    credential_source: Literal["workspace", "caller", "none"] | None = None
+    upstream_url: str | None = None
+
     @classmethod
     def from_lmt(cls, item: object) -> ManagedServer | None:
         if not isinstance(item, dict):
@@ -162,6 +171,9 @@ class ManagedServer(BaseModel):
         connection = item.get("connection")
         kind = connection.get("type") if isinstance(connection, dict) else None
         icon_url, icon_dark_url = item.get("icon_url"), item.get("icon_dark_url")
+        slug = connection.get("slug") if isinstance(connection, dict) else None
+        status, source = item.get("credential_status"), item.get("credential_source")
+        upstream_url = item.get("upstream_url")
         return cls(
             id=server_id,
             name=name,
@@ -172,6 +184,10 @@ class ManagedServer(BaseModel):
             personal=item.get("scope") == "personal",
             icon_url=icon_url if isinstance(icon_url, str) else None,
             icon_dark_url=icon_dark_url if isinstance(icon_dark_url, str) else None,
+            connection_slug=slug if isinstance(slug, str) and slug else None,
+            credential_status=status if isinstance(status, str) and status else None,
+            credential_source=source if source in ("workspace", "caller", "none") else None,
+            upstream_url=upstream_url if isinstance(upstream_url, str) and upstream_url else None,
         )
 
     @property
@@ -469,10 +485,13 @@ class ManagedTools(ABC):
             }
         )
 
-    async def kit_servers(self, *, fresh: bool = False) -> list[ManagedServer]:
+    async def kit_servers(
+        self, *, fresh: bool = False, with_hidden: bool = False
+    ) -> list[ManagedServer]:
         """The servers whose tools the caller's runs load, the kit's and their own, with
         the caller's state of each; ``fresh`` asks LangSmith now rather than take the
-        cached copy."""
+        cached copy, and ``with_hidden`` keeps the built-ins left out of the caller's kit
+        (``hidden_builtins``)."""
         linked: set[str] | None = None
         if not self.built_per_caller:
             cached = await self._cached("kit", fresh=fresh)
@@ -480,7 +499,7 @@ class ManagedTools(ABC):
         return [
             server
             for server in await self.servers(fresh=fresh)
-            if server.id not in self.hidden_builtins
+            if (with_hidden or server.id not in self.hidden_builtins)
             and (linked is None or server.id in linked or self._loads_own(server))
         ]
 

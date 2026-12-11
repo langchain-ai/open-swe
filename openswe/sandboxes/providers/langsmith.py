@@ -39,7 +39,7 @@ from runtime_api.sandbox_setup import GitIdentity
 
 from openswe.config import ENV
 from openswe.sandboxes.cloud_identity import federated_cloud
-from openswe.sandboxes.configuration import ExecutionConfiguration
+from openswe.sandboxes.configuration import ExecutionConfiguration, SandboxIdleTTL
 from openswe.sandboxes.paths import WORKSPACE_DIR, forget_work_dir, remember_work_dir
 from openswe.sandboxes.providers.langsmith_api import SandboxAPI
 from openswe.sandboxes.providers.registry import SandboxGoneError
@@ -60,7 +60,6 @@ else:
 DEFAULT_SNAPSHOT_FS_CAPACITY_BYTES = 128 * 1024**3
 DEFAULT_SANDBOX_VCPUS = 4
 DEFAULT_SANDBOX_MEM_BYTES = 16 * 1024**3
-DEFAULT_SANDBOX_IDLE_TTL_SECONDS = 2 * 60 * 60  # 2 hours
 # 0: LangSmith keeps a stopped sandbox until Robin deletes it, when its thread is deleted or
 # its pull request closes (``ThreadSandbox``).
 DEFAULT_SANDBOX_DELETE_AFTER_STOP_SECONDS = 0
@@ -125,9 +124,7 @@ def _get_sandbox_snapshot_config() -> tuple[int, int, int, int, int]:
     )
     vcpus = _parse_optional_int("DEFAULT_SANDBOX_VCPUS", DEFAULT_SANDBOX_VCPUS)
     mem_bytes = _parse_optional_int("DEFAULT_SANDBOX_MEM_BYTES", DEFAULT_SANDBOX_MEM_BYTES)
-    idle_ttl_seconds = _parse_optional_int(
-        "DEFAULT_SANDBOX_IDLE_TTL_SECONDS", DEFAULT_SANDBOX_IDLE_TTL_SECONDS
-    )
+    idle_ttl_seconds = SandboxIdleTTL.seconds()
     delete_after_stop_seconds = _parse_optional_int(
         "DEFAULT_SANDBOX_DELETE_AFTER_STOP_SECONDS",
         DEFAULT_SANDBOX_DELETE_AFTER_STOP_SECONDS,

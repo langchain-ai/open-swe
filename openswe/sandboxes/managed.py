@@ -26,6 +26,7 @@ import httpx2
 from pydantic import BaseModel, Field, JsonValue, ValidationError
 
 from openswe.config import ENV
+from openswe.connections.sandbox_use import ThreadConnections
 from openswe.github.sandbox_budget import SandboxGitHubBudget
 from openswe.sandboxes.errors import SandboxDeletedError, SandboxUnreachableError
 from openswe.sandboxes.lifecycle import (
@@ -173,12 +174,18 @@ class ManagedSandbox(BaseModel):
         ):
             sandbox_metadata = await get_sandbox_metadata(thread_id)
             sandbox_id = None
-        config, reaches_github, metered = await asyncio.gather(
+        config, reaches_github, metered, connections = await asyncio.gather(
             SandboxCreateConfig.for_thread(sandbox_metadata, thread_id=sandbox_thread),
             SandboxCredentialPolicy.reaches_github(sandbox_thread, sandbox_metadata),
             SandboxGitHubBudget.meters(),
+            ThreadConnections.for_sandbox(sandbox_metadata),
         )
-        env_vars = SandboxProxyCallback.env_vars(github=reaches_github)
+        env_vars = SandboxProxyCallback.env_vars(
+            github=reaches_github,
+            connections=connections,
+            # The base config's cloud identity: a live sandbox's own is read with this env.
+            cloud_rules=(config.proxy_config or {}).get("rules"),
+        )
         if not isinstance(sandbox_id, str):
             # MDA creates it with this config, the workspace's cloud identity rules in it.
             replaced = owner is None and isinstance(sandbox_metadata.get(SANDBOX_REPLACED_KEY), str)
@@ -188,7 +195,9 @@ class ManagedSandbox(BaseModel):
                 recreate_if_missing=replaced,
                 bind_after_prepare=bind_after_prepare,
                 proxy_config=SandboxProxyCallback.proxy_config(
-                    config.proxy_config, metered=metered
+                    config.proxy_config,
+                    metered=metered,
+                    connections=connections,
                 ),
                 env_vars=env_vars,
             )
@@ -219,6 +228,7 @@ class ManagedSandbox(BaseModel):
             config.proxy_config,
             federated_rules=federated,
             metered=metered,
+            connections=connections,
         )
         return cls(
             create=await recreation,

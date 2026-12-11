@@ -2111,6 +2111,119 @@
         "title": "CommitBody",
         "type": "object"
       },
+      "ConnectionRow": {
+        "description": "One connection, with every server that runs on its credential.",
+        "properties": {
+          "icon_dark_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Icon Dark Url"
+          },
+          "icon_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Icon Url"
+          },
+          "kind": {
+            "enum": [
+              "none",
+              "oauth",
+              "secret"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "sandbox": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SandboxUse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "servers": {
+            "items": {
+              "$ref": "#/components/schemas/ManagedServer"
+            },
+            "title": "Servers",
+            "type": "array"
+          },
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "connected",
+              "needs_connect",
+              "expired"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "suggested_hosts": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Suggested Hosts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "slug",
+          "name",
+          "kind",
+          "status",
+          "servers"
+        ],
+        "title": "ConnectionRow",
+        "type": "object"
+      },
+      "ConnectionsView": {
+        "properties": {
+          "configured": {
+            "title": "Configured",
+            "type": "boolean"
+          },
+          "connections": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ConnectionRow"
+            },
+            "title": "Connections",
+            "type": "array"
+          },
+          "langsmith_connected": {
+            "default": false,
+            "title": "Langsmith Connected",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "configured"
+        ],
+        "title": "ConnectionsView",
+        "type": "object"
+      },
       "Conversation": {
         "properties": {
           "items": {
@@ -4335,6 +4448,44 @@
             "title": "Connected",
             "type": "boolean"
           },
+          "connection_slug": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connection Slug"
+          },
+          "credential_source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "workspace",
+                  "caller",
+                  "none"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential Source"
+          },
+          "credential_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential Status"
+          },
           "enabled": {
             "default": true,
             "title": "Enabled",
@@ -4383,6 +4534,17 @@
             "default": false,
             "title": "Personal",
             "type": "boolean"
+          },
+          "upstream_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upstream Url"
           }
         },
         "required": [
@@ -8398,6 +8560,80 @@
         "title": "RunResultView",
         "type": "object"
       },
+      "SandboxToggle": {
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "hosts": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hosts"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "SandboxToggle",
+        "type": "object"
+      },
+      "SandboxUse": {
+        "properties": {
+          "builtin": {
+            "title": "Builtin",
+            "type": "boolean"
+          },
+          "eligible": {
+            "title": "Eligible",
+            "type": "boolean"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "hosts": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Hosts",
+            "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "hosts",
+          "builtin",
+          "enabled",
+          "eligible"
+        ],
+        "title": "SandboxUse",
+        "type": "object"
+      },
       "ScheduleCreateBody": {
         "properties": {
           "admin_thread": {
@@ -11421,6 +11657,97 @@
         ]
       }
     },
+    "/dashboard/api/admin/bot-connections": {
+      "get": {
+        "operationId": "api_bot_connections_dashboard_api_admin_bot_connections_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionsView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "DashboardSession": []
+          }
+        ],
+        "summary": "Api Bot Connections",
+        "tags": [
+          "dashboard"
+        ]
+      }
+    },
+    "/dashboard/api/admin/bot-connections/{slug}/sandbox": {
+      "put": {
+        "operationId": "api_set_bot_connection_sandbox_dashboard_api_admin_bot_connections__slug__sandbox_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "title": "Slug",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SandboxToggle"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConnectionRow"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Api Set Bot Connection Sandbox Dashboard Api Admin Bot Connections  Slug  Sandbox Put"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "DashboardSession": []
+          }
+        ],
+        "summary": "Api Set Bot Connection Sandbox",
+        "tags": [
+          "dashboard"
+        ]
+      }
+    },
     "/dashboard/api/admin/event-log/search": {
       "get": {
         "operationId": "api_search_event_log_dashboard_api_admin_event_log_search_get",
@@ -14336,6 +14663,97 @@
         "tags": [
           "dashboard",
           "merge-queue"
+        ]
+      }
+    },
+    "/dashboard/api/my-connections": {
+      "get": {
+        "operationId": "api_my_connections_dashboard_api_my_connections_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionsView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "DashboardSession": []
+          }
+        ],
+        "summary": "Api My Connections",
+        "tags": [
+          "dashboard"
+        ]
+      }
+    },
+    "/dashboard/api/my-connections/{slug}/sandbox": {
+      "put": {
+        "operationId": "api_set_my_connection_sandbox_dashboard_api_my_connections__slug__sandbox_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "title": "Slug",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SandboxToggle"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConnectionRow"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Api Set My Connection Sandbox Dashboard Api My Connections  Slug  Sandbox Put"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "DashboardSession": []
+          }
+        ],
+        "summary": "Api Set My Connection Sandbox",
+        "tags": [
+          "dashboard"
         ]
       }
     },

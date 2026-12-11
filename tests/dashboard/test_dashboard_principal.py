@@ -61,6 +61,7 @@ def test_a_langsmith_only_session_can_play_trace_flight_but_not_reach_github_fea
         }
     )
     principal.authorize_path("/dashboard/api/trace-flight/runs", "POST")
+    principal.authorize_path("/dashboard/api/my-connections", "GET")
     for method in ("GET", "HEAD"):
         principal.authorize_path("/dashboard/api/analytics/gateway-spend", method)
         principal.authorize_path("/dashboard/api/routing", method)
