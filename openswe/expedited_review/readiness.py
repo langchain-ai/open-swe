@@ -112,6 +112,7 @@ class Readiness:
         )
         if required is None:
             return None
+        checks = await checks.with_required_apps(pull.repo, head_sha, required, fresh=fresh)
         threads = await pull.unresolved_threads()
         reviews = await or_none(pull.reviews())
         mergeability = await pull.mergeability()
@@ -156,6 +157,10 @@ class Readiness:
             )
             if required is None:
                 return None
+            checks = await checks.with_required_apps(pull.repo, head_sha, required, fresh=fresh)
+            snapshot.check_state = checks.state
+            snapshot.failing_checks = sorted({failure.name for failure in checks.failures})
+            snapshot.checks_finished_at = _checks_finished_at(checks.runs, checks.statuses)
             snapshot.failing_required_checks = _failing_required(checks, required)
             snapshot.unreported_required_checks = checks.unreported(required)
         return cls(snapshot=snapshot, blockers=readiness_blockers(snapshot))

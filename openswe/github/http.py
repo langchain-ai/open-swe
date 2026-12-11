@@ -206,6 +206,11 @@ class GraphqlCheckApp(GraphqlNode):
         return {"id": self.database_id, "slug": self.slug}
 
 
+# Only GitHub Actions reports a check suite with a workflow run, so such a suite whose
+# app GitHub withheld is still Actions'.
+_ACTIONS_APP = GraphqlCheckApp.model_validate({"databaseId": 15368, "slug": "github-actions"})
+
+
 class _CIWorkflow(GraphqlNode):
     database_id: int
 
@@ -228,8 +233,10 @@ class _CICheckSuites(GraphqlNode):
 
     @property
     def gap(self) -> str | None:
-        """What keeps a run or its app unknown, so app-pinned checks can't be matched;
-        ``None`` when every one is known."""
+        """What keeps a run unknown, so only REST can list it; ``None`` when every run is
+        known. A run whose app GitHub withheld is known, as of an unknown app; a reader
+        whose required check is pinned to an app rereads it over REST
+        (``CommitChecks.with_required_apps``)."""
         if self.page_info.has_next_page:
             return "more_suites"
         for suite in self.nodes:
@@ -239,8 +246,6 @@ class _CICheckSuites(GraphqlNode):
                 return "more_runs"
             if None in suite.check_runs.nodes:
                 return "withheld_run"
-            if suite.app is None and suite.check_runs.nodes:
-                return "withheld_app"
         return None
 
 
@@ -909,7 +914,7 @@ class CommitCI:
         runs: list[dict[str, Any]] = []
         workflows: dict[int, tuple[int, str]] = {}
         for suite in filter(None, suites.nodes):
-            app = suite.app or GraphqlCheckApp()
+            app = suite.app or (_ACTIONS_APP if suite.workflow_run else GraphqlCheckApp())
             if suite.workflow_run is not None:
                 workflows[suite.database_id] = (
                     suite.workflow_run.workflow.database_id,

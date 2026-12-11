@@ -163,6 +163,26 @@ class CommitChecks:
     def unreported(self, required: set[RequiredCheck]) -> list[str]:
         return unreported_required_checks(required, self.runs, self.statuses)
 
+    def hide_required_apps(self, required: set[RequiredCheck]) -> bool:
+        """Whether a run named for an app-pinned required check names no app: GitHub hid
+        it from GraphQL, and only REST says whether it is the pinned one."""
+        hidden = {
+            run.get("name")
+            for run in self.runs
+            if not isinstance(app := run.get("app"), dict) or app.get("id") is None
+        }
+        return any(check.app_id is not None and check.name in hidden for check in required)
+
+    async def with_required_apps(
+        self, repo: RepoClient, sha: str, required: set[RequiredCheck], *, fresh: bool = False
+    ) -> CommitChecks:
+        """These checks, reread over REST when they ``hide_required_apps``; ``fresh`` is
+        as for ``RepoClient.commit_ci_over_rest``."""
+        if not self.hide_required_apps(required):
+            return self
+        result = await read_result(repo.commit_ci_over_rest(sha, fresh=fresh))
+        return self if result.value is None else CommitChecks.of(result.value)
+
 
 # Every required (name, app_id) pair, and the rule types that can't map to check names.
 type _RequiredChecksRead = tuple[list[tuple[str, int | None]], list[str]]

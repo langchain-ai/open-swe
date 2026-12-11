@@ -949,6 +949,29 @@ async def test_a_check_required_since_the_cache_filled_holds_the_ready_wakeup(
     dispatch.assert_awaited_once()
 
 
+async def test_a_rest_reread_still_running_holds_the_ready_wakeup(
+    registry_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _start_watch()
+    monkeypatch.setattr(HumanReviewRequest, "active_for", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        github_app, "get_github_app_installation_token", AsyncMock(return_value="t")
+    )
+    pinned = {RequiredCheck("Corridor Review", 1177339)}
+    monkeypatch.setattr(RequiredCheck, "for_branch", AsyncMock(return_value=pinned))
+    hidden = {**_check_run(1, "Corridor Review", "success"), "app": {"id": None}}
+    monkeypatch.setattr(PullRequestClient, "ci", _ci([hidden]))
+    rerun = {**_check_run(2, "Corridor Review", None), "app": {"id": 1177339}}
+    monkeypatch.setattr(
+        RepoClient, "commit_ci_over_rest", AsyncMock(return_value=CommitCI([rerun], []))
+    )
+    dispatch = AsyncMock(return_value={"run_id": "run-1"})
+    monkeypatch.setattr(baby_sit, "dispatch_agent_run", dispatch)
+
+    assert await baby_sit.evaluate_watch("acme/repo#7") == "pending"
+    dispatch.assert_not_awaited()
+
+
 async def test_queue_removal_wakes_a_green_watch_once_and_follows_the_repair(
     registry_db: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:

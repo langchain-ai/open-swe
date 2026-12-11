@@ -765,7 +765,9 @@ async def _evaluate_pull(watch: BabySitWatch, pull: PullRequestClient, *, fresh:
                 if checks.state == "success" and ci.base_ref
                 else None
             )
-            if required is None or checks.unreported(required):
+            if required is not None:
+                checks = await checks.with_required_apps(pull.repo, head_sha, required, fresh=fresh)
+            if required is None or checks.state != "success" or checks.unreported(required):
                 watch.ready_head_sha = ""
         return await watch.recover_dequeue(removal)
     if watch.idle():
@@ -792,7 +794,8 @@ async def _evaluate_pull(watch: BabySitWatch, pull: PullRequestClient, *, fresh:
         required = await RequiredCheck.for_branch(pull.repo, ci.base_ref, recent=True)
         if required is None:
             return await _record_evaluation_error(watch, "required checks unavailable")
-        if checks.unreported(required):
+        checks = await checks.with_required_apps(pull.repo, ci.head_sha, required, fresh=fresh)
+        if checks.state != "success" or checks.unreported(required):
             if removal:
                 watch.ready_head_sha = ""
             await WATCHES.save(watch)
@@ -803,7 +806,8 @@ async def _evaluate_pull(watch: BabySitWatch, pull: PullRequestClient, *, fresh:
             required = await RequiredCheck.for_branch(pull.repo, ci.base_ref)
             if required is None:
                 return await _record_evaluation_error(watch, "required checks unavailable")
-            if checks.unreported(required):
+            checks = await checks.with_required_apps(pull.repo, ci.head_sha, required, fresh=fresh)
+            if checks.state != "success" or checks.unreported(required):
                 await WATCHES.save(watch)
                 return "pending"
         return await _finish_ready(watch, removal=removal)

@@ -1,7 +1,7 @@
 """Unit tests for GitHub CI read helpers used by the auto-fix flow."""
 
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx2
 import pytest
@@ -332,7 +332,6 @@ async def test_ci_reads_keep_checks_when_github_withholds_suite_fields(
     sha = "a" * 40
     commit = _withheld_commit(sha, field, empty_suite=empty_suite)
     indices = (2,) if empty_suite else (0, 1)
-    needs_rest = field == "app" and not empty_suite
     answers = {
         "query CommitCI(": {
             "data": {"repository": {"object": commit}},
@@ -388,7 +387,8 @@ async def test_ci_reads_keep_checks_when_github_withholds_suite_fields(
 
     pinned = github_ci.RequiredCheck("tests", 15368)
     for ci in (commit_ci, pull_ci.checks):
-        expected = [(20, "success")] if empty_suite else [(10, "failure"), (20, "success")]
+        # A suite with a workflow run is Actions', so its reruns supersede as over REST.
+        expected = [(20, "success")] if field == "app" else [(10, "failure"), (20, "success")]
         assert [(run["id"], run["conclusion"]) for run in ci.runs] == expected
         assert [status["context"] for status in ci.statuses] == ["deploy"]
         assert pinned.reported_by(ci.runs, ci.statuses)
@@ -400,8 +400,23 @@ async def test_ci_reads_keep_checks_when_github_withholds_suite_fields(
             (10, "failure"),
             (20, "success"),
         ]
-    graphql_reads = urls.count(github_http.GITHUB_GRAPHQL)
-    assert graphql_reads == 3 and (len(urls) > graphql_reads) == needs_rest
+    assert urls == [github_http.GITHUB_GRAPHQL] * 3
+
+
+async def test_required_checks_pinned_to_a_withheld_app_are_reread_over_rest() -> None:
+    hidden = {"id": 30, "name": "Corridor Review", "status": "completed", "app": {"id": None}}
+    shown = {**hidden, "conclusion": "success", "app": {"id": 1177339, "slug": "corridor"}}
+    checks = github_ci.CommitChecks(runs=[{**hidden, "conclusion": "success"}], statuses=[])
+    repo = MagicMock()
+    repo.commit_ci_over_rest = AsyncMock(return_value=github_http.CommitCI([shown], []))
+    pinned = {github_ci.RequiredCheck("Corridor Review", 1177339)}
+
+    assert checks.unreported(pinned) == ["Corridor Review"]
+    assert (await checks.with_required_apps(repo, "a" * 40, pinned)).unreported(pinned) == []
+    # A check any app may report counts the run as GraphQL read it.
+    anyone = {github_ci.RequiredCheck("Corridor Review", None)}
+    assert await checks.with_required_apps(repo, "a" * 40, anyone) is checks
+    repo.commit_ci_over_rest.assert_awaited_once_with("a" * 40, fresh=False)
 
 
 async def test_commit_ci_raises_graphql_errors_outside_workflow_runs(

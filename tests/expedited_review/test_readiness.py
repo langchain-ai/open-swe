@@ -334,3 +334,41 @@ async def test_assess_rereads_cached_required_checks_before_they_alone_block(
         assert result.ready
     else:
         assert "checks are still running" in result.blockers
+
+
+async def test_assess_takes_check_state_from_the_rest_reread_of_current_rules() -> None:
+    async def for_branch(*_args: object, recent: bool = False, **_kwargs: object):
+        return {RequiredCheck("legacy-ci")} if recent else {RequiredCheck("Corridor Review", 1)}
+
+    hidden = {"name": "Corridor Review", "status": "completed", "conclusion": "success"}
+    rerun = {"name": "Corridor Review", "status": "in_progress", "app": {"id": 1}}
+    with (
+        patch.object(
+            PullRequestClient,
+            "pull",
+            AsyncMock(
+                return_value={
+                    "state": "open",
+                    "head": {"sha": "newsha"},
+                    "base": {"ref": "main"},
+                    "user": {"login": "ada"},
+                    "mergeable": True,
+                    "mergeable_state": "clean",
+                }
+            ),
+        ),
+        patch.object(RepoClient, "commit_ci", AsyncMock(return_value=CommitCI([hidden], []))),
+        patch.object(
+            RepoClient, "commit_ci_over_rest", AsyncMock(return_value=CommitCI([rerun], []))
+        ),
+        patch.object(RequiredCheck, "for_branch", AsyncMock(side_effect=for_branch)),
+        patch.object(PullRequestClient, "unresolved_threads", AsyncMock(return_value=[])),
+        patch.object(PullRequestClient, "reviews", AsyncMock(return_value=[])),
+        patch.object(PullRequestClient, "mergeability", AsyncMock(return_value=None)),
+    ):
+        result = await Readiness.assess(
+            GitHubClient(MagicMock()).repo("lc", "repo").pull_request(7)
+        )
+
+    assert result is not None
+    assert result.blockers == ["checks are still running"]
