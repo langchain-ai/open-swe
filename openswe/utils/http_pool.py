@@ -13,6 +13,7 @@ import asyncio
 import weakref
 
 import aiohttp
+import httpx
 import httpx2
 
 # httpx2 drops idle connections after 5 s; an agent's calls to the same host are
@@ -28,6 +29,10 @@ _LIMITS = httpx2.Limits(
 # the loop that opened it.
 _POOLS: weakref.WeakKeyDictionary[
     asyncio.AbstractEventLoop, dict[tuple[str, str | None], httpx2.AsyncHTTPTransport]
+] = weakref.WeakKeyDictionary()
+# The LangGraph SDK only speaks httpx, whose transports are not httpx2's.
+_HTTPX_POOLS: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[tuple[str, str | None], httpx.AsyncHTTPTransport]
 ] = weakref.WeakKeyDictionary()
 # The Slack SDK only speaks aiohttp, whose sessions draw from a connector instead.
 _CONNECTORS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, aiohttp.TCPConnector] = (
@@ -63,6 +68,39 @@ def pooled_transport(
     return _PooledTransport(name, limits, proxy)
 
 
+class _PooledHttpxTransport(httpx.AsyncBaseTransport):
+    def __init__(self, name: str, proxy: str | None) -> None:
+        self.name = name
+        self.proxy = proxy
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        pools = _HTTPX_POOLS.setdefault(asyncio.get_running_loop(), {})
+        key = (self.name, self.proxy)
+        pool = pools.get(key)
+        if pool is None:
+            pool = pools[key] = httpx.AsyncHTTPTransport(  # httpx-sdk: LangGraph SDK clients' pool
+                limits=httpx.Limits(
+                    max_connections=_MAX_CONNECTIONS,
+                    max_keepalive_connections=50,
+                    keepalive_expiry=KEEPALIVE_SECONDS,
+                ),
+                proxy=self.proxy,
+                # As the LangGraph SDK's own transport retries a failed connect.
+                retries=5,
+            )
+        return await pool.handle_async_request(request)
+
+    async def aclose(self) -> None:
+        return None
+
+
+def pooled_httpx_transport(
+    name: str = "default", *, proxy: str | None = None
+) -> httpx.AsyncBaseTransport:
+    """:func:`pooled_transport` for an ``httpx`` client, such as a LangGraph SDK client's."""
+    return _PooledHttpxTransport(name, proxy)
+
+
 def pooled_connector() -> aiohttp.TCPConnector:
     """The connector for a per-call aiohttp session; pass ``connector_owner=False`` with it."""
     loop = asyncio.get_running_loop()
@@ -79,5 +117,7 @@ async def close_pool() -> None:
     loop = asyncio.get_running_loop()
     for pool in _POOLS.pop(loop, {}).values():
         await pool.aclose()
+    for httpx_pool in _HTTPX_POOLS.pop(loop, {}).values():
+        await httpx_pool.aclose()
     if (connector := _CONNECTORS.pop(loop, None)) is not None:
         await connector.close()

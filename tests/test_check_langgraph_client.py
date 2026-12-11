@@ -67,6 +67,16 @@ class LangGraphClientCheckTests(unittest.TestCase):
             [f"openswe/example.py:{line}: {REASON}" for line in (41, 52, 62, 72, 85)],
         )
 
+    def test_allows_an_explained_exception_but_not_a_bare_marker(self):
+        diff = """diff --git a/openswe/example.py b/openswe/example.py
+--- a/openswe/example.py
++++ b/openswe/example.py
+@@ -0,0 +1,2 @@
++return LangGraphClient(http)  # langgraph-client: MDA writes on pooled connections
++return LangGraphClient(http)  # langgraph-client:
+"""
+        self.assertEqual(violations(diff.splitlines()), [f"openswe/example.py:2: {REASON}"])
+
     def test_allows_sdk_imports_that_are_not_the_client(self):
         diff = """diff --git a/openswe/example.py b/openswe/example.py
 --- a/openswe/example.py

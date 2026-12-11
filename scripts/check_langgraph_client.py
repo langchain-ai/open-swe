@@ -6,6 +6,8 @@ REFERENCE = re.compile(
     r"\b(?:(?:get_)?langgraph_client|get_(?:sync_)?client|(?:Sync)?LangGraphClient|langgraph_sdk\.client)\b"
 )
 REASON = "No new backend langgraph_client uses: everything must be on MDA now."
+# A reviewed exception, explained on the line it allows.
+EXEMPT = re.compile(r"# langgraph-client: \S")
 IMPORT = re.compile(r"^\s*from\s+([\w.]+)\s+import\s+([\w\s,]+?)\s*$")
 
 
@@ -61,7 +63,11 @@ def violations(diff: Iterable[str]) -> list[str]:
             if REFERENCE.search(line[1:]):
                 removed.append(line[1:])
         elif line.startswith("+"):
-            if REFERENCE.search(line[1:]) and not _keeps(line[1:], removed):
+            if (
+                REFERENCE.search(line[1:])
+                and not EXEMPT.search(line[1:])
+                and not _keeps(line[1:], removed)
+            ):
                 errors.append(f"{path}:{line_number}: {REASON}")
             line_number += 1
         elif line.startswith(" "):

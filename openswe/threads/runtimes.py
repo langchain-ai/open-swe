@@ -25,7 +25,9 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Literal, Self, cast
 from urllib.request import getproxies, proxy_bypass
 
+import httpx
 import httpx2
+import langgraph_sdk
 from langgraph_sdk import get_client
 from langgraph_sdk.client import LangGraphClient
 from langgraph_sdk.errors import NotFoundError
@@ -71,7 +73,7 @@ from openswe.trace_metadata import (
     RunOrigin,
     TraceVisibility,
 )
-from openswe.utils.http_pool import KEEPALIVE_SECONDS, pooled_transport
+from openswe.utils.http_pool import KEEPALIVE_SECONDS, pooled_httpx_transport, pooled_transport
 from openswe.utils.langsmith import resolve_project_id_by_name, resolve_tenant_id
 from openswe.utils.startup_trace import apm_span
 from openswe.utils.timing import phase
@@ -432,18 +434,6 @@ class MdaRuntime:
         headers = dict(extra)
         if api_key := mda_runtime_api_key():
             headers["x-api-key"] = api_key
-        url = httpx2.URL(self.url)
-        proxies = getproxies()
-        proxy = (
-            None
-            if proxy_bypass(url.netloc.decode())
-            or any(
-                url.host.lower().endswith(host.strip()[1:].lower())
-                for host in proxies.get("no", "").split(",")
-                if host.strip().startswith("*.")
-            )
-            else proxies.get(url.scheme, proxies.get("all"))
-        )
         return httpx2.AsyncClient(
             base_url=self.url,
             headers=headers,
@@ -453,9 +443,22 @@ class MdaRuntime:
                 limits=httpx2.Limits(
                     max_connections=max_connections, keepalive_expiry=KEEPALIVE_SECONDS
                 ),
-                proxy=proxy,
+                proxy=self._proxy(),
             ),
         )
+
+    def _proxy(self) -> str | None:
+        """The proxy the environment names for MDA's URL; a client given its own transport
+        reads none from the environment."""
+        url = httpx2.URL(self.url)
+        proxies = getproxies()
+        if proxy_bypass(url.netloc.decode()) or any(
+            url.host.lower().endswith(host.strip()[1:].lower())
+            for host in proxies.get("no", "").split(",")
+            if host.strip().startswith("*.")
+        ):
+            return None
+        return proxies.get(url.scheme, proxies.get("all"))
 
     @property
     def http(self) -> httpx2.AsyncClient:
@@ -492,8 +495,24 @@ class MdaRuntime:
         )
 
     def sdk(self) -> LangGraphClient:
-        """For writes, scoped to the threads the backend owns."""
-        return get_client(url=self.url, api_key=mda_runtime_api_key())
+        """For writes, scoped to the threads the backend owns.
+
+        Its connections come from the running loop's pool, as :attr:`http`'s do, so a
+        write reuses a warm connection to MDA rather than opening one, as a client that
+        brings its own pool would.
+        """
+        headers = {"User-Agent": f"langgraph-sdk-py/{langgraph_sdk.__version__}"}
+        if api_key := mda_runtime_api_key():
+            headers["x-api-key"] = api_key
+        return LangGraphClient(  # langgraph-client: MDA writes on the loop's pooled connections
+            httpx.AsyncClient(  # httpx-sdk: the LangGraph SDK takes only an httpx client
+                base_url=self.url,
+                headers=headers,
+                # The SDK's default timeouts.
+                timeout=httpx.Timeout(connect=5, read=300, write=300, pool=5),
+                transport=pooled_httpx_transport("mda-sdk", proxy=self._proxy()),
+            )
+        )
 
     async def channel_write(self, thread_id: str, *, user_id: str | None = None) -> ChannelWrite:
         """What lets the backend start, answer and stop runs on a thread an MDA channel owns.

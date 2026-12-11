@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import httpx
 import httpx2
 import pytest
+from httpcore._async import http11 as httpx_http11
 from httpcore2._async import http11
 from pydantic import JsonValue
 
@@ -388,11 +389,11 @@ async def test_mda_pools_reuse_isolated_connections_until_shutdown(
             await writer.wait_closed()
             closed.put_nowait(None)
 
-    # httpx2's connections measure their idle time by this clock.
+    # httpx2's and the SDK's httpx connections measure their idle time by this clock.
     idle = SimpleNamespace(seconds=0.0)
-    monkeypatch.setattr(
-        http11, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + idle.seconds)
-    )
+    clock = SimpleNamespace(monotonic=lambda: time.monotonic() + idle.seconds)
+    monkeypatch.setattr(http11, "time", clock)
+    monkeypatch.setattr(httpx_http11, "time", clock)
 
     async with await asyncio.start_server(serve, "127.0.0.1", 0) as server:
         runtime = runtimes.MdaRuntime(f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}")
@@ -407,13 +408,15 @@ async def test_mda_pools_reuse_isolated_connections_until_shutdown(
                 async with runtime.stream_http as client:
                     async with client.stream("GET", "/") as response:
                         assert await response.aread() == b"{}"
-            assert accepted == 3
+                async with runtime.sdk().http.client as client:
+                    assert (await client.get("/")).status_code == 200
+            assert accepted == 4
             await close_pool()
-            for _ in range(3):
+            for _ in range(4):
                 await asyncio.wait_for(closed.get(), 2)
             async with runtime.http as client:
                 assert (await client.get("/")).status_code == 200
-            assert accepted == 4
+            assert accepted == 5
         finally:
             await close_pool()
             await asyncio.wait_for(closed.get(), 2)

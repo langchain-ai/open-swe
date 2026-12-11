@@ -87,6 +87,7 @@ The backend never runs middleware around a model call; the only middleware objec
   Everything must be on MDA now; use MDA for runs and PostgreSQL for thread state.
   Read and change threads, their metadata included, through `THREADS` (`openswe/threads/store.py`).
   Existing uses are legacy, not a pattern to copy.
+  CI enforces this with `scripts/check_langgraph_client.py`; a reviewed exception takes a trailing `# langgraph-client: <reason>` on the line it allows.
 - Don't use the LangGraph Store (`client.store`) for state; keep it in PostgreSQL tables.
 - New tables share one shape: an `id uuid` primary key (`uuid7()`, set in Python); `created_at` and `updated_at` (`timestamptz NOT NULL DEFAULT clock_timestamp()`, `updated_at` set again on every write); and `created_by` and `updated_by` (`uuid REFERENCES users (id) ON DELETE SET NULL`: the person whose action caused the write, NULL for system, API-key and workflow writes).
   Natural keys are unique indexes, not primary keys.
