@@ -198,7 +198,9 @@ Bundled skills live in `mda/skills/` at `/skills/`.
 Organization skills use `-/<prefix>` at `/organization-skills/`; personal skills use `-/<prefix>-user-<users.id UUID>` at `/my-skills/`.
 The prefix is `robin-skills` in production and `robin-skills-<OPENSWE_ENV>` elsewhere (`robin-skills-staging`, `robin-skills-preview`, `robin-skills-local`), because Robin's environments share one LangSmith workspace; `ROBIN_SKILLS_HUB_PREFIX` on the backend overrides it.
 The backend names each run's repositories in its `skills` answer, so the runtime needs no skill configuration of its own.
-Personal access is resolved from the saved owner-private thread each run, including bot DMs; shared threads, channels, automations and reviewers receive none.
+Personal access is resolved from the saved owner-private thread each run, including bot DMs.
+Private personal automations started by a schedule or **Run now** can read the creator's skills when the run acts as that creator.
+Shared threads, channels, event-triggered or system automations, and reviewers receive no personal skills.
 Runtime mounts deny mutation, take fresh snapshots each run and replace checkpointed discovery metadata.
 Discovery uses the same routed backends plus bundled `FilesystemBackend` files; native middleware handles disclosure and pinning.
 Sources are personal, organization, bundled (last matching name wins); the thread prompt stays after skills for caching.

@@ -216,3 +216,44 @@ async def test_personal_skills_require_saved_private_owner_every_run(
         metadata["visibility"] = "public"
         resumed = await RunSkillStores.for_run({"configurable": config})
         assert (await resumed.listed()).personal_repo is None
+
+
+async def test_creator_input_automation_can_read_its_owners_skills(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openswe.run_auth import RunAuth
+    from openswe.run_config import RunConfig
+    from openswe.skill_store.run_skills import RunSkillStores
+
+    owner = UUID(int=2)
+    cfg = RunConfig(
+        thread_id="automation",
+        source="schedule",
+        schedule_id="schedule",
+        invocation_id="kickoff",
+        automation_invocation_id="kickoff",
+        user_id=str(owner),
+    )
+    config = {"configurable": cfg.dump()}
+    metadata = {
+        "visibility": "private",
+        "owner_type": "user",
+        "source": "schedule",
+        "schedule_id": "schedule",
+        "owner_user_id": str(owner),
+        "automation_creator_user_id": str(owner),
+        "automation_input": "creator",
+    }
+    monkeypatch.setattr(
+        "openswe.skill_store.run_skills.read_thread", AsyncMock(return_value={"metadata": metadata})
+    )
+    auth = RunAuth.of(cfg, thread=metadata, run_metadata={"acting_user_id": str(owner)})
+    assert (await (await RunSkillStores.for_run(config)).listed()).personal_repo is None
+    with RunAuth.bind(auth):
+        assert (
+            await (await RunSkillStores.for_run(config)).listed()
+        ).personal_repo == HubSkills.repo(owner)
+        follow_up = {"configurable": {**cfg.dump(), "invocation_id": "follow-up"}}
+        assert (await (await RunSkillStores.for_run(follow_up)).listed()).personal_repo is None
+        metadata.pop("automation_input")
+        assert (await (await RunSkillStores.for_run(config)).listed()).personal_repo is None

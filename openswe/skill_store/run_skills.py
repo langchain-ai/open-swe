@@ -9,6 +9,7 @@ from runtime_api.skills import RunSkills
 
 from openswe.run_auth import RunAuth
 from openswe.run_config import RunConfig
+from openswe.sandboxes.personal_access import AUTOMATION_INPUT_KEY, CREATOR_INPUT
 from openswe.skill_store.store import HubSkills
 from openswe.source_context import SourceContext
 from openswe.trace_metadata import RunOrigin
@@ -23,13 +24,55 @@ class RunSkillStores:
     def __init__(self, owner: UUID | None) -> None:
         self.owner = owner
 
+    @staticmethod
+    def _automation_owner(cfg: RunConfig, metadata: Mapping[str, object]) -> UUID | None:
+        if (
+            cfg.source != "schedule"
+            or not cfg.schedule_id
+            or not cfg.automation_invocation_id
+            or cfg.automation_invocation_id != cfg.invocation_id
+            or metadata.get("schedule_id") != cfg.schedule_id
+            or metadata.get("source") != "schedule"
+            or metadata.get("owner_type") != "user"
+            or metadata.get(AUTOMATION_INPUT_KEY) != CREATOR_INPUT
+        ):
+            return None
+        auth = RunAuth.current(cfg)
+        if auth is None or auth.owner is None or (owner := auth.owner.user_id) is None:
+            return None
+        if not (
+            str(owner)
+            == auth.acting_user_id
+            == auth.person.user_id
+            == metadata.get("owner_user_id")
+            == metadata.get("automation_creator_user_id")
+        ):
+            return None
+        return owner
+
     @classmethod
     async def for_run(cls, config: Mapping[str, object]) -> Self:
         try:
             cfg = RunConfig.from_config(config)
+            if not cfg.thread_id:
+                return cls(None)
+            metadata = thread_metadata(await read_thread(cfg.thread_id))
+            slack = SourceContext.from_metadata(metadata).slack_thread
+            if (
+                metadata.get("visibility") != "private"
+                or metadata.get("owner_type") not in (None, "user")
+                or (slack is not None and not slack.is_dm)
+                or (cfg.slack_thread is not None and not cfg.slack_thread.is_dm)
+            ):
+                return cls(None)
             if (
                 cfg.unattended
-                or cfg.origin
+                or metadata.get("schedule_id")
+                or metadata.get("source") == "schedule"
+            ):
+                return cls(cls._automation_owner(cfg, metadata))
+            if (
+                cfg.origin
                 not in {
                     None,
                     RunOrigin.DASHBOARD,
@@ -49,18 +92,7 @@ class RunSkillStores:
                     "mcp",
                     "desktop",
                 }
-                or not cfg.thread_id
-            ):
-                return cls(None)
-            metadata = thread_metadata(await read_thread(cfg.thread_id))
-            slack = SourceContext.from_metadata(metadata).slack_thread
-            if (
-                metadata.get("visibility") != "private"
-                or metadata.get("owner_type") not in (None, "user")
-                or metadata.get("schedule_id")
-                or metadata.get("source") in {"schedule", "github", "linear", "incidents_agent"}
-                or (slack is not None and not slack.is_dm)
-                or (cfg.slack_thread is not None and not cfg.slack_thread.is_dm)
+                or metadata.get("source") in {"github", "linear", "incidents_agent"}
             ):
                 return cls(None)
             auth = RunAuth.of(cfg)
