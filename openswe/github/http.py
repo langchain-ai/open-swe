@@ -228,14 +228,13 @@ class _CICheckSuites(GraphqlNode):
 
     @property
     def complete(self) -> bool:
-        """Whether this one page holds every suite and run, none of them or their app
-        withheld: a required check can be pinned to the app that reports it."""
+        """Whether every run and its app are known, so app-pinned checks can be matched."""
         return not self.page_info.has_next_page and all(
             suite is not None
-            and suite.app is not None
             and suite.check_runs is not None
             and not suite.check_runs.page_info.has_next_page
             and None not in suite.check_runs.nodes
+            and (suite.app is not None or not suite.check_runs.nodes)
             for suite in self.nodes
         )
 

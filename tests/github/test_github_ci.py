@@ -221,13 +221,13 @@ def _suite(
     suite_id: int,
     runs: list[dict[str, object]],
     *,
-    slug: str = "github-actions",
+    slug: str | None = "github-actions",
     more: bool = False,
 ) -> dict[str, object]:
     actions = slug == "github-actions"
     return {
         "databaseId": suite_id,
-        "app": {"databaseId": 15368 if actions else 1, "slug": slug},
+        "app": {"databaseId": 15368 if actions else 1, "slug": slug} if slug else None,
         "workflowRun": {"event": "pull_request", "workflow": {"databaseId": 7}}
         if actions
         else None,
@@ -251,6 +251,7 @@ def test_commit_ci_reads_graphql_in_rest_terms_without_superseded_reruns() -> No
         _suite(1, [_graphql_run(10, "COMPLETED", "TIMED_OUT")]),
         _suite(2, [_graphql_run(20, "IN_PROGRESS", None)]),
         _suite(3, [_graphql_run(30, "COMPLETED", "SUCCESS")], slug="socket"),
+        _suite(4, [], slug=None),
     ]
     commit = {
         "oid": "a" * 40,
@@ -279,29 +280,36 @@ def test_commit_ci_reads_graphql_in_rest_terms_without_superseded_reruns() -> No
     ]
     assert github_ci.CommitChecks.of(ci).state == "failure"
 
-    suites.append(_suite(4, [], more=True))
+    suites[-1] = _suite(4, [], slug=None, more=True)
     assert github_http.CommitCI.from_graphql(commit) is None
 
 
-def _withheld_workflows(path: list[object], field: str = "workflowRun") -> list[dict[str, object]]:
-    """GitHub's errors for a token that reads Checks but not ``field`` of each suite."""
+def _withheld_fields(
+    path: list[object], field: str = "workflowRun", indices: tuple[int, ...] = (0, 1)
+) -> list[dict[str, object]]:
+    """GitHub's errors for a token that reads Checks but not a suite's ``field``."""
     return [
         {
             "type": "FORBIDDEN",
             "message": "Resource not accessible by integration",
             "path": [*path, "checkSuites", "nodes", index, field],
         }
-        for index in (0, 1)
+        for index in indices
     ]
 
 
-def _withheld_commit(sha: str, field: str = "workflowRun") -> dict[str, object]:
+def _withheld_commit(
+    sha: str, field: str = "workflowRun", *, empty_suite: bool = False
+) -> dict[str, object]:
     suites = [
         _suite(1, [_graphql_run(10, "COMPLETED", "FAILURE")]),
         _suite(2, [_graphql_run(20, "COMPLETED", "SUCCESS")]),
     ]
-    for suite in suites:
-        suite[field] = None
+    if empty_suite:
+        suites.append(_suite(3, [], slug=None))
+    else:
+        for suite in suites:
+            suite[field] = None
     return {
         "oid": sha,
         "status": {"contexts": [{"context": "deploy", "state": "SUCCESS", "targetUrl": None}]},
@@ -309,16 +317,20 @@ def _withheld_commit(sha: str, field: str = "workflowRun") -> dict[str, object]:
     }
 
 
-@pytest.mark.parametrize("field", ["workflowRun", "app"])
+@pytest.mark.parametrize(
+    ("field", "empty_suite"), [("workflowRun", False), ("app", False), ("app", True)]
+)
 async def test_ci_reads_keep_checks_when_github_withholds_suite_fields(
-    monkeypatch: pytest.MonkeyPatch, field: str
+    monkeypatch: pytest.MonkeyPatch, field: str, empty_suite: bool
 ) -> None:
     sha = "a" * 40
-    commit = _withheld_commit(sha, field)
+    commit = _withheld_commit(sha, field, empty_suite=empty_suite)
+    indices = (2,) if empty_suite else (0, 1)
+    needs_rest = field == "app" and not empty_suite
     answers = {
         "query CommitCI(": {
             "data": {"repository": {"object": commit}},
-            "errors": _withheld_workflows(["repository", "object"], field),
+            "errors": _withheld_fields(["repository", "object"], field, indices),
         },
         "query PullRequestCI(": {
             "data": {
@@ -332,8 +344,8 @@ async def test_ci_reads_keep_checks_when_github_withholds_suite_fields(
                     }
                 }
             },
-            "errors": _withheld_workflows(
-                ["repository", "pullRequest", "commits", "nodes", 0, "commit"], field
+            "errors": _withheld_fields(
+                ["repository", "pullRequest", "commits", "nodes", 0, "commit"], field, indices
             ),
         },
     }
@@ -370,14 +382,11 @@ async def test_ci_reads_keep_checks_when_github_withholds_suite_fields(
 
     pinned = github_ci.RequiredCheck("tests", 15368)
     for ci in (commit_ci, pull_ci.checks):
-        assert [(run["id"], run["conclusion"]) for run in ci.runs] == [
-            (10, "failure"),
-            (20, "success"),
-        ]
+        expected = [(20, "success")] if empty_suite else [(10, "failure"), (20, "success")]
+        assert [(run["id"], run["conclusion"]) for run in ci.runs] == expected
         assert [status["context"] for status in ci.statuses] == ["deploy"]
         assert pinned.reported_by(ci.runs, ci.statuses)
     if field == "workflowRun":
-        # Without workflow identities a failed redeploy could hide behind an earlier success.
         assert head.runs is None
     else:
         assert head.runs is not None
@@ -386,7 +395,7 @@ async def test_ci_reads_keep_checks_when_github_withholds_suite_fields(
             (20, "success"),
         ]
     graphql_reads = urls.count(github_http.GITHUB_GRAPHQL)
-    assert graphql_reads == 3 and (len(urls) > graphql_reads) == (field == "app")
+    assert graphql_reads == 3 and (len(urls) > graphql_reads) == needs_rest
 
 
 async def test_commit_ci_raises_graphql_errors_outside_workflow_runs(
@@ -394,7 +403,7 @@ async def test_commit_ci_raises_graphql_errors_outside_workflow_runs(
 ) -> None:
     sha = "a" * 40
     errors = [
-        *_withheld_workflows(["repository", "object"]),
+        *_withheld_fields(["repository", "object"]),
         {"type": "FORBIDDEN", "message": "denied", "path": ["repository", "object", "status"]},
     ]
 
