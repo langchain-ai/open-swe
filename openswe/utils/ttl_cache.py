@@ -67,6 +67,18 @@ async def cached[T](
         return value
 
 
+def get_cached(key: str) -> tuple[bool, object]:
+    entry = _CACHE.get(key)
+    if entry is not None:
+        try:
+            now = _now()
+        except RuntimeError:
+            return False, None
+        if entry[1] > now:
+            return True, entry[0]
+    return False, None
+
+
 def set_cached(key: str, value: object, ttl_seconds: float) -> None:
     try:
         expires_at = _now() + ttl_seconds

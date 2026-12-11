@@ -5,7 +5,9 @@ import {
 } from "@openswe/plugin-sdk"
 import { describe, expect, it } from "vitest"
 
+import { StoredCapture } from "./capture"
 import { Limiter } from "./limiter"
+import { PixelChange } from "./pixelChange"
 import { DesignQa } from "./queries"
 
 const REPOSITORY = "acme/web"
@@ -73,7 +75,7 @@ describe("DesignQa", () => {
     ])
     const qa = DesignQa.of(host({ captures }))
 
-    const { runs, latest } = await qa.repositoryCaptures(REPOSITORY)
+    const { runs, latest } = await qa.latestRunByPull(REPOSITORY)
 
     expect(latest.get(7)?.id).toBe(key(7, 2).split("/")[2])
     expect(runs.get(7)?.id).toBe(key(7, 1).split("/")[2])
@@ -142,7 +144,7 @@ describe("DesignQa", () => {
         ),
       })
     )
-    const found = await qa.repositoryCaptures(REPOSITORY)
+    const found = await qa.latestRunByPull(REPOSITORY)
     const pull: PullRequestSummary = {
       repository: REPOSITORY,
       number: 7,
@@ -154,9 +156,18 @@ describe("DesignQa", () => {
       updatedAt: null,
     }
     const numbers = [7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    const outcomes = await Promise.all(
+      numbers.map((number) => qa.latestOutcome(REPOSITORY, number))
+    )
     for (const pinned of [false, true]) {
-      const listed = numbers.flatMap((number) => {
-        const item = DesignQa.item({ ...pull, number }, found, null, pinned)
+      const listed = numbers.flatMap((number, index) => {
+        const item = DesignQa.item(
+          { ...pull, number },
+          found,
+          null,
+          pinned,
+          outcomes[index] ?? null
+        )
         return item ? [item] : []
       })
       expect(listed.map((item) => item.pull.number)).toEqual([14, 17, 18])
@@ -250,6 +261,161 @@ describe("DesignQa", () => {
     expect(most).toBeLessThanOrEqual(6)
     await expect(qa.currentPull("acme/web", 429)).rejects.toThrow(HostError)
     expect(await qa.currentPull("acme/web", 404)).toBeNull()
+  })
+
+  it("reads only a pull request's own outcomes and keeps its newest", async () => {
+    const queryCalls: Array<{ prefix?: string }> = []
+    const baseHost = host({
+      captures: {
+        [key(14, 1)]: {
+          status: "complete",
+          created_at: "2026-12-01T10:00:00Z",
+          report: {
+            scenarios: [{ before_url: "base.png", after_url: "pr.png" }],
+          },
+        },
+      },
+      review_outcomes: {
+        "pulls/14/a1": {
+          id: "a1",
+          status: "failed",
+          reason: "Older failure",
+          head_sha: "h1",
+          created_at: "2026-12-01T11:00:00Z",
+        },
+        "pulls/14/a2": {
+          id: "a2",
+          status: "blocked",
+          reason: "Preview pending: building",
+          head_sha: "h2",
+          created_at: "2026-12-01T12:00:00Z",
+        },
+        "pulls/99/other": {
+          id: "other",
+          status: "skipped",
+          reason: "No visual changes",
+          head_sha: "h9",
+          created_at: "2026-12-01T13:00:00Z",
+        },
+      },
+    })
+    const wrappedHost = {
+      storage: {
+        collection: (collection: string) => {
+          const col = baseHost.storage.collection(collection)
+          return {
+            ...col,
+            query: async (opts: {
+              prefix?: string
+              startAfter?: string
+              limit?: number
+            }) => {
+              if (collection === "review_outcomes") queryCalls.push(opts)
+              return col.query(opts)
+            },
+          }
+        },
+      },
+    } as unknown as PluginHost
+    const qa = DesignQa.of(wrappedHost)
+    const found = await qa.latestRunByPull(REPOSITORY)
+    const outcome = await qa.latestOutcome(REPOSITORY, 14)
+
+    expect(queryCalls).toEqual([
+      expect.objectContaining({ prefix: "pulls/14/" }),
+    ])
+    expect(outcome?.id).toBe("a2")
+    const item = DesignQa.item(
+      {
+        repository: REPOSITORY,
+        number: 14,
+        title: "Test PR",
+        url: "https://github.com/acme/web/pull/14",
+        draft: false,
+        author: "alice",
+        createdAt: null,
+        updatedAt: null,
+      },
+      found,
+      null,
+      false,
+      outcome
+    )
+    expect(item?.outcome?.id).toBe("a2")
+    expect(item?.attempt?.reason).toBe("Preview pending: building")
+  })
+
+  it("does not let an unpaired scenario stop inbox comparisons of later paired scenarios", () => {
+    const run = StoredCapture.read({
+      key: "pulls/20/run-1",
+      updatedAt: "2026-12-01T10:00:00Z",
+      document: {
+        status: "complete",
+        report: {
+          scenarios: [
+            { id: "unpaired", before_url: "only-before.png" },
+            { id: "same", before_url: "b1.png", after_url: "a1.png" },
+            { id: "later", before_url: "b2.png", after_url: "a2.png" },
+          ],
+        },
+      },
+    })
+
+    const initial = DesignQa.planComparisons(run, () => ({ settled: false }), {
+      firstVisibleOnly: true,
+    })
+    expect(
+      initial.map(({ scenario, enabled }) => ({ id: scenario.id, enabled }))
+    ).toEqual([
+      { id: "same", enabled: true },
+      { id: "later", enabled: false },
+    ])
+
+    const identical = PixelChange.of(
+      { width: 10, height: 10, data: new Uint8ClampedArray(400) },
+      { width: 10, height: 10, data: new Uint8ClampedArray(400) }
+    )
+    const afterUnchanged = DesignQa.planComparisons(
+      run,
+      (shots) =>
+        shots.before === "b1.png"
+          ? { settled: true, value: identical }
+          : { settled: false },
+      { firstVisibleOnly: true }
+    )
+    expect(
+      afterUnchanged.map(({ scenario, enabled }) => ({
+        id: scenario.id,
+        enabled,
+      }))
+    ).toEqual([
+      { id: "same", enabled: true },
+      { id: "later", enabled: true },
+    ])
+
+    const changedBytes = new Uint8ClampedArray(400)
+    changedBytes.fill(255)
+    const visible = PixelChange.of(
+      { width: 10, height: 10, data: new Uint8ClampedArray(400) },
+      { width: 10, height: 10, data: changedBytes }
+    )
+    const afterVisible = DesignQa.planComparisons(
+      run,
+      (shots) =>
+        shots.before === "b1.png"
+          ? { settled: true, value: visible }
+          : { settled: false },
+      { firstVisibleOnly: true }
+    )
+    expect(
+      afterVisible.map(({ scenario, enabled }) => ({
+        id: scenario.id,
+        enabled,
+      }))
+    ).toEqual([
+      { id: "same", enabled: true },
+      { id: "later", enabled: false },
+    ])
   })
 
   it("frees a limiter slot when a task throws before returning its promise", async () => {

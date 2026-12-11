@@ -576,8 +576,16 @@ class BundleResponse(BaseModel):
     html: str
 
 
-@router.get("/{installation_id}/bundle")
-async def api_plugin_bundle(plugin: PluginDep) -> BundleResponse:
+@router.get("/{installation_id}/bundle", response_model=BundleResponse)
+async def api_plugin_bundle(
+    request: Request, response: Response, plugin: PluginDep
+) -> BundleResponse | Response:
+    etag = f'"{plugin.installation.version.id}"'
+    headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
+    if_none_match = request.headers.get("if-none-match", "")
+    if any(token.strip().removeprefix("W/") == etag for token in if_none_match.split(",")):
+        return Response(status_code=304, headers=headers)
+    response.headers.update(headers)
     with _as_http():
         return BundleResponse(html=await PluginInstallations.bundle(plugin.installation.id))
 
@@ -760,6 +768,7 @@ async def api_put_plugin_attachment(
     responses={200: {"content": {media: {} for media in sorted(ATTACHMENT_TYPES)}}},
 )
 async def api_get_plugin_attachment(
+    request: Request,
     collection: CollectionName,
     name: AttachmentName,
     plugin: PluginDep,
@@ -767,21 +776,26 @@ async def api_get_plugin_attachment(
     repository: str | None = None,
 ) -> Response:
     """An attachment's bytes, which the dashboard hands the plugin's frame as a Blob."""
+    if_none_match = request.headers.get("if-none-match", "")
     with _as_http():
         scope = await plugin.document_scope(repository)
-        found = await plugin.documents.attachment(collection, scope, key, name)
-    if found is None or found.content is None:
+        found = await plugin.documents.attachment(
+            collection, scope, key, name, if_none_match=if_none_match
+        )
+    if found is None:
         raise HTTPException(404, "attachment not found")
-    return Response(
-        found.content,
-        media_type=found.content_type,
-        headers={
-            "Cache-Control": "private, no-store",
-            "Content-Disposition": "attachment",
-            "Content-Security-Policy": "default-src 'none'",
-            "X-Content-Type-Options": "nosniff",
-        },
-    )
+    headers = {
+        "Cache-Control": "private, no-cache",
+        "Content-Disposition": "attachment",
+        "Content-Security-Policy": "default-src 'none'",
+        "X-Content-Type-Options": "nosniff",
+        **({"ETag": found.etag} if found.etag else {}),
+    }
+    if Attachment.matches_etag(if_none_match, found.etag):
+        return Response(status_code=304, headers=headers)
+    if found.content is None:
+        raise HTTPException(404, "attachment not found")
+    return Response(found.content, media_type=found.content_type, headers=headers)
 
 
 @router.delete("/{installation_id}/attachments/{collection}/{name}", status_code=204)

@@ -9,12 +9,7 @@ import { useEffect, useState, type ReactNode } from "react"
 import { repositoryOf, type PullRequestRef } from "../lib/pullRequest"
 import { Usage } from "../lib/usage"
 import { CaptureAttempt, type FrontendReviewRun } from "../lib/capture"
-import {
-  errorMessage,
-  keys,
-  type PullRequestRuns,
-  type RepositoryCaptures,
-} from "../lib/queries"
+import { errorMessage, keys, type PullRequestRuns } from "../lib/queries"
 
 /**
  * Capture is requested through the host, which checks app and repository
@@ -59,13 +54,9 @@ export function CaptureAction({
       keys.runs(pr),
       (value) => value && { ...value, outcome: next }
     )
-    client.setQueryData<RepositoryCaptures>(
-      keys.repositoryCaptures(repository),
-      (value) =>
-        value && {
-          ...value,
-          outcomes: new Map(value.outcomes).set(pr.number, next),
-        }
+    client.setQueryData<ReviewOutcome | null>(
+      keys.inboxOutcome(repository, pr.number),
+      next
     )
   }
   const capture = useMutation({
@@ -74,12 +65,12 @@ export function CaptureAction({
       await Promise.all([
         client.cancelQueries({ queryKey: keys.runs(pr) }),
         client.cancelQueries({
-          queryKey: keys.repositoryCaptures(repository),
+          queryKey: keys.inboxOutcome(repository, pr.number),
         }),
       ])
       const previous = client.getQueryData<PullRequestRuns>(keys.runs(pr))
-      const captures = client.getQueryData<RepositoryCaptures>(
-        keys.repositoryCaptures(repository)
+      const previousOutcome = client.getQueryData<ReviewOutcome | null>(
+        keys.inboxOutcome(repository, pr.number)
       )
       update({
         id: "requesting",
@@ -88,16 +79,16 @@ export function CaptureAction({
         reason: "Requesting capture…",
         created_at: new Date().toISOString(),
       })
-      return { previous, captures }
+      return { previous, previousOutcome }
     },
     onSuccess: (result) => update(result),
     onError: (error, _variables, context) => {
       if (context?.previous)
         client.setQueryData(keys.runs(pr), context.previous)
-      if (context?.captures)
+      if (context?.previousOutcome !== undefined)
         client.setQueryData(
-          keys.repositoryCaptures(repository),
-          context.captures
+          keys.inboxOutcome(repository, pr.number),
+          context.previousOutcome
         )
       void host.ui.toast({
         title: "Could not request capture",

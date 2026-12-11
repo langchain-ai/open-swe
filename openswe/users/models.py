@@ -373,6 +373,13 @@ class User(Base):
         if not self.github_login:
             return False
         key = f"github-repository-read:{self.id}:{repository.lower()}"
+        hit, cached_value = ttl_cache.get_cached(key)
+        if hit:
+            return bool(cached_value)
+        remaining = await self._cached_repo_remaining_seconds(repository)
+        if remaining is not None:
+            ttl_cache.set_cached(key, True, remaining)
+            return True
         readable = await ttl_cache.cached(
             key,
             ACCESS_FRESH_MS / 1000,
@@ -382,6 +389,28 @@ class User(Base):
         if not readable:
             ttl_cache.invalidate(key)
         return readable
+
+    async def _cached_repo_remaining_seconds(self, repository: str) -> float | None:
+        from openswe.github import repo_cache
+        from openswe.github.repos import ACCESS_FRESH_MS
+
+        if not self.github_login or ACCESS_FRESH_MS <= 0:
+            return None
+        cached = await repo_cache.read_cached_repos(self.github_login)
+        if cached is None or cached[1] >= ACCESS_FRESH_MS:
+            return None
+        repositories = cached[0].get("repositories")
+        if not isinstance(repositories, list):
+            return None
+        target = repository.lower()
+        if any(
+            isinstance(entry, dict)
+            and isinstance(entry.get("full_name"), str)
+            and entry["full_name"].lower() == target
+            for entry in repositories
+        ):
+            return (ACCESS_FRESH_MS - cached[1]) / 1000
+        return None
 
     async def _reads_repository(self, repository: str) -> bool:
         from fastapi import HTTPException

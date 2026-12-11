@@ -11,6 +11,7 @@ from uuid import UUID, uuid7
 
 from pydantic import StringConstraints, ValidationError
 from sqlalchemy import (
+    BigInteger,
     ColumnElement,
     ForeignKey,
     LargeBinary,
@@ -1156,6 +1157,13 @@ class Attachment:
     size: int
     updated_at: datetime | None
     content: bytes | None = None
+    etag: str | None = None
+
+    @staticmethod
+    def matches_etag(if_none_match: str | None, etag: str | None) -> bool:
+        if not if_none_match or not etag:
+            return False
+        return any(token.strip().removeprefix("W/") == etag for token in if_none_match.split(","))
 
 
 JsonScalar = str | int | float | bool | None
@@ -1551,6 +1559,31 @@ class PluginDocuments:
             )
             return [(plugin, collection) for plugin, collection in rows.tuples()]
 
+    @staticmethod
+    async def unattended_pull_requests_before(before: datetime) -> list[tuple[str, int]]:
+        """Distinct ``(repository, pr_number)`` with unattended ``pulls/<n>/...`` docs older than ``before``."""
+        segment = func.split_part(PluginDocumentRow.key, "/", 2)
+        pull_number = case((segment.regexp_match("^[0-9]{1,10}$"), cast(segment, BigInteger)))
+        async with postgres.session() as session:
+            rows = await session.execute(
+                select(PluginDocumentRow.repository, pull_number)
+                .where(
+                    PluginDocumentRow.repository.is_not(None),
+                    PluginDocumentRow.user_id.is_(None),
+                    PluginDocumentRow.created_by.is_(None),
+                    PluginDocumentRow.updated_by.is_(None),
+                    PluginDocumentRow.key.startswith("pulls/", autoescape=True),
+                    pull_number.between(1, 2**31 - 1),
+                    PluginDocumentRow.updated_at < before,
+                )
+                .distinct()
+            )
+            return sorted(
+                (repository, pull)
+                for repository, pull in rows.tuples()
+                if repository and isinstance(pull, int)
+            )
+
     def _document_id(self, collection: str, scope: DocumentScope, key: str) -> Select[UUID]:
         return select(PluginDocumentRow.id).where(
             *self._where(collection, scope), PluginDocumentRow.key == key
@@ -1627,7 +1660,13 @@ class PluginDocuments:
         return Attachment(row.name, row.content_type, len(content), row.updated_at)
 
     async def attachment(
-        self, collection: str, scope: DocumentScope, key: str, name: str
+        self,
+        collection: str,
+        scope: DocumentScope,
+        key: str,
+        name: str,
+        *,
+        if_none_match: str | None = None,
     ) -> Attachment | None:
         async with postgres.session() as session:
             row = await session.scalar(
@@ -1641,6 +1680,13 @@ class PluginDocuments:
             )
         if row is None:
             return None
+        etag = (
+            f'"{hashlib.sha256(row.object_key.encode()).hexdigest()[:32]}"'
+            if row.object_key is not None
+            else None
+        )
+        if etag is not None and Attachment.matches_etag(if_none_match, etag):
+            return Attachment(row.name, row.content_type, row.size, row.updated_at, etag=etag)
         content = row.content
         if row.object_key is not None:
             content = await AttachmentObjects.of().read(row.object_key)
@@ -1649,7 +1695,11 @@ class PluginDocuments:
                 "A plugin attachment's object is missing", extra={"object_key": row.object_key}
             )
             return None
-        return Attachment(row.name, row.content_type, row.size, row.updated_at, content=content)
+        if etag is None:
+            etag = f'"{hashlib.sha256(content).hexdigest()[:32]}"'
+        return Attachment(
+            row.name, row.content_type, row.size, row.updated_at, content=content, etag=etag
+        )
 
     async def detach(self, collection: str, scope: DocumentScope, key: str, name: str) -> bool:
         async with postgres.session() as session:

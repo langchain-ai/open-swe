@@ -242,9 +242,7 @@ function PullRequests({
   const loading =
     search.pulls === undefined
       ? !search.error
-      : captures.pending ||
-        visibleCaptures.pending ||
-        (shown.length === 0 && search.more)
+      : captures.pending || (shown.length === 0 && search.more)
   const fetching = search.fetching || page.fetching
   const failed = search.error ?? captures.error
   const turnTo = (next: number) => navigate({ ...route, index: next })

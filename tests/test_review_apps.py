@@ -1856,3 +1856,70 @@ async def test_closing_a_pull_request_deletes_what_reviews_saved_for_it(
         (other, "captures", "pulls/7/x"),
     ]:
         assert await documents.get(collection, scope, key) is not None, key
+
+
+@pytest.mark.usefixtures("registry_db")
+async def test_sweep_candidates_skip_oversized_pull_numbers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ALLOWED_GITHUB_USERS", "ada")
+    monkeypatch.setenv("ALLOWED_GITHUB_ORGS", "")
+    collections = {"captures": {"write": "app"}}
+    app = (await _published({"instructions": "Capture.", "writes": ["captures"]}, collections)).app
+    documents = PluginDocuments(app)
+    scope = DocumentScope(repository="acme/widgets")
+    for segment in ("7", "2147483647", "2147483648", "99999999999999999999", "not-a-number"):
+        await documents.put("captures", scope, f"pulls/{segment}/capture", {}, by=None)
+
+    assert await PluginDocuments.unattended_pull_requests_before(datetime.now(UTC)) == [
+        ("acme/widgets", 7),
+        ("acme/widgets", 2147483647),
+    ]
+
+
+async def test_sweep_closed_confirms_live_github_state_and_preserves_reopened_prs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from openswe.review_apps import cleanup as cleanup_module
+
+    monkeypatch.setattr(cleanup_module, "skip_on_preview", lambda _name: False)
+    monkeypatch.setattr(
+        PluginDocuments,
+        "unattended_pull_requests_before",
+        AsyncMock(return_value=[("acme/widgets", 7), ("acme/widgets", 8), ("acme/widgets", 9)]),
+    )
+
+    class _FakeRepo:
+        async def pull_states(self, numbers: list[int]):
+            assert numbers == [7, 8, 9]
+            return {
+                7: SimpleNamespace(state="open", merged=False, draft=False),
+                8: SimpleNamespace(state="closed", merged=False, draft=False),
+                9: SimpleNamespace(state="closed", merged=True, draft=False),
+            }
+
+    class _FakeGitHub:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc: object):
+            return None
+
+        def repo(self, _owner: str, _repo: str):
+            return _FakeRepo()
+
+    monkeypatch.setattr(cleanup_module.GitHubClient, "as_app", lambda _o, _r: _FakeGitHub())
+    deleted_calls: list[tuple[str, int]] = []
+
+    async def fake_delete(repository: str, number: int, *, writes=None) -> int:
+        deleted_calls.append((repository, number))
+        return 2
+
+    monkeypatch.setattr(ReviewAppData, "delete_for_pull_request", fake_delete)
+
+    total = await ReviewAppData.sweep_closed()
+
+    assert total == 4
+    assert deleted_calls == [("acme/widgets", 8), ("acme/widgets", 9)]

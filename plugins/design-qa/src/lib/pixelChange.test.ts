@@ -159,7 +159,6 @@ it("filters cards, counts and covers only after every captured theme compares be
   const captures = {
     runs: new Map([[7, onlyLow]]),
     latest: new Map([[7, run]]),
-    outcomes: new Map(),
   }
   expect(DesignQa.hidden(captures, 7)).toBe(true)
   expect(

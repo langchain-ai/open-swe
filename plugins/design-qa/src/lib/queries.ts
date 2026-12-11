@@ -109,7 +109,6 @@ export interface RepositoryCaptures {
   runs: Map<number, FrontendReviewRun>
   /** The latest capture, whatever it saved. */
   latest: Map<number, FrontendReviewRun>
-  outcomes: Map<number, ReviewOutcome>
 }
 
 export const keys = {
@@ -126,6 +125,10 @@ export const keys = {
   inboxSnapshot: (scope: SearchScope) => ["inbox-snapshot", scope] as const,
   repositoryCaptures: (repository: string) =>
     ["inbox", "captures", repository] as const,
+  inboxOutcomes: (repository: string) =>
+    ["inbox", "outcome", repository] as const,
+  inboxOutcome: (repository: string, number: number) =>
+    ["inbox", "outcome", repository, number] as const,
   preferences: ["preferences"] as const,
   pins: ["pins"] as const,
   people: (logins: readonly string[]) => ["people", ...logins] as const,
@@ -162,7 +165,7 @@ export class DesignQa {
   private static readonly byHost = new WeakMap<PluginHost, DesignQa>()
 
   private readonly pullReads = new Limiter(PULL_READS)
-  private readonly comparisons = new Limiter(2)
+  private readonly comparisons = new Limiter(6)
 
   /** Whether `error` may pass on its own: a rate limit, a server error or a dropped connection. */
   static isTransient(error: unknown): boolean {
@@ -244,21 +247,19 @@ export class DesignQa {
     }
   }
 
-  async latestOutcomes(
+  /** The pull request's latest review outcome; null when no review saved one. */
+  async latestOutcome(
     repository: string,
-    pull?: number
-  ): Promise<Map<number, ReviewOutcome>> {
-    const latest = new Map<number, ReviewOutcome>()
-    const prefix = pull ? capturePrefix(pull) : "pulls/"
+    pull: number
+  ): Promise<ReviewOutcome | null> {
+    let latest: ReviewOutcome | null = null
     for await (const stored of this.documents(
       this.outcomes(repository),
-      prefix
+      capturePrefix(pull)
     )) {
-      const number = Number(stored.key.split("/")[1])
       const outcome = DesignQa.outcome(stored)
-      const previous = latest.get(number)
-      if (outcome && (!previous || outcome.created_at >= previous.created_at))
-        latest.set(number, outcome)
+      if (outcome && (!latest || outcome.created_at >= latest.created_at))
+        latest = outcome
     }
     return latest
   }
@@ -301,9 +302,7 @@ export class DesignQa {
    * pages, costs far less than one per pull request: closing a pull request
    * deletes its captures, so few are kept.
    */
-  async latestRunByPull(
-    repository: string
-  ): Promise<Pick<RepositoryCaptures, "runs" | "latest">> {
+  async latestRunByPull(repository: string): Promise<RepositoryCaptures> {
     const runs = new Map<number, FrontendReviewRun>()
     const latest = new Map<number, FrontendReviewRun>()
     for await (const stored of this.documents(
@@ -420,11 +419,11 @@ export class DesignQa {
    */
   static attempt(
     found: RepositoryCaptures | undefined,
-    number: number
+    number: number,
+    outcome: ReviewOutcome | null
   ): ReviewOutcome | null {
     const saved = found?.runs.get(number)
     const latest = found?.latest.get(number)
-    const outcome = found?.outcomes.get(number)
     const attempts: ReviewOutcome[] = []
     if (outcome && outcome.status !== "complete") attempts.push(outcome)
     if (latest && latest.id !== saved?.id && !DesignQa.paired(latest))
@@ -463,14 +462,6 @@ export class DesignQa {
     return !saved || !DesignQa.paired(saved)
   }
 
-  async repositoryCaptures(repository: string): Promise<RepositoryCaptures> {
-    const [{ runs, latest }, outcomes] = await Promise.all([
-      this.latestRunByPull(repository),
-      this.latestOutcomes(repository),
-    ])
-    return { runs, latest, outcomes }
-  }
-
   /**
    * Whether an inbox card reads its pull request from GitHub: search already
    * supplies an uncaptured one's identity and title, but a pin only what it
@@ -486,13 +477,15 @@ export class DesignQa {
 
   /**
    * A card: the pull request as GitHub has it now once `current` is read, with
-   * its latest saved pair. Closed pull requests are eligible only when pinned.
+   * its latest saved pair and review `outcome`. Closed pull requests are
+   * eligible only when pinned.
    */
   static item(
     pull: PullRequestSummary,
     found: RepositoryCaptures | undefined,
     current: PullRequest | null | undefined,
-    pinned: boolean
+    pinned: boolean,
+    outcome: ReviewOutcome | null
   ): InboxItem | null {
     if (DesignQa.hidden(found, pull.number)) return null
     if (current && current.state !== "open" && !pinned) return null
@@ -500,8 +493,8 @@ export class DesignQa {
       repository: pull.repository,
       pull: current ?? pull,
       run: found?.runs.get(pull.number) ?? null,
-      outcome: found?.outcomes.get(pull.number) ?? null,
-      attempt: DesignQa.attempt(found, pull.number),
+      outcome,
+      attempt: DesignQa.attempt(found, pull.number, outcome),
     }
   }
 
@@ -516,19 +509,15 @@ export class DesignQa {
 
   async runs(pr: PullRequestRef): Promise<PullRequestRuns> {
     const repository = repositoryOf(pr)
-    const [runs, pull, outcomes] = await Promise.all([
+    const [runs, pull, outcome] = await Promise.all([
       this.latestRuns(repository, pr.number, 20),
       this.currentPull(repository, pr.number).catch((error: unknown) => {
         console.warn("Could not read a pull request from GitHub", error)
         return null
       }),
-      this.latestOutcomes(repository, pr.number),
+      this.latestOutcome(repository, pr.number),
     ])
-    return {
-      runs,
-      pull,
-      outcome: outcomes.get(pr.number) ?? null,
-    }
+    return { runs, pull, outcome }
   }
 
   async run(pr: PullRequestRef, id: string): Promise<FrontendReviewRun> {
@@ -537,6 +526,48 @@ export class DesignQa {
     )
     if (!found) throw new Error("this run is no longer saved")
     return StoredCapture.settled(StoredCapture.read(found))
+  }
+
+  /**
+   * Which scenario shot pairs to compare for `run`. In inbox mode (`firstVisibleOnly`),
+   * only `pairedScenarios` are considered and comparisons stop once one paired scenario is
+   * confirmed visible, so unpaired scenarios never suppress comparisons of later pairs.
+   */
+  static planComparisons(
+    run: FrontendReviewRun,
+    readState: (
+      shots: ScenarioShots
+    ) => { settled: true; value: PixelChange | null } | { settled: false },
+    { firstVisibleOnly = false }: { firstVisibleOnly?: boolean } = {}
+  ): { scenario: FrontendScenario; shots: ScenarioShots; enabled: boolean }[] {
+    const scenarios = firstVisibleOnly
+      ? pairedScenarios(run.report?.scenarios ?? [])
+      : (run.report?.scenarios ?? []).filter(
+          (scenario) => scenario.status === "complete"
+        )
+    let foundVisibleScenario = false
+    let foundPendingShot = false
+    return scenarios.flatMap((scenario) => {
+      let scenarioVisible = false
+      return PixelChange.shots(scenario).map((shots) => {
+        const uncomparable = !shots.before || !shots.after
+        const cached = uncomparable
+          ? { settled: true as const, value: null }
+          : readState(shots)
+        const enabled =
+          !firstVisibleOnly ||
+          (!foundVisibleScenario && !scenarioVisible && !foundPendingShot)
+        if (cached.settled) {
+          if (cached.value === null || cached.value.ratio >= 0.001) {
+            scenarioVisible = true
+            foundVisibleScenario = true
+          }
+        } else if (enabled) {
+          foundPendingShot = true
+        }
+        return { scenario, shots, enabled }
+      })
+    })
   }
 
   changeQuery(
@@ -817,7 +848,7 @@ export function usePin(pr: PullRequestRef, title: string) {
 }
 
 /**
- * Each repository's latest captures and outcomes, by repository, in the cache
+ * Each repository's latest captures, by repository, in the cache
  * an inbox page reads from; `pending` until every one has loaded.
  */
 export function useRepositoryCaptures(repositories: readonly string[]) {
@@ -825,7 +856,7 @@ export function useRepositoryCaptures(repositories: readonly string[]) {
   return useQueries({
     queries: repositories.map((repository) => ({
       queryKey: keys.repositoryCaptures(repository),
-      queryFn: () => qa.repositoryCaptures(repository),
+      queryFn: () => qa.latestRunByPull(repository),
       staleTime: 60_000,
     })),
     combine: (results) => ({
@@ -897,12 +928,21 @@ export function useInboxPage(
       enabled: DesignQa.reads(pull, captures.get(pull.repository), pinned),
     })),
   })
+  const outcomes = useQueries({
+    queries: [...shown, ...upcoming].map((pull) => ({
+      queryKey: keys.inboxOutcome(pull.repository, pull.number),
+      queryFn: () => qa.latestOutcome(pull.repository, pull.number),
+      enabled: DesignQa.reads(pull, captures.get(pull.repository), pinned),
+      staleTime: 60_000,
+    })),
+  })
   const items = shown.flatMap((pull, index) => {
     const item = DesignQa.item(
       pull,
       captures.get(pull.repository),
       reads[index]?.data,
-      pinned
+      pinned,
+      outcomes[index]?.data ?? null
     )
     return item ? [item] : []
   })
@@ -924,24 +964,38 @@ export function useInboxChanges(repositories: readonly string[]) {
   const queryClient = useQueryClient()
   const watched = repositories.join("\n")
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const changed = () => {
-      clearTimeout(timer)
-      timer = setTimeout(() => {
-        void queryClient.invalidateQueries({
-          queryKey: ["inbox", "captures"],
-        })
-      }, INBOX_SETTLE_MS)
+    const timers = new Map<string, ReturnType<typeof setTimeout>>()
+    const schedule = (id: string, queryKey: readonly unknown[]) => {
+      const existing = timers.get(id)
+      if (existing) clearTimeout(existing)
+      timers.set(
+        id,
+        setTimeout(() => {
+          timers.delete(id)
+          void queryClient.invalidateQueries({ queryKey })
+        }, INBOX_SETTLE_MS)
+      )
     }
     const stops = watched
       .split("\n")
       .filter(Boolean)
       .flatMap((repository) => [
-        qa.captures(repository).watch(changed),
-        qa.outcomes(repository).watch(changed),
+        qa
+          .captures(repository)
+          .watch(() =>
+            schedule(
+              `captures:${repository}`,
+              keys.repositoryCaptures(repository)
+            )
+          ),
+        qa
+          .outcomes(repository)
+          .watch(() =>
+            schedule(`outcomes:${repository}`, keys.inboxOutcomes(repository))
+          ),
       ])
     return () => {
-      clearTimeout(timer)
+      for (const timer of timers.values()) clearTimeout(timer)
       for (const stop of stops) stop()
     }
   }, [qa, queryClient, watched])
@@ -1029,20 +1083,30 @@ export function usePixelChange(
 }
 
 function useVisibleRuns(
-  entries: readonly { target: RunMedia; run: FrontendReviewRun }[]
+  entries: readonly { target: RunMedia; run: FrontendReviewRun }[],
+  { firstVisibleOnly = false }: { firstVisibleOnly?: boolean } = {}
 ) {
   const qa = useDesignQa()
   const queryClient = useQueryClient()
   const comparisons = entries.flatMap(({ target, run }, entry) =>
-    (run.report?.scenarios ?? []).flatMap((scenario) =>
-      scenario.status !== "complete"
-        ? []
-        : PixelChange.shots(scenario).map((shots) => ({
-            entry,
-            scenario,
-            query: qa.changeQuery(queryClient, target, shots),
-          }))
-    )
+    DesignQa.planComparisons(
+      run,
+      (shots) => {
+        const state = queryClient.getQueryState<PixelChange | null>(
+          keys.change(target, shots.before ?? "", shots.after ?? "")
+        )
+        if (!state || state.status === "pending") return { settled: false }
+        return {
+          settled: true,
+          value: state.status === "error" ? null : (state.data ?? null),
+        }
+      },
+      { firstVisibleOnly }
+    ).map(({ scenario, shots, enabled }) => ({
+      entry,
+      scenario,
+      query: qa.changeQuery(queryClient, target, shots, enabled),
+    }))
   )
   const results = useQueries({
     queries: comparisons.map(({ query }) => query),
@@ -1083,7 +1147,7 @@ export function useVisibleCaptures(
       ? [{ target: { repository, pull: number, run: run.id }, run }]
       : []
   })
-  const visible = useVisibleRuns(entries)
+  const visible = useVisibleRuns(entries, { firstVisibleOnly: true })
   const filtered = new Map(
     [...byRepository].map(([repository, captures]) => [
       repository,

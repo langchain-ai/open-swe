@@ -74,6 +74,13 @@ from openswe.plugins.records import (
 from openswe.proactivity.heartbeat import ProactiveHeartbeat
 from openswe.review.approval_withdrawal import ApprovalWithdrawal
 from openswe.review.sandboxes import ReviewSandboxes
+from openswe.review_apps.cleanup import (
+    SWEEP_JOB as REVIEW_APP_CLOSED_SWEEP,
+)
+from openswe.review_apps.cleanup import (
+    SWEEP_SCHEDULE as REVIEW_APP_CLOSED_SWEEP_SCHEDULE,
+)
+from openswe.review_apps.cleanup import ReviewAppData
 from openswe.routing.channel_rules import JOIN_JOB as CHANNEL_RULE_JOIN
 from openswe.routing.channel_rules import KICKOFF_JOB as CHANNEL_RULE_KICKOFF
 from openswe.routing.channel_rules import RuleChannel
@@ -366,6 +373,11 @@ async def _plugin_attachment_sweep(_job: Job) -> None:
     await AttachmentObjects.sweep_configured()
 
 
+@WORKER.register(REVIEW_APP_CLOSED_SWEEP)
+async def _review_app_closed_sweep(_job: Job) -> None:
+    await ReviewAppData.sweep_closed()
+
+
 @WORKER.register(WAKE_THREAD_JOB)
 async def _wake_thread(job: Job) -> None:
     if job.lapsed_lease is not None:
@@ -429,6 +441,11 @@ async def start_jobs() -> None:
             ProactiveHeartbeat.JOB, cron=ProactiveHeartbeat.SCHEDULE, key=ProactiveHeartbeat.JOB
         ),
         lambda: queue.schedule(closed_sweep.JOB, cron=closed_sweep.SCHEDULE, key=closed_sweep.JOB),
+        lambda: queue.schedule(
+            REVIEW_APP_CLOSED_SWEEP,
+            cron=REVIEW_APP_CLOSED_SWEEP_SCHEDULE,
+            key=REVIEW_APP_CLOSED_SWEEP,
+        ),
     ]
     for step in steps:
         try:
