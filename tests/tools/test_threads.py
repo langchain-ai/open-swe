@@ -1553,24 +1553,47 @@ async def test_public_worker_can_only_reply_to_its_owners_relaying_private_threa
         proxy.assert_not_awaited()
 
 
-async def test_start_thread_hands_its_first_run_off_to_the_calling_thread(
+@pytest.mark.parametrize(
+    ("preference", "expected_model"),
+    [
+        ("anthropic:claude-opus-5-5", "anthropic:claude-opus-5-5"),
+        ("", None),
+        ("example:retired-model", None),
+    ],
+)
+async def test_start_thread_uses_personal_model_on_the_first_handed_off_run(
     monkeypatch: pytest.MonkeyPatch,
+    preference: str,
+    expected_model: str | None,
 ) -> None:
+    from openswe.dashboard.settings import Settings
     from openswe.slack.routed_work import RoutedWork
     from openswe.threads import runs as thread_runs
+    from openswe.threads.identity import ThreadIdentity
+    from openswe.users.preferences import UserPreferences
 
     monkeypatch.setattr(threads_tool, "_actor", AsyncMock(return_value=_actor()))
     monkeypatch.setattr(threads_tool, "_config", lambda: {"configurable": {"thread_id": "origin"}})
     monkeypatch.setattr(thread_runs, "_ensure_dashboard_github_token", AsyncMock())
     monkeypatch.setattr(
-        thread_runs,
-        "create_dashboard_thread_record",
-        AsyncMock(return_value={"thread_id": "started", "metadata": {}}),
+        ThreadIdentity,
+        "user",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                typed_preferences=UserPreferences(default_thread_model=preference)
+            )
+        ),
     )
-    monkeypatch.setattr(thread_runs, "_build_dashboard_configurable", AsyncMock(return_value={}))
     monkeypatch.setattr(
-        thread_runs, "dispatch_agent_run", AsyncMock(return_value={"run_id": "first-run"})
+        thread_runs,
+        "get_settings",
+        AsyncMock(return_value=Settings({"model_selection_enabled": True})),
     )
+    create = AsyncMock(return_value={"thread_id": "started", "metadata": {}})
+    monkeypatch.setattr(thread_runs, "create_dashboard_thread_record", create)
+    monkeypatch.setattr(thread_runs, "_build_dashboard_configurable", AsyncMock(return_value={}))
+    dispatch = AsyncMock(return_value={"run_id": "first-run"})
+    monkeypatch.setattr(thread_runs, "dispatch_agent_run", dispatch)
     handed_off: list[tuple[str, str, str | None]] = []
 
     async def hand_off(self: RoutedWork, destination: str, run_id: str | None) -> None:
@@ -1582,6 +1605,9 @@ async def test_start_thread_hands_its_first_run_off_to_the_calling_thread(
 
     assert started["thread_id"] == "started"
     assert handed_off == [("origin", "started", "first-run")]
+    assert create.call_args.kwargs["model_selection"] == ("explicit" if expected_model else "auto")
+    assert create.call_args.kwargs["model_id"] == expected_model
+    assert dispatch.call_args.args[2].get("agent_model_id") == expected_model
 
 
 @pytest.mark.usefixtures("detail_client")

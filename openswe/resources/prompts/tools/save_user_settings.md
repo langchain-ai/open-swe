@@ -2,13 +2,15 @@ Update the authenticated requester's ordinary personal settings in a private das
 
 Pass only the fields the user asked to change in `settings`; omitted fields stay unchanged.
 No login, email, thread ID, or on-behalf-of identity is accepted.
-Model selection uses shared defaults and per-thread overrides, not personal settings.
 
 Supported profile fields:
 - `personal_listening_channel_id`: the ID of an internal Slack channel the requester created that both they and Robin have joined; `""` turns it off.
   Only the requester’s messages get personal listening there.
 - `thread_title_instructions`: how Robin titles threads the user starts, such as a tag prefix like `research:` or `pr:`; at most 2,000 characters.
   An empty string restores Robin's default titles.
+- `default_thread_model`: a selectable model ID for future dashboard chats and threads Robin spawns with `start_thread`, when model selection is enabled.
+  An empty string restores Auto.
+  This does not change existing threads.
 - `progress_updates`: `quiet` (default), `balanced` or `detailed`; how much Robin writes in the dashboard while it works, before its answer.
 - `default_repo`, `base_branch`, `branch_prefix`: repository/branch defaults; null clears them.
 - `auto_fix_ci`: boolean preference.

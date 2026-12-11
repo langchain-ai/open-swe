@@ -575,6 +575,7 @@ async def start_dashboard_thread(
     run_configurable: dict[str, Any] | None = None,
     handed_off_from: str | None = None,
     on_behalf_of: uuid.UUID | None = None,
+    use_personal_model: bool = False,
 ) -> str:
     """Start a person's dashboard thread; the first repo is the one its sandbox opens in.
 
@@ -595,6 +596,11 @@ async def start_dashboard_thread(
         repo_configs.append(repo_config)
     await _ensure_dashboard_github_token(login)
     primary = repo_configs[0] if repo_configs else {}
+    model_id, effort = (
+        await identity.personal_model_choice(await get_settings())
+        if use_personal_model
+        else (None, None)
+    )
     thread = await create_dashboard_thread_record(
         str(uuid.uuid4()),
         login=login,
@@ -602,17 +608,22 @@ async def start_dashboard_thread(
         repo_config=primary,
         prompt=prompt,
         title=title,
+        model_id=model_id,
+        effort=effort,
+        model_selection="explicit" if model_id else "auto",
         visibility="private" if identity.user_id is not None else visibility,
         repo_explicitly_none=identity.user_id is not None,
         extra_metadata={"unlisted": True} if unlisted else None,
     )
     thread_id = str(thread["thread_id"])
+    model_override = {"agent_model_id": model_id, "agent_effort": effort} if model_id else {}
     client = langgraph_client()
     run = await dispatch_agent_run(
         thread_id,
         prompt,
         {
             **await _build_dashboard_configurable(thread_id, login, thread_metadata(thread)),
+            **model_override,
             **(run_configurable or {}),
         },
         source=DASHBOARD_SOURCE,
@@ -1065,13 +1076,21 @@ async def _enrich_run_start_command(
     try:
         await _ensure_dashboard_github_token(login)
 
-        chosen_model, chosen_effort = normalize_model_choice(
-            client_configurable.get("agent_model_id"),
-            client_configurable.get("agent_effort"),
-        )
+        requested_model = client_configurable.get("agent_model_id")
+        requested_effort = client_configurable.get("agent_effort")
         model_selection = client_configurable.get("model_selection")
+        if (
+            creating
+            and client_configurable.get("use_personal_model") is True
+            and not requested_model
+            and model_selection is None
+        ):
+            requested_model, requested_effort = await ThreadIdentity(login).personal_model_choice(
+                await get_settings()
+            )
+        chosen_model, chosen_effort = normalize_model_choice(requested_model, requested_effort)
         if model_selection not in {"auto", "explicit"}:
-            if client_configurable.get("agent_model_id"):
+            if requested_model:
                 model_selection = "explicit"
             else:
                 model_selection = "auto" if creating else metadata.get("model_selection")
@@ -1158,8 +1177,8 @@ async def _enrich_run_start_command(
                     prompt=_command_prompt_text(content)
                     or ", ".join(f.file_name or "file" for f in command_files),
                     images=command_images,
-                    model_id=client_configurable.get("agent_model_id"),
-                    effort=client_configurable.get("agent_effort"),
+                    model_id=requested_model,
+                    effort=requested_effort,
                     model_selection=model_selection or "auto",
                     extra_metadata=extra_metadata or None,
                     profile=await profile_read or {},

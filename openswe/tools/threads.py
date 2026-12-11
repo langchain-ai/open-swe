@@ -1526,6 +1526,7 @@ async def start_thread(
             repos=clean_repos,
             visibility="private" if visibility == "private" else "public",
             handed_off_from=RunConfig.from_config(_config()).thread_id,
+            use_personal_model=True,
         )
     except HTTPException as exc:
         return _http_failure(exc)

@@ -492,6 +492,7 @@ class User(Base):
     ) -> UserPreferences:
         """Persist a typed patch without replacing unrelated saved preferences."""
         from openswe.audit_logs.context import current_audit_log
+        from openswe.ui_invalidations.topics import Topic
 
         if channel_id := patch.personal_listening_channel_id:
             await self.validate_personal_listening_channel(channel_id)
@@ -524,6 +525,8 @@ class User(Base):
                     session,
                     partial(entry.record_personal_flags, self.id, before or {}, stored or {}),
                 )
+            if "default_thread_model" in changes:
+                await Topic.PROFILE.invalidate(session, key=str(self.id))
         return UserPreferences.model_validate(stored or {})
 
     async def validate_personal_listening_channel(self, channel_id: str) -> None:

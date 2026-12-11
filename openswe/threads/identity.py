@@ -1,11 +1,15 @@
 """Provider-independent identity carried by a person's thread operations."""
 
 from dataclasses import dataclass
-from typing import Self
+from typing import TYPE_CHECKING, Self
 from uuid import UUID
 
+from openswe.dashboard.options import available_requested_models
 from openswe.input_messages import PersonIdentity
 from openswe.users import User
+
+if TYPE_CHECKING:
+    from openswe.dashboard.settings import Settings
 
 
 @dataclass(frozen=True)
@@ -62,3 +66,13 @@ class ThreadIdentity:
         if self.user_id is not None:
             return await User.get(self.user_id)
         return await User.for_login("github", self.subject)
+
+    async def personal_model_choice(self, settings: Settings) -> tuple[str | None, str | None]:
+        if settings.get("model_selection_enabled") is not True:
+            return None, None
+        user = await self.user()
+        preferred = user.typed_preferences.default_thread_model if user else ""
+        option = available_requested_models(fable_enabled=settings.fable_enabled).get(preferred)
+        if option and option.get("can_be_default", True):
+            return preferred, option["default_effort"]
+        return None, None

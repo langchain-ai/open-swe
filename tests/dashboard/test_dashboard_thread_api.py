@@ -457,8 +457,11 @@ async def test_an_old_desktop_asking_for_this_mac_is_told_it_is_gone(
     assert "metadata" not in created
 
 
-async def test_enrich_run_start_command_resolves_global_default_model(
-    monkeypatch, registry_db
+@pytest.mark.parametrize(
+    "personal_default", [None, True, False], ids=["legacy", "personal", "auto"]
+)
+async def test_enrich_run_start_command_resolves_new_thread_model(
+    monkeypatch, registry_db, langsmith_users, personal_default
 ) -> None:
     created: dict[str, object] = {}
 
@@ -479,22 +482,31 @@ async def test_enrich_run_start_command_resolves_global_default_model(
     patch_thread_module(monkeypatch, "resolve_run_email", fake_resolve_email)
     patch_thread_module(monkeypatch, "langgraph_client", lambda: _new_thread_client(created))
 
+    preferred = TestModels.pick(exclude=frozenset({TestModels.PERFORMANCE}))
+    user = next(user for user in langsmith_users.people.values() if user.github_login == "octocat")
+    user.preferences = {"default_thread_model": preferred}
     await upsert_instance_settings(
         SettingsUpdate(
+            model_selection_enabled=True,
             default_agent_model=TestModels.PERFORMANCE,
             default_agent_reasoning_effort="high",
         )
     )
 
+    configurable: dict[str, object] = {"repo": "acme/oss"}
+    if personal_default is True:
+        configurable["use_personal_model"] = True
+    elif personal_default is False:
+        configurable["model_selection"] = "auto"
     command = {
         "method": "run.start",
         "params": {
             "input": {"messages": [{"type": "human", "content": "Fix the flaky test"}]},
-            "config": {"configurable": {"repo": "acme/oss"}},
+            "config": {"configurable": configurable},
         },
     }
 
-    await thread_runs._enrich_run_start_command(
+    enriched = await thread_runs._enrich_run_start_command(
         "new-tid",
         "octocat",
         command,
@@ -506,8 +518,18 @@ async def test_enrich_run_start_command_resolves_global_default_model(
     assert isinstance(created_metadata, dict)
     assert created_metadata["repo_owner"] == "acme"
     assert created_metadata["repo_name"] == "oss"
-    assert created_metadata["resolved_model"] == TestModels.PERFORMANCE
-    assert created_metadata["resolved_effort"] == "high"
+    if personal_default:
+        effort = TestModels.option(preferred)["default_effort"]
+        assert created_metadata["model"] == preferred
+        assert created_metadata["effort"] == effort
+        assert created_metadata["model_selection"] == "explicit"
+        first_run = enriched["params"]["config"]["configurable"]
+        assert first_run["agent_model_id"] == preferred
+        assert first_run["agent_effort"] == effort
+    else:
+        assert created_metadata["resolved_model"] == TestModels.PERFORMANCE
+        assert created_metadata["resolved_effort"] == "high"
+        assert created_metadata["model_selection"] == "auto"
 
 
 @pytest.mark.parametrize(

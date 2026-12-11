@@ -438,6 +438,7 @@ async def put_my_profile(update: ProfileUpdate, reader: DashboardReadDep) -> dic
     patch = UserPreferencesPatch(
         concierge_mode=update.concierge_mode,
         thread_title_instructions=update.thread_title_instructions,
+        default_thread_model=update.default_thread_model,
         progress_updates=update.progress_updates,
         experimental_proactivity=update.experimental_proactivity,
     )

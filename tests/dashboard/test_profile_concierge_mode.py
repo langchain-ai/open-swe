@@ -59,6 +59,7 @@ async def test_saving_agent_preferences_keeps_newer_profile_settings(
     )
     assert saved == {
         "thread_title_instructions": "",
+        "default_thread_model": "",
         "progress_updates": "detailed",
         "personal_listening_channel_id": "",
     }

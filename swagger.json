@@ -203,6 +203,17 @@
       "AgentPreferencesPatch": {
         "description": "How Robin works for this person, saved from the profile form or a preferences patch.",
         "properties": {
+          "default_thread_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Thread Model"
+          },
           "personal_listening_channel_id": {
             "anyOf": [
               {
@@ -5940,6 +5951,17 @@
               }
             ],
             "title": "Default Repo"
+          },
+          "default_thread_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Thread Model"
           },
           "draft_prs": {
             "anyOf": [
