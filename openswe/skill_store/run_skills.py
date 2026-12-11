@@ -33,6 +33,7 @@ class RunSkillStores:
             or cfg.automation_invocation_id != cfg.invocation_id
             or metadata.get("schedule_id") != cfg.schedule_id
             or metadata.get("source") != "schedule"
+            or metadata.get("automation_has_attached_skill") is True
             or metadata.get("owner_type") != "user"
             or metadata.get(AUTOMATION_INPUT_KEY) != CREATOR_INPUT
         ):

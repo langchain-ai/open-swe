@@ -489,7 +489,12 @@ async def github_automation_rules(
     for the channel to match a delivery to."""
     repository = request.repository.lower()
     automations = [
-        GitHubAutomation(id=str(record["id"]), prompt=str(record["prompt"]), events=events)
+        GitHubAutomation(
+            id=str(record["id"]),
+            prompt=str(record["prompt"]),
+            events=events,
+            revision=record["updated_at"],
+        )
         for record in await schedules.github_automation_rules(repository)
         if (events := schedules.github_trigger_events(record, repository, request.branches))
     ]

@@ -88,6 +88,7 @@ async def linear_automation_rules(
             LinearAutomation(
                 id=str(record["id"]),
                 prompt=str(record["prompt"]),
+                revision=record["updated_at"],
                 triggers=[
                     LinearTrigger.model_validate(config)
                     for config in store.linear_trigger_configs(record, request.team)

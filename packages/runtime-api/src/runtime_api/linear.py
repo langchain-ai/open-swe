@@ -195,6 +195,7 @@ class LinearAutomation(BaseModel):
     id: str = Field(min_length=1)
     # What the automation asks its run to do, which the channel's prompt leads with.
     prompt: str
+    revision: str | None = None
     triggers: list[LinearTrigger]
 
 
@@ -220,6 +221,7 @@ class FiredLinearAutomation(BaseModel):
     automation_id: str = Field(min_length=1)
     event: LinearTriggerEvent
     prompt: str = Field(min_length=1, max_length=MAX_AUTOMATION_PROMPT_CHARS)
+    revision: str | None = None
 
 
 class PlanLinearAutomation(BaseModel):
@@ -230,6 +232,7 @@ class PlanLinearAutomation(BaseModel):
     event: LinearTriggerEvent
     team: str = Field(pattern=TEAM_KEY_PATTERN)
     prompt: str = Field(min_length=1, max_length=MAX_AUTOMATION_PROMPT_CHARS)
+    revision: str | None = None
 
 
 class PlanLinearAutomations(BaseModel):
@@ -248,6 +251,7 @@ class PlanLinearAutomations(BaseModel):
                 event=fired.event,
                 team=self.team,
                 prompt=fired.prompt,
+                revision=fired.revision,
             )
             for fired in self.automations
         ]

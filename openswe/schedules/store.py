@@ -65,6 +65,7 @@ from openswe.run_auth import RunPerson
 from openswe.run_config import AutomationSlackReply, RunConfig
 from openswe.sandboxes.personal_access import AUTOMATION_INPUT_KEY, CREATOR_INPUT
 from openswe.schedules.policy import AutomationPolicy
+from openswe.schedules.skill_attachment import SkillAttachment, SkillRevision
 from openswe.slack.channels import SlackChannel
 from openswe.slack.payloads import SlackChannelContext, SlackEvent, SlackEventEnvelope
 from openswe.threads.access import agent_version_metadata, resolve_run_email
@@ -300,6 +301,7 @@ class ScheduleCreateBody(BaseModel):
     admin_thread: bool = False
     # System-owned, not its creator's: admins only, unbounded.
     system: bool = False
+    attached_skill: SkillRevision | None = None
 
     @staticmethod
     def delivery_warnings(prompt: object) -> dict[str, list[str]]:
@@ -319,6 +321,7 @@ class ScheduleUpdateBody(BaseModel):
     enabled: bool | None = None
     admin_thread: bool | None = None
     system: bool | None = None
+    attached_skill: SkillRevision | None = None
 
 
 def _validate_cron_value(value: str, low: int, high: int) -> None:
@@ -370,10 +373,14 @@ def _schedule_summary(record: dict[str, Any], policy: AutomationPolicy) -> dict[
         None,
     )
     cron_ids = [t["cron_id"] for t in triggers if t.get("cron_id")]
+    attachment = record.get("attached_skill")
     return {
         "id": record.get("id"),
         "name": record.get("name"),
         "prompt": record.get("prompt"),
+        "attachedSkill": SkillAttachment.model_validate(attachment).revision.model_dump()
+        if attachment is not None
+        else None,
         "schedule": schedule,
         "triggers": [{"id": t["id"], **(t.get("config") or {})} for t in triggers],
         "scope": "system",
@@ -408,7 +415,13 @@ def _uuid(value: str) -> uuid.UUID | None:
 
 
 _SELECT_AUTOMATIONS = """
-    SELECT a.* FROM automation a
+    SELECT a.*, COALESCE((
+        SELECT jsonb_agg(jsonb_build_object(
+            'id', t.id, 'kind', t.kind, 'config', t.config, 'cron_id', t.cron_id
+        ) ORDER BY t.created_at, t.id)
+        FROM automation_trigger t WHERE t.automation_id = a.id
+    ), '[]'::jsonb) AS triggers
+    FROM automation a
 """
 
 
@@ -428,31 +441,6 @@ async def _load_records(
     rows = (
         (await conn.execute(text(f"{_SELECT_AUTOMATIONS} {where}"), params or {})).mappings().all()
     )
-    if not rows:
-        return []
-    trigger_rows = (
-        (
-            await conn.execute(
-                text(
-                    "SELECT * FROM automation_trigger WHERE automation_id = ANY(:ids) "
-                    "ORDER BY created_at, id"
-                ),
-                {"ids": [row["id"] for row in rows]},
-            )
-        )
-        .mappings()
-        .all()
-    )
-    triggers_by_automation: dict[uuid.UUID, list[dict[str, Any]]] = {}
-    for row in trigger_rows:
-        triggers_by_automation.setdefault(row["automation_id"], []).append(
-            {
-                "id": str(row["id"]),
-                "kind": row["kind"],
-                "config": dict(row["config"]),
-                "cron_id": row["cron_id"],
-            }
-        )
     records = []
     for row in rows:
         records.append(
@@ -460,6 +448,7 @@ async def _load_records(
                 "id": str(row["id"]),
                 "name": row["name"],
                 "prompt": row["prompt"],
+                "attached_skill": row.get("attached_skill"),
                 "admin_thread": row["admin_thread"],
                 "model": row["model"],
                 "effort": row["effort"],
@@ -480,7 +469,7 @@ async def _load_records(
                 "last_triggered_at": _iso(row["last_triggered_at"]),
                 "last_error": row["last_error"],
                 "last_error_at": _iso(row["last_error_at"]),
-                "triggers": triggers_by_automation.get(row["id"], []),
+                "triggers": row["triggers"],
             }
         )
     return records
@@ -887,6 +876,18 @@ async def create_agent_schedule(
         for trigger in triggers:
             if isinstance(trigger, GitHubTrigger):
                 await trigger.require_public_repo_confirmation()
+    attachment = None
+    if body.attached_skill is not None:
+        if (
+            not policy.personal
+            or creator.owner is None
+            or body.admin_thread
+            or use_system_credentials
+        ):
+            raise HTTPException(
+                403, "Only personal automations without admin access can attach skills"
+            )
+        attachment = await body.attached_skill.snapshot(creator.owner.id)
     chosen_model, chosen_effort = normalize_model_choice(body.model_id, body.effort)
     if policy.personal:
         # A personal automation runs on Auto, whatever model was asked for.
@@ -903,10 +904,10 @@ async def create_agent_schedule(
                 text(
                     "INSERT INTO automation (id, name, prompt, admin_thread, "
                     "model, effort, base_branch, branch_prefix, enabled, created_by, "
-                    "updated_by, user_email, created_by_user_id, system) VALUES (:id, "
+                    "updated_by, user_email, created_by_user_id, system, attached_skill) VALUES (:id, "
                     ":name, :prompt, :admin_thread, :model, :effort, "
                     ":base_branch, :branch_prefix, true, :login, :login, :user_email, "
-                    ":creator_id, :system)"
+                    ":creator_id, :system, CAST(:attached_skill AS jsonb))"
                 ),
                 {
                     "id": uuid.UUID(automation_id),
@@ -921,6 +922,7 @@ async def create_agent_schedule(
                     "user_email": (run_email or "").strip().lower(),
                     "creator_id": creator.owner.id if creator.owner is not None else None,
                     "system": policy.system,
+                    "attached_skill": attachment.model_dump_json() if attachment else None,
                 },
             )
             await _insert_triggers(conn, automation_id, triggers, trigger_ids, cron_ids)
@@ -1015,6 +1017,31 @@ async def update_agent_schedule(
             if isinstance(trigger, GitHubTrigger):
                 await trigger.require_public_repo_confirmation()
 
+    if "attached_skill" in body.model_fields_set:
+        if not current.owned_by(actor) or actor.owner is None or use_system_credentials:
+            raise HTTPException(403, "Only the creator can change an automation's attached skill")
+        if body.attached_skill is None:
+            columns["attached_skill"] = None
+            if existing.get("attached_skill") is not None:
+                columns["enabled"] = False
+        else:
+            if owner.system or admin_thread:
+                raise HTTPException(
+                    403, "Only personal automations without admin access can attach skills"
+                )
+            attachment = await body.attached_skill.snapshot(actor.owner.id)
+            columns["attached_skill"] = attachment.model_dump_json()
+    elif existing.get("attached_skill") is not None and (
+        triggers is not current_triggers
+        or columns.get("prompt", existing["prompt"]) != existing["prompt"]
+        or owner.system
+        or admin_thread
+    ):
+        raise HTTPException(
+            409,
+            "Review the attached skill again or detach it before changing how this automation runs",
+        )
+
     enabled = bool(columns.get("enabled", existing.get("enabled")))
     rebuild_triggers = triggers is not current_triggers or enabled != bool(existing.get("enabled"))
     old_cron_ids = [t.get("cron_id") for t in existing.get("triggers") or []]
@@ -1029,19 +1056,30 @@ async def update_agent_schedule(
             created_by=existing["created_by"],
             saved_by=login,
         )
-    assignments = ", ".join(f"{key} = :{key}" for key in columns)
+    assignments = ", ".join(
+        "attached_skill = CAST(:attached_skill AS jsonb)"
+        if key == "attached_skill"
+        else f"{key} = :{key}"
+        for key in columns
+    )
     try:
         async with transaction() as conn:
             if owner.system != current.system:
                 # Made personal, it needs an owner.
                 owner.check_creation()
-            await conn.execute(
+            updated_id = await conn.scalar(
                 text(
                     f"UPDATE automation SET {assignments}, updated_at = clock_timestamp() "
-                    "WHERE id = :id"
+                    "WHERE id = :id AND updated_at = :expected_updated_at RETURNING id"
                 ),
-                {**columns, "id": uuid.UUID(existing["id"])},
+                {
+                    **columns,
+                    "id": uuid.UUID(existing["id"]),
+                    "expected_updated_at": _timestamp(existing["updated_at"]),
+                },
             )
+            if updated_id is None:
+                raise HTTPException(409, "The automation changed. Reload it and try again.")
             if rebuild_triggers:
                 await conn.execute(
                     text("DELETE FROM automation_trigger WHERE automation_id = :id"),
@@ -1179,6 +1217,8 @@ async def _agent_run_metadata(
         "created_at_ms": created_ms,
         "updated_at_ms": created_ms,
     }
+    if record.get("attached_skill") is not None:
+        metadata["automation_has_attached_skill"] = True
     if repo:
         metadata["repo_owner"] = repo["owner"]
         metadata["repo_name"] = repo["name"]
@@ -1251,7 +1291,7 @@ async def _agent_run_config(
     return {"configurable": configurable, "metadata": agent_version_metadata()}
 
 
-async def _automation_identity(record: dict[str, Any]) -> SystemIdentity:
+async def _automation_systems(record: dict[str, Any]) -> list[SystemIdentity]:
     """Who the run works for: the automation, and the creator it may DM its result to."""
     identity: SystemIdentity = {
         "id": f"system:schedule:{record['id']}",
@@ -1264,7 +1304,10 @@ async def _automation_identity(record: dict[str, Any]) -> SystemIdentity:
         identity["content"] = prompt(
             "runs/automation-creator", login=creator, slack_user_id=user.slack_user_id
         )
-    return identity
+    systems = [identity]
+    if (attachment := record.get("attached_skill")) is not None:
+        systems.append(SkillAttachment.model_validate(attachment).run_context(record["id"]))
+    return systems
 
 
 async def _launch_agent_schedule_record(
@@ -1356,7 +1399,7 @@ async def _launch_agent_schedule_record(
         input=build_run_input(
             str(record["prompt"]) if prompt is None else prompt,
             input_context,
-            systems=[await _automation_identity(record)],
+            systems=await _automation_systems(record),
         ),
         source="schedule",
         origin=origin,
@@ -1464,7 +1507,12 @@ async def _fired_github_automation(
         records[0], repo_full_name, branches
     ):
         return None
-    return records[0]
+    record = records[0]
+    if (fired.revision is not None or record.get("attached_skill") is not None) and (
+        fired.revision is None or fired.revision != record["updated_at"]
+    ):
+        return None
+    return record
 
 
 async def plan_github_automations(
@@ -1853,15 +1901,20 @@ async def plan_linear_automation(request: PlanLinearAutomation) -> LinearAutomat
     async with transaction() as conn:
         records = await _load_records(conn, "WHERE a.enabled AND a.id = :id", {"id": automation_id})
     record = records[0] if records else None
+    if record is None or (
+        (request.revision is not None or record.get("attached_skill") is not None)
+        and (request.revision is None or request.revision != record["updated_at"])
+    ):
+        return None
     config = next(
         (
             config
-            for config in (linear_trigger_configs(record, request.team) if record else [])
+            for config in linear_trigger_configs(record, request.team)
             if request.event in (config.get("events") or [])
         ),
         None,
     )
-    if record is None or config is None:
+    if config is None:
         return None
     schedule_id = record["id"]
     claim_prefix = f"{schedule_id}:linear:{request.team}:"
@@ -1949,7 +2002,7 @@ async def _planned_channel_automation(
     run_input = build_run_input(
         prompt,
         input_context,
-        systems=[await _automation_identity(record)],
+        systems=await _automation_systems(record),
     )
     await adopt_channel_run(thread_id, channel, metadata=metadata)
     planned = await prepare_durable_run(
@@ -2020,10 +2073,16 @@ async def trigger_agent_schedule(
     record = await get_agent_schedule(schedule_id)
     _assert_schedule_exists(record)
     assert record is not None
-    if login is not None:
-        (await AutomationPolicy.for_record(record)).authorize(
-            await AutomationPolicy.for_login(login)
+    if login is not None or record.get("attached_skill") is not None:
+        policy = await AutomationPolicy.for_record(record)
+        actor = (
+            await AutomationPolicy.for_login(login) if login is not None else AutomationPolicy(None)
         )
+        policy.authorize(actor)
+        if record.get("attached_skill") is not None and not policy.owned_by(actor):
+            raise HTTPException(
+                403, "Only the creator can test an automation with an attached skill"
+            )
 
     result = await _launch_agent_schedule_record(
         record, repo=_test_run_repo(record), test_run=True, origin=origin

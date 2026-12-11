@@ -169,6 +169,7 @@ class GitHubAutomation(BaseModel):
     id: str = Field(min_length=1)
     # What the automation asks its run to do, which the channel's prompt leads with.
     prompt: str
+    revision: str | None = None
     # The events its triggers on the repository fire on.
     events: list[GitHubTriggerEvent]
 
@@ -189,6 +190,7 @@ class FiredGitHubAutomation(BaseModel):
     automation_id: str = Field(min_length=1)
     event: GitHubTriggerEvent
     prompt: str = Field(min_length=1, max_length=MAX_AUTOMATION_PROMPT_CHARS)
+    revision: str | None = None
 
 
 class GitHubIssueFactsRequest(BaseModel):

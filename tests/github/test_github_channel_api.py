@@ -659,6 +659,7 @@ async def test_automation_rules_name_each_automations_events_on_the_repository(
     record = {
         "id": "00000000-0000-4000-8000-0000000000a1",
         "prompt": "Triage it",
+        "updated_at": "2026-01-01T00:00:00+00:00",
         "triggers": [
             {"kind": "github", "config": {"repo": "Acme/API", "events": ["issues.opened"]}},
             # Another repository's trigger configures its own events.
@@ -698,8 +699,8 @@ async def test_automation_rules_name_each_automations_events_on_the_repository(
 
     rules.assert_awaited_once_with("acme/api")
     assert answer.author_registered is True
-    assert [(rule.id, rule.prompt, rule.events) for rule in answer.automations] == [
-        (record["id"], "Triage it", ["issues.opened"])
+    assert [(rule.id, rule.prompt, rule.events, rule.revision) for rule in answer.automations] == [
+        (record["id"], "Triage it", ["issues.opened"], record["updated_at"])
     ]
 
 

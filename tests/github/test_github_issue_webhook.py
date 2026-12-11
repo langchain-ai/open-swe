@@ -145,6 +145,7 @@ async def test_github_webhook_plans_issue_automation_for_external_author(
     triage = {
         "id": "00000000-0000-4000-8000-0000000000a1",
         "prompt": "Triage it",
+        "updated_at": "2026-01-01T00:00:00+00:00",
         "triggers": [
             {
                 "kind": "github",
@@ -182,7 +183,12 @@ async def test_github_webhook_plans_issue_automation_for_external_author(
     assert called["event_type"] == "issues"
     assert called["delivery_id"] == "delivery-1"
     assert called["fired"] == [
-        FiredGitHubAutomation(automation_id=triage["id"], event="issues.opened", prompt="Triage it")
+        FiredGitHubAutomation(
+            automation_id=triage["id"],
+            event="issues.opened",
+            prompt="Triage it",
+            revision=triage["updated_at"],
+        )
     ]
     assert called.get("gate_calls", 0) == 0
 

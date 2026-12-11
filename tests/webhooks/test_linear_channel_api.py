@@ -333,6 +333,7 @@ async def test_a_teams_automation_rules_say_whether_the_issues_creator_is_a_user
     record = {
         "id": "a1",
         "prompt": "Triage the bug",
+        "updated_at": "2026-01-01T00:00:00+00:00",
         "triggers": [{"kind": "linear", "config": {"team": "ENG", "events": ["issue.created"]}}],
     }
     monkeypatch.setattr(store, "linear_automation_rules", AsyncMock(return_value=[record]))
@@ -349,7 +350,9 @@ async def test_a_teams_automation_rules_say_whether_the_issues_creator_is_a_user
     rules = LinearAutomationRules.model_validate(response.json())
     # The channel writes the run's prompt: the automation's own, and the issue, fenced
     # unless its creator is an Open SWE user.
-    assert [(rule.id, rule.prompt) for rule in rules.automations] == [("a1", "Triage the bug")]
+    assert [(rule.id, rule.prompt, rule.revision) for rule in rules.automations] == [
+        ("a1", "Triage the bug", record["updated_at"])
+    ]
     assert rules.creator_registered is (login is not None)
     looked_up.assert_awaited_once_with("ada@example.com")
 

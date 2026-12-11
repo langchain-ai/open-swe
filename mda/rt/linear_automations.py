@@ -276,6 +276,7 @@ async def start_automations(
     fired = [
         FiredLinearAutomation(
             automation_id=automation.id,
+            revision=automation.revision,
             event=fires_on,
             prompt=issue.prompt(automation, fires_on, registered=rules.creator_registered),
         )

@@ -121,6 +121,7 @@ class SubjectEvent:
         return [
             FiredGitHubAutomation(
                 automation_id=automation.id,
+                revision=automation.revision,
                 event=event,
                 prompt=self.prompt(automation, event, registered=rules.author_registered),
             )

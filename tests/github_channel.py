@@ -285,7 +285,10 @@ async def _fired(
             event = "pull_request.merged" if "pull_request.merged" in matched else matched[0]
             fired.append(
                 FiredGitHubAutomation(
-                    automation_id=automation.id, event=event, prompt=automation.prompt
+                    automation_id=automation.id,
+                    revision=automation.revision,
+                    event=event,
+                    prompt=automation.prompt,
                 )
             )
     return fired

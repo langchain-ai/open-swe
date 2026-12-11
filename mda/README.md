@@ -200,10 +200,20 @@ The prefix is `robin-skills` in production and `robin-skills-<OPENSWE_ENV>` else
 The backend names each run's repositories in its `skills` answer, so the runtime needs no skill configuration of its own.
 Personal access is resolved from the saved owner-private thread each run, including bot DMs.
 Private personal automations started by a schedule or **Run now** can read the creator's skills when the run acts as that creator.
-Shared threads, channels, event-triggered or system automations, and reviewers receive no personal skills.
+Shared threads, channels, event-triggered or system automations, and reviewers do not mount the personal skill library.
 Runtime mounts deny mutation, take fresh snapshots each run and replace checkpointed discovery metadata.
 Discovery uses the same routed backends plus bundled `FilesystemBackend` files; native middleware handles disclosure and pinning.
 Sources are personal, organization, bundled (last matching name wins); the thread prompt stays after skills for caching.
+
+A personal automation without admin access can use one owner-approved skill attachment on any trigger, including **Run now**.
+In the dashboard API, pass `attached_skill: {name, sha256}` as an optional field on schedule creation or update.
+The digest is SHA-256 of the exact UTF-8 `content` returned by the personal skills API, including frontmatter and line endings.
+Robin copies just that revision of `SKILL.md` into the automation's run context and does not mount the personal skill library on attached runs.
+Supporting files are not included.
+Only attach content you are willing to share in the automation's outputs: event data is untrusted, and the model can quote the attached instructions.
+Edits to the original skill do not change the copy.
+Changes to the automation prompt or triggers require reapproving or removing the attachment.
+Passing `attached_skill: null` removes the saved copy and pauses the automation; it does not recall a copy already loaded for a run.
 
 Dashboard Skills and authorized personal/org tools remain a thin file CRUD shim: fresh `ContextHubBackend` per request, async list/read/write/edit/delete of `<name>/SKILL.md`.
 Files have YAML name/description and instructions as body; edits/deletes leave support files alone.

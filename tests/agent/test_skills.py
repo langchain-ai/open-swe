@@ -255,5 +255,8 @@ async def test_creator_input_automation_can_read_its_owners_skills(
         ).personal_repo == HubSkills.repo(owner)
         follow_up = {"configurable": {**cfg.dump(), "invocation_id": "follow-up"}}
         assert (await (await RunSkillStores.for_run(follow_up)).listed()).personal_repo is None
+        metadata["automation_has_attached_skill"] = True
+        assert (await (await RunSkillStores.for_run(config)).listed()).personal_repo is None
+        metadata.pop("automation_has_attached_skill")
         metadata.pop("automation_input")
         assert (await (await RunSkillStores.for_run(config)).listed()).personal_repo is None

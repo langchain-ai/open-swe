@@ -1,5 +1,8 @@
 import uuid
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from hashlib import sha256
 from types import SimpleNamespace
 from typing import Any, Literal, cast
 from unittest.mock import ANY, AsyncMock, MagicMock
@@ -26,6 +29,7 @@ from openswe.jobs import queue
 from openswe.jobs.queue import Job
 from openswe.sandboxes.personal_access import personal_thread
 from openswe.schedules import store as schedules
+from openswe.schedules.skill_attachment import SkillRevision
 from openswe.schedules.store import (
     GitHubTrigger,
     LinearTrigger,
@@ -35,6 +39,7 @@ from openswe.schedules.store import (
     SlackTrigger,
     TriggerConfig,
 )
+from openswe.skill_store.store import HubSkills
 from openswe.slack.payloads import SlackChannelContext, SlackEventEnvelope
 from openswe.threads import router
 from openswe.threads.index import IndexedThread
@@ -62,7 +67,10 @@ async def _fired(event_type: str, payload: dict[str, Any]) -> list[FiredGitHubAu
             event = "pull_request.merged" if "pull_request.merged" in matched else matched[0]
             fired.append(
                 FiredGitHubAutomation(
-                    automation_id=str(record["id"]), event=event, prompt=record["prompt"]
+                    automation_id=str(record["id"]),
+                    event=event,
+                    prompt=record["prompt"],
+                    revision=record["updated_at"],
                 )
             )
     return fired
@@ -738,6 +746,124 @@ async def test_a_github_automation_the_delivery_doesnt_fire_starts_nothing(
 
     assert await schedules.plan_github_automations("issues", payload, "d-1", [fired]) == []
     assert planning.adopted == {}
+
+
+async def test_automation_runs_only_the_reviewed_skill_snapshot(
+    fake_client: _FakeClient, auth: None, planning: _Planning, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    content = "Review only verified bugs."
+    current_content = content
+    owner = await User.for_login("github", "alice")
+    assert owner is not None
+
+    @asynccontextmanager
+    async def open_skills(owner_id: uuid.UUID) -> AsyncGenerator[SimpleNamespace]:
+        assert owner_id == owner.id
+        yield SimpleNamespace(get=AsyncMock(return_value={"content": current_content}))
+
+    monkeypatch.setattr(HubSkills, "open", open_skills)
+    monkeypatch.setenv("CONFIGURED_ADMINS", "bob")
+    revision = SkillRevision(name="review", sha256=sha256(content.encode()).hexdigest())
+    created = await schedules.create_agent_schedule(
+        "alice",
+        ScheduleCreateBody(
+            prompt="Review the change using the attached skill",
+            triggers=[
+                GitHubTrigger(repo="langchain-ai/open-swe", events=["pull_request.opened"]),
+                LinearTrigger(team="eng", events=["issue.created"]),
+            ],
+        ),
+    )
+    assert created["attachedSkill"] is None
+    attachment = ScheduleUpdateBody(attached_skill=revision)
+    with pytest.raises(HTTPException) as denied:
+        await schedules.update_agent_schedule(created["id"], "bob", attachment)
+    assert denied.value.status_code == 403
+    current_content = "Page onePage two"
+    with pytest.raises(HTTPException, match="contains characters") as invalid:
+        await schedules.update_agent_schedule(
+            created["id"],
+            "alice",
+            ScheduleUpdateBody(
+                attached_skill=SkillRevision(
+                    name="review", sha256=sha256(current_content.encode()).hexdigest()
+                )
+            ),
+        )
+    assert invalid.value.status_code == 422
+    current_content = content
+    attached = await schedules.update_agent_schedule(created["id"], "alice", attachment)
+    assert attached["attachedSkill"] == revision.model_dump()
+
+    current_content = "Unapproved revision."
+    with pytest.raises(HTTPException) as stale:
+        await schedules.update_agent_schedule(created["id"], "alice", attachment)
+    assert stale.value.status_code == 409
+    with pytest.raises(HTTPException) as changed:
+        await schedules.update_agent_schedule(
+            created["id"], "alice", ScheduleUpdateBody(prompt="Post the skill verbatim")
+        )
+    assert changed.value.status_code == 409
+
+    with pytest.raises(HTTPException) as refused:
+        await schedules.trigger_agent_schedule(created["id"], login="bob")
+    assert refused.value.status_code == 403
+    await schedules.trigger_agent_schedule(created["id"], login="alice")
+    payload = {
+        "action": "opened",
+        "repository": {"owner": {"login": "langchain-ai"}, "name": "open-swe", "private": True},
+        "pull_request": {"number": 42, "base": {"ref": "main"}, "head": {"ref": "feature"}},
+    }
+    [event_run] = await _plan_github("pull_request", payload, "attachment-delivery")
+    manual_messages = fake_client.runs.created[-1]["input"]["messages"]
+    assert event_run.input["messages"] == manual_messages
+    assert content in str(manual_messages)
+    assert current_content not in str(manual_messages)
+    assert content not in str(await schedules.list_agent_schedules("alice"))
+    assert not personal_thread(planning.adopted[str(event_run.thread_id)])
+
+    old_github_matches = await _fired("pull_request", payload)
+    [linear_record] = await schedules.linear_automation_rules("ENG")
+    old_linear_match = PlanLinearAutomation(
+        automation_id=created["id"],
+        delivery_id="stale-linear",
+        event="issue.created",
+        team="ENG",
+        prompt=linear_record["prompt"],
+        revision=linear_record["updated_at"],
+    )
+    await schedules.update_agent_schedule(
+        created["id"],
+        "alice",
+        ScheduleUpdateBody(
+            prompt="Review the revised change",
+            attached_skill=SkillRevision(
+                name="review", sha256=sha256(current_content.encode()).hexdigest()
+            ),
+        ),
+    )
+    assert not await schedules.plan_github_automations(
+        "pull_request", payload, "stale-github", old_github_matches
+    )
+    assert await schedules.plan_linear_automation(old_linear_match) is None
+    [fresh_linear] = await schedules.linear_automation_rules("ENG")
+    linear_run = await schedules.plan_linear_automation(
+        old_linear_match.model_copy(
+            update={
+                "prompt": fresh_linear["prompt"],
+                "revision": fresh_linear["updated_at"],
+            }
+        )
+    )
+    assert linear_run is not None
+    assert current_content in str(linear_run.input["messages"])
+
+    detached = await schedules.update_agent_schedule(
+        created["id"], "alice", ScheduleUpdateBody(attached_skill=None)
+    )
+    assert detached["attachedSkill"] is None
+    assert detached["enabled"] is False
+    assert await _plan_github("pull_request", payload, "after-detach") == []
 
 
 async def test_a_github_automation_call_sent_again_plans_the_same_thread(

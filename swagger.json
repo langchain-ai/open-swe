@@ -8742,6 +8742,16 @@
             "title": "Admin Thread",
             "type": "boolean"
           },
+          "attached_skill": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SkillRevision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "effort": {
             "anyOf": [
               {
@@ -8864,6 +8874,16 @@
               }
             ],
             "title": "Admin Thread"
+          },
+          "attached_skill": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SkillRevision"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "effort": {
             "anyOf": [
@@ -10061,6 +10081,28 @@
           "name"
         ],
         "title": "SkillCreate",
+        "type": "object"
+      },
+      "SkillRevision": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 64,
+            "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+            "title": "Name",
+            "type": "string"
+          },
+          "sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "sha256"
+        ],
+        "title": "SkillRevision",
         "type": "object"
       },
       "SkillUpdate": {
