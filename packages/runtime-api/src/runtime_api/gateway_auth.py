@@ -12,6 +12,7 @@ The provider SDKs wired by ``GatewayBearer`` stay the caller's dependencies.
 import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from dataclasses import dataclass
+from typing import Self
 
 import anthropic
 import httpx
@@ -28,6 +29,10 @@ type GatewayToken = Callable[[], Awaitable[str]]
 # SDK constructors insist on a key; the bearer auth replaces it on every request.
 PLACEHOLDER_API_KEY = "langsmith-gateway"
 _PROVIDER_KEY_HEADERS = ("x-api-key", "x-goog-api-key")
+_VERTEX_MISSING_SECRET_MESSAGES = (
+    "add vertex_project or service account json credentials with project_id to workspace secrets",
+    "add vertex service account json credentials to workspace secrets",
+)
 
 
 @dataclass(frozen=True)
@@ -47,12 +52,17 @@ class GatewayFailure:
             if not isinstance(status, int):
                 status = getattr(error, "code", None)
             message = f"{error} {getattr(error, 'body', '')}".lower()
-            if isinstance(status, int) and (
-                status in {401, 402, 403}
-                or (status == 424 and "workspace secret" in message and "missing" in message)
-                or (status == 503 and "credential validation failed" in message)
-            ):
-                return cls(status, message)
+            if isinstance(status, int):
+                if status == 400 and any(
+                    phrase in message for phrase in _VERTEX_MISSING_SECRET_MESSAGES
+                ):
+                    return cls(424, f"{message} vertex_service_account_json")
+                if (
+                    status in {401, 402, 403}
+                    or (status == 424 and "workspace secret" in message and "missing" in message)
+                    or (status == 503 and "credential validation failed" in message)
+                ):
+                    return cls(status, message)
             cause = error.__cause__ or error.__context__
             if cause is None:
                 break
@@ -81,7 +91,7 @@ class GatewayFailure:
             )
         if self.status == 424:
             secret = re.search(
-                r"\b(?:OPENAI|ANTHROPIC|GOOGLE|GEMINI|FIREWORKS|BASETEN|XAI)_API_KEY\b",
+                r"\b(?:(?:OPENAI|ANTHROPIC|GOOGLE|GEMINI|FIREWORKS|BASETEN|XAI)_API_KEY|VERTEX_SERVICE_ACCOUNT_JSON)\b",
                 self.message.upper(),
             )
             name = f" ({secret.group()})" if secret else ""
@@ -107,6 +117,15 @@ class GatewayBearer:
     ) -> None:
         self.token = token
         self.route = route
+
+    @classmethod
+    def static(cls, api_key: str) -> Self:
+        """Authenticate every gateway request with one static LangSmith key."""
+
+        async def _token() -> str:
+            return api_key
+
+        return cls(_token)
 
     async def authorize(self, headers: httpx.Headers | httpx2.Headers) -> None:
         token = await self.token()

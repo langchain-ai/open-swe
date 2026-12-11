@@ -10,6 +10,7 @@ model, never from what the other side sends.
 """
 
 import os
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -299,16 +300,15 @@ GatewayModelRoute = Literal["auto", "default"]
 # matches the SDK's own path handling: the OpenAI SDK appends
 # ``/chat/completions`` to a ``/v1`` base, Fireworks appends
 # ``/v1/chat/completions`` to a bare provider host, Anthropic appends
-# ``/v1/messages`` to a bare host, and google-genai appends
-# ``/<api_version>/models/...`` to a bare host. Vertex (``google_vertexai``, which
-# uses service-account auth rather than a bearer key) and any other provider are
-# rejected rather than called directly.
+# ``/v1/messages`` to a bare host, and google-genai (with ``vertexai=True``)
+# appends ``/<api_version>/publishers/google/models/...`` to ``/vertex``. Any
+# unlisted provider is rejected rather than called directly.
 _GATEWAY_PROVIDER_PATHS: Final[Mapping[str, str]] = {
     "openai": "/openai/v1",
     "anthropic": "/anthropic",
     "baseten": "/baseten/v1",
     "fireworks": "/fireworks",
-    "google_genai": "/gemini",
+    "google_genai": "/vertex",
     "xai": "/xai/v1",
 }
 
@@ -337,6 +337,15 @@ def gateway_base_url() -> str:
     return (_env("LANGSMITH_GATEWAY_BASE_URL") or DEFAULT_GATEWAY_BASE_URL).rstrip("/")
 
 
+_GOOGLE_ENV_LOCK: Final = threading.Lock()
+_GOOGLE_AMBIENT_ENV: Final = (
+    "GOOGLE_CLOUD_PROJECT",
+    "GOOGLE_CLOUD_LOCATION",
+    "GOOGLE_API_KEY",
+    "GEMINI_API_KEY",
+)
+
+
 def gateway_overrides(
     model_id: str, *, bearer: GatewayBearer | None = None, timeout: float | None = None
 ) -> dict[str, object]:
@@ -349,7 +358,14 @@ def gateway_overrides(
     if bearer is not None:
         overrides = bearer.sdk_overrides(provider, base_url, timeout=timeout)
     elif api_key := gateway_api_key():
-        overrides = {"api_key": api_key}
+        if provider == "google_genai":
+            from runtime_api.gateway_auth import GatewayBearer
+
+            overrides = GatewayBearer.static(api_key).sdk_overrides(
+                provider, base_url, timeout=timeout
+            )
+        else:
+            overrides = {"api_key": api_key}
     else:
         raise ValueError("LANGSMITH_GATEWAY_API_KEY or LANGSMITH_API_KEY is required")
     overrides["base_url"] = base_url
@@ -360,7 +376,10 @@ def gateway_overrides(
         # and xAI's Responses API returns encrypted reasoning for replay.
         overrides["use_responses_api"] = True
     if provider == "google_genai":
-        overrides["api_version"] = "v1beta"
+        overrides["vertexai"] = True
+        overrides["api_version"] = "v1beta1"
+        overrides["project"] = None
+        overrides["location"] = None
         overrides["additional_headers"] = headers
     elif provider == "fireworks":
         # ChatFireworks has no client-level header option; it sends
@@ -479,7 +498,16 @@ def build_chat_model(
     acts for; without it the deployment's LangSmith API key does.
     """
     init_model_id, model_kwargs = model_init_kwargs(model_id, kwargs, gateway=gateway)
-    return init_chat_model(model=init_model_id, **cast(dict[str, Any], model_kwargs))
+    if not model_id.startswith("google_genai:"):
+        return init_chat_model(model=init_model_id, **cast(dict[str, Any], model_kwargs))
+    # ChatGoogleGenerativeAI's Vertex initializer hands off api_key through os.environ and
+    # lets ambient GOOGLE_CLOUD_* / GOOGLE_API_KEY / GEMINI_API_KEY override client auth and URLs.
+    with _GOOGLE_ENV_LOCK:
+        saved = {name: os.environ.pop(name) for name in _GOOGLE_AMBIENT_ENV if name in os.environ}
+        try:
+            return init_chat_model(model=init_model_id, **cast(dict[str, Any], model_kwargs))
+        finally:
+            os.environ.update(saved)
 
 
 def make_model(

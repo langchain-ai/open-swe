@@ -13,7 +13,7 @@ from langchain_core.messages import HumanMessage
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 from runtime_api import models as model
-from runtime_api.gateway_auth import GatewayBearer
+from runtime_api.gateway_auth import GatewayBearer, GatewayFailure
 
 from tests.support.models import TestModels
 
@@ -148,7 +148,9 @@ async def test_gemini_sdk_uses_allowlisted_gateway_path(
     paths: list[str] = []
     services: list[str | None] = []
     routes: list[str | None] = []
-    expected_path = f"/gemini/v1beta/models/{model_name}:streamGenerateContent"
+    auth_headers: list[str | None] = []
+    goog_key_headers: list[str | None] = []
+    expected_path = f"/vertex/v1beta1/publishers/google/models/{model_name}:streamGenerateContent"
     thinking_configs: list[dict[str, object]] = []
 
     async def handler(request: web.Request) -> web.Response:
@@ -157,6 +159,8 @@ async def test_gemini_sdk_uses_allowlisted_gateway_path(
         thinking_configs.append(body["generationConfig"]["thinkingConfig"])
         services.append(request.headers.get(model.GATEWAY_SERVICE_HEADER))
         routes.append(request.headers.get(model.GATEWAY_MODEL_ROUTE_HEADER))
+        auth_headers.append(request.headers.get("Authorization"))
+        goog_key_headers.append(request.headers.get("x-goog-api-key"))
         if request.path != expected_path:
             return web.json_response({"error": "path not allow-listed by gateway"}, status=501)
         return web.Response(
@@ -166,6 +170,10 @@ async def test_gemini_sdk_uses_allowlisted_gateway_path(
         )
 
     monkeypatch.setenv("LANGSMITH_GATEWAY_API_KEY", "dummy")
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "ambient-project")
+    monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "us-central1")
+    monkeypatch.setenv("GOOGLE_API_KEY", "ambient-google-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "ambient-gemini-key")
     async with _http_server(handler) as base_url:
         monkeypatch.setenv("LANGSMITH_GATEWAY_BASE_URL", base_url)
         model_id = f"google_genai:{model_name}"
@@ -180,6 +188,8 @@ async def test_gemini_sdk_uses_allowlisted_gateway_path(
     assert [config.get("include_thoughts") for config in thinking_configs] == [True]
     assert services == ["robin"]
     assert routes == ["default"]
+    assert auth_headers == ["Bearer dummy"]
+    assert goog_key_headers == [None]
 
 
 @pytest.mark.parametrize(
@@ -293,7 +303,10 @@ def test_make_model_refuses_unsupported_gateway_provider(monkeypatch: pytest.Mon
         ("baseten:zai-org/GLM-5", "/baseten/v1/chat/completions"),
         (TestModels.ANTHROPIC, "/anthropic/v1/messages"),
         ("fireworks:accounts/fireworks/models/glm-5p2", "/fireworks/v1/chat/completions"),
-        ("google_genai:gemini-3.5-flash", "/gemini/v1beta/models/gemini-3.5-flash:"),
+        (
+            "google_genai:gemini-3.5-flash",
+            "/vertex/v1beta1/publishers/google/models/gemini-3.5-flash:",
+        ),
     ],
 )
 async def test_gateway_bearer_sends_a_fresh_token_per_request(
@@ -344,3 +357,29 @@ async def test_gateway_bearer_sends_a_fresh_token_per_request(
         "default",
     ]
     assert not any("x-api-key" in h or "x-goog-api-key" in h for _, h in seen)
+
+
+def test_gateway_failure_classifies_vertex_missing_credentials_400() -> None:
+    class _StatusError(Exception):
+        def __init__(self, status_code: int, message: str) -> None:
+            super().__init__(message)
+            self.status_code = status_code
+
+    for msg in (
+        "add VERTEX_PROJECT or service account JSON credentials with project_id to workspace secrets",
+        "add Vertex service account JSON credentials to workspace secrets",
+    ):
+        failure = GatewayFailure.of(_StatusError(400, msg))
+        assert failure is not None
+        assert "(VERTEX_SERVICE_ACCOUNT_JSON)" in failure.access_message
+
+    assert (
+        GatewayFailure.of(
+            _StatusError(
+                400,
+                "add VERTEX_PROJECT or a valid service account JSON key with project_id to workspace secrets",
+            )
+        )
+        is None
+    )
+    assert GatewayFailure.of(_StatusError(400, "INVALID_ARGUMENT")) is None
