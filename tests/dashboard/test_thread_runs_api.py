@@ -2,8 +2,10 @@
 
 import json
 from collections.abc import AsyncIterator, Callable, Mapping
+from datetime import UTC, datetime
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
+from uuid import UUID
 
 import httpx
 import httpx2
@@ -12,11 +14,16 @@ from fastapi import FastAPI
 from pydantic import JsonValue
 
 from openswe import dispatch
+from openswe.agent_api.connections import SENDER_USER_KEY
 from openswe.dashboard.oauth import require_session
+from openswe.dashboard.principal import DashboardPrincipal
 from openswe.dispatch import SERVER_STREAM
-from openswe.threads import index, proxy, routes, runtimes
+from openswe.invocation import INVOCATION_ID_KEY
+from openswe.threads import index, proxy, routes, runs_api, runtimes
 from openswe.threads.principals import Principal, require_principal
 from openswe.threads.start_request import SentRun
+from openswe.trace_metadata import TRACE_PROJECT_KEY
+from openswe.users.models import User
 from tests.conftest import patch_thread_module
 
 pytestmark = pytest.mark.usefixtures("registry_db")
@@ -216,6 +223,7 @@ async def test_info_is_mdas_not_this_deployments(mda: Mda, dashboard: Dashboard)
         ("GET", f"/threads/{THREAD}/runs/{RUN}/stream"),
         ("GET", f"/threads/{THREAD}/runs/running/stream"),
         ("GET", f"/threads/{THREAD}/runs/{RUN}"),
+        ("PUT", f"/threads/{THREAD}/reply-feedback"),
         ("GET", f"/threads/{THREAD}/stream"),
     ],
 )
@@ -229,6 +237,143 @@ async def test_a_signed_out_caller_reaches_nothing(
 
     assert response.status_code == 401
     assert mda.requests == []
+
+
+@pytest.mark.parametrize(
+    ("reporter", "run_status", "kind", "matches", "write_succeeds", "expected"),
+    [
+        (RUN, "success", "run_id", 1, True, 204),
+        (RUN, "success", "invocation_id", 1, True, 204),
+        (RUN, "success", "invocation_id", 1, False, 503),
+        (ELSEWHERE, "success", "invocation_id", 1, True, 404),
+        (RUN, "success", "invocation_id", 0, True, 404),
+        (RUN, "success", "invocation_id", 2, True, 404),
+        (RUN, "running", "invocation_id", 1, True, 409),
+    ],
+)
+async def test_reply_feedback(
+    mda: Mda,
+    dashboard: Dashboard,
+    monkeypatch: pytest.MonkeyPatch,
+    reporter: str,
+    run_status: str,
+    kind: str,
+    matches: int,
+    write_succeeds: bool,
+    expected: int,
+) -> None:
+    await _thread(SHARED)
+    monkeypatch.setattr(DashboardPrincipal, "user", AsyncMock(return_value=User(id=UUID(reporter))))
+    project_id = "00000000-0000-4000-8000-0000000000d4"
+    invocation = "00000000-0000-4000-8000-0000000000c3"
+    run = {
+        "run_id": RUN,
+        "status": run_status,
+        "created_at": datetime.now(UTC).isoformat(),
+        "metadata": {
+            SENDER_USER_KEY: RUN,
+            "invocation_id": invocation,
+            TRACE_PROJECT_KEY: "routed-robin",
+        },
+    }
+    newer = {**run, "run_id": OTHER_THREADS_RUN, "metadata": {SENDER_USER_KEY: RUN}}
+    candidates = [newer, *([run] if matches else [])]
+    if matches == 2:
+        candidates.append({**run, "run_id": ELSEWHERE})
+    mda.answers["GET", f"/threads/{THREAD}/runs"] = lambda _: httpx2.Response(200, json=candidates)
+    mda.answers["GET", f"/threads/{THREAD}/runs/{RUN}"] = lambda _: httpx2.Response(200, json=run)
+    monkeypatch.setattr(runs_api, "trace_project_id", AsyncMock(return_value=project_id))
+    record = AsyncMock(return_value=write_succeeds)
+    monkeypatch.setattr(runs_api, "create_langsmith_feedback", record)
+    path = f"/threads/{THREAD}/reply-feedback"
+    target = {"kind": kind, "id": invocation if kind == "invocation_id" else RUN}
+    response = await dashboard.request("PUT", path, json={**target, "rating": "thumbsup"})
+    assert response.status_code == expected
+    if expected not in (204, 503):
+        record.assert_not_awaited()
+        return
+
+    response = await dashboard.request(
+        "PUT",
+        path,
+        json={
+            **target,
+            "rating": "thumbsdown",
+            "comment": " Slow tool calls ",
+            "report_slowness": True,
+        },
+    )
+    assert response.status_code == expected
+    assert len(mda.requests) == 2
+    writes = [
+        call(
+            RUN,
+            "reply_rating",
+            session_id=project_id,
+            score=score,
+            comment=comment,
+            source_info={"source": "dashboard_reply_rating"},
+            identity=f"dashboard_reply_rating:{reporter}",
+        )
+        for score, comment in ((1.0, None), (0.0, "Slow tool calls"))
+    ]
+    if write_succeeds:
+        writes.append(
+            call(
+                RUN,
+                "reactions",
+                session_id=project_id,
+                value={"reactions": ["snail"]},
+                source_info={"source": "dashboard_slow_run"},
+                identity=f"dashboard_slow_run:{reporter}",
+            )
+        )
+    assert record.await_args_list == writes
+    if write_succeeds:
+        response = await dashboard.request("PUT", path, json={**target, "report_slowness": True})
+        assert response.status_code == 204
+        assert record.await_args_list == [*writes, writes[-1]]
+
+
+async def test_reply_feedback_only_returns_owned_successful_runs(
+    mda: Mda, dashboard: Dashboard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _thread(SHARED)
+    monkeypatch.setattr(DashboardPrincipal, "user", AsyncMock(return_value=User(id=UUID(RUN))))
+    now = datetime.now(UTC).isoformat()
+    mda.answers["GET", f"/threads/{THREAD}/runs"] = lambda _: httpx2.Response(
+        200,
+        json=[
+            {
+                "run_id": RUN,
+                "status": "success",
+                "created_at": now,
+                "metadata": {SENDER_USER_KEY: RUN, INVOCATION_ID_KEY: RUN},
+            },
+            {
+                "run_id": ELSEWHERE,
+                "status": "success",
+                "created_at": now,
+                "metadata": {SENDER_USER_KEY: ELSEWHERE, INVOCATION_ID_KEY: ELSEWHERE},
+            },
+            {
+                "run_id": OTHER_THREADS_RUN,
+                "status": "running",
+                "created_at": now,
+                "metadata": {SENDER_USER_KEY: RUN, INVOCATION_ID_KEY: OTHER_THREADS_RUN},
+            },
+        ],
+    )
+    response = await dashboard.request(
+        "GET",
+        f"/threads/{THREAD}/reply-feedback?run_ids={RUN}&invocation_ids={RUN}"
+        f"&invocation_ids={ELSEWHERE}&invocation_ids={OTHER_THREADS_RUN}",
+    )
+    assert response.status_code == 200
+    assert response.json() == [
+        {"kind": "run_id", "id": RUN},
+        {"kind": "invocation_id", "id": RUN},
+    ]
 
 
 @pytest.mark.parametrize(

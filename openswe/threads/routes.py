@@ -17,6 +17,7 @@ from pydantic_core import to_json
 from openswe.audit_logs.middleware import audit_endpoint
 from openswe.dashboard.deps import ADMIN_DEP, SESSION_DEP, DashboardRead, session_is_admin
 from openswe.dashboard.oauth import bind_audit_session, decode_upload_ticket
+from openswe.dashboard.principal import DashboardPrincipal
 from openswe.dashboard.ttft import SUBMITTED_AT_HEADER, DashboardClient
 from openswe.github.pull_request_checks import PullRequestState
 from openswe.github.pull_request_context import PullRequestFixScope
@@ -93,7 +94,7 @@ from openswe.threads.runs import (
     ThreadResolveBody,
     create_dashboard_session,
 )
-from openswe.threads.runs_api import SdkRun, ThreadOnRuntime
+from openswe.threads.runs_api import ReplyFeedbackTarget, ReplyRating, SdkRun, ThreadOnRuntime
 from openswe.threads.runtimes import RUNTIMES
 from openswe.threads.session_upload import UPLOAD_REQUEST_BODY, UploadStream, upload_session
 from openswe.threads.store import MAC_THREAD, THREADS
@@ -756,6 +757,56 @@ async def api_join_thread_run(
 async def api_get_thread_run(thread_id: str, run_id: UUID, principal: PrincipalDep) -> Response:
     thread = await ThreadOnRuntime.readable(thread_id, principal)
     return await thread.runs(f"/threads/{thread_id}/runs/{run_id}")
+
+
+class ReplyFeedback(BaseModel):
+    kind: Literal["run_id", "invocation_id"]
+    id: UUID
+    rating: ReplyRating | None = None
+    comment: str | None = Field(default=None, max_length=4000)
+    report_slowness: bool = False
+
+
+async def reply_feedback_access(
+    thread_id: str, session: dict[str, Any] = SESSION_DEP
+) -> tuple[ThreadOnRuntime, str]:
+    thread = await ThreadOnRuntime.readable(thread_id, Principal.of_person(session))
+    user = await DashboardPrincipal.from_session(session).user()
+    if user is None:
+        raise HTTPException(401, "Sign in to give reply feedback")
+    return thread, str(user.id)
+
+
+ReplyFeedbackAccess = Annotated[tuple[ThreadOnRuntime, str], Depends(reply_feedback_access)]
+
+
+@router.get("/threads/{thread_id}/reply-feedback")
+async def api_get_reply_feedback(
+    access: ReplyFeedbackAccess,
+    run_ids: Annotated[list[UUID] | None, Query(max_length=40)] = None,
+    invocation_ids: Annotated[list[UUID] | None, Query(max_length=40)] = None,
+) -> list[ReplyFeedbackTarget]:
+    thread, reporter_id = access
+    return await thread.eligible_reply_feedback_targets(
+        [str(id_) for id_ in run_ids or []], [str(id_) for id_ in invocation_ids or []], reporter_id
+    )
+
+
+@router.put("/threads/{thread_id}/reply-feedback", status_code=204)
+@audit_endpoint
+async def api_save_reply_feedback(body: ReplyFeedback, access: ReplyFeedbackAccess) -> Response:
+    thread, reporter_id = access
+    if body.rating is None and (not body.report_slowness or body.comment is not None):
+        raise HTTPException(422, "Provide a rating or report slowness without a comment")
+    await thread.save_reply_feedback(
+        str(body.id),
+        reporter_id,
+        body.rating,
+        by_invocation=body.kind == "invocation_id",
+        comment=body.comment,
+        report_slowness=body.report_slowness,
+    )
+    return Response(status_code=204)
 
 
 @router.get("/threads/{thread_id}/stream")

@@ -25,6 +25,8 @@ from openswe.config import ENV
 
 logger = logging.getLogger(__name__)
 
+REACTIONS_FEEDBACK_KEY = "reactions"
+
 # Both caches are keyed by the credentials that produced the ids, so a rotated
 # key or another endpoint (a different workspace) starts over instead of
 # building links with the previous workspace's tenant and project ids.
@@ -795,6 +797,7 @@ async def create_langsmith_feedback(
     run_id: str,
     key: str,
     *,
+    session_id: str | None = None,
     score: float | None = None,
     value: dict[str, list[str]] | None = None,
     comment: str | None = None,
@@ -816,6 +819,7 @@ async def create_langsmith_feedback(
         try:
             await async_langsmith_client(api_key, api_url).create_feedback(
                 run_id=run_id,
+                session_id=session_id,
                 key=key,
                 score=score,
                 value=value,

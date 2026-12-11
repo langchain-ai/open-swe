@@ -20,15 +20,23 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter, ValidationError
 from pydantic_core import from_json, to_json
 
+from openswe.agent_api.connections import SENDER_USER_KEY
 from openswe.dashboard.ttft import SUBMITTED_AT_HEADER, DashboardClient
 from openswe.dispatch import SERVER_STREAM, V3_STREAMING_CONFIG_KEY, RunFormat
+from openswe.invocation import INVOCATION_ID_KEY
 from openswe.threads.index import IndexedThread
 from openswe.threads.principals import Principal
 from openswe.threads.proxy import ThreadSend, langgraph_proxy_headers
 from openswe.threads.runtimes import RUNTIMES, MdaRun
 from openswe.threads.start_request import MultitaskStrategy, SentRun, StartRequest
 from openswe.threads.store import THREADS
+from openswe.trace_metadata import TRACE_PROJECT_KEY
 from openswe.utils.http_pool import pooled_transport
+from openswe.utils.langsmith import (
+    REACTIONS_FEEDBACK_KEY,
+    create_langsmith_feedback,
+    trace_project_id,
+)
 from openswe.utils.thread_ops import langgraph_url
 
 logger = logging.getLogger(__name__)
@@ -59,6 +67,14 @@ _RUNNING_RUN: Final = (
     ("select", "kwargs"),
 )
 _runs: Final = TypeAdapter(list[dict[str, JsonValue]])
+
+
+type ReplyRating = Literal["thumbsup", "thumbsdown"]
+
+
+class ReplyFeedbackTarget(BaseModel):
+    kind: Literal["run_id", "invocation_id"]
+    id: str
 
 
 class _ClientEvents:
@@ -423,6 +439,113 @@ class ThreadOnRuntime:
             else MdaRun.client_view(answer),
             status_code=response.status_code,
         )
+
+    async def _feedback_runs(self) -> list[MdaRun]:
+        path = f"/threads/{self.thread.thread_id}/runs"
+        params = httpx2.QueryParams(
+            [
+                ("limit", "100"),
+                *(("select", field) for field in ("run_id", "status", "created_at", "metadata")),
+            ]
+        )
+        response = await self.get(path, params)
+        if response.is_error:
+            raise HTTPException(502, _UNREACHABLE)
+        return [MdaRun.model_validate(run) for run in _runs.validate_json(response.content)]
+
+    async def _feedback_run(self, target_id: str, *, by_invocation: bool) -> MdaRun:
+        if by_invocation:
+            matches = [
+                run
+                for run in await self._feedback_runs()
+                if run.metadata.get(INVOCATION_ID_KEY) == target_id
+            ]
+            if len(matches) == 1:
+                return matches[0]
+            raise HTTPException(404, "Run not found")
+        response = await self.get(f"/threads/{self.thread.thread_id}/runs/{target_id}")
+        if response.status_code == 404:
+            raise HTTPException(404, "Run not found")
+        if response.is_error:
+            raise HTTPException(502, _UNREACHABLE)
+        run = MdaRun.model_validate_json(response.content)
+        if run.run_id == target_id:
+            return run
+        raise HTTPException(404, "Run not found")
+
+    @staticmethod
+    def _owns_feedback_run(run: MdaRun, reporter_id: str) -> bool:
+        return run.metadata.get(SENDER_USER_KEY) == reporter_id
+
+    async def eligible_reply_feedback_targets(
+        self, run_ids: list[str], invocation_ids: list[str], reporter_id: str
+    ) -> list[ReplyFeedbackTarget]:
+        if self.thread.runtime != "mda" or not (run_ids or invocation_ids):
+            return []
+        recent = await self._feedback_runs()
+        runs = {run.run_id: run for run in recent}
+        for run_id in dict.fromkeys(run_ids):
+            if run_id not in runs:
+                try:
+                    runs[run_id] = await self._feedback_run(run_id, by_invocation=False)
+                except HTTPException as exc:
+                    if exc.status_code != 404:
+                        raise
+        targets: dict[tuple[Literal["run_id", "invocation_id"], str], MdaRun] = {
+            ("run_id", run_id): runs[run_id] for run_id in run_ids if run_id in runs
+        }
+        for invocation_id in invocation_ids:
+            matches = [
+                run for run in recent if run.metadata.get(INVOCATION_ID_KEY) == invocation_id
+            ]
+            if len(matches) == 1:
+                targets[("invocation_id", invocation_id)] = matches[0]
+        return [
+            ReplyFeedbackTarget(kind=kind, id=target_id)
+            for (kind, target_id), run in targets.items()
+            if run.status == "success" and self._owns_feedback_run(run, reporter_id)
+        ]
+
+    async def save_reply_feedback(
+        self,
+        target_id: str,
+        reporter_id: str,
+        rating: ReplyRating | None,
+        *,
+        by_invocation: bool,
+        comment: str | None,
+        report_slowness: bool,
+    ) -> None:
+        if self.thread.runtime != "mda":
+            raise HTTPException(404, "Run not found")
+        run = await self._feedback_run(target_id, by_invocation=by_invocation)
+        if not self._owns_feedback_run(run, reporter_id):
+            raise HTTPException(404, "Run not found")
+        if run.status != "success":
+            raise HTTPException(409, "Only completed runs can be reported")
+        project = run.metadata.get(TRACE_PROJECT_KEY)
+        project_id = await trace_project_id(project if isinstance(project, str) else None)
+        if not project_id:
+            raise HTTPException(503, "Could not locate the run's tracing project")
+        if rating is not None and not await create_langsmith_feedback(
+            run.run_id,
+            "reply_rating",
+            session_id=project_id,
+            score=1.0 if rating == "thumbsup" else 0.0,
+            comment=comment.strip() or None if comment else None,
+            source_info={"source": "dashboard_reply_rating"},
+            identity=f"dashboard_reply_rating:{reporter_id}",
+        ):
+            raise HTTPException(503, "Could not save feedback")
+        if report_slowness and not await create_langsmith_feedback(
+            run.run_id,
+            REACTIONS_FEEDBACK_KEY,
+            session_id=project_id,
+            value={"reactions": ["snail"]},
+            source_info={"source": "dashboard_slow_run"},
+            identity=f"dashboard_slow_run:{reporter_id}",
+        ):
+            raise HTTPException(503, "Could not save feedback")
 
     async def stream_as_sent(self, path: str, request: Request) -> Response:
         """A read held open for ``request``, with its query and ``Last-Event-ID`` as sent."""

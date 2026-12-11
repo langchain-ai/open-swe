@@ -6,7 +6,11 @@ from typing import Any
 
 from openswe.event_claims import claim, held
 from openswe.slack.records import SlackMessage, lookup_slack_run_mapping
-from openswe.utils.langsmith import create_langsmith_feedback, delete_langsmith_feedback
+from openswe.utils.langsmith import (
+    REACTIONS_FEEDBACK_KEY,
+    create_langsmith_feedback,
+    delete_langsmith_feedback,
+)
 from openswe.utils.reviewer_outcomes import outcome_from_score as _outcome_from_score
 from openswe.utils.reviewer_outcomes import upsert_run_outcome
 
@@ -19,8 +23,6 @@ FEEDBACK_REACTIONS: dict[str, float] = {
     "-1": 0.0,
     "thumbsdown": 0.0,
 }
-
-REACTIONS_FEEDBACK_KEY = "reactions"
 
 # Slack retries a delivery for minutes at most.
 _REACTION_EVENT_TTL = timedelta(days=1)

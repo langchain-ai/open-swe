@@ -7494,6 +7494,85 @@
         "title": "RefResponse",
         "type": "object"
       },
+      "ReplyFeedback": {
+        "properties": {
+          "comment": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comment"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "run_id",
+              "invocation_id"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "rating": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReplyRating"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "report_slowness": {
+            "default": false,
+            "title": "Report Slowness",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind",
+          "id"
+        ],
+        "title": "ReplyFeedback",
+        "type": "object"
+      },
+      "ReplyFeedbackTarget": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "run_id",
+              "invocation_id"
+            ],
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id"
+        ],
+        "title": "ReplyFeedbackTarget",
+        "type": "object"
+      },
+      "ReplyRating": {
+        "enum": [
+          "thumbsup",
+          "thumbsdown"
+        ],
+        "type": "string"
+      },
       "RepositoriesBody": {
         "properties": {
           "repositories": {
@@ -27788,6 +27867,149 @@
           }
         ],
         "summary": "Api Get Thread Recovery Patch",
+        "tags": [
+          "dashboard",
+          "threads"
+        ]
+      }
+    },
+    "/dashboard/api/threads/{thread_id}/reply-feedback": {
+      "get": {
+        "operationId": "api_get_reply_feedback_dashboard_api_threads__thread_id__reply_feedback_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "title": "Thread Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "run_ids",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "maxItems": 40,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Run Ids"
+            }
+          },
+          {
+            "in": "query",
+            "name": "invocation_ids",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "maxItems": 40,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Invocation Ids"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ReplyFeedbackTarget"
+                  },
+                  "title": "Response Api Get Reply Feedback Dashboard Api Threads  Thread Id  Reply Feedback Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "DashboardSession": []
+          }
+        ],
+        "summary": "Api Get Reply Feedback",
+        "tags": [
+          "dashboard",
+          "threads"
+        ]
+      },
+      "put": {
+        "operationId": "api_save_reply_feedback_dashboard_api_threads__thread_id__reply_feedback_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "title": "Thread Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplyFeedback"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "DashboardSession": []
+          }
+        ],
+        "summary": "Api Save Reply Feedback",
         "tags": [
           "dashboard",
           "threads"
