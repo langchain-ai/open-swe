@@ -1,4 +1,4 @@
-"""Ready the thread's sandbox for the run's git work: its work dir, its owner's git identity and,
+"""Ready the thread's sandbox for the run's git work: its work dir, its git identity and,
 in a sandbox the run creates, a current checkout of the thread's repository.
 
 MDA runs no hook of the project's as it creates or adopts a sandbox, so each run readies
@@ -100,11 +100,13 @@ class SandboxSetup:
 
     @staticmethod
     def command(identity: GitIdentity) -> str:
-        """Ready the work dir and write ``identity``; the exit status says if either failed."""
+        """Try to ready the work dir, and require writing ``identity``."""
+        work_dir = shlex.quote(WORK_DIR)
         return (
-            f"mkdir -p {shlex.quote(WORK_DIR)} && test -w {shlex.quote(WORK_DIR)}; work_dir=$?; "
+            f"mkdir -p {work_dir} && test -w {work_dir} || "
+            f"echo Cannot prepare sandbox work directory {work_dir} >&2; "
             f"git config --global user.name {shlex.quote(identity.name)} && "
-            f"git config --global user.email {shlex.quote(identity.email)} && exit $work_dir"
+            f"git config --global user.email {shlex.quote(identity.email)}"
         )
 
     @staticmethod
@@ -186,16 +188,24 @@ class SandboxSetup:
         except SandboxUnavailableError:
             # The calls that need the sandbox report it.
             return
+        command = self.command(identity)
         try:
-            result = await files.aexecute(self.command(identity))
+            result = await files.aexecute(command)
         except Exception:
-            logger.warning("Could not ready the thread's sandbox", exc_info=True)
-            return
+            logger.warning("Sandbox Git identity setup could not execute; retrying", exc_info=True)
+            try:
+                result = await files.aexecute(command)
+            except Exception as exc:
+                raise SandboxUnavailableError(
+                    "Could not configure the sandbox Git identity"
+                ) from exc
         if result.exit_code:
-            logger.warning(
-                "Could not ready the thread's sandbox",
-                extra={"exit_code": result.exit_code, "output": result.output[-500:]},
+            raise SandboxUnavailableError(
+                f"Could not configure the sandbox Git identity (exit {result.exit_code}): "
+                f"{result.output[-500:]}"
             )
+        if result.output.strip():
+            logger.warning("Sandbox setup: %s", result.output[-500:].strip())
         if refresh:
             await self._refresh(files, refresh, record)
 

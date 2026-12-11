@@ -930,8 +930,7 @@ def test_slack_followup_pr_authorship(
     monkeypatch.setattr(webhook_common.THREADS, "get", client.threads.indexed_get)
     monkeypatch.setattr(webhook_common.THREADS, "update", client.threads.indexed_update)
 
-    token = "bob-token" if option_selection or listening_channel else "alice-token"
-    assert asyncio.run(opr._resolve_pr_author_token()) == (token, "user")
+    assert asyncio.run(opr._resolve_pr_author_token()) == ("bob-token", "user")
     assert saved_metadata["owner_login"] == "alice"
 
 

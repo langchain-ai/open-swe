@@ -131,6 +131,12 @@ class SourceContext(BaseModel):
     def slack_location(self) -> tuple[str, str] | None:
         return self.slack_thread.location if self.slack_thread else None
 
+    def is_shared_slack(self, source: object) -> bool:
+        """Whether the Slack binding is outside a DM, including an incomplete binding."""
+        if self.slack_thread is not None:
+            return not self.slack_thread.is_dm
+        return source == "slack"
+
     @property
     def is_empty(self) -> bool:
         return not self.dump()

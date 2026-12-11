@@ -8,6 +8,7 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, JsonValue, Type
 from runtime_api.sandbox_setup import GitIdentity
 
 from openswe.invocation import resolve_invocation_id
+from openswe.source_context import SourceContext
 from openswe.threads.identity import ThreadIdentity
 from openswe.trace_metadata import RunOrigin
 from openswe.users import User
@@ -120,7 +121,15 @@ class ThreadMetadata(BaseModel):
         return await user_for_login(self.owner_login) if self.owner_login else None
 
     async def git_identity(self) -> GitIdentity:
-        """Who commits in the thread's sandbox: its owner, or the bot without a GitHub owner."""
+        """Use Robin's identity in a shared Slack sandbox, otherwise the owner's if linked."""
+        if self.visibility == "public":
+            metadata: Mapping[str, object] = {**(self.model_extra or {}), "source": self.source}
+            if self.sandbox_host_thread_id is not None:
+                from openswe.sandboxes.state import get_sandbox_metadata
+
+                metadata = await get_sandbox_metadata(self.sandbox_host_thread_id)
+            if SourceContext.from_metadata(metadata).is_shared_slack(metadata.get("source")):
+                return GitIdentity()
         owner = await self.owner_if_any()
         if owner is None or not owner.github_login:
             return GitIdentity()

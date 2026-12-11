@@ -156,9 +156,19 @@ def test_public_pr_cannot_use_requester_authority_outside_installation(
 ) -> None:
     _set_config(
         monkeypatch,
-        {"source": "slack", "github_login": "bob"},
-        metadata={"visibility": "public", "owner_type": "user", "owner_login": "Alice"},
+        {
+            "source": "slack",
+            "github_login": "bob",
+            "user_id": "22de45b4-a7bf-4da1-a5ff-14d5263b713c",
+        },
+        metadata={
+            "visibility": "public",
+            "owner_type": "user",
+            "owner_login": "Alice",
+            **_SLACK_CHANNEL,
+        },
     )
+    _listens(monkeypatch, False)
     monkeypatch.setattr(
         "openswe.dashboard.profiles.get_valid_access_token",
         AsyncMock(side_effect={"Alice": "alice-token", "bob": "bob-token"}.get),
@@ -188,11 +198,11 @@ def test_public_pr_cannot_use_requester_authority_outside_installation(
             )
             return httpx2.Response(200, json={"repositories": [{"full_name": full_name}]})
         # OAuth has broader access, including branches already pushed by someone else.
-        assert request.headers["Authorization"] == "Bearer alice-token"
+        assert request.headers["Authorization"] == "Bearer bob-token"
         if not requester_access:
             return httpx2.Response(403, json={"message": "Resource not accessible"})
         if request.method == "POST":
-            return httpx2.Response(201, json={"number": 1, "user": {"login": "Alice"}})
+            return httpx2.Response(201, json={"number": 1, "user": {"login": "bob"}})
         return httpx2.Response(200, json={"name": "existing-branch", "private": False})
 
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(github))
@@ -201,14 +211,14 @@ def test_public_pr_cannot_use_requester_authority_outside_installation(
 
     if installation_access == "allowed" and requester_access:
         assert result["success"] is True
-        assert result["author"] == "Alice"
+        assert result["author"] == "bob"
         assert result["token_kind"] == "user"
         assert any(request.method == "POST" for request in requests)
     else:
         assert result["success"] is False
         assert ("403" if installation_access == "allowed" else "installation") in result["error"]
         assert not any(request.method == "POST" for request in requests)
-        assert all(request.headers["Authorization"] != "Bearer bob-token" for request in requests)
+        assert all(request.headers["Authorization"] != "Bearer alice-token" for request in requests)
 
 
 _HANDOFF = {"owner": "langchain-ai", "repo": "open-swe", "head": "open-swe/feature", "base": "main"}
@@ -432,7 +442,11 @@ def test_draft_preference_refresh_never_waits(
 def test_person_authored_pr_requires_user_token(monkeypatch: pytest.MonkeyPatch, ask: bool) -> None:
     _set_config(
         monkeypatch,
-        {"source": "slack", "github_login": "johannes117"},
+        {
+            "source": "slack",
+            "github_login": "johannes117",
+            "user_id": "22de45b4-a7bf-4da1-a5ff-14d5263b713c",
+        },
         metadata={
             "visibility": "public",
             "owner_type": "user",
@@ -987,7 +1001,9 @@ def test_ask_pr_uses_requesters_authorization(
         monkeypatch,
         {
             "thread_id": "thread-1",
+            "source": "slack",
             "github_login": login,
+            "user_id": None if background else "22de45b4-a7bf-4da1-a5ff-14d5263b713c",
             "draft_prs": False,
             "background_task_completion": background,
             "background_requester_id": "22de45b4-a7bf-4da1-a5ff-14d5263b713c"

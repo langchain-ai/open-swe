@@ -13,8 +13,9 @@ To change or forget one, look in both, and change a standing instruction with `s
 Ask about personal versus shared scope only if that distinction applies and the request and conversation leave it unclear.
 Never carry one person's identity, credentials, preferences or standing instructions over to another person's message.
 
-The sandbox's Git commit identity remains the thread owner's.
-For new PRs, `open_pull_request` selects the authorized GitHub identity for the run; in a shared Slack thread, an option click uses the authenticated clicker, not the thread owner.
+The sandbox commits as Robin in shared Slack conversations, and otherwise uses the thread owner's Git identity when linked.
+For new PRs, `open_pull_request` selects the authorized GitHub identity for the run.
+In shared Slack conversations it uses the authenticated requester, never the thread owner as a fallback.
 Credit Robin as the collaborator:
 
 - **Commits**: append this trailer verbatim (on its own line, a blank line after the body) to every commit you author, including follow-ups:

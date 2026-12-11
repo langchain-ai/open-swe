@@ -1,14 +1,16 @@
 import asyncio
+import os
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Final
 from unittest.mock import MagicMock
 
+import pytest
 from deepagents.backends.local_shell import LocalShellBackend
 from deepagents.backends.protocol import SandboxBackendProtocol
 from pydantic import JsonValue
-from rt.sandbox_setup import Boot, SandboxSetup
+from rt.sandbox_setup import Boot, SandboxSetup, SandboxUnavailableError
 from runtime_api.sandbox_setup import GitIdentity
 
 _IDENTITY: Final = GitIdentity(name="Test", email="test@example.com")
@@ -153,6 +155,58 @@ async def test_a_failed_refresh_tells_the_agent_its_checkouts_were_left() -> Non
     await setup.done()
 
     assert setup.refresh_report() == ["org/repo: skipped, refresh failed"]
+
+
+async def test_failed_git_setup_does_not_leave_the_sandbox_ready_for_writes() -> None:
+    sandbox = _sandbox("")
+    sandbox.aexecute.side_effect = None
+    sandbox.aexecute.return_value = MagicMock(exit_code=1, output="cannot write git config")
+    setup = SandboxSetup()
+    setup.start(sandbox, _IDENTITY)
+
+    with pytest.raises(SandboxUnavailableError, match="cannot write git config"):
+        await setup.done()
+
+
+def test_a_bad_work_dir_does_not_prevent_writing_git_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work_dir = tmp_path / "workspace"
+    work_dir.touch()
+    monkeypatch.setattr("rt.sandbox_setup.WORK_DIR", str(work_dir))
+    config = tmp_path / "gitconfig"
+
+    result = subprocess.run(
+        ["sh", "-c", SandboxSetup.command(_IDENTITY)],
+        env={**os.environ, "GIT_CONFIG_GLOBAL": str(config)},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    assert "Cannot prepare sandbox work directory" in result.stderr
+    assert _git("config", "--file", str(config), "user.email") == _IDENTITY.email
+    assert _git("config", "--file", str(config), "user.name") == _IDENTITY.name
+
+
+@pytest.mark.parametrize("recover", [True, False])
+async def test_git_identity_setup_retries_one_execution_error(recover: bool) -> None:
+    sandbox = _sandbox("")
+    sandbox.aexecute.side_effect = [
+        TimeoutError(),
+        MagicMock(exit_code=0, output="") if recover else TimeoutError(),
+    ]
+    setup = SandboxSetup()
+    setup.start(sandbox, _IDENTITY)
+
+    if recover:
+        await setup.done()
+    else:
+        with pytest.raises(
+            SandboxUnavailableError, match="Could not configure the sandbox Git identity"
+        ):
+            await setup.done()
+    assert sandbox.aexecute.await_count == 2
 
 
 async def test_a_sandbox_without_a_refresh_tells_the_agent_nothing() -> None:

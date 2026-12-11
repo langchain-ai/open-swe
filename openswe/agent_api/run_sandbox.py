@@ -123,7 +123,7 @@ class RunSandbox:
             logger.debug("An unneeded sandbox committer read failed", exc_info=error)
 
     async def git_identity(self) -> GitIdentity:
-        """Who commits in the sandbox: the thread's owner, or the bot when it has no GitHub one."""
+        """Resolve the Git identity for the thread's sandbox from its live binding."""
         if self._cfg.thread_id is None:
             return GitIdentity()
         metadata = await lifecycle.get_sandbox_metadata(self._cfg.thread_id)

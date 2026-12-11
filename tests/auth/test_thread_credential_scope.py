@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from runtime_api.sandbox_setup import GitIdentity
 
 from openswe import credential_scope
 from openswe.agent_api.connections import (
@@ -16,6 +17,7 @@ from openswe.dashboard import profiles
 from openswe.github import thread_token
 from openswe.github import token as auth
 from openswe.github.http import GitHubClient
+from openswe.tasks.schemas import ThreadMetadata
 from tests.conftest import serve_threads_from
 
 
@@ -282,7 +284,11 @@ async def test_system_pr_uses_bot_even_with_a_triggering_user(
     monkeypatch.setattr(
         opr, "get_github_app_installation_token", AsyncMock(return_value="bot-token")
     )
-    assert await opr._resolve_pr_author_token() == ("bot-token", "bot")
+    if removed_bot:
+        with pytest.raises(RuntimeError, match="authenticated requester"):
+            await opr._resolve_pr_author_token()
+    else:
+        assert await opr._resolve_pr_author_token() == ("bot-token", "bot")
     assert await auth.resolve_github_token(config(), "thread-1") == ("bot-token", None)
     credentials.assert_not_awaited()
 
@@ -440,7 +446,9 @@ async def test_ask_channel_prs_require_the_persons_linked_github_credentials(
         source_context={"slack_thread": {"channel_id": "CASK", "thread_ts": "1.0"}},
     )
     run_config = config(source="slack")
-    run_config["configurable"]["github_linked"] = provider == "github"
+    run_config["configurable"].update(
+        github_linked=provider == "github", user_id="22de45b4-a7bf-4da1-a5ff-14d5263b713c"
+    )
     monkeypatch.setattr("openswe.run_config.get_config", lambda: run_config)
     monkeypatch.setattr(
         credential_scope.INTEGRATIONS, "listens_to_channel", AsyncMock(return_value=True)
@@ -458,7 +466,7 @@ async def test_ask_channel_prs_require_the_persons_linked_github_credentials(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("trigger", ["ask", "button", "background"])
+@pytest.mark.parametrize("trigger", ["ask", "channel", "button", "background"])
 @pytest.mark.parametrize("owner_type", ["user", "system"])
 @pytest.mark.parametrize("login", ["bob", "carol", ""])
 async def test_slack_pr_preflight_requires_the_authenticated_requester(
@@ -476,12 +484,13 @@ async def test_slack_pr_preflight_requires_the_authenticated_requester(
         user_id="22de45b4-a7bf-4da1-a5ff-14d5263b713c" if login else None,
     )
     if trigger == "background":
+        run_config["configurable"].pop("user_id")
         if login:
             run_config["configurable"]["background_requester_id"] = (
                 "22de45b4-a7bf-4da1-a5ff-14d5263b713c"
             )
-        else:
-            run_config["configurable"]["github_login"] = "alice"
+    if not login and trigger in {"channel", "background"}:
+        run_config["configurable"]["github_login"] = "alice"
     monkeypatch.setattr("openswe.run_config.get_config", lambda: run_config)
     monkeypatch.setattr(
         credential_scope.INTEGRATIONS,
@@ -503,6 +512,47 @@ async def test_slack_pr_preflight_requires_the_authenticated_requester(
         assert await opr._resolve_pr_author_token() == ("bob-token", "user")
         credentials.assert_awaited_once_with("bob")
     app.assert_not_awaited()
+
+
+async def test_shared_slack_worker_cannot_open_a_pr_as_its_inherited_owner(
+    monkeypatch, thread_metadata, credentials
+):
+    opr = importlib.import_module("openswe.tools.open_pull_request")
+    thread_metadata["sandbox_host_thread_id"] = "coordinator"
+    monkeypatch.setattr(
+        "openswe.sandboxes.state.get_sandbox_metadata",
+        AsyncMock(return_value={"source": "slack"}),
+    )
+    monkeypatch.setattr("openswe.run_config.get_config", config)
+
+    with pytest.raises(PermissionError, match="from the shared Slack conversation"):
+        await opr._resolve_pr_author_token()
+    credentials.assert_not_awaited()
+
+
+@pytest.mark.parametrize("channel_id", ["CDESTINATION", "D123"])
+@pytest.mark.parametrize("worker", [False, True])
+async def test_slack_sandbox_does_not_attribute_channel_commits_to_the_original_owner(
+    monkeypatch, channel_id, worker
+):
+    owner = SimpleNamespace(display_name="Alice", github_login="alice")
+    monkeypatch.setattr(ThreadMetadata, "owner_if_any", AsyncMock(return_value=owner))
+    moved = {
+        "source": "slack",
+        "source_context": {"slack_thread": {"channel_id": channel_id, "thread_ts": "2.0"}},
+    }
+    monkeypatch.setattr(
+        "openswe.sandboxes.state.get_sandbox_metadata", AsyncMock(return_value=moved)
+    )
+    thread = ThreadMetadata.model_validate(
+        {"sandbox_host_thread_id": "coordinator"} if worker else moved
+    )
+    expected = (
+        GitIdentity()
+        if channel_id == "CDESTINATION"
+        else GitIdentity(name="Alice", email="alice@users.noreply.github.com")
+    )
+    assert await thread.git_identity() == expected
 
 
 def unlinked(user_id="user-1"):
