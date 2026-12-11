@@ -6,6 +6,7 @@ import re
 import unicodedata
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from hashlib import sha256
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -62,6 +63,14 @@ class SkillCreate(SkillUpdate):
             if yaml.safe_load(frontmatter) == metadata:
                 break
         return f"---\n{frontmatter}---\n\n{self.instructions.strip()}\n"
+
+    def file_payload(self, content: str) -> dict[str, JsonValue]:
+        return {
+            **self.model_dump(),
+            "content": content,
+            "encoding": "utf-8",
+            "sha256": sha256(content.encode()).hexdigest(),
+        }
 
     @field_validator("name")
     @classmethod
@@ -159,7 +168,7 @@ class HubSkills:
             )
         except (UnicodeDecodeError, ValueError, yaml.YAMLError) as exc:
             raise HTTPException(409, f"Invalid skill file: {name}/SKILL.md") from exc
-        return {**body.model_dump(), "content": content, "encoding": "utf-8"}
+        return body.file_payload(content)
 
     async def listed(self) -> list[dict[str, JsonValue]]:
         listing = await self.backend.als("/")
@@ -218,7 +227,7 @@ class HubSkills:
         )
         if result.error:
             raise HTTPException(409, "Cannot save skill; reload and retry")
-        return {**body.model_dump(), "content": content, "encoding": "utf-8"}
+        return body.file_payload(content)
 
     async def delete(self, name: str) -> None:
         self.require_write_access()

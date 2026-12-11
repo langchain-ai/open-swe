@@ -67,6 +67,10 @@ Publication does not stop the source sandbox.
 - **Code review** (`/review`): configure auto-review repositories.
   **Review styles** (`/review/styles`) and **Repository instructions** (`/agents/instructions`) manage per-repository review and agent guidance.
 - **Automations** (`/agents/automations`): every user can create personal automations and manage their own; admins can manage any.
+  In the web or desktop editor, the **Skills** section lets the creator of a personal, non-admin automation review and pin one personal SKILL.md revision.
+  The attachment does not grant access to other skill files.
+  Detaching on save pauses the automation.
+  Skill approval is a human-only action.
   Schedule triggers accept an IANA time zone (for example, America/New_York) and follow its daylight saving changes; omitted time zones preserve UTC scheduling.
   A personal automation, an admin's included, runs as its creator on Auto model routing and is billed to them, with no cap on how many they keep or how much each spends.
   Admins also create **system** automations, which belong to the deployment and may pick any model.
