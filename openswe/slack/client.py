@@ -405,7 +405,7 @@ def format_slack_messages_for_prompt(
     *,
     include_thread_replies: bool = False,
     readable_times: bool = False,
-    include_file_types: bool = False,
+    include_files: bool = False,
 ) -> str:
     """Format Slack messages, including forwarded context, as readable prompt text.
 
@@ -425,6 +425,8 @@ def format_slack_messages_for_prompt(
             ),
             user_names_by_id or {},
         ).strip() or SlackPost.card_text_of(message)
+        if include_files and (files := SlackPost.file_text_of(message)):
+            text = f"{text} {files}" if text else files
         text = text or ("[forwarded message]" if forwarded else "[non-text message]")
         user_id = message.get("user")
         if is_own_slack_message(message, bot_user_id):
@@ -449,18 +451,6 @@ def format_slack_messages_for_prompt(
             else ""
         )
         line = f"{author}{identifier}{replies}: {text}"
-        files = message.get("files")
-        if include_file_types and isinstance(files, list) and files:
-            file_types = [
-                media_type
-                for file in files[:5]
-                if isinstance(file, dict)
-                and isinstance(media_type := file.get("mimetype"), str)
-                and re.fullmatch(
-                    r"[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,63}/[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,63}", media_type
-                )
-            ]
-            line += f" [uploaded files: {', '.join(file_types) or 'type unavailable'}]"
         if forwarded:
             line += f"\n{forwarded}"
         lines.append(line)

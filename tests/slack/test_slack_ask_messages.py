@@ -274,6 +274,59 @@ async def test_unknown_origin_blocks_followups_until_rechecked(
     assert await AskChannelMessage.for_robin(channel_id="C1", thread_ts="1.0", message_ts="4.0")
 
 
+async def test_jev_transcript_includes_uploaded_file_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spreadsheet_mimetype = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+    async def ask(transcript: str, **_kwargs: object) -> ClassifierResponse:
+        context, _, judged = transcript.partition("<message_to_judge>")
+        assert "Earlier logs [attached: logs.txt (text/plain)]" in context
+        assert "[attached: error.png (image/png)]" in judged
+        assert "[attached: Report (pdf)]" in judged
+        assert f" ({spreadsheet_mimetype})]" in judged
+        assert "[attached: file]" in judged
+        assert "[non-text message]" not in judged
+        assert "old.png" not in judged
+        assert "https://files.slack.com" not in transcript
+        return _jev_answer("do_nothing", None)
+
+    monkeypatch.setattr(ask_messages, "JEV", SimpleNamespace(ask=ask))
+    response = await AskChannelMessage.judge(
+        [
+            SlackMessage.model_validate(
+                {
+                    "ts": "1.0",
+                    "text": "Earlier logs",
+                    "files": [{"name": "logs.txt", "mimetype": "text/plain"}],
+                }
+            ),
+            SlackMessage.model_validate(
+                {
+                    "ts": "2.0",
+                    "thread_ts": "1.0",
+                    "subtype": "file_share",
+                    "files": [
+                        {
+                            "name": "error.png",
+                            "mimetype": "image/png",
+                            "url_private": "https://files.slack.com/files-pri/F1/error.png",
+                        },
+                        {"title": "Report", "filetype": "pdf"},
+                        {"name": "a" * 255 + ".xlsx", "mimetype": spreadsheet_mimetype},
+                        {"id": "F3", "file_access": "check_file_info"},
+                        {"name": "old.png", "mode": "tombstone"},
+                    ],
+                }
+            ),
+        ],
+        {},
+        SlackChannelContext(name="help"),
+    )
+
+    assert not response.follows_up
+
+
 @pytest.mark.parametrize(
     ("previous", "thread_ts", "probability", "allowed"),
     [

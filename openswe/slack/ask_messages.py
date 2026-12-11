@@ -257,7 +257,7 @@ class AskChannelMessage:
             "Robin",
             include_thread_replies=True,
             readable_times=True,
-            include_file_types=True,
+            include_files=True,
         )
 
     @staticmethod
