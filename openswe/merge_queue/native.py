@@ -27,7 +27,12 @@ from openswe.merge_queue.dispatch import (
 )
 from openswe.merge_queue.models import Batch, Lease
 from openswe.merge_queue.runtime import JOB_KIND, QueueJob
-from openswe.merge_queue.store import LeaseLost, MergeQueue, NativeSelection, NativeWork
+from openswe.merge_queue.store import (
+    LeaseLost,
+    MergeQueue,
+    NativeSelection,
+    NativeWork,
+)
 from openswe.merge_queue.validation import (
     FailedValidation,
     InvalidValidation,
@@ -178,6 +183,8 @@ class NativeQueueRuntime:
                     lease,
                 )
             await queue.renew(lease, timedelta(seconds=60))
+            if not work.rerun:
+                await queue.record_native_dispatch(work, lease)
             try:
                 # The saved intent authorizes tests, not merging. Do not hold database
                 # locks during dispatch; publication below rechecks current authority.
@@ -238,6 +245,10 @@ class NativeQueueRuntime:
             try:
                 run_id = await evidence.find_run(work.request, work.attempt.created_at, run_id)
                 if run_id is None:
+                    if await queue.retire_missing_native_run(work, lease):
+                        await QueueJob(
+                            queue_id=queue.id, routing_id=queue.bound_routing_id
+                        ).retry_soon()
                     return
                 run = await evidence.verified_run(
                     work.request, run_id, run_attempt=work.run_attempt
@@ -802,15 +813,26 @@ class NativeQueueRuntime:
                     return
                 queue = current
                 if self.dispatcher is not None and payload.conflict is not None:
-                    snapshot = await repo.native_queue(queue.target_branch, prove_squashes=False)
-                    if snapshot.repository_id != self.repository_id:
-                        raise ValueError("Native queue repository identity changed")
+                    if payload.conflict.reason != "operator":
+                        snapshot = await repo.native_queue(
+                            queue.target_branch, prove_squashes=False
+                        )
+                        if snapshot.repository_id != self.repository_id:
+                            raise ValueError("Native queue repository identity changed")
                     request = payload.conflict.model_copy(
                         update={
                             "receipt_only": queue.paused
                             or payload.conflict.expires_at <= datetime.now(UTC)
                         }
                     )
+                    if request.reason == "operator" and not request.receipt_only:
+                        decision = await queue.pending_native_recovery(lease)
+                        if (
+                            decision is not None
+                            and decision.status == "applying"
+                            and any(member.number == request.number for member in decision.members)
+                        ):
+                            raise LeaseLost("Watchdog removal is waiting for deferral settlement")
                     async with (
                         nullcontext()
                         if request.receipt_only

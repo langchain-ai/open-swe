@@ -278,6 +278,8 @@ from openswe.tools.manage_review_shadow import manage_review_shadow
 from openswe.tools.manage_sandbox_github_budget import manage_sandbox_github_budget
 from openswe.tools.merge_queue import (
     merge_queue_cancel_validation,
+    merge_queue_dequeue,
+    merge_queue_escalate_watchdog,
     merge_queue_follow_up,
     merge_queue_notify,
     merge_queue_quarantine_test,
@@ -712,9 +714,11 @@ ADMIN_TOOLS = (
 )
 
 
-MERGE_QUEUE_RECOVERY_TOOLS: Final = (
+MERGE_QUEUE_WATCHDOG_TOOLS: Final = (
     merge_queue_cancel_validation,
     merge_queue_recovery_status,
+)
+MERGE_QUEUE_RECOVERY_TOOLS: Final = (
     merge_queue_quarantine_test,
     merge_queue_recover,
     merge_queue_resume,
@@ -725,7 +729,10 @@ MERGE_QUEUE_RECOVERY_TOOLS: Final = (
 # Every tool the agent may offer; each run's plan offers those it keeps (``agent_catalog``),
 # and a call answered without the plan finds its tool here by name.
 AGENT_TOOLS: Final = (
+    *MERGE_QUEUE_WATCHDOG_TOOLS,
     *MERGE_QUEUE_RECOVERY_TOOLS,
+    merge_queue_dequeue,
+    merge_queue_escalate_watchdog,
     http_request,
     fetch_url,
     transcribe_audio,
@@ -2479,13 +2486,9 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
         indexed_metadata is not None and indexed_metadata.get("merge_queue_watchdog") is True
     )
     withheld = [
-        *(
-            ()
-            if recovery_thread
-            else MERGE_QUEUE_RECOVERY_TOOLS[2:]
-            if watchdog_thread
-            else MERGE_QUEUE_RECOVERY_TOOLS
-        ),
+        *(() if recovery_thread else MERGE_QUEUE_RECOVERY_TOOLS),
+        *(() if recovery_thread or watchdog_thread else MERGE_QUEUE_WATCHDOG_TOOLS),
+        *(() if watchdog_thread else (merge_queue_dequeue, merge_queue_escalate_watchdog)),
         *(() if cfg.proactive_check_in else (record_proactive_offer,)),
         *((start_thread,) if task_coordination.is_worker else ()),
         *(

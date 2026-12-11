@@ -34,7 +34,7 @@ class CandidateAcceptance(BaseModel):
 
 class ConflictRemoval(RecoveryMember):
     repository_id: int = Field(gt=0, strict=True)
-    main_sha: SHA
+    main_sha: SHA | None = Field(default=None, exclude_if=lambda value: value is None)
     enqueued_at: AwareDatetime
     expires_at: AwareDatetime
     receipt_only: bool = False
@@ -47,12 +47,23 @@ class ConflictRemoval(RecoveryMember):
         "changes_requested",
         "unresolved_threads",
         "draft",
+        "operator",
     ] = Field(default="conflict", exclude_if=lambda value: value == "conflict")
     candidate_sha: SHA | None = Field(default=None, exclude_if=lambda value: value is None)
 
+    evidence: str | None = Field(
+        default=None, min_length=1, max_length=1200, exclude_if=lambda value: value is None
+    )
+
     @model_validator(mode="after")
     def bound_candidate(self) -> Self:
-        """An unproven squash names the queue commit Robin disproved; nothing else does."""
+        if self.reason == "operator":
+            if not self.evidence or not self.evidence.strip():
+                raise ValueError("An operator removal requires evidence")
+        elif self.main_sha is None or self.evidence is not None:
+            raise ValueError(
+                "Automatic removals require the observed main SHA, not operator evidence"
+            )
         if (self.reason == "unproven_squash") != (self.candidate_sha is not None):
             raise ValueError("Only an unproven squash removal names its queue commit")
         return self

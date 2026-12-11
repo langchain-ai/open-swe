@@ -1,6 +1,29 @@
-Check the running validation for merge-queue batch {{ batch_id }} using the bundled `merge-queue-recovery` skill.
+Operate the entire native merge queue, including outside validation failures, using the bundled `merge-queue-recovery` skill.
 Fetch `merge_queue_recovery_status` first.
-If there is no running validation, the queue is paused, or cancellation has already been requested, stop.
-Otherwise, inspect that exact run and use `merge_queue_cancel_validation` only if the evidence warrants it.
-Do not use Slack or start normal recovery from this thread.
-The controller schedules the next check and handles terminal results separately.
+It returns the controller snapshot, its observation time, and the active batch if one exists.
+If paused, stop.
+Inspect the full queue, not just the active batch or front entry.
+Check for an ineligible front entry, an unbuilt or stale candidate, missing validation, or a passed batch that isn't landing.
+Check live GitHub state before diagnosing a stall; a stale or incomplete read is not proof.
+Investigate an unexplained issue already present for about ten minutes.
+Compare live entry, batch, attempt and run identities with prior observations.
+A push to main or a rebuilt candidate is not progress if the same blocker still prevents PRs from landing.
+Do not sleep or infer a stall from PR age or a single ambiguous read.
+If a validation is running, inspect that exact run.
+Use `merge_queue_cancel_validation` only if the skill's evidence warrants it and no cancellation is already recorded.
+Refresh status before acting.
+Leave failed-batch retries and deferral proposals to the existing batch recovery thread.
+When live evidence identifies a specific PR blocking progress, use `merge_queue_dequeue` with its queue entry ID, PR number, head SHA and a short, shareable explanation.
+This works at any queue position, with no active batch or with a running or passing validation, and does not require a predefined blocker reason or an unchanged main.
+Account for dependent PRs before acting.
+Do not dequeue merely to test a guess, and do not repeat an unconfirmed removal.
+A scheduled removal is not a confirmed outcome.
+The controller still handles automatic removal and missing dispatch replacement.
+If no guarded action applies to a persistent blocker, use `merge_queue_escalate_watchdog` when the operator can take a concrete next step.
+Bind the request to the exact affected queue entry and PR head; for a queue-wide issue, use the front entry affected by the stall.
+Summarize shareable evidence and recommend a next step, such as fixing a permissions problem.
+Do not include private logs or conversation contents.
+Keep routine observations here.
+Use the queue tools for dequeue and escalation; do not bypass them with direct GitHub or Slack calls.
+Do not force merge, dispatch, or rerun validation.
+Escalation queues a notification, not a GitHub action.

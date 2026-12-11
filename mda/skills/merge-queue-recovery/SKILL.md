@@ -23,7 +23,8 @@ When a validation run fails, investigate (below), then take the first row that m
 | Transient infrastructure with no test identity, such as a runner, network, registry or quota error | `retry` once. |
 | Anything else | Greenlight the batch (`except_tests`), stating what failed and what did not run. |
 
-A passing workflow needs nothing; the batch merges on its own.
+A passing workflow needs no validation recovery.
+The queue watchdog should still investigate if the batch does not land.
 
 If a replacement with coverage exceptions fails, `retry` starts a fresh full validation run; it cannot rerun just the failed suite.
 Do not use `except_tests` on the coverage replacement.
@@ -137,8 +138,16 @@ To cancel, refresh status and call `merge_queue_cancel_validation` with the exac
 Never cancel through GitHub or repeat an uncertain request, and wait for the terminal result before normal recovery.
 Incomplete tests are not passes.
 
-The controller wakes a private watchdog every five minutes while a run is bound to the active batch.
-Keep watchdog progress, wait and cancel decisions out of Slack and end the turn in the private thread; explain the evidence in the normal recovery investigation after the controller records the result.
+The controller wakes one private watchdog per nonempty queue every five minutes, including when no validation is bound.
+Use the queue snapshot and active batch together; a missing run is not permission to dispatch it yourself.
+Inspect the whole queue, including stalls before a batch starts or after validation passes.
+If live evidence identifies a PR blocking progress, use `merge_queue_dequeue` with the exact live entry ID, PR number, head SHA and a short explanation suitable for the PR author.
+No failed batch, unchanged main, or predefined blocker reason is required.
+Check for dependent PRs before acting, and do not repeat an unconfirmed removal.
+
+Leave failed-batch retries and deferral proposals to the existing batch recovery thread.
+Keep routine observations private.
+Use `merge_queue_escalate_watchdog` only when the issue persists and the watchdog cannot take the needed action; include the current entry and head, shareable evidence, and a concrete next step.
 
 ## Limits
 

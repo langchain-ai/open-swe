@@ -5,7 +5,7 @@ import hashlib
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Literal, cast
 from unittest.mock import AsyncMock, MagicMock, Mock
 from uuid import uuid7
@@ -21,10 +21,11 @@ from openswe.github.repositories import Repository
 from openswe.merge_queue.admission import CheckSource, QueuePolicy
 from openswe.merge_queue.configuration import QueueConfiguration
 from openswe.merge_queue.controller import QueueController
+from openswe.merge_queue.dispatch import ConflictRemoval
 from openswe.merge_queue.native import NativeQueueRuntime
 from openswe.merge_queue.recovery import RecoveryDecision, RecoveryMember, RecoveryProposal
 from openswe.merge_queue.runtime import QueueJob
-from openswe.merge_queue.store import MergeQueue
+from openswe.merge_queue.store import LeaseLost, MergeQueue
 from openswe.merge_queue.validation_contract import ValidationPolicy
 
 
@@ -109,6 +110,53 @@ async def test_native_squash_proves_head_without_waiting_for_tail(monkeypatch, p
     assert len(snapshot.buildable) == 2
     assert not any(entry.squash_disproven for entry in snapshot.buildable)
     assert (tail in attempted) is (prefix is None)
+
+
+@pytest.mark.parametrize("state", ["ready", "paused", "expired", "applying", "unrelated"])
+async def test_native_operator_removal_forwards_without_inspecting_candidate(monkeypatch, state):
+    queue = MagicMock(
+        spec=MergeQueue,
+        id=uuid7(),
+        bound_routing_id=uuid7(),
+        paused=state == "paused",
+        mode="native",
+    )
+    monkeypatch.setattr(MergeQueue, "load", AsyncMock(return_value=queue))
+    repo = Mock(spec=RepoClient)
+    dispatch = Mock(remove_conflict=AsyncMock(return_value=None))
+    worker = NativeQueueRuntime(queue.id, 42, Mock(), dispatcher=dispatch)
+    now = datetime.now(UTC)
+    request = ConflictRemoval(
+        reason="operator",
+        evidence="Candidate construction is stalled on this entry.",
+        repository_id=42,
+        entry_id="entry-42",
+        number=42,
+        head_sha="a" * 40,
+        enqueued_at=now,
+        expires_at=now + timedelta(minutes=-1 if state == "expired" else 5),
+    )
+
+    queue.pending_native_recovery.return_value = (
+        Mock(status="applying", members=[Mock(number=42 if state == "applying" else 43)])
+        if state in {"applying", "unrelated"}
+        else None
+    )
+    payload = QueueJob(queue_id=queue.id, routing_id=queue.bound_routing_id, conflict=request)
+    if state == "applying":
+        with pytest.raises(LeaseLost, match="waiting for deferral settlement"):
+            await worker._reconcile(queue, repo, payload)
+        dispatch.remove_conflict.assert_not_awaited()
+        queue.pending_native_recovery.return_value = None
+
+    await worker._reconcile(queue, repo, payload)
+
+    receipt_only = state in {"paused", "expired"}
+    dispatch.remove_conflict.assert_awaited_once_with(
+        request.model_copy(update={"receipt_only": receipt_only})
+    )
+    assert queue.native_publication.called is not receipt_only
+    repo.native_queue.assert_not_called()
 
 
 @pytest.mark.parametrize("stacked", [False, True])

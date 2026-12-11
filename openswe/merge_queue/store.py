@@ -120,12 +120,12 @@ class ValidationWork:
 
 
 NATIVE_MAIN_ADVANCE_GRACE = timedelta(seconds=45)
+NATIVE_DISPATCH_DISCOVERY_GRACE = timedelta(minutes=5)
 # GitHub can take a couple of minutes after a landing to build the entries behind it.
 NATIVE_BUILD_GRACE = timedelta(minutes=3)
 SPENT_BATCH_RECOVERY_GRACE = timedelta(minutes=15)
 # Split this long before an attempt or batch deadline, whose expiry cancels live checks.
 SPENT_BATCH_DEADLINE_MARGIN = timedelta(minutes=5)
-# Evidence on an attempt whose run raced main: kept for check cleanup, not spent budget.
 REFUNDED_ATTEMPT = "refunded"
 
 
@@ -1043,6 +1043,74 @@ class MergeQueue(Record):
                     raise ValueError("Validation evidence does not match its saved request and run")
             await self._save_evidence(session, attempt, "validation-result", evidence)
             attempt.state, attempt.finished_at = "succeeded" if succeeded else "failed", now
+
+    async def record_native_dispatch(self, work: NativeWork, lease: Lease) -> None:
+        """Start a new discovery grace period before sending a dispatch."""
+        async with self._locked(lease) as (session, queue, now):
+            attempt = await self._attempt(session, work.attempt.id)
+            batch = await self._batch(session, attempt.batch_id)
+            if (
+                queue.paused
+                or now >= min(attempt.deadline, batch.deadline)
+                or not await self._unbound_running(session, batch, attempt)
+            ):
+                raise LeaseLost("Native dispatch no longer owns a live attempt")
+            marker = await session.scalar(
+                select(Evidence).where(
+                    Evidence.attempt_id == attempt.id, Evidence.key == "native-dispatch"
+                )
+            )
+            reference: dict[str, JsonValue] = {"sent_at": now.isoformat()}
+            if marker is None:
+                await self._save_evidence(session, attempt, "native-dispatch", reference)
+            else:
+                marker.reference = reference
+
+    async def retire_missing_native_run(self, work: NativeWork, lease: Lease) -> bool:
+        """Retire an unobserved dispatch and return whether to reconcile a replacement."""
+        async with self._locked(lease) as (session, queue, now):
+            attempt = await self._attempt(session, work.attempt.id)
+            batch = await self._batch(session, attempt.batch_id)
+            dispatch = await session.scalar(
+                select(Evidence.reference).where(
+                    Evidence.attempt_id == attempt.id, Evidence.key == "native-dispatch"
+                )
+            )
+            discovery_started = (
+                TypeAdapter(AwareDatetime).validate_python(dispatch["sent_at"])
+                if dispatch is not None
+                else attempt.created_at
+            )
+            if (
+                queue.paused
+                or now < discovery_started + NATIVE_DISPATCH_DISCOVERY_GRACE
+                or now >= min(attempt.deadline, batch.deadline)
+                or not await self._unbound_running(session, batch, attempt)
+                or await session.scalar(
+                    select(Attempt.id)
+                    .where(Attempt.batch_id == batch.id, Attempt.number > attempt.number)
+                    .limit(1)
+                )
+                is not None
+            ):
+                return False
+            await self._save_evidence(
+                session,
+                attempt,
+                "validation-result",
+                {"error": "No matching workflow run appeared"},
+            )
+            refund = batch.policy.get("missing_run_refunded") is not True
+            if not refund and attempt.number >= batch.max_attempts:
+                attempt.state, attempt.finished_at = "failed", now
+                return False
+            attempt.state, attempt.finished_at = "cancelled", now
+            batch.policy = {**batch.policy, "superseded_attempts": attempt.number}
+            if refund:
+                batch.policy = {**batch.policy, "missing_run_refunded": True}
+                batch.max_attempts += 1
+                await self._save_evidence(session, attempt, REFUNDED_ATTEMPT, {})
+            return True
 
     async def discard_undispatched_attempt(self, work: NativeWork, lease: Lease) -> bool:
         """Forget a running attempt that never started a run, returning its budget."""

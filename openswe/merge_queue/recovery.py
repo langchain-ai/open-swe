@@ -58,6 +58,14 @@ class RecoveryMember(BaseModel):
         )
 
 
+class WatchdogEscalation(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
+
+    member: RecoveryMember
+    evidence: str = Field(min_length=1, max_length=1200)
+    suggested_action: str = Field(min_length=1, max_length=600)
+
+
 class ValidationCancellation(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
 

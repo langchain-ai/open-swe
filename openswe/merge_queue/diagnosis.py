@@ -21,6 +21,7 @@ from openswe.database import postgres
 from openswe.dispatch import dispatch_agent_run
 from openswe.github.http import GitHubClient
 from openswe.github.pull_request_status import DequeuedPull
+from openswe.github.queue import NativeQueueSnapshot
 from openswe.github.repositories import Repository
 from openswe.github.token_scope import GITHUB_TOKEN_REPOSITORIES_KEY
 from openswe.jobs import queue as jobs
@@ -29,16 +30,18 @@ from openswe.mcp.managed import BotTools
 from openswe.mcp.runtime import load_mcp_tools
 from openswe.merge_queue.configuration import QueueConfiguration
 from openswe.merge_queue.dispatch import ConflictRemoval, ConflictRemovalResult
-from openswe.merge_queue.models import Decision, Lease
+from openswe.merge_queue.models import Batch, Decision, Lease
 from openswe.merge_queue.recovery import (
     RecoveryDecision,
     RecoveryMember,
     RecoveryProposal,
     RecoveryQuarantine,
+    RecoverySettings,
     RecoveryThread,
     ValidationCancellation,
+    WatchdogEscalation,
 )
-from openswe.merge_queue.runtime import QueueJob
+from openswe.merge_queue.runtime import JOB_KIND, QueueJob
 from openswe.merge_queue.store import (
     BatchHistory,
     LeaseLost,
@@ -224,27 +227,40 @@ class QueueRecovery:
                 raise PermissionError("Recovery status requires the bound Slack conversation")
         return history, state
 
-    def watchdog_thread_id(self, batch_id: UUID) -> str:
-        return str(uuid5(self.queue.id, f"{WATCHDOG}:{batch_id}"))
+    def watchdog_thread_id(self) -> str:
+        return str(uuid5(self.queue.id, f"{WATCHDOG}:queue"))
 
-    async def watchdog_history(self) -> BatchHistory | None:
+    async def is_watchdog(self) -> bool:
         cfg = RunConfig.from_runtime()
-        kind, _, batch = (cfg.started_by_id or "").partition(":")
+        kind, _, scope = (cfg.started_by_id or "").partition(":")
         if kind != WATCHDOG:
-            return None
-        batch_id = UUID(batch)
+            return False
         if (
-            cfg.origin != RunOrigin.AUTOMATION
+            scope != "queue"
+            or cfg.origin != RunOrigin.AUTOMATION
             or cfg.slack_thread is not None
-            or cfg.thread_id != self.watchdog_thread_id(batch_id)
+            or cfg.thread_id != self.watchdog_thread_id()
             or cfg.user_id != str((await self.operator()).id)
         ):
             raise PermissionError("Only the configured operator's scheduled watchdog may act")
-        return await self.queue.history(batch_id)
+        return True
+
+    async def watchdog_status(self) -> dict[str, JsonValue]:
+        async with postgres.session() as session:
+            batch_id = await session.scalar(
+                select(Batch.id).where(Batch.queue_id == self.queue.id, Batch.state == "active")
+            )
+        active = await self.context(await self.queue.history(batch_id)) if batch_id else None
+        return {
+            "repository": self.config.repository,
+            "paused": self.queue.paused,
+            "snapshot": self.queue.native_snapshot,
+            "active_batch": active,
+        }
 
     async def status(self) -> dict[str, JsonValue]:
-        if (history := await self.watchdog_history()) is not None:
-            return await self.context(history)
+        if await self.is_watchdog():
+            return await self.watchdog_status()
         history, state = await self.bound(read_only=True)
         if RunConfig.from_runtime().user_id == str(state.settings.operator_id):
             return await self.context(history, state)
@@ -295,7 +311,6 @@ class QueueRecovery:
         *,
         minutes: int = 0,
         replace: bool = False,
-        advance: bool = False,
         investigate: bool = False,
     ) -> None:
         payload: dict[str, JsonValue] = {
@@ -307,7 +322,7 @@ class QueueRecovery:
         # State-change delivery must not consume an explicitly requested investigation.
         key = f"{JOB}:{batch_id}" + (":followup" if investigate else "")
         due_at = datetime.now(UTC) + timedelta(minutes=minutes) if minutes else None
-        if due_at is None or advance:
+        if due_at is None:
             await jobs.coalesce(JOB, payload, key=key, due_at=due_at)
             return
         await jobs.schedule(JOB, payload, due_at=due_at, key=key, replace=replace)
@@ -376,6 +391,7 @@ class QueueRecovery:
                 "A required review conversation is unresolved.",
                 "Address and resolve the review conversation",
             ),
+            "operator": (escape(request.evidence or ""), "Address the reported blocker"),
             "draft": (
                 "This PR was converted to a draft while queued. Robin only batches ready PRs, "
                 "so a draft blocks every PR queued behind it.",
@@ -446,11 +462,12 @@ class QueueRecovery:
                 )
 
     async def reconcile(self, lease: Lease) -> None:
+        if self.watchdog_needed():
+            await self.schedule_watchdog()
         for batch_id in await self.queue.recovery_batches(lease):
             history = await self.queue.history(batch_id)
             saved = history.batch.policy.get("recovery")
-            if history.running_validation_id() is not None and not self.queue.paused:
-                await self.schedule(batch_id, minutes=5, advance=True)
+            if history.running_validation_id() is not None:
                 continue
             if saved is None:
                 await self.schedule(batch_id)
@@ -583,6 +600,7 @@ class QueueRecovery:
             "running_validation_id": history.running_validation_id(),
             "base_sha": history.batch.base_sha,
             "candidate": history.batch.candidate,
+            "created_at": history.batch.created_at.isoformat(),
             "deadline": history.batch.deadline.isoformat(),
             "remaining_attempts": max(0, history.batch.max_attempts - len(history.attempts)),
             "remaining_decisions": max(
@@ -590,7 +608,13 @@ class QueueRecovery:
             ),
             "members": [entry.model_dump(mode="json") for entry in selection.entries],
             "attempts": [
-                {"id": str(a.id), "state": a.state, "deadline": a.deadline.isoformat()}
+                {
+                    "id": str(a.id),
+                    "state": a.state,
+                    "created_at": a.created_at.isoformat(),
+                    "finished_at": a.finished_at.isoformat() if a.finished_at else None,
+                    "deadline": a.deadline.isoformat(),
+                }
                 for a in history.attempts
             ],
             "evidence": [
@@ -743,16 +767,31 @@ class QueueRecovery:
             service.queue.routing_id
         ) != job.payload.get("routing_id"):
             return
-        batch_id = UUID(str(job.payload["batch_id"]))
+        escalation = job.payload.get("watchdog_escalation")
+        if escalation is not None:
+            assert job.key is not None
+            await service.deliver_watchdog_escalation(
+                job.key,
+                WatchdogEscalation.model_validate(escalation),
+                RecoverySettings.model_validate(job.payload.get("settings")),
+                TypeAdapter(datetime).validate_python(job.payload.get("expires_at")),
+            )
+            return
+        watchdog = job.payload.get("watchdog") is True
+        batch_id = None if watchdog else UUID(str(job.payload["batch_id"]))
         scope = f"{JOB}:wake"
-        key = f"{service.queue.routing_id}:{service.queue.id}:{batch_id}"
+        key = f"{service.queue.routing_id}:{service.queue.id}:{batch_id or 'watchdog'}"
         if not await event_claims.claim(scope, key, ttl=timedelta(minutes=2)):
             raise QueueBusy("A recovery wake is already in progress; the job will retry")
         try:
             # Both delivery job keys share this claim, while agent tools use only the queue lease.
             # End delivery before the claim expires so another worker cannot overlap this wake.
             async with asyncio.timeout(90):
-                await service.deliver(job, batch_id)
+                if batch_id is None:
+                    if service.watchdog_needed():
+                        await service.monitor_queue()
+                else:
+                    await service.deliver(job, batch_id)
         finally:
             await event_claims.release(scope, key)
 
@@ -764,7 +803,7 @@ class QueueRecovery:
         title = (
             "Merge queue conflict repair"
             if repair
-            else "Merge queue validation watchdog"
+            else "Merge queue watchdog"
             if watchdog
             else "Merge queue recovery"
         )
@@ -884,13 +923,111 @@ class QueueRecovery:
             system_billing=True,
         )
 
-    async def monitor_validation(self, job: Job, batch_id: UUID) -> None:
-        assert job.key is not None
+    def watchdog_needed(self) -> bool:
+        if self.queue.paused or self.queue.native_snapshot is None:
+            return False
+        snapshot = NativeQueueSnapshot.model_validate(self.queue.native_snapshot)
+        return snapshot.queue is not None and bool(snapshot.queue.entries.nodes)
+
+    async def schedule_watchdog(self) -> None:
         await jobs.coalesce(
-            JOB, job.payload, key=job.key, due_at=datetime.now(UTC) + timedelta(minutes=5)
+            JOB,
+            {
+                "queue_id": str(self.queue.id),
+                "routing_id": str(self.queue.routing_id),
+                "watchdog": True,
+            },
+            key=f"{JOB}:{self.queue.id}:watchdog",
+            due_at=datetime.now(UTC) + timedelta(minutes=5),
         )
+
+    async def dequeue_watchdog(self, member: RecoveryMember, evidence: str) -> dict[str, JsonValue]:
+        if not await self.is_watchdog():
+            raise PermissionError("Only the scheduled queue watchdog may dequeue a blocker")
+        if self.queue.paused:
+            raise ValueError("The queue is paused")
+        assert self.config.repository_id is not None
+        now = datetime.now(UTC)
+        request = ConflictRemoval(
+            **member.model_dump(),
+            repository_id=self.config.repository_id,
+            enqueued_at=now,
+            expires_at=now + timedelta(minutes=5),
+            reason="operator",
+            evidence=evidence.strip(),
+        )
+        await jobs.schedule(
+            JOB_KIND,
+            QueueJob(
+                queue_id=self.queue.id, routing_id=self.queue.bound_routing_id, conflict=request
+            ).model_dump(mode="json"),
+            key=f"merge-queue-operator:{self.queue.id}:{member.entry_id}:{member.head_sha}",
+            replace=False,
+        )
+        return {"scheduled": True}
+
+    async def escalate_watchdog(self, request: WatchdogEscalation) -> dict[str, JsonValue]:
+        if not await self.is_watchdog():
+            raise PermissionError("Only the scheduled queue watchdog may escalate a queue blocker")
+        if not self.watchdog_needed():
+            raise ValueError("The queue is paused or empty")
+        settings = self.config.recovery
+        assert settings is not None
+        await jobs.schedule(
+            JOB,
+            {
+                "queue_id": str(self.queue.id),
+                "routing_id": str(self.queue.routing_id),
+                "watchdog_escalation": request.model_dump(mode="json"),
+                "settings": settings.model_dump(mode="json"),
+                "expires_at": (datetime.now(UTC) + timedelta(minutes=15)).isoformat(),
+            },
+            key=(
+                f"{self.queue.id}:{settings.channel_id}:watchdog-alert:"
+                f"{request.member.entry_id}:{request.member.head_sha}"
+            ),
+            replace=False,
+        )
+        return {"scheduled": True}
+
+    async def deliver_watchdog_escalation(
+        self,
+        event_id: str,
+        request: WatchdogEscalation,
+        settings: RecoverySettings,
+        expires_at: datetime,
+    ) -> None:
+        from openswe.merge_queue.controller import QueueController
+
+        if settings != self.config.recovery or self.queue.paused or expires_at <= datetime.now(UTC):
+            return
         operator = await self.operator()
-        thread_id = self.watchdog_thread_id(batch_id)
+        async with asyncio.timeout(10), QueueController(self.config).open_repo(self.queue) as repo:
+            snapshot = await repo.native_queue(self.queue.target_branch, prove_squashes=False)
+        if (
+            snapshot.repository_id != self.config.repository_id
+            or snapshot.queue is None
+            or expires_at <= datetime.now(UTC)
+        ):
+            return
+        for entry in snapshot.queue.entries.nodes:
+            if entry.pull.state == "OPEN" and await request.member.matches(entry):
+                pull = f"https://github.com/{self.config.repository}/pull/{entry.pull.number}"
+                await self.post_once(
+                    None,
+                    event_id,
+                    f"<@{operator.slack_user_id}> Merge queue watchdog: please review "
+                    f"<{pull}|PR #{entry.pull.number}> in the queue.\n"
+                    f"Evidence: {escape(request.evidence)}\n"
+                    f"Suggested next step: {escape(request.suggested_action)}",
+                    oldest=entry.enqueued_at,
+                )
+                return
+
+    async def monitor_queue(self) -> None:
+        await self.schedule_watchdog()
+        operator = await self.operator()
+        thread_id = self.watchdog_thread_id()
         thread = await self.create_thread(thread_id, operator, watchdog=True)
         latest = await RUNTIMES.runs_on(thread.runtime).latest_run(thread_id)
         if latest and latest.active:
@@ -898,14 +1035,14 @@ class QueueRecovery:
         sender = f"system:{WATCHDOG}"
         await dispatch_agent_run(
             thread_id,
-            prompt("merge-queue/watchdog", batch_id=str(batch_id)),
+            prompt("merge-queue/watchdog"),
             {
                 "thread_id": thread_id,
                 "source": "dashboard",
                 "user_id": str(operator.id),
                 "github_login": operator.github_login,
                 "repo": thread.metadata["repo"],
-                "started_by_id": f"{WATCHDOG}:{batch_id}",
+                "started_by_id": f"{WATCHDOG}:queue",
             },
             source="dashboard",
             origin=RunOrigin.AUTOMATION,
@@ -924,8 +1061,6 @@ class QueueRecovery:
         requested = job.payload.get("investigate") is True
         history = await self.queue.history(batch_id)
         if history.running_validation_id() is not None and not requested:
-            if not self.queue.paused:
-                await self.monitor_validation(job, batch_id)
             return
         async with self.leased() as lease:
             history = await self.queue.history(batch_id)
@@ -1009,7 +1144,12 @@ class QueueRecovery:
         from openswe.merge_queue.native import NativeQueueRuntime
 
         async with self.leased() as lease:
-            if (history := await self.watchdog_history()) is None:
+            if await self.is_watchdog():
+                batch = await self.queue.active_native_batch(lease)
+                if batch is None or batch.id != request.batch_id:
+                    raise ValueError("Validation no longer belongs to the running queue attempt")
+                history = await self.queue.history(batch.id)
+            else:
                 history, _ = await self.bound()
             if (
                 request.batch_id != history.batch.id

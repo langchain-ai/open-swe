@@ -5,7 +5,7 @@ import hashlib
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import UUID, uuid7
 
 import httpx2
@@ -1553,6 +1553,46 @@ async def enable_native_validation(
     return policy, await claim(queue), operator
 
 
+async def test_native_validation_recovers_after_pause_before_dispatch(queue):
+    policy, lease, operator = await enable_native_validation(queue)
+    policy = policy.model_copy(
+        update={
+            "validation": ValidationPolicy(dispatch_actor_id=123, deadline_seconds=900),
+            "max_attempts": 1,
+        }
+    )
+    snapshot = native_snapshot()
+    kwargs = {"policy": policy, "trust": "trusted-policy"}
+    work = await queue.prepare_native_validation(snapshot, 1200, lease, **kwargs)
+    assert work is not None and work.dispatch
+
+    await queue.set_paused(True, actor=operator.id)
+    with pytest.raises(LeaseLost, match="Native dispatch no longer owns a live attempt"):
+        await queue.record_native_dispatch(work, lease)
+    await queue.set_paused(False, actor=operator.id)
+
+    resumed = await queue.prepare_native_validation(snapshot, 1200, lease, **kwargs)
+    assert resumed is not None and not resumed.dispatch
+    assert resumed.attempt.id == work.attempt.id
+    assert not await queue.retire_missing_native_run(resumed, lease)
+    async with postgres.session() as session:
+        await session.execute(
+            update(Attempt)
+            .where(Attempt.id == resumed.attempt.id)
+            .values(created_at=func.clock_timestamp() - timedelta(minutes=6))
+        )
+    assert await queue.retire_missing_native_run(resumed, lease)
+
+    replacement = await queue.prepare_native_validation(snapshot, 1200, lease, **kwargs)
+    assert replacement is not None and replacement.dispatch
+    assert replacement.batch.id == work.batch.id
+    assert replacement.attempt.id != work.attempt.id
+    history = await queue.history(work.batch.id)
+    assert [attempt.state for attempt in history.attempts] == ["cancelled", "running"]
+    assert history.batch.deadline == work.batch.deadline
+    assert history.batch.max_attempts - len(history.attempts) == 0
+
+
 @pytest.mark.parametrize("raced", ["discard_undispatched_attempt", "retire_outdated_run_attempt"])
 async def test_expired_batch_without_spent_attempts_makes_way_for_a_new_batch(queue, raced):
     policy, lease, _ = await enable_native_validation(queue)
@@ -1970,6 +2010,9 @@ async def test_native_success_cannot_authorize_stale_or_paused_work(queue, fault
         "slow_dispatch",
         "dispatch_tuning",
         "dispatch_response_lost",
+        "dispatch_run_missing",
+        "dispatch_missing_budget",
+        "dispatch_replacement_expires",
         "dispatch_policy_mismatch",
         "rejected_dispatch_cleanup",
         "dispatch_raced_main",
@@ -2007,8 +2050,10 @@ async def test_native_runtime_recovers_publication_without_revoking_verified_suc
     from openswe.merge_queue.native import NativeQueueRuntime
     from openswe.merge_queue.validation_contract import ValidationRequest
 
-    policy, lease, _ = await enable_native_validation(queue)
+    policy, lease, operator = await enable_native_validation(queue)
     await queue.release(lease)
+    if fault == "dispatch_missing_budget":
+        policy = policy.model_copy(update={"max_attempts": 1, "max_batch_size": 1})
     config = QueueConfiguration(
         routing_id=queue.bound_routing_id,
         repository="acme/widgets",
@@ -2031,6 +2076,9 @@ async def test_native_runtime_recovers_publication_without_revoking_verified_suc
         "dispatch_raced_main",
         "dispatch_raced_dequeue",
         "dispatch_run_raced_main",
+        "dispatch_run_missing",
+        "dispatch_missing_budget",
+        "dispatch_replacement_expires",
     }:
         config = config.model_copy(update={"allow_main_advance": True})
     if fault == "protected_main":
@@ -2076,7 +2124,7 @@ async def test_native_runtime_recovers_publication_without_revoking_verified_suc
         ]
     )
     sent: list[httpx2.Request] = []
-    report_status = 502
+    report_status = 204 if fault == "dispatch_replacement_expires" else 502
     policy_revision = 2
     tuned = config.model_copy(update={"policy": policy.model_copy(update={"max_batch_size": 2})})
 
@@ -2128,11 +2176,11 @@ async def test_native_runtime_recovers_publication_without_revoking_verified_suc
             assert body["dispatch_body"].encode() in {
                 item.content for item in sent if item.url.path.endswith("/dispatch")
             }
-            if (
-                fault == "rejected_dispatch_cleanup"
-                and body["dispatch_body"].encode() == sent[0].content
-            ):
-                return httpx2.Response(409)
+            if body["dispatch_body"].encode() == sent[0].content:
+                if fault == "rejected_dispatch_cleanup":
+                    return httpx2.Response(409)
+                if fault == "dispatch_replacement_expires":
+                    return httpx2.Response(204 if body["state"] == "cancelled" else 409)
             if body["state"] in {"recovering", "cancelled"}:
                 return httpx2.Response(report_status)
             if body["state"] == "success":
@@ -2156,7 +2204,16 @@ async def test_native_runtime_recovers_publication_without_revoking_verified_suc
             await asyncio.sleep(6)
         elif fault == "dispatch_tuning":
             await save_configuration(tuned)
-        elif fault == "dispatch_response_lost":
+        elif (
+            fault
+            in {
+                "dispatch_response_lost",
+                "dispatch_run_missing",
+                "dispatch_missing_budget",
+                "dispatch_replacement_expires",
+            }
+            and len(sent) == 1
+        ):
             raise httpx2.ReadTimeout("Dispatch response lost", request=request)
         return httpx2.Response(204)
 
@@ -2209,7 +2266,12 @@ async def test_native_runtime_recovers_publication_without_revoking_verified_suc
             await reconcile()
         config = tuned
         assert len(sent) == 1
-    elif fault == "dispatch_response_lost":
+    elif fault in {
+        "dispatch_response_lost",
+        "dispatch_run_missing",
+        "dispatch_missing_budget",
+        "dispatch_replacement_expires",
+    }:
         with pytest.raises(httpx2.ReadTimeout):
             await reconcile()
     elif fault == "report_policy_mismatch":
@@ -2217,8 +2279,28 @@ async def test_native_runtime_recovers_publication_without_revoking_verified_suc
             await reconcile()
     elif fault == "dispatch_policy_mismatch":
         await reconcile()
+        deferred = ValidationRequest.model_validate(json.loads(sent[0].content)["contract"])
+        async with postgres.session() as session:
+            await session.execute(
+                update(Attempt)
+                .where(Attempt.id == deferred.attempt_id)
+                .values(created_at=func.clock_timestamp() - timedelta(minutes=6))
+            )
+            await session.execute(
+                update(Evidence)
+                .where(
+                    Evidence.attempt_id == deferred.attempt_id, Evidence.key == "native-dispatch"
+                )
+                .values(
+                    reference={"sent_at": (datetime.now(UTC) - timedelta(minutes=6)).isoformat()}
+                )
+            )
         await reconcile()
         assert sent[0].content == sent[1].content
+        with patch.object(repo, "validation_runs", new=AsyncMock(return_value=())):
+            await reconcile()
+        history = await queue.history(deferred.batch_id)
+        assert [a.state for a in history.attempts] == ["running"]
     else:
         await reconcile()
     if fault == "policy_discovery":
@@ -2251,6 +2333,85 @@ async def test_native_runtime_recovers_publication_without_revoking_verified_suc
         assert retried.batch_id == raced.batch_id and retried.candidate_sha != raced.candidate_sha
         assert history.batch.deadline == deadline
         assert [attempt.number for attempt in history.attempts] == [1]
+    lost: ValidationRequest | None = None
+    if fault in {"dispatch_run_missing", "dispatch_missing_budget", "dispatch_replacement_expires"}:
+        lost = ValidationRequest.model_validate(json.loads(sent[0].content)["contract"])
+        original_deadline = (await queue.history(lost.batch_id)).batch.deadline
+        repo.validation_runs = AsyncMock(return_value=())
+        repo.native_queue.return_value = native_snapshot((1, 2, 3, 4, 5, 6), main="d" * 40)
+        repo.merge_base = AsyncMock(side_effect=lambda base, head: base)
+        await reconcile()
+        assert [a.state for a in (await queue.history(lost.batch_id)).attempts] == ["running"]
+        async with postgres.session() as session:
+            await session.execute(
+                update(Evidence)
+                .where(Evidence.attempt_id == lost.attempt_id, Evidence.key == "native-dispatch")
+                .values(
+                    reference={"sent_at": (datetime.now(UTC) - timedelta(minutes=6)).isoformat()}
+                )
+            )
+        await reconcile()
+        assert [a.state for a in (await queue.history(lost.batch_id)).attempts] == ["cancelled"]
+        await reconcile()
+        dispatches = [r for r in sent if r.url.path.endswith("/dispatch")]
+        assert len(dispatches) == 2
+        replacement = ValidationRequest.model_validate(
+            json.loads(dispatches[-1].content)["contract"]
+        )
+        assert replacement.batch_id == lost.batch_id and replacement.attempt_id != lost.attempt_id
+        assert replacement.workflow_sha == "d" * 40
+        assert (await queue.history(lost.batch_id)).batch.deadline == original_deadline
+        if fault == "dispatch_missing_budget":
+            async with postgres.session() as session:
+                await session.execute(
+                    update(Evidence)
+                    .where(
+                        Evidence.attempt_id == replacement.attempt_id,
+                        Evidence.key == "native-dispatch",
+                    )
+                    .values(
+                        reference={
+                            "sent_at": (datetime.now(UTC) - timedelta(minutes=6)).isoformat()
+                        }
+                    )
+                )
+            await reconcile()
+            await reconcile()
+            assert len([r for r in sent if r.url.path.endswith("/dispatch")]) == 2
+            assert [a.state for a in (await queue.history(lost.batch_id)).attempts] == [
+                "cancelled",
+                "failed",
+            ]
+            return
+        if fault == "dispatch_replacement_expires":
+            assert any(
+                json.loads(r.content)["state"] == "in_progress"
+                and json.loads(r.content)["dispatch_body"] == dispatches[-1].content.decode()
+                for r in sent
+                if r.url.path.endswith("/check-reports")
+            )
+            await queue.set_paused(True, actor=operator.id)
+            async with postgres.session() as session:
+                await session.execute(
+                    update(Batch)
+                    .where(Batch.id == lost.batch_id)
+                    .values(deadline=func.clock_timestamp() - timedelta(seconds=1))
+                )
+            await reconcile()
+            await reconcile()
+            history = await queue.history(lost.batch_id)
+            assert {e.attempt_id for e in history.evidence if e.key == "check-cancelled"} == {
+                lost.attempt_id,
+                replacement.attempt_id,
+            }
+            cancelled = [
+                json.loads(json.loads(r.content)["dispatch_body"])["contract"]["attempt_id"]
+                for r in sent
+                if r.url.path.endswith("/check-reports")
+                and json.loads(r.content)["state"] == "cancelled"
+            ]
+            assert cancelled == [str(lost.attempt_id), str(replacement.attempt_id)]
+            return
     if fault == "dispatch_run_raced_main":
         raced = ValidationRequest.model_validate(json.loads(sent[0].content)["contract"])
         stale = ValidationRun(
@@ -2315,7 +2476,11 @@ async def test_native_runtime_recovers_publication_without_revoking_verified_suc
         status="completed",
         conclusion="success",
     )
-    repo.validation_runs = AsyncMock(return_value=(run,))
+    repo.validation_runs = AsyncMock(
+        return_value=(run.model_copy(update={"id": 41, "display_title": lost.title}), run)
+        if lost is not None
+        else (run,)
+    )
     repo.validation_run = AsyncMock(return_value=run)
     repo.validation_jobs = AsyncMock(
         return_value=tuple(
@@ -2455,6 +2620,7 @@ async def test_native_runtime_recovers_publication_without_revoking_verified_suc
             "dispatch_raced_main",
             "dispatch_raced_dequeue",
             "dispatch_run_raced_main",
+            "dispatch_run_missing",
         }
         else 1
     )
@@ -3035,6 +3201,35 @@ class TestNativeRecovery:
             reason="Transient runner failure",
         )
         return policy, lease, operator, snapshot, work, proposal
+
+    async def test_expired_batch_does_not_replace_a_refunded_missing_run(self, queue):
+        policy, lease, _, snapshot, first, retry = await self.failed(queue)
+        async with postgres.session() as session:
+            await session.execute(
+                update(Batch).where(Batch.id == first.batch.id).values(max_attempts=2)
+            )
+        await queue.decide_native_recovery(
+            retry, "recovery-thread", snapshot, lease, trust="trusted-policy"
+        )
+        kwargs = {"policy": policy, "trust": "trusted-policy"}
+        missing = await queue.prepare_native_validation(snapshot, 600, lease, **kwargs)
+        assert missing is not None and missing.dispatch and missing.attempt.number == 2
+        await queue.record_evidence(
+            missing.attempt.id,
+            "native-dispatch",
+            {"sent_at": (datetime.now(UTC) - timedelta(minutes=6)).isoformat()},
+            lease,
+        )
+        assert await queue.retire_missing_native_run(missing, lease)
+        async with postgres.session() as session:
+            await session.execute(
+                update(Batch)
+                .where(Batch.id == first.batch.id)
+                .values(deadline=func.clock_timestamp() - timedelta(seconds=1))
+            )
+        assert await queue.prepare_native_validation(snapshot, 600, lease, **kwargs) is None
+        history = await queue.history(first.batch.id)
+        assert [a.state for a in history.attempts] == ["failed", "cancelled"]
 
     async def test_quarantine_preflight_requires_remaining_decision_budget(self, queue):
         _, lease, _, snapshot, work, retry = await self.failed(queue)
