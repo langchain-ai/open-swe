@@ -272,6 +272,7 @@ async def test_private_read_exposes_all_ordinary_settings_only_for_requester(
                 "personal_listening_channel_id": "",
                 "thread_title_instructions": "",
                 "default_thread_model": "",
+                "default_thread_effort": "",
                 "progress_updates": "quiet",
                 "experimental_proactivity": False,
             },

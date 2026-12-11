@@ -415,7 +415,10 @@ async def patch_my_agent_preferences(
     update: AgentPreferencesPatch, reader: DashboardReadDep
 ) -> dict[str, object]:
     """Save only the preferences sent, so a stale profile on another page can't revert others."""
-    patch = UserPreferencesPatch.model_validate(update.model_dump(exclude_unset=True))
+    changes = update.model_dump(exclude_unset=True)
+    if "default_thread_effort" in changes and changes["default_thread_effort"] is None:
+        changes["default_thread_effort"] = ""
+    patch = UserPreferencesPatch.model_validate(changes)
     user = reader.user
     if patch.personal_listening_channel_id:
         await reader.close()
@@ -439,6 +442,7 @@ async def put_my_profile(update: ProfileUpdate, reader: DashboardReadDep) -> dic
         concierge_mode=update.concierge_mode,
         thread_title_instructions=update.thread_title_instructions,
         default_thread_model=update.default_thread_model,
+        default_thread_effort=update.default_thread_effort,
         progress_updates=update.progress_updates,
         experimental_proactivity=update.experimental_proactivity,
     )

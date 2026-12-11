@@ -54,7 +54,9 @@ Publication does not stop the source sandbox.
 - **Settings → Keyboard Shortcuts** (`/my-settings/keyboard-shortcuts`, Robin Desktop only): remap app commands on this device.
   Server-backed settings tools cannot read or change these shortcuts.
 - **Settings → Agent** (`/my-settings/agent`): default model for new dashboard chats and threads Robin starts (Auto unless explicitly changed, shown when the model picker is enabled), automatic human-review assignment, and review-request Slack DM preferences.
-  `save_user_settings` can change `default_thread_model`.
+  `save_user_settings` can change `default_thread_model` and `default_thread_effort`.
+  Auto ignores the effort.
+  A blank or unsupported effort falls back to the model default.
 - **Settings → Git** (`/my-settings/git`): default repository, base branch, branch prefix, and pull request draft/review preferences.
 - **Settings → Instructions** (`/my-settings/instructions`): personal standing instructions.
 - **Connections** (below Skills in the main sidebar at `/agents/connections`, also under **Settings → Connections** at `/my-settings/connections`): an **Accounts** section showing whether GitHub (connected after LangSmith sign-in; required for coding features), Slack and their LangSmith sign-in are connected, which Robin needs to work; below it, a searchable **Integrations** table of LangSmith Managed Tools connections (connect or disconnect; used in their private threads) and custom remote MCP connections they add for themselves via **Add custom integration** (or ask you to propose one with `add_managed_tools_server`); other threads use Robin's bot kit, with accounts a LangSmith workspace admin connected for the bot, and workspace services and the bot kit are managed in LangSmith.

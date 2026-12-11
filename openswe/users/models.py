@@ -535,7 +535,7 @@ class User(Base):
                     session,
                     partial(entry.record_personal_flags, self.id, before or {}, stored or {}),
                 )
-            if "default_thread_model" in changes:
+            if "default_thread_model" in changes or "default_thread_effort" in changes:
                 await Topic.PROFILE.invalidate(session, key=str(self.id))
         return UserPreferences.model_validate(stored or {})
 

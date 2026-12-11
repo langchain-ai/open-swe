@@ -26,6 +26,7 @@ class UserPreferences(BaseModel):
     personal_listening_channel_id: str = ""
     thread_title_instructions: str = ""
     default_thread_model: str = ""
+    default_thread_effort: str = ""
     progress_updates: ProgressUpdates = "quiet"
     experimental_proactivity: bool = False
     # The private thread Robin's proactive check-ins report in, and when one last started.
@@ -43,6 +44,14 @@ class AgentPreferencesPatch(BaseModel):
     progress_updates: ProgressUpdates | None = None
     personal_listening_channel_id: PersonalListeningChannelId | None = None
     default_thread_model: str | None = None
+    default_thread_effort: str | None = None
+
+    @field_validator("default_thread_effort")
+    @classmethod
+    def validate_default_thread_effort(cls, value: str | None) -> str | None:
+        if value and not any(value in model["efforts"] for model in SUPPORTED_MODELS):
+            raise ValueError("Choose a supported reasoning effort")
+        return value
 
     @field_validator("default_thread_model")
     @classmethod

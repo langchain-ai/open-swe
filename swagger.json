@@ -203,6 +203,17 @@
       "AgentPreferencesPatch": {
         "description": "How Robin works for this person, saved from the profile form or a preferences patch.",
         "properties": {
+          "default_thread_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Thread Effort"
+          },
           "default_thread_model": {
             "anyOf": [
               {
@@ -6113,6 +6124,17 @@
               }
             ],
             "title": "Default Repo"
+          },
+          "default_thread_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Thread Effort"
           },
           "default_thread_model": {
             "anyOf": [

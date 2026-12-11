@@ -60,9 +60,21 @@ async def test_saving_agent_preferences_keeps_newer_profile_settings(
     assert saved == {
         "thread_title_instructions": "",
         "default_thread_model": "",
+        "default_thread_effort": "",
         "progress_updates": "detailed",
         "personal_listening_channel_id": "",
     }
     assert (await get_my_profile(reader))["default_repo"] == "org/new"
     await reader.close()
     assert (await User.preferences_for_login("ada")).progress_updates == "detailed"
+
+
+async def test_only_explicit_null_clears_saved_effort(reader: DashboardRead) -> None:
+    await patch_my_agent_preferences(AgentPreferencesPatch(default_thread_effort="medium"), reader)
+    saved = await patch_my_agent_preferences(
+        AgentPreferencesPatch(progress_updates="quiet"), reader
+    )
+    assert saved["default_thread_effort"] == "medium"
+    await patch_my_agent_preferences(AgentPreferencesPatch(default_thread_effort=None), reader)
+    await reader.close()
+    assert (await User.preferences_for_login("ada")).default_thread_effort == ""

@@ -1582,7 +1582,9 @@ async def test_start_thread_uses_personal_model_on_the_first_handed_off_run(
         "user",
         AsyncMock(
             return_value=SimpleNamespace(
-                typed_preferences=UserPreferences(default_thread_model=preference)
+                typed_preferences=UserPreferences(
+                    default_thread_model=preference, default_thread_effort="medium"
+                )
             )
         ),
     )
@@ -1610,6 +1612,7 @@ async def test_start_thread_uses_personal_model_on_the_first_handed_off_run(
     assert create.call_args.kwargs["model_selection"] == ("explicit" if expected_model else "auto")
     assert create.call_args.kwargs["model_id"] == expected_model
     assert dispatch.call_args.args[2].get("agent_model_id") == expected_model
+    assert dispatch.call_args.args[2].get("agent_effort") == ("medium" if expected_model else None)
 
 
 _DEFAULT_OPTION = next(m for m in SUPPORTED_MODELS if m["id"] == TestModels.ANTHROPIC_ALT)

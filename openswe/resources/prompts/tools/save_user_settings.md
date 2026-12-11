@@ -8,6 +8,9 @@ Supported profile fields:
   Only the requester’s messages get personal listening there.
 - `thread_title_instructions`: how Robin titles threads the user starts, such as a tag prefix like `research:` or `pr:`; at most 2,000 characters.
   An empty string restores Robin's default titles.
+- `default_thread_effort`: a reasoning effort supported by the personal default model.
+  Blank or unsupported for that model uses its default effort.
+  Auto ignores this setting.
 - `default_thread_model`: a selectable model ID for future dashboard chats and threads Robin spawns with `start_thread`, when model selection is enabled.
   An empty string restores Auto.
   This does not change existing threads.

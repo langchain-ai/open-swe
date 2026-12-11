@@ -52,6 +52,7 @@ async def _settings_for_login(login: str, *, own_settings: bool = False) -> dict
         )
         profile_settings["thread_title_instructions"] = preferences.thread_title_instructions
         profile_settings["default_thread_model"] = preferences.default_thread_model
+        profile_settings["default_thread_effort"] = preferences.default_thread_effort
         profile_settings["progress_updates"] = preferences.progress_updates
         profile_settings.update(
             {key: getattr(preferences, key) for key in feature_flag_names(UserPreferencesPatch)}
