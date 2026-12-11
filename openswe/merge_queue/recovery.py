@@ -9,13 +9,20 @@ from openswe.github.http import RepoClient
 from openswe.github.queue import NativeEntry, NativeQueueSnapshot
 from openswe.merge_queue.git import SHA
 
+_DEFAULT_CONFLICT_REPAIR_REPOSITORIES = frozenset({"langchain-ai/langchainplus"})
+
 
 class RecoverySettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     channel_id: str = Field(pattern=r"^[CG][A-Z0-9]+$")
     operator_id: UUID
-    repair_conflicts: bool = Field(default=False, exclude_if=lambda value: not value)
+    repair_conflicts: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    def repairs_conflicts(self, repository: str) -> bool:
+        if self.repair_conflicts is not None:
+            return self.repair_conflicts
+        return repository.lower() in _DEFAULT_CONFLICT_REPAIR_REPOSITORIES
 
     def same_binding_as(self, other: RecoverySettings | None) -> bool:
         return other is not None and (self.channel_id, self.operator_id) == (

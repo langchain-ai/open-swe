@@ -147,7 +147,9 @@ A failed validation binds one durable MDA/Slack thread to its sequence.
 The dashboard investigation is private to its configured operator; outcome notices are posted to the configured Slack channel.
 The minute reconciler recovers missed job deliveries; keyed jobs deliver changes and scheduled investigations to the same owner.
 The `merge-queue-recovery` skill uses read tools for diagnosis and guarded tools for exact-PR deferral, policy-enabled workflow exceptions, retries, and rare escalation.
-Conflict repair is separately opt-in: set `recovery.repair_conflicts` to `true` only if the configured operator should authorize automated pushes to PR branches and normal requeueing.
+Conflict repair defaults to on for the `langchain-ai/langchainplus` queue when recovery is configured, and off for other queues.
+An explicit `recovery.repair_conflicts` value overrides the default.
+Set it to `true` to authorize automated pushes and normal requeueing under the configured operator, or `false` to disable repair.
 The operator must have those GitHub permissions; the queue controller's read-only credential cannot be used for either write.
 Robin starts a private, repository-scoped repair thread only for an exact, confirmed conflict or unmergeable removal by the configured dispatch bot.
 It correlates the exact enqueue event observed before the dequeue with the latest removal instead of matching timestamps.

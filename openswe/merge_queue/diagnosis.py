@@ -329,7 +329,7 @@ class QueueRecovery:
             entry_id=request.entry_id, number=request.number, head_sha=request.head_sha
         )
         repair = (
-            self.config.recovery.repair_conflicts
+            self.config.recovery.repairs_conflicts(self.config.repository)
             and request.reason in {"conflict", "unmergeable"}
             and not result.uncertain
             and not result.forbidden
@@ -803,7 +803,7 @@ class QueueRecovery:
         service = cls(config, queue)
         if not work.report_only and (
             datetime.now(UTC) > request.expires_at + timedelta(minutes=15)
-            or not config.recovery.repair_conflicts
+            or not config.recovery.repairs_conflicts(config.repository)
             or not work.enqueue_event_id
             or config.policy.validation is None
             or queue.paused

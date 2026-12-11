@@ -71,7 +71,9 @@ class NativeQueueRuntime:
             squash_timeout=5,
             proof_prefix=proof_prefix,
             include_enqueue_events=bool(
-                self.config and self.config.recovery and self.config.recovery.repair_conflicts
+                self.config
+                and self.config.recovery
+                and self.config.recovery.repairs_conflicts(self.config.repository)
             ),
         )
 

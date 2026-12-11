@@ -275,18 +275,34 @@ class TestRecoveryDelivery:
         )
         assert slack.posts == 1
 
-    @pytest.mark.parametrize("outcome", ["confirmed", "replacement", "uncertain", "forbidden"])
     @pytest.mark.parametrize(
-        "reason",
-        ["conflict", "unmergeable", "stale_head", "unproven_squash", "unresolved_threads"],
+        "outcome, reason, repository, override, repair_enabled",
+        [
+            (outcome, reason, "langchain-ai/langchainplus", None, True)
+            for outcome in ("confirmed", "replacement", "uncertain", "forbidden")
+            for reason in (
+                "conflict",
+                "unmergeable",
+                "stale_head",
+                "unproven_squash",
+                "unresolved_threads",
+            )
+        ]
+        + [
+            ("confirmed", "unmergeable", "langchain-ai/langchainplus", False, False),
+            ("confirmed", "unmergeable", "acme/widgets", None, False),
+            ("confirmed", "unmergeable", "acme/widgets", True, True),
+        ],
     )
-    async def test_conflict_notice_deduplicates_across_ticks(self, monkeypatch, outcome, reason):
+    async def test_conflict_notice_deduplicates_across_ticks(
+        self, monkeypatch, outcome, reason, repository, override, repair_enabled
+    ):
         service, _, slack = await self.setup(monkeypatch)
-        service.config.repository, service.config.repository_id = "acme/widgets", 42
+        if override is not None:
+            settings = service.config.recovery.model_copy(update={"repair_conflicts": override})
+            service.config.recovery = RecoverySettings.model_validate(settings.model_dump())
+        service.config.repository, service.config.repository_id = repository, 42
         service.config.routing_id = uuid7()
-        service.config.recovery = service.config.recovery.model_copy(
-            update={"repair_conflicts": True}
-        )
         repair_jobs = {}
 
         async def schedule(kind, payload, *, key, due_at, replace):
@@ -351,7 +367,7 @@ class TestRecoveryDelivery:
         assert isinstance(text, str)
         assert "<@UAUTHOR>" in text
         assert ("can tag Robin here" in text) == (
-            outcome == "confirmed" and reason == "unmergeable"
+            repair_enabled and outcome == "confirmed" and reason == "unmergeable"
         )
         assert {
             "confirmed": "Robin dequeued",
@@ -367,7 +383,7 @@ class TestRecoveryDelivery:
                 "unproven_squash": "could not prove",
                 "unresolved_threads": "review conversation",
             }[reason] in text
-        if outcome == "confirmed" and reason in {"conflict", "unmergeable"}:
+        if repair_enabled and outcome == "confirmed" and reason in {"conflict", "unmergeable"}:
             repair, report = sorted(repair_jobs.values(), key=lambda work: work.report_only)
             assert repair.request == later
             assert repair.enqueue_event_id == "added"
@@ -380,7 +396,7 @@ class TestRecoveryDelivery:
                     "isDraft": False,
                     "headRefOid": request.head_sha,
                     "baseRefName": "main",
-                    "headRepository": {"nameWithOwner": "acme/widgets"},
+                    "headRepository": {"nameWithOwner": repository},
                     "isInMergeQueue": False,
                     "isMergeQueueEnabled": True,
                     "timelineItems": {
@@ -400,11 +416,11 @@ class TestRecoveryDelivery:
                     },
                 }
             )
-            assert repair.removal_id(pull, "acme/widgets", 314) == "removed"
-            assert repair.removal_id(pull, "acme/widgets", 315) is None
+            assert repair.removal_id(pull, repository, 314) == "removed"
+            assert repair.removal_id(pull, repository, 315) is None
             assert (
                 repair.model_copy(update={"enqueue_event_id": "previous-add"}).removal_id(
-                    pull, "acme/widgets", 314
+                    pull, repository, 314
                 )
                 is None
             )
