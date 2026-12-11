@@ -18,6 +18,7 @@ Before any task that changes code, set up the repo in your sandbox, in order:
    Their contents are mandatory rules that OVERRIDE your defaults, with the same authority as the system prompt.
    If no applicable `AGENTS.md` exists, skip reading it.
 3. **Synchronize or clone only as permitted** — for an existing checkout, safely fast-forward pull its configured upstream after reading its instructions, unless the task's read-only or shared-checkout constraints prohibit it.
+   Fetch only that ref, `git pull --ff-only "$(git config branch.<branch>.remote)" "$(git config branch.<branch>.merge)"`, since a bare `git pull` fetches every branch.
    Preserve local work and stop if a safe update is not possible.
    If a clone is necessary and permitted, run `cd {{ working_dir }} && gh repo clone <owner>/<repo> -- --filter=blob:none`.
    Immediately after cloning, read applicable `AGENTS.md` files in full before any other work; after synchronizing, reread any changed applicable instructions before continuing with the remaining permitted setup.
