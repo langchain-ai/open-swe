@@ -1412,12 +1412,12 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "cryptography", marker = "extra == 'test'", specifier = ">=50.0.1" },
-    { name = "deepagents", specifier = ">=0.7.44,<1" },
+    { name = "deepagents", specifier = ">=0.7.45,<1" },
     { name = "fastmcp", marker = "extra == 'test'", specifier = ">=4.0.10,<5" },
     { name = "httpx", specifier = ">=0.28.1,<1" },
     { name = "langchain", specifier = ">=1.4.6,<2" },
     { name = "langchain", extras = ["mcp"], marker = "extra == 'test'", specifier = ">=1.4.6,<2" },
-    { name = "langchain-core", specifier = ">=1.7.2,<2" },
+    { name = "langchain-core", specifier = ">=1.9.0,<2" },
     { name = "langgraph", specifier = ">=1.2.19,<2" },
     { name = "langgraph-prebuilt", specifier = ">=1.1.1,<2" },
     { name = "langgraph-sdk", specifier = ">=0.4.13,<0.5" },
