@@ -37,7 +37,10 @@ def dispatch_run_config(
     )
     dumped = cfg.dump()
     result = {key: dumped[key] for key in allowed if dumped.get(key) is not None}
-    if cfg.github_issue and isinstance(dumped.get("repo"), Mapping):
+    # Notices answer on the issue or pull request the run started from, which can be
+    # in another repository than the watched pull request.
+    started_on_github = cfg.github_issue is not None or cfg.pr_number is not None
+    if started_on_github and isinstance(dumped.get("repo"), Mapping):
         result["source_repo"] = dumped["repo"]
         if source_installation_id is not None:
             result["source_installation_id"] = source_installation_id
@@ -137,7 +140,7 @@ async def manage_baby_sit(
             "error": "GitHub App installation is unavailable for this repository",
         }
     source_installation_id = installation_id
-    if cfg.github_issue and cfg.repo:
+    if (cfg.github_issue is not None or cfg.pr_number is not None) and cfg.repo:
         source_installation_id = await get_github_app_installation_id_for_repo(
             cfg.repo.owner, cfg.repo.name
         )

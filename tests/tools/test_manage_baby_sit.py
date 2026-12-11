@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 import httpx2
 import pytest
 
+from openswe import baby_sit
 from openswe.baby_sit import BabySitWatch
 from openswe.github.http import GitHubError
 from openswe.github.pull_request_status import PullRequestClient
@@ -95,3 +96,46 @@ async def test_manage_baby_sit_starts_cross_repo_watch_from_github_issue(
     }
     assert installation.await_args_list[0].args == ("acme", "repo")
     assert installation.await_args_list[1].args == ("acme", "default")
+
+
+async def test_a_watch_started_from_another_repos_pull_request_answers_on_that_pull_request(
+    registry_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configurable = {
+        "thread_id": "thread-1",
+        "source": "github",
+        "repo": {"owner": "site", "name": "web"},
+        "pr_number": 17,
+    }
+    monkeypatch.setattr(manage_tool, "get_config", lambda: {"configurable": configurable})
+    monkeypatch.setattr(
+        manage_tool, "resolve_github_token", AsyncMock(return_value=("token", None))
+    )
+    installations = {("tools", "bot"): 42, ("site", "web"): 84}
+    monkeypatch.setattr(
+        manage_tool,
+        "get_github_app_installation_id_for_repo",
+        AsyncMock(side_effect=lambda owner, repo: installations[(owner, repo)]),
+    )
+    monkeypatch.setattr(
+        PullRequestClient,
+        "pull",
+        AsyncMock(return_value={"state": "open", "head": {"sha": "head-1", "ref": "feature"}}),
+    )
+    monkeypatch.setattr(baby_sit, "_ensure_watch_job", AsyncMock(return_value="job-1"))
+    token = AsyncMock(return_value="installation-token")
+    monkeypatch.setattr(baby_sit, "get_github_app_installation_token", token)
+    comment = AsyncMock(return_value=True)
+    monkeypatch.setattr(baby_sit, "post_github_comment", comment)
+
+    result = await manage_tool.manage_baby_sit("https://github.com/tools/bot/pull/42")
+    assert result["success"] is True
+    watch = await baby_sit.WATCHES.get("tools/bot#42")
+    assert watch is not None
+
+    assert await baby_sit._notify_watch(watch, "CI is green")
+
+    token.assert_awaited_once_with(installation_id=84)
+    comment.assert_awaited_once_with(
+        {"owner": "site", "name": "web"}, 17, "CI is green", token="installation-token"
+    )
