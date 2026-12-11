@@ -50,6 +50,7 @@ from openswe.threads.summary import (
 )
 from openswe.trace_metadata import RunOrigin
 from openswe.users import User
+from openswe.users.shared_reads import SharedUserReads
 from openswe.utils.dashboard_handoff import RELAYED_FROM_KEY
 from openswe.utils.http_pool import pooled_transport
 from openswe.utils.thread_ops import langgraph_client, langgraph_url
@@ -232,9 +233,12 @@ class ThreadSend:
     async def send(self) -> SentRun:
         """Send it, and say which run it ended up in. A run that can't start raises
         :class:`RunRefused`."""
-        if self.request.command is not None:
-            return await self._answer(self.request.command)
-        return await self._start()
+        # Building and starting the run look the sender up about ten times, each in its
+        # own transaction; within one send they share the first read.
+        async with SharedUserReads.scope():
+            if self.request.command is not None:
+                return await self._answer(self.request.command)
+            return await self._start()
 
     async def _start(self) -> SentRun:
         # The dashboard mints the thread id client-side and submits straight away,

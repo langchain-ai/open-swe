@@ -89,3 +89,24 @@ async def test_a_failed_lookup_is_tried_again(monkeypatch: pytest.MonkeyPatch) -
         assert await User.for_login("github", "Ada") is ada
 
     assert read.await_count == 2
+
+
+async def test_a_thread_send_reads_its_sender_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Building and starting a dashboard run share one read of the sender."""
+    from openswe.threads.principals import Principal
+    from openswe.threads.proxy import ThreadSend
+
+    ada = await _ada()
+    read = AsyncMock(wraps=User._for_login)
+    monkeypatch.setattr(User, "_for_login", read)
+
+    async def _start(self: ThreadSend) -> None:
+        for _ in range(3):
+            user = await User.for_login("github", self.login)
+            assert user is not None and user.id == ada.id
+
+    monkeypatch.setattr(ThreadSend, "_start", _start)
+    request = AsyncMock(command=None)
+    await ThreadSend("thread-1", Principal.of_login("ada", None), request).send()
+
+    read.assert_awaited_once()
