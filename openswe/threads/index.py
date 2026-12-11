@@ -540,6 +540,32 @@ async def update(
     return None if row is None else IndexedThread.from_row(row)
 
 
+async def update_unless_newer(
+    thread_id: str, metadata: Mapping[str, JsonValue], *, stamp_key: str, stamp: datetime
+) -> bool:
+    """Merge ``metadata``, with ``stamp`` under ``stamp_key``, unless the thread already holds
+    a later stamp there; an event delivered out of order leaves the newer write in place.
+    Returns whether it was written."""
+    async with transaction() as conn:
+        result = await conn.execute(
+            text(
+                "UPDATE thread_index SET metadata = metadata || CAST(:metadata AS jsonb), "
+                "updated_at = clock_timestamp() WHERE thread_id = :thread_id "
+                "AND (metadata ->> :stamp_key IS NULL "
+                "OR CAST(metadata ->> :stamp_key AS timestamptz) <= :stamp)"
+            ),
+            {
+                "thread_id": thread_id,
+                "metadata": json.dumps(
+                    {**IndexedThread.updatable(metadata), stamp_key: stamp.isoformat()}
+                ),
+                "stamp_key": stamp_key,
+                "stamp": stamp,
+            },
+        )
+    return result.rowcount > 0
+
+
 async def set_status(
     thread_id: str,
     status: ThreadStatus,

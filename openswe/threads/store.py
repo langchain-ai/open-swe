@@ -102,6 +102,8 @@ _BACKEND_ONLY_MDA_KEYS: Final[frozenset[str]] = frozenset(
         MDA_TENANT_KEY,
         "agent_settings",
         "dashboard_started_runs",
+        "final_message",
+        "final_message_at",
         "injected_dynamic_context_hashes",
         "latest_run_id",
         "latest_run_status",

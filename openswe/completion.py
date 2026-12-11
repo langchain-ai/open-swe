@@ -50,6 +50,7 @@ from openswe.slack.run_timing import SlackRunTimeline
 from openswe.slack.thinking import refresh_slack_background_status
 from openswe.source_context import SourceContext
 from openswe.tasks.messages import TASK_MESSAGE_KIND, TaskMessage
+from openswe.threads import final_message
 from openswe.threads.status import refresh_thread_status
 from openswe.trace_metadata import TRACE_PROJECT_KEY
 from openswe.ui_invalidations import Topic
@@ -432,6 +433,8 @@ async def handle_run_completion(payload: dict[str, Any]) -> dict[str, str]:
         logger.warning(
             "Could not refresh the thread status", extra={"thread_id": thread_id}, exc_info=True
         )
+    if status in _TERMINAL_RUN_STATUSES:
+        await final_message.record(thread_id, payload.get("values"), payload.get("run_ended_at"))
     await _finalize_agent_usage_telemetry(thread_id, status, payload)
     from openswe.review.events import ReviewEvents
 

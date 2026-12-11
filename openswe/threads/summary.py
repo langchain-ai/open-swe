@@ -24,6 +24,7 @@ from openswe.sandboxes.browsers import ThreadBrowser
 from openswe.slack.client import parse_github_pr_url
 from openswe.slack.oauth import SLACK_TEAM_ID
 from openswe.source_context import SourceContext
+from openswe.threads.final_message import KEY as FINAL_MESSAGE_KEY
 from openswe.threads.identity import ThreadIdentity
 from openswe.threads.read_state import THREAD_READ_STATES
 from openswe.threads.subagents import ThreadSubagents
@@ -731,6 +732,8 @@ async def _thread_summary(
         "costUsd": sum(run_costs.values()) if run_costs else None,
         "runCosts": run_costs,
         "runCostEstimates": _run_costs(metadata, RUN_COST_ESTIMATE_KEY_PREFIX),
+        # The last reply, as its latest settled run left it.
+        "finalMessage": _metadata_string(metadata, FINAL_MESSAGE_KEY),
         "sourceUrl": thread_source_url(metadata),
         "sourceAppUrl": thread_source_app_url(metadata),
         "sandboxId": sandbox_id,

@@ -21,7 +21,6 @@ from openswe.dashboard.admin import is_admin
 from openswe.dashboard.oauth import enforce_github_login_gate
 from openswe.dashboard.options import SUPPORTED_MODEL_IDS, SUPPORTED_MODELS, model_supports_effort
 from openswe.github.pull_requests import PullRequest
-from openswe.input_messages import input_message_text
 from openswe.invocation import resolve_invocation_id
 from openswe.message_queue import QueuedMessage
 from openswe.prompts import prompt
@@ -31,8 +30,12 @@ from openswe.slack.allowed_bots import authorized_slack_bot_run
 from openswe.slack.client import parse_github_pr_url, parse_slack_thread_url
 from openswe.slack.records import lookup_slack_link_thread_id
 from openswe.slack.workflow_approval_cards import share_workflow_approval
-from openswe.threads import plan_api
+from openswe.threads import final_message, plan_api
 from openswe.threads import routes as thread_routes
+from openswe.threads.final_message import message_content as _message_content
+from openswe.threads.final_message import message_kind as _message_kind
+from openswe.threads.final_message import plain_message_text as _plain_message_text
+from openswe.threads.final_message import value as _value
 from openswe.threads.handlers import (
     admin_cancel_dashboard_thread,
     cancel_dashboard_thread,
@@ -279,26 +282,19 @@ async def _compact_list_item(item: Mapping[str, object]) -> dict[str, object]:
         else None
     )
     messages = item.get("messages")
-    final_message = item.get("final_message")
+    listed = item.get("finalMessage")
     outcome = (
-        final_message
-        if isinstance(final_message, str) and final_message
-        else _last_assistant_outcome(messages if isinstance(messages, list) else [])
+        listed
+        if isinstance(listed, str) and listed
+        else final_message.of(messages if isinstance(messages, list) else [])
     )
     thread_id = item.get("id")
     if outcome is None and isinstance(thread_id, str):
+        # Recorded as a run settles; only a thread none has settled since reads its history.
         thread_state = await THREADS.state(thread_id, select=["values.messages"])
-        outcome = _last_assistant_outcome(_state_messages(thread_state))
-    result["final_message"] = outcome[:500] if outcome else None
+        outcome = final_message.of(_state_messages(thread_state))
+    result["final_message"] = outcome[: final_message.LIMIT] if outcome else None
     return result
-
-
-def _last_assistant_outcome(messages: list[object]) -> str | None:
-    for message in reversed(messages):
-        if _message_kind(message) in {"ai", "assistant"} and not _value(message, "tool_calls"):
-            if text := _plain_message_text(_message_content(message)):
-                return text
-    return None
 
 
 def _exact_locator_filters(
@@ -502,19 +498,6 @@ async def list_threads(
     }
 
 
-def _value(record: Any, key: str) -> Any:
-    return record.get(key) if isinstance(record, Mapping) else getattr(record, key, None)
-
-
-def _message_content(message: Any) -> Any:
-    return _value(message, "content")
-
-
-def _message_kind(message: Any) -> str:
-    value = _value(message, "type") or _value(message, "role")
-    return value.lower() if isinstance(value, str) else ""
-
-
 def _message_timestamp(message: Any) -> str | None:
     created_at = _value(message, "created_at")
     if created_at is not None:
@@ -525,32 +508,6 @@ def _message_timestamp(message: Any) -> str | None:
         if metadata_created_at is not None:
             return str(metadata_created_at)
     return None
-
-
-def _plain_message_text(content: Any) -> str | None:
-    structured = input_message_text(content)
-    if structured:
-        return structured
-    values = content if isinstance(content, list) else [content]
-    texts: list[str] = []
-    for value in values:
-        if isinstance(value, Mapping):
-            block_type = value.get("type")
-            if block_type not in {None, "text"}:
-                continue
-            text = value.get("text")
-        else:
-            text = value
-        if not isinstance(text, str):
-            continue
-        stripped = text.strip()
-        if not stripped or stripped.startswith(("<dynamic-context", "<system-instructions")):
-            continue
-        if stripped.startswith("<input-message"):
-            continue
-        texts.append(stripped)
-    combined = "\n\n".join(texts).strip()
-    return combined or None
 
 
 def _state_messages(state: Any) -> list[Any]:

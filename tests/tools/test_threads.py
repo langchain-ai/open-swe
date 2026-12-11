@@ -309,7 +309,8 @@ async def test_list_threads_outcomes_and_pagination(
             "hasMore": offset + limit < len(records),
         }
 
-    records[0]["final_message"] = outcome
+    records[0]["finalMessage"] = outcome
+    records[4]["finalMessage"] = "Recorded when the run settled."
     records[1]["messages"] = [{"role": "assistant", "content": outcome}]
 
     seen_select: list[list[str] | None] = []
@@ -317,7 +318,7 @@ async def test_list_threads_outcomes_and_pagination(
     async def get_state(
         thread_id: str, *, select: list[str] | None = None
     ) -> dict[str, object] | None:
-        assert thread_id not in {"thread-0", "thread-1"}
+        assert thread_id not in {"thread-0", "thread-1", "thread-4"}
         seen_select.append(select)
         if thread_id == "thread-48":
             return None
@@ -358,13 +359,14 @@ async def test_list_threads_outcomes_and_pagination(
         assert collected[1]["final_message"] == outcome[:500]
         assert collected[2]["final_message"] == outcome[:500]
         assert collected[3]["final_message"] == "No eligible backports."
+        assert collected[4]["final_message"] == "Recorded when the run settled."
         assert collected[-2]["final_message"] is None
         assert collected[-1]["final_message"] is None
     else:
         assert collected[0]["plan"] == records[0]["plan"]
         assert collected[0]["pr"] == records[0]["pr"]
-        assert collected[0]["final_message"] == outcome
-        assert "final_message" not in collected[2]
+        assert collected[0]["finalMessage"] == outcome
+        assert "finalMessage" not in collected[2]
 
 
 _AUTOMATION_ID = "706242c0-edba-4ab7-a342-154c354f9946"
