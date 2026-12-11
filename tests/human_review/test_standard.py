@@ -251,6 +251,28 @@ async def test_losing_auto_assignment_does_not_wake_another_picker(author: str) 
     wake.assert_not_awaited()
 
 
+async def test_a_reviewer_pick_waits_while_another_is_being_made() -> None:
+    from openswe.human_review import standard
+
+    pr = PullRequest(owner="lc", repo="repo", number=7, author="ada")
+    request = HumanReviewRequest(pull_request_id=pr.id, head_sha="abc", kind="standard")
+    request.pull_request = pr
+    with (
+        patch.object(HumanReviewRequest, "get", AsyncMock(return_value=request)),
+        patch.object(standard, "_review_author_allowed", AsyncMock(return_value=True)),
+        patch.object(standard, "choose_reviewer", AsyncMock(return_value=None)) as choose,
+        patch.object(standard, "_schedule", AsyncMock(return_value=True)) as schedule,
+        patch.object(standard.AutoAssignTiming, "wake_picker", AsyncMock(return_value=True)),
+    ):
+        async with HumanReviewRequest.reviewer_pick_turn() as turn:
+            assert turn
+            assert (await standard.start_auto_assign(request)).status == "waiting"
+            choose.assert_not_awaited()
+            assert (await standard.start_auto_assign(request, asked=True)).status == "woken"
+            choose.assert_awaited_once()
+    schedule.assert_awaited_once_with(request, "unclaimed", standard._PICK_TURN_RETRY)
+
+
 @pytest.mark.parametrize(("status", "retried"), [(410, False), (500, True)])
 async def test_picker_stops_retrying_a_slack_thread_that_can_never_run_again(
     status: int, retried: bool
@@ -601,7 +623,7 @@ async def test_unclaimed_deadline_honors_global_timeout(minutes: int, expected: 
         assert assign.await_args.kwargs["origin"] == "automation"
 
 
-@pytest.mark.parametrize("trigger", ["asked", "unclaimed", "pick_expiry"])
+@pytest.mark.parametrize("trigger", ["asked", "pick_expiry"])
 async def test_auto_assign_times_the_committed_pick(
     trigger: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -684,7 +706,7 @@ async def test_auto_assign_times_the_committed_pick(
                 "human_review", {"request_id": str(request.id), "step": trigger}, due_at=deadline
             )
             result = await _human_review_deadline(job)
-            assert result == {"status": "woken" if trigger == "unclaimed" else "rotating"}
+            assert result == {"status": "rotating"}
             reporter.record_latency.assert_not_called()
 
             assert wake.await_args is not None
@@ -692,14 +714,6 @@ async def test_auto_assign_times_the_committed_pick(
             assert wake_id
             current = await HumanReviewRequest.get(request.id)
             assert current is not None
-            if trigger == "unclaimed":
-                other = await User.sign_in("github", "3", login="linus")
-                added = await standard._add_reviewer(
-                    current, Participant(other, "linus"), picked=True
-                )
-                assert isinstance(added, HumanReviewRequest)
-                reporter.record_latency.assert_not_called()
-
             clock.now.return_value = deadline + timedelta(seconds=80)
             await standard._add_reviewer(
                 current, participant, picked=True, alongside=True, wake_id=wake_id

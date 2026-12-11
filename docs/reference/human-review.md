@@ -152,8 +152,10 @@ This affects reviewer assignment, not the two-hour auto-merge deadline.
 - **I'll review** adds the clicker as a reviewer and requests their review on GitHub.
   Any number of people may sign up; they need write access and cannot be the author.
 - **Dismiss** closes the card; anyone may click it.
-- If nobody signs up within 2 hours (or the configured shared timeout), the agent that asked is woken (for a dashboard request, the requester's pull request thread) to pick one from CODEOWNERS and the review history of the changed files.
-  It calls `assign_human_reviewer`, which adds the person to the card, tags them in the card's thread, and DMs them.
+- If nobody signs up within 2 hours (or the configured shared timeout), Robin picks one from CODEOWNERS and the review history of the changed files, favoring people with fewer open reviews.
+  Picks run one at a time across all requests, so a backlog that comes due together, such as overnight requests waiting for the workday to start, is spread by load instead of landing on one person.
+  The pick adds the person to the card, tags them in the card's thread, and DMs them.
+  If that pick is refused or nobody qualifies, the agent that asked is woken (for a dashboard request, the requester's pull request thread) to pick someone with `assign_human_reviewer`.
   In concierge mode the DM is recorded in their concierge conversation.
 
 ## Merging

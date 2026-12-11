@@ -101,6 +101,8 @@ _HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 # A deadline run may start a little before the wait its timer was set for has passed.
 _SCHEDULER_EARLINESS = timedelta(minutes=1)
 _DEADLINE_RETRY = timedelta(minutes=5)
+# Picks run one at a time so each counts the reviews the one before it handed out.
+_PICK_TURN_RETRY = timedelta(seconds=20)
 _REMAINING_OWNERS_ASKED = "remaining_owners_asked"
 
 
@@ -1351,7 +1353,7 @@ _AUTO_ASSIGN_LATENCY = "open_swe_reviewer_auto_assign_latency"
 class PickTrigger:
     """Background work that needs a reviewer picked; the Slack thread's agent decides."""
 
-    kind: Literal["unclaimed", "expired", "declined", "approved"]
+    kind: Literal["expired", "declined", "approved"]
     logins: tuple[str, ...] = ()
     reason: str = ""
 
@@ -1519,13 +1521,24 @@ async def _auto_assign(
     if not author_allowed:
         await ReviewCard(request).retire("cancelled", "PR author is not allowed for review")
         return AutoAssignResult("disabled")
-    choice = await choose_reviewer(request)
+    result: RequestResult | None = None
+    if trigger is not None:
+        choice = await choose_reviewer(request)
+    else:
+        async with HumanReviewRequest.reviewer_pick_turn() as turn:
+            # Someone asking now picks at once; only deadline picks wait their turn.
+            if not turn and timing.trigger == "deadline":
+                if await _schedule(request, "unclaimed", _PICK_TURN_RETRY):
+                    return AutoAssignResult("waiting", at=datetime.now(UTC) + _PICK_TURN_RETRY)
+                return AutoAssignResult("failed")
+            choice = await choose_reviewer(request)
+            if isinstance(choice, Pick):
+                result = await assign(request, choice.login, choice.reason, timing=timing)
     if isinstance(choice, Wait):
         if await _schedule(request, "unclaimed", choice.until - datetime.now(UTC)):
             return AutoAssignResult("waiting", choice.login, choice.until)
         return AutoAssignResult("failed")
-    if trigger is None and isinstance(choice, Pick):
-        result = await assign(request, choice.login, choice.reason, timing=timing)
+    if isinstance(choice, Pick) and result is not None:
         if result.success:
             return AutoAssignResult("picked", choice.login)
         if result.claimed:
@@ -1989,10 +2002,8 @@ async def run_deadline(
                 request, "unclaimed", timedelta(minutes=await _assignment_minutes(request))
             )
             return {"status": "approved"}
-        # A deadline, not a person, wakes the picker: origin "automation", whatever its source.
-        assigned = await start_auto_assign(
-            request, trigger=PickTrigger("unclaimed"), origin="automation", due_at=due_at
-        )
+        # A deadline, not a person, wakes any fallback picker: origin "automation".
+        assigned = await start_auto_assign(request, origin="automation", due_at=due_at)
         return {"status": assigned.status}
     if step == "auto_merge":
         await settle(request)

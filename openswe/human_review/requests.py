@@ -581,6 +581,21 @@ class HumanReviewRequest(Base):
             await row.log_changes(before)
 
     @classmethod
+    @asynccontextmanager
+    async def reviewer_pick_turn(cls) -> AsyncIterator[bool]:
+        """Whether this caller may pick a reviewer now, so each pick counts the previous one's load."""
+        async with postgres.session() as session:
+            yield bool(
+                await session.scalar(
+                    select(
+                        func.pg_try_advisory_xact_lock(
+                            func.hashtextextended("human-review:reviewer-pick", 0)
+                        )
+                    )
+                )
+            )
+
+    @classmethod
     async def open_review_counts(
         cls, user_ids: Collection[UUID], *, excluding: UUID
     ) -> Counter[UUID]:
