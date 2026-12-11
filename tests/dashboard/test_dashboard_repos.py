@@ -490,7 +490,7 @@ async def test_repo_cache_round_trips_per_person() -> None:
     await User.sign_in("github", "2", login="bob")
     payload = {"installations": [], "repositories": [{"full_name": "acme/api"}]}
 
-    await repo_cache.write_cached_repos("Ada", payload)
+    await repo_cache.write_cached_repos("Ada", payload, read_at_ms=repo_cache._now_ms())
 
     cached = await repo_cache.read_cached_repos("ada")
     assert cached is not None and cached[0] == payload
@@ -547,6 +547,8 @@ async def test_access_trusts_a_cached_listing_briefly_and_drops_it_on_installati
         return listings[repos].pop(0)
 
     monkeypatch.setattr(repos, "fetch_user_installations_and_repos", listing)
+    # Each listing below is read after the clear before it, however close in time.
+    monkeypatch.setattr(repo_cache, "_CLOCK_SKEW_MS", -1)
     await repo_cache.forget_cached_repos()
     both = {"acme/api", "beta/web"}
     assert await repos.accessible_repo_full_names("ada") == both
@@ -562,3 +564,14 @@ async def test_access_trusts_a_cached_listing_briefly_and_drops_it_on_installati
     monkeypatch.setattr(repos, "ACCESS_SWEEP_MS", -1)
     assert await repos.accessible_repo_full_names("ada") == both
     assert listings == {True: [], False: []}
+
+    # A listing GitHub was still answering when an access change cleared the listings
+    # may predate the change, so it answers this one check but isn't cached.
+    async def cleared_mid_listing(login: str) -> object:
+        await repo_cache.forget_cached_repos()
+        return [], [{"full_name": "Acme/Revoked"}]
+
+    monkeypatch.setattr(repos, "fetch_user_installations_and_repos", cleared_mid_listing)
+    monkeypatch.setattr(repo_cache, "_CLOCK_SKEW_MS", 5_000)
+    assert await repos.accessible_repo_full_names("ada") == {"acme/revoked"}
+    assert await repo_cache.read_cached_repos("ada") is None

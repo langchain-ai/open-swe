@@ -164,6 +164,7 @@ async def _fetch_with_token(
 
 async def build_repo_payload(login: str) -> dict[str, Any]:
     """List the person's installations and repos from GitHub now, and cache the listing."""
+    read_at_ms = int(time.time() * 1000)
     installations, repositories = await fetch_user_installations_and_repos(login)
     payload = {
         "installations": [
@@ -186,7 +187,7 @@ async def build_repo_payload(login: str) -> dict[str, Any]:
         ],
         "swept_at_ms": int(time.time() * 1000),
     }
-    await repo_cache.write_cached_repos(login, payload)
+    await repo_cache.write_cached_repos(login, payload, read_at_ms=read_at_ms)
     return payload
 
 

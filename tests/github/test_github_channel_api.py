@@ -426,6 +426,28 @@ async def test_an_installation_change_drops_the_cached_repository_listings(
     forget.assert_awaited_once()
     forget_installations.assert_awaited_once()
 
+    # Someone leaving a team changes what they reach, not where each repository is.
+    team_change: dict[str, JsonValue] = {
+        "action": "removed",
+        "scope": "team",
+        "member": {"id": 4, "login": "bob"},
+        "team": {"id": 5, "slug": "core"},
+        "organization": {"id": 3, "login": "acme"},
+        "installation": {"id": 1},
+        "sender": {"id": 2, "login": "ada", "type": "User"},
+    }
+    delivered = await deliver_as_mda(
+        app,
+        "membership",
+        team_change,
+        secret=SERVICE_SECRET,
+        delivery_id="delivery-2",
+        thread_id=THREAD,
+    )
+    assert delivered.work == ("forget_cached_repos",)
+    assert forget.await_count == 2
+    forget_installations.assert_awaited_once()
+
 
 @pytest.mark.parametrize(
     ("event", "payload"),

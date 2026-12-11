@@ -268,6 +268,20 @@ def _review(action: str = "submitted", body: str = "") -> dict:
             ("forget_cached_repos",),
             id="installation-changed",
         ),
+        pytest.param(
+            "membership",
+            {"action": "removed", "scope": "team"},
+            _facts(routable=True),
+            ("forget_cached_repos",),
+            id="team-membership-changed",
+        ),
+        pytest.param(
+            "repository",
+            {"action": "edited", "changes": {"description": {"from": "old"}}},
+            _facts(routable=True),
+            (),
+            id="repository-description-edited",
+        ),
         pytest.param("issues", _issue("closed"), _FACTS, (), id="issue-closed-only-logged"),
         pytest.param(
             "pull_request",

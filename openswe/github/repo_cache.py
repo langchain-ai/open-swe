@@ -16,7 +16,7 @@ listing is never served to a different user.
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from openswe.users.records import UserRecords
@@ -26,6 +26,15 @@ logger = logging.getLogger(__name__)
 REPO_LIST_CACHE = UserRecords("repo_list_cache")
 REPO_LIST_FRESH_MS = 10 * 60 * 1000
 REPO_LIST_MAX_AGE_MS = 24 * 60 * 60 * 1000
+
+# When ``forget_cached_repos`` last ran, in the shared cache. A listing GitHub began
+# answering before then may predate the change that cleared it, so it isn't cached; the
+# mark outlives the slowest listing by far.
+_FORGOTTEN_AT_KEY = "openswe:repo-lists-forgotten-at:v1"
+_FORGOTTEN_AT_FOR = timedelta(hours=1)
+# Replicas' clocks disagree a little, so a listing begun this soon before a clear isn't
+# cached either.
+_CLOCK_SKEW_MS = 5_000
 
 _refreshing: set[str] = set()
 _refresh_tasks: set[asyncio.Task[None]] = set()
@@ -64,8 +73,19 @@ async def read_cached_repos(login: str) -> tuple[dict[str, Any], int] | None:
     return payload, age_ms
 
 
-async def write_cached_repos(login: str, payload: dict[str, Any]) -> None:
+async def write_cached_repos(login: str, payload: dict[str, Any], *, read_at_ms: int) -> None:
+    """Cache ``payload``, which GitHub began answering at ``read_at_ms``, unless the
+    listings were forgotten since, or whether they were can't be told."""
     if not login.strip():
+        return
+    from langgraph_api.cache import cache_get
+
+    try:
+        forgotten_at_ms = await cache_get(_FORGOTTEN_AT_KEY)
+    except Exception:
+        logger.warning("repo list forget mark unreadable; not caching", exc_info=True)
+        return
+    if isinstance(forgotten_at_ms, int) and forgotten_at_ms + _CLOCK_SKEW_MS >= read_at_ms:
         return
     try:
         await REPO_LIST_CACHE.put(login, {"payload": payload, "cached_at_ms": _now_ms()})
@@ -110,7 +130,15 @@ def schedule_repo_cache_refresh(login: str, refresh: Callable[[], Awaitable[Any]
 
 
 async def forget_cached_repos() -> None:
-    """Drop everyone's listing, for an installation or its repositories changed."""
+    """Drop everyone's listing, for an installation, its repositories or someone's access
+    to them changed, and keep listings read before now from being cached."""
+    from langgraph_api.cache import cache_set
+
+    try:
+        # Marked first, so a listing written after the clear below is turned away.
+        await cache_set(_FORGOTTEN_AT_KEY, _now_ms(), _FORGOTTEN_AT_FOR)
+    except Exception:
+        logger.warning("repo list forget mark failed", exc_info=True)
     try:
         await REPO_LIST_CACHE.clear()
     except Exception:
