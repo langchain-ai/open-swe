@@ -1,5 +1,6 @@
 """Thread metadata readers and the summary shape the dashboard renders."""
 
+import asyncio
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -566,6 +567,7 @@ async def _thread_summary(
     include_automation_capability: bool = True,
     stored_diff_stats: bool = True,
     trace_project: str | None = None,
+    trace_link_timeout: float | None = None,
 ) -> dict[str, Any]:
     """The thread's dashboard summary; ``stored_diff_stats=False`` leaves stored PR line counts to the caller."""
     metadata = thread_metadata(thread)
@@ -623,15 +625,17 @@ async def _thread_summary(
     thread_runtime: Literal["local", "mda"] = (
         "mda" if metadata.get(RUNTIME_METADATA_KEY) == MDA_RUNTIME else "local"
     )
-    trace_url = (
-        await get_langsmith_trace_url(
-            thread_id,
-            resolved_trace_project,
-            runtime=None if resolved_trace_project is not None else thread_runtime,
-        )
-        if isinstance(thread_id, str)
-        else None
-    )
+    trace_url = None
+    if isinstance(thread_id, str):
+        try:
+            async with asyncio.timeout(trace_link_timeout):
+                trace_url = await get_langsmith_trace_url(
+                    thread_id,
+                    resolved_trace_project,
+                    runtime=None if resolved_trace_project is not None else thread_runtime,
+                )
+        except TimeoutError:
+            logger.debug("Timed out resolving the trace link for thread %s", thread_id)
 
     browser = ThreadBrowser.of(metadata)
     raw_sandbox_id = metadata.get("sandbox_id")
@@ -795,16 +799,17 @@ def _status_of(run: Any) -> str | None:
 
 
 async def _latest_run_info(
-    client: Any, thread_id: str
+    client: Any, thread_id: str, *, timeout: float | None = None
 ) -> tuple[str | None, str | None, str | None]:
     try:
-        runs = await client.runs.list(thread_id, limit=1)
-        # Follow-ups queued behind the live run are newer than it, and so is one
-        # withdrawn from the queue; the live run is still the one that says what
-        # the thread is doing. LangGraph also marks the thread idle when that
-        # withdrawal cancels a pending run, so this is the only busy signal left.
-        if runs and _status_of(runs[0]) in {"pending", "interrupted"}:
-            runs = await client.runs.list(thread_id, status="running", limit=1) or runs
+        async with asyncio.timeout(timeout):
+            runs = await client.runs.list(thread_id, limit=1)
+            # Follow-ups queued behind the live run are newer than it, and so is one
+            # withdrawn from the queue; the live run is still the one that says what
+            # the thread is doing. LangGraph also marks the thread idle when that
+            # withdrawal cancels a pending run, so this is the only busy signal left.
+            if runs and _status_of(runs[0]) in {"pending", "interrupted"}:
+                runs = await client.runs.list(thread_id, status="running", limit=1) or runs
     except Exception:  # noqa: BLE001
         logger.debug("Could not fetch latest run for thread %s", thread_id, exc_info=True)
         return None, None, None
@@ -833,6 +838,7 @@ async def _refresh_latest_run_metadata(
     *,
     timings: dict[str, float] | None = None,
     return_minimal: bool = False,
+    runs_timeout: float | None = None,
 ) -> tuple[ThreadLike, str | None, str | None, str | None]:
     record = timings if timings is not None else {}
     thread_id = thread.get("thread_id") or thread.get("id")
@@ -840,7 +846,7 @@ async def _refresh_latest_run_metadata(
         return thread, None, None, None
     with phase(record, "runs_list"):
         latest_run_status, latest_run_id, latest_trace_project = await _latest_run_info(
-            client, thread_id
+            client, thread_id, timeout=runs_timeout
         )
     metadata = thread_metadata(thread)
     metadata_update: dict[str, Any] = {}

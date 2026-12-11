@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -105,6 +106,35 @@ async def test_get_dashboard_thread_does_not_mark_thread_viewed(monkeypatch, run
 
     assert result["viewed"] is True
     assert "last_viewed_run_id" not in client.threads.thread["metadata"]
+    assert client.threads.updates == []
+
+
+async def test_list_keeps_stored_status_when_a_run_read_hangs(monkeypatch) -> None:
+    client = FakeClient(
+        {
+            "source": "dashboard",
+            "github_login": "octocat",
+            "latest_run_id": "run-1",
+            "latest_run_status": "running",
+        },
+        "success",
+        thread_status="busy",
+    )
+
+    async def hang(*args: Any, **kwargs: Any) -> list[dict[str, str]]:
+        await asyncio.Event().wait()
+        return []
+
+    client.serve(monkeypatch)
+    monkeypatch.setattr(client.runs, "list", hang)
+    monkeypatch.setattr(client.runs, "latest_run", hang)
+    monkeypatch.setattr(listing, "_RUN_REFRESH_TIMEOUT_SECONDS", 0.01)
+
+    async with asyncio.timeout(5):
+        [summary] = await listing._summarize_threads(client, [client.threads.thread])
+
+    assert summary["status"] == "running"
+    assert summary["traceUrl"] is None
     assert client.threads.updates == []
 
 

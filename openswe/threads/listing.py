@@ -69,6 +69,8 @@ _THREAD_LIST_SELECT: list[index.SelectField] = [
 ]
 _PINNED_THREADS_BATCH_SIZE = 1000
 _RUN_REFRESH_CONCURRENCY = 8
+# A list waits on every row's refresh, so one slow runtime read must not hold the page.
+_RUN_REFRESH_TIMEOUT_SECONDS = 2.0
 _RUNNING_METADATA_STATUSES = {"pending", "running"}
 
 DashboardThreadScope = Literal["all", "interactive", "automation", "bot"]
@@ -475,7 +477,12 @@ async def _summarize_thread(
             latest_run_status,
             latest_run_id,
             latest_run_trace_project,
-        ) = await _refresh_latest_run_metadata(client, thread, return_minimal=minimal_run_update)
+        ) = await _refresh_latest_run_metadata(
+            client,
+            thread,
+            return_minimal=minimal_run_update,
+            runs_timeout=_RUN_REFRESH_TIMEOUT_SECONDS,
+        )
     return await _thread_summary(
         thread,
         latest_run_status=latest_run_status,
@@ -486,6 +493,7 @@ async def _summarize_thread(
         include_automation_capability=False,
         stored_diff_stats=stored_diff_stats,
         trace_project=latest_run_trace_project,
+        trace_link_timeout=_RUN_REFRESH_TIMEOUT_SECONDS,
     )
 
 
