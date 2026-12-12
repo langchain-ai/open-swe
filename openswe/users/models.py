@@ -9,7 +9,7 @@ reference ``users.id`` instead of a provider-specific handle.
 """
 
 import logging
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Awaitable, Collection, Iterable, Mapping
 from contextlib import aclosing
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -209,8 +209,23 @@ class User(Base):
     async def get(cls, user_id: UUID, *, session: AsyncSession | None = None) -> Self | None:
         if session is None:
             # A caller's own transaction may hold writes the shared reads haven't seen.
-            return await SharedUserReads.read(("id", user_id), lambda: cls._get(user_id))
+            return await SharedUserReads.read(
+                ("id", user_id), lambda: cls._shared(cls._get(user_id))
+            )
         return await cls._get(user_id, session=session)
+
+    @classmethod
+    async def _shared(cls, read: Awaitable[Self | None]) -> Self | None:
+        """``read``'s person, also shared as what a lookup of their id or of any of their
+        identities reads. Not by login: two people may have held one login."""
+        read_at = SharedUserReads.version()
+        user = await read
+        if user is not None:
+            SharedUserReads.seed(("id", user.id), user, read_at=read_at)
+            for identity in user.identities:
+                key = ("identity", identity.provider, identity.external_id)
+                SharedUserReads.seed(key, user, read_at=read_at)
+        return user
 
     @classmethod
     async def _get(cls, user_id: UUID, *, session: AsyncSession | None = None) -> Self | None:
@@ -649,7 +664,7 @@ class User(Base):
         if session is None:
             return await SharedUserReads.read(
                 ("identity", provider, external_id),
-                lambda: cls._for_identity(provider, external_id),
+                lambda: cls._shared(cls._for_identity(provider, external_id)),
             )
         return await cls._for_identity(provider, external_id, session=session)
 
@@ -737,7 +752,8 @@ class User(Base):
             return await cls.get(user_id, session=session) if user_id is not None else None
         if session is None:
             return await SharedUserReads.read(
-                ("login", provider, login.lower()), lambda: cls._for_login(provider, login)
+                ("login", provider, login.lower()),
+                lambda: cls._shared(cls._for_login(provider, login)),
             )
         return await cls._for_login(provider, login, session=session)
 

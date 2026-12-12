@@ -21,6 +21,8 @@ class _Block:
     def __init__(self) -> None:
         self.reads: dict[Hashable, asyncio.Future[object]] = {}
         self.open = True
+        # How many times a write forgot the reads; a read that began before one is stale.
+        self.forgotten = 0
 
 
 class SharedReads:
@@ -60,10 +62,28 @@ class SharedReads:
                 del reads[key]
             raise
 
+    def version(self) -> int:
+        """Where the block's writes stand; pass it to :meth:`seed` for a read begun now."""
+        block = self._block.get()
+        return block.forgotten if block is not None else 0
+
+    def seed(self, key: Hashable, value: object, *, read_at: int) -> None:
+        """Share ``value`` as what ``key`` reads, unless a read of ``key`` is already shared
+        or a write forgot the reads since ``read_at`` (a :meth:`version`)."""
+        reads = self._shared()
+        if reads is None or key in reads or self.version() != read_at:
+            return
+        known: asyncio.Future[object] = asyncio.get_running_loop().create_future()
+        known.set_result(value)
+        reads[key] = known
+
     def forget(self) -> None:
         """Drop every shared read, so the next lookup sees what was just written."""
         if (reads := self._shared()) is not None:
             reads.clear()
+            block = self._block.get()
+            if block is not None:
+                block.forgotten += 1
 
     def forgets[**P, R](self, write: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
         """Decorate a write to the rows: shared reads are forgotten once it ends."""

@@ -110,3 +110,68 @@ async def test_a_thread_send_reads_its_sender_once(monkeypatch: pytest.MonkeyPat
     await ThreadSend("thread-1", Principal.of_login("ada", None), request).send()
 
     read.assert_awaited_once()
+
+
+async def test_a_person_found_one_way_is_shared_by_id_and_by_every_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ada = await _ada()
+    by_id = AsyncMock(wraps=User._get)
+    by_identity = AsyncMock(wraps=User._for_identity)
+    monkeypatch.setattr(User, "_get", by_id)
+    monkeypatch.setattr(User, "_for_identity", by_identity)
+
+    async with SharedUserReads.scope():
+        assert await User.for_login("github", "ada") is not None
+        found = [
+            await User.get(ada.id),
+            await User.for_identity("slack", "U1"),
+            await User.for_identity("github", "1"),
+        ]
+
+    assert {user.id for user in found if user} == {ada.id}
+    by_id.assert_not_awaited()
+    by_identity.assert_not_awaited()
+
+
+async def test_a_person_found_by_id_does_not_answer_a_login(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two people may have held one login, so a login is always looked up."""
+    ada = await _ada()
+    by_login = AsyncMock(wraps=User._for_login)
+    monkeypatch.setattr(User, "_for_login", by_login)
+
+    async with SharedUserReads.scope():
+        await User.get(ada.id)
+        await User.for_login("github", "ada")
+
+    by_login.assert_awaited_once()
+
+
+async def test_a_read_a_write_overtook_shares_nothing_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write while a lookup is in flight leaves the lookup's person unshared."""
+    ada = await _ada()
+    read_login, written = User._for_login, asyncio.Event()
+
+    async def slow_login(provider: str, login: str) -> User | None:
+        user = await read_login(provider, login)
+        await written.wait()
+        return user
+
+    by_id = AsyncMock(wraps=User._get)
+    monkeypatch.setattr(User, "_for_login", slow_login)
+    monkeypatch.setattr(User, "_get", by_id)
+
+    async with SharedUserReads.scope():
+        looking = asyncio.create_task(User.for_login("github", "ada"))
+        await asyncio.sleep(0.05)
+        await persist_display_name("U1", "Ada")
+        written.set()
+        await looking
+        renamed = await User.get(ada.id)
+
+    by_id.assert_awaited_once()
+    assert renamed is not None and renamed.display_name == "Ada"
