@@ -160,7 +160,7 @@ def thread_is_readable(
     if (review := ReviewSessionMetadata.parse(metadata)) is not None:
         return review.owned_by(login)
     if login and ThreadIdentity(login).user_id is not None:
-        return (thread_is_private(metadata) and thread_is_owner(metadata, login)) or (
+        return thread_is_owner(metadata, login) or (
             not thread_is_private(metadata) and thread_source(metadata) == "slack"
         )
     return thread_source(metadata) in SURFACED_SOURCES and (

@@ -86,7 +86,10 @@ async def test_langsmith_identity_is_private_owner_only_and_cannot_inherit_admin
     assert summary.thread_is_readable(metadata, subject)
     assert summary.thread_is_promptable(metadata, subject)
     assert not summary.thread_is_readable(metadata, f"user:{uuid7()}", "admin@example.com")
-    assert not summary.thread_is_readable({**metadata, "visibility": "public"}, subject)
+    shared = {**metadata, "visibility": "public"}
+    assert summary.thread_is_readable(shared, subject)
+    assert summary.thread_is_promptable(shared, subject)
+    assert not summary.thread_is_readable(shared, f"user:{uuid7()}")
     public_slack = {**metadata, "source": "slack", "visibility": "public"}
     assert summary.thread_is_readable(public_slack, subject)
     assert summary.thread_is_promptable(public_slack, subject)
