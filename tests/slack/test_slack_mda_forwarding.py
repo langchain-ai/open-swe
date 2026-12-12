@@ -41,7 +41,9 @@ from openswe.slack.dm import CONCIERGE_TS
 from openswe.slack.payloads import SlackChannelContext
 from openswe.slack.request import SlackRequest
 from openswe.threads.identity import ThreadIdentity
+from openswe.threads.index import IndexedThread
 from openswe.threads.runtimes import MdaRuntime
+from openswe.threads.store import THREADS
 from openswe.users import User
 from openswe.users.models import UserIdentity
 from openswe.webhooks import common as webhook_common
@@ -980,6 +982,52 @@ async def test_the_attribution_the_runs_hooks_read_rides_in_its_token(
     assert metadata["channel"] == "slack"
     assert metadata["origin"] == "slack"
     assert not {"user_id", "ls_repo_provider", "ls_attribution_identifier"} & metadata.keys()
+
+
+async def test_a_turn_reads_its_thread_once_while_working_out_who_its_run_is_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mda_forwarding, "owned_thread", AsyncMock(return_value=_MDA_THREAD))
+    _prepared(monkeypatch, prompt=_PROMPT)
+    now = datetime.now(UTC)
+    thread = IndexedThread(
+        thread_id=_MDA_THREAD,
+        runtime="mda",
+        metadata={"owner_login": "ada"},
+        status="idle",
+        created_at=now,
+        updated_at=now,
+    )
+    thread_read = asyncio.Event()
+
+    async def read(thread_id: str) -> IndexedThread:
+        thread_read.set()
+        return thread
+
+    async def attribution(*_args: object, **_kwargs: object) -> dict[str, JsonValue]:
+        # Waits on the thread's read, which a turn doing one after the other never reaches.
+        await asyncio.wait_for(thread_read.wait(), timeout=5)
+        return {"billing_bucket": "system"}
+
+    get = AsyncMock(side_effect=read)
+    monkeypatch.setattr(slack_channel.index, "get", get)
+    monkeypatch.setattr(dispatch, "_run_user_metadata", attribution)
+    built_from: list[IndexedThread | None] = []
+    run_payload = MdaRuntime.run_payload
+
+    async def build(
+        self: MdaRuntime, thread_id: str, payload: dict[str, JsonValue], **kwargs: object
+    ) -> dict[str, JsonValue]:
+        built_from.append(await THREADS.get(thread_id))
+        return await run_payload(self, thread_id, payload, **kwargs)
+
+    monkeypatch.setattr(MdaRuntime, "run_payload", build)
+
+    start = await _start(_start_app(monkeypatch))
+
+    assert start["run"] is not None
+    get.assert_awaited_once_with(_MDA_THREAD)
+    assert built_from == [thread]
 
 
 @pytest.mark.parametrize(

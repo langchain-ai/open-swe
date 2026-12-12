@@ -75,6 +75,7 @@ from openswe.threads.workflow_approval import WORKFLOW_PUSH_RETRY_KEY
 from openswe.users import User
 from openswe.users.shared_reads import SharedUserReads
 from openswe.utils.startup_trace import apm_span
+from openswe.utils.thread_reads import shared_thread_reads
 from openswe.webhooks import common
 
 logger = logging.getLogger(__name__)
@@ -854,32 +855,39 @@ async def _prepare_run(
     if request.move_thread:
         _mark_move(prepared.input, request.move_channel_id)
 
-    run_config = await prepare_durable_run(
-        "agent",
-        {"configurable": prepared.configurable},
-        {
-            **common.AGENT_VERSION_METADATA,
-            CHANNEL_METADATA_KEY: mda_forwarding.CHANNEL,
-            "slack_trigger_ts": prepared.trigger_ts,
-            TRIGGER_KEY: SlackRunTimeline.trigger_of(prepared.input),
-            "slack_concierge_message_ts": prepared.concierge_message_ts,
-            **(metadata or {}),
-        },
-        source="slack",
-        origin=request.origin,
-    )
-    indexed = await index.get(thread_id)
-    rewritten = await RUNTIMES.mda_runtime.run_payload(
-        thread_id,
-        {
-            "assistant_id": "agent",
-            "input": cast(JsonValue, prepared.input),
-            "config": cast(JsonValue, run_config),
-            # So the attribution the run's hooks read rides in its run token.
-            "metadata": cast(JsonValue, run_config["metadata"]),
-        },
-        thread_metadata=indexed.metadata if indexed else {},
-    )
+    # The run's attribution reads only its person, so the thread, whose metadata the
+    # channel run just wrote, is read alongside it; building the run reuses that read.
+    with apm_span("slack_turn.prepare_run.config", {}):
+        run_config, indexed = await asyncio.gather(
+            prepare_durable_run(
+                "agent",
+                {"configurable": prepared.configurable},
+                {
+                    **common.AGENT_VERSION_METADATA,
+                    CHANNEL_METADATA_KEY: mda_forwarding.CHANNEL,
+                    "slack_trigger_ts": prepared.trigger_ts,
+                    TRIGGER_KEY: SlackRunTimeline.trigger_of(prepared.input),
+                    "slack_concierge_message_ts": prepared.concierge_message_ts,
+                    **(metadata or {}),
+                },
+                source="slack",
+                origin=request.origin,
+            ),
+            index.get(thread_id),
+        )
+    with apm_span("slack_turn.prepare_run.payload", {}):
+        async with shared_thread_reads(seed=indexed):
+            rewritten = await RUNTIMES.mda_runtime.run_payload(
+                thread_id,
+                {
+                    "assistant_id": "agent",
+                    "input": cast(JsonValue, prepared.input),
+                    "config": cast(JsonValue, run_config),
+                    # So the attribution the run's hooks read rides in its run token.
+                    "metadata": cast(JsonValue, run_config["metadata"]),
+                },
+                thread_metadata=indexed.metadata if indexed else {},
+            )
     run = SlackTurnRun(
         input=cast(dict[str, JsonValue], prepared.input),
         context=cast(dict[str, JsonValue], rewritten["context"]),
