@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from openswe.agent_api.client import MDA_RUNTIME, RUNTIME_METADATA_KEY
 from openswe.database.postgres import reads, transaction
+from openswe.database.shared_reads import SharedReads
 from openswe.github.pull_request_key import PullRequestKey
 from openswe.sandboxes.this_mac import MacSandbox
 from openswe.thread_ids import mda_successor_thread_id
@@ -76,6 +77,12 @@ _RANK: Final = f"""CAST((CASE
         extract(epoch FROM clock_timestamp() - updated_at)
         / {_RECENCY_HALF_LIFE.total_seconds()}, 64))) AS float8)"""
 
+
+# Within ``SHARED_READS.scope()`` a thread is read once and later reads share it; any
+# write to the index from within the scope forgets every shared read. A write from
+# another request forgets nothing, so a read that checks for one, such as a stop that
+# came while a run started, passes ``fresh=True``.
+SHARED_READS: Final = SharedReads("indexed_thread_reads")
 
 _status = TypeAdapter(ThreadStatus)
 
@@ -184,6 +191,7 @@ class IndexedThread(BaseModel):
                 .mappings()
                 .first()
             )
+        SHARED_READS.forget()
         return None if row is None else self.from_row(row)
 
     def stopped_since(self, moment_ms: int) -> bool:
@@ -330,6 +338,7 @@ async def has_sandbox(sandbox_id: str) -> bool:
     return row is not None
 
 
+@SHARED_READS.forgets
 async def create(
     thread_id: str,
     *,
@@ -404,6 +413,7 @@ async def create(
     return existing
 
 
+@SHARED_READS.forgets
 async def import_newer(threads: Sequence[IndexedThread]) -> None:
     """Index threads as the Agent Server has them, except those the index has a newer copy of."""
     if not threads:
@@ -433,6 +443,7 @@ async def import_newer(threads: Sequence[IndexedThread]) -> None:
         )
 
 
+@SHARED_READS.forgets
 async def sync(thread_id: str, read: Callable[[], Awaitable[IndexedThread | None]]) -> None:
     """Index a thread as ``read`` finds it on the Agent Server now, or drop it once gone.
 
@@ -474,12 +485,24 @@ async def sync(thread_id: str, read: Callable[[], Awaitable[IndexedThread | None
 
 
 async def get(
-    thread_id: str, *, conn: AsyncConnection | None = None, for_update: bool = False
+    thread_id: str,
+    *,
+    conn: AsyncConnection | None = None,
+    for_update: bool = False,
+    fresh: bool = False,
 ) -> IndexedThread | None:
+    """The indexed thread. Within ``SHARED_READS.scope()`` a plain read is shared, unless
+    ``fresh``: one that must see what another request wrote since asks for it."""
     if conn is None:
-        # A lock outlives its statement only inside a transaction; a plain read needs none.
-        async with transaction() if for_update else reads() as connection:
-            return await get(thread_id, conn=connection, for_update=for_update)
+        if for_update:
+            # A lock outlives its statement only inside a transaction.
+            async with transaction() as connection:
+                return await get(thread_id, conn=connection, for_update=True)
+        if fresh:
+            return await _read(thread_id)
+        shared = await SHARED_READS.read(thread_id, lambda: _read(thread_id))
+        # Each caller gets its own copy, so one that edits its metadata changes no other's.
+        return None if shared is None else shared.model_copy(deep=True)
     locked = " FOR UPDATE" if for_update else ""
     row = (
         (
@@ -492,6 +515,12 @@ async def get(
         .first()
     )
     return None if row is None else IndexedThread.from_row(row)
+
+
+async def _read(thread_id: str) -> IndexedThread | None:
+    # A plain read needs no transaction.
+    async with reads() as connection:
+        return await get(thread_id, conn=connection)
 
 
 async def live_thread_id(thread_id: str) -> str:
@@ -514,6 +543,7 @@ async def current_thread_id(thread_id: str) -> str:
     return thread_id
 
 
+@SHARED_READS.forgets
 async def update(
     thread_id: str, metadata: Mapping[str, JsonValue], *, unless_title_locked: bool = False
 ) -> IndexedThread | None:
@@ -547,6 +577,7 @@ async def update(
     return None if row is None else IndexedThread.from_row(row)
 
 
+@SHARED_READS.forgets
 async def update_unless_newer(
     thread_id: str, metadata: Mapping[str, JsonValue], *, stamp_key: str, stamp: datetime
 ) -> bool:
@@ -573,6 +604,7 @@ async def update_unless_newer(
     return result.rowcount > 0
 
 
+@SHARED_READS.forgets
 async def set_status(
     thread_id: str,
     status: ThreadStatus,
@@ -644,6 +676,7 @@ async def set_status(
             await Topic.PULL_REQUESTS.invalidate(conn, key=key)
 
 
+@SHARED_READS.forgets
 async def delete(thread_id: str, *, conn: AsyncConnection | None = None) -> bool:
     """Remove the thread from the index; a supplied ``conn`` keeps it in the caller's
     transaction."""

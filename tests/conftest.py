@@ -99,7 +99,7 @@ class ThreadStoreOverClient(ThreadStore):
     through ``langgraph_client`` and the code that reads them from the store.
     """
 
-    async def get(self, thread_id: str) -> IndexedThread | None:
+    async def get(self, thread_id: str, *, fresh: bool = False) -> IndexedThread | None:
         try:
             raw = await proxy.langgraph_client().threads.get(thread_id)
         except NotFoundError:

@@ -56,7 +56,7 @@ class _MemoryThreads(_Threads):
         super().__init__()
         self.rows: dict[str, index.IndexedThread] = {}
 
-    async def get(self, thread_id: str) -> index.IndexedThread | None:
+    async def get(self, thread_id: str, *, fresh: bool = False) -> index.IndexedThread | None:
         return self.rows.get(thread_id)
 
     async def create(

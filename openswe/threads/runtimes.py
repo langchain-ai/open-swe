@@ -820,7 +820,8 @@ class MdaRuntime:
         Until MDA has the run, which takes as long as working out its catalog, a stop
         finds nothing to cancel.
         """
-        thread = await index.get(thread_id)
+        # The stop comes from another request, so this request's shared reads can't see it.
+        thread = await index.get(thread_id, fresh=True)
         if thread is None or not thread.stopped_since(starting_ms):
             return
         logger.info(

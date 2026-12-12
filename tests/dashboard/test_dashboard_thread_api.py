@@ -764,7 +764,9 @@ async def test_queued_web_follow_up_notifies_slack_only_for_a_person(
     follow_ups: list[StartRequest] = []
 
     class Threads(ThreadStoreOverClient):
-        async def get(self, thread_id: str) -> thread_index.IndexedThread | None:
+        async def get(
+            self, thread_id: str, *, fresh: bool = False
+        ) -> thread_index.IndexedThread | None:
             nonlocal gets
             gets += 1
             thread = await super().get(thread_id)
@@ -844,7 +846,9 @@ async def test_a_follow_up_on_a_channels_thread_steers_only_into_its_senders_own
     started: list[StartRequest] = []
 
     class Threads(ThreadStoreOverClient):
-        async def get(self, thread_id: str) -> thread_index.IndexedThread | None:
+        async def get(
+            self, thread_id: str, *, fresh: bool = False
+        ) -> thread_index.IndexedThread | None:
             thread = await super().get(thread_id)
             assert thread is not None
             thread.status = "busy"

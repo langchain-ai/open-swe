@@ -18,6 +18,7 @@ from openswe.dashboard.ttft import DashboardClient, DashboardRunTimeline, Dashbo
 from openswe.dispatch import channel_of, prepare_durable_run
 from openswe.plugins.records import PluginChat
 from openswe.sandboxes.errors import SandboxDeletedError
+from openswe.threads import index
 from openswe.threads.access import (
     _authorized_thread_metadata,
     _ensure_dashboard_github_token,
@@ -233,9 +234,9 @@ class ThreadSend:
     async def send(self) -> SentRun:
         """Send it, and say which run it ended up in. A run that can't start raises
         :class:`RunRefused`."""
-        # Building and starting the run look the sender up about ten times, each in its
-        # own transaction; within one send they share the first read.
-        async with SharedUserReads.scope():
+        # Building and starting the run look the sender and the thread up many times,
+        # each in its own round trip; within one send they share the first read.
+        async with SharedUserReads.scope(), index.SHARED_READS.scope():
             if self.request.command is not None:
                 return await self._answer(self.request.command)
             return await self._start()
@@ -600,7 +601,8 @@ class ThreadSend:
         """Send a start that a run begun after the busy check made MDA refuse as a
         follow-up of that run, such as a queued one that started as the live one ended."""
         try:
-            thread = await THREADS.get(self.thread_id)
+            # The run that made it busy is another request's, unseen by this one's shared reads.
+            thread = await THREADS.get(self.thread_id, fresh=True)
         except Exception:
             logger.warning(
                 "Could not re-read a thread after a refused start",

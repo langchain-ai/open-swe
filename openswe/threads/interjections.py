@@ -169,7 +169,8 @@ class RunInterjections:
             return False
         if at - max(previous.active_at or started_at, started_at) > STALLED_AFTER:
             return False
-        thread = await THREADS.get(self.thread_id)
+        # A stop comes from another request, so read past this one's shared reads.
+        thread = await THREADS.get(self.thread_id, fresh=True)
         return thread is not None and not thread.stopped_since(int(started_at.timestamp() * 1000))
 
     async def _write(

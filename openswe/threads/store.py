@@ -256,13 +256,14 @@ class ThreadStore:
                     found[thread_id] = item
         return found
 
-    async def get(self, thread_id: str) -> IndexedThread | None:
-        """The indexed thread; one only the Agent Server knows is indexed on first use."""
+    async def get(self, thread_id: str, *, fresh: bool = False) -> IndexedThread | None:
+        """The indexed thread; one only the Agent Server knows is indexed on first use.
+        ``fresh`` reads past any read this request shares, to see another's writes."""
         from openswe.utils.thread_reads import cached_indexed_thread, seed_thread_read
 
-        if (cached := cached_indexed_thread(thread_id)) is not None:
+        if not fresh and (cached := cached_indexed_thread(thread_id)) is not None:
             return cached
-        indexed = await index.get(thread_id)
+        indexed = await index.get(thread_id, fresh=fresh)
         if indexed is not None:
             seed_thread_read(indexed)
             return indexed

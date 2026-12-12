@@ -236,7 +236,11 @@ async def start_slack_turn(call: ChannelCall, turn: StartSlackTurn) -> SlackTurn
     again under the same ``webhook-id`` gets the run built again, but no decline it
     answered already.
     """
-    async with service.SlackAuthorization.shared(), SharedUserReads.scope():
+    async with (
+        service.SlackAuthorization.shared(),
+        SharedUserReads.scope(),
+        index.SHARED_READS.scope(),
+    ):
         return await _start_slack_turn(call, turn)
 
 

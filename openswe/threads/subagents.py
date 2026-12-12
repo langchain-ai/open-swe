@@ -16,6 +16,7 @@ from pydantic import JsonValue, TypeAdapter, ValidationError
 from sqlalchemy import text
 
 from openswe.database.postgres import transaction
+from openswe.threads.index import SHARED_READS
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +86,7 @@ class ThreadSubagents:
             return []
         return sorted(kept.values(), key=lambda row: (row["startedAt"], row["toolCallId"]))
 
+    @SHARED_READS.forgets
     async def _merge(
         self,
         expression: str,
