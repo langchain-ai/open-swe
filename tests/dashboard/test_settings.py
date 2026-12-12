@@ -37,6 +37,27 @@ async def test_a_save_reaches_cached_reads_at_once(registry_db) -> None:
     assert (await settings_cache.cached_settings()).org_review_guidelines == "Updated policy"
 
 
+async def test_unrelated_edit_preserves_disabled_defaults(
+    registry_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = "google_genai:gemini-4-carbon"
+    monkeypatch.setenv("LLM_MODEL_ID", model)
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "high")
+    saved = {
+        "default_agent_model": model,
+        "default_agent_reasoning_effort": "high",
+        "fallback_models": {"openai": model},
+    }
+    await settings.INSTANCE_SETTINGS.put("", saved)
+    await settings.Settings.patch({"org_guidelines": "Updated policy"})
+    assert (await settings_cache.cached_settings()).default_model("agent") == (
+        TestModels.DEFAULT,
+        TestModels.DEFAULT_EFFORT,
+    )
+    stored = await settings.INSTANCE_SETTINGS.get()
+    assert stored and saved.items() <= stored.items()
+
+
 async def test_a_failed_store_read_is_not_cached(
     registry_db, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -170,14 +191,14 @@ def test_protected_paths_are_plain_repository_pathspecs() -> None:
         ({"anthropic": "openai:retired"}, "isn't a supported model"),
         ({"openai": TestModels.FABLE}, "cannot be a backup model"),
         ({"anthropic": TestModels.ANTHROPIC_ALT}, "must come from another provider"),
-        ({"openai": TestModels.GOOGLE}, "isn't served through the LangSmith gateway"),
+        ({"openai": TestModels.FIREWORKS}, "isn't served through the LangSmith gateway"),
     ],
 )
 def test_a_backup_model_is_another_gateway_providers_default_capable_model(
     monkeypatch: pytest.MonkeyPatch, backups: dict[str, str | None], error: str
 ) -> None:
-    # As if Google's models ran on the deployment's own hosts rather than through the gateway.
-    monkeypatch.delitem(runtime_models._GATEWAY_PROVIDER_PATHS, "google_genai")
+    # As if Fireworks models ran on the deployment's own hosts rather than through the gateway.
+    monkeypatch.delitem(runtime_models._GATEWAY_PROVIDER_PATHS, "fireworks")
     with pytest.raises(ValidationError, match=error):
         SettingsUpdate(fallback_models=backups)
 
@@ -185,7 +206,7 @@ def test_a_backup_model_is_another_gateway_providers_default_capable_model(
 def test_backup_models_layer_an_admins_choice_over_the_deployments(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    update = SettingsUpdate(fallback_models={"anthropic": None, "google_genai": TestModels.OPENAI})
+    update = SettingsUpdate(fallback_models={"anthropic": None, "fireworks": TestModels.OPENAI})
     assert SettingsUpdate(fallback_models={}).fallback_models is None
     monkeypatch.setenv("LLM_FALLBACK_MODEL_ID", TestModels.ANTHROPIC)
     # A choice the catalog no longer allows falls back to the deployment's.
@@ -199,10 +220,10 @@ def test_backup_models_layer_an_admins_choice_over_the_deployments(
     )
     assert {
         provider: (stored.fallbacks.for_provider(provider), stored.fallbacks.source(provider))
-        for provider in ("anthropic", "google_genai", "xai")
+        for provider in ("anthropic", "fireworks", "xai")
     } == {
         "anthropic": (None, "setting"),
-        "google_genai": (TestModels.OPENAI, "setting"),
+        "fireworks": (TestModels.OPENAI, "setting"),
         "xai": (TestModels.ANTHROPIC, "env"),
     }
 

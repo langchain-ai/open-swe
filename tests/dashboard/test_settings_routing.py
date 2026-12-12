@@ -83,11 +83,11 @@ async def test_manage_model_defaults_sets_disables_and_clears_a_providers_backup
         return backups[provider]
 
     read = await manage_model_defaults("read")
-    assert backup(read, "google_genai") == {"model": None, "source": "default"}
+    assert backup(read, "fireworks") == {"model": None, "source": "default"}
 
-    await manage_model_defaults("set_backup", model=TestModels.OPENAI, provider="google_genai")
+    await manage_model_defaults("set_backup", model=TestModels.OPENAI, provider="fireworks")
     disabled = await manage_model_defaults("disable_backup", provider="anthropic")
-    assert backup(disabled, "google_genai") == {"model": TestModels.OPENAI, "source": "setting"}
+    assert backup(disabled, "fireworks") == {"model": TestModels.OPENAI, "source": "setting"}
     assert backup(disabled, "anthropic") == {"model": None, "source": "setting"}
     assert (await get_settings())["org_guidelines"] == "Keep me"
 
@@ -99,10 +99,10 @@ async def test_manage_model_defaults_sets_disables_and_clears_a_providers_backup
         "model": PROVIDER_FALLBACK_MODELS["anthropic"],
         "source": "default",
     }
-    assert backup(cleared, "google_genai") == {"model": TestModels.OPENAI, "source": "setting"}
-    monkeypatch.setenv("LLM_FALLBACK_MODEL_ID", TestModels.GOOGLE)
+    assert backup(cleared, "fireworks") == {"model": TestModels.OPENAI, "source": "setting"}
+    monkeypatch.setenv("LLM_FALLBACK_MODEL_ID", TestModels.FIREWORKS)
     assert backup(await manage_model_defaults("read"), "anthropic") == {
-        "model": TestModels.GOOGLE,
+        "model": TestModels.FIREWORKS,
         "source": "env",
     }
 

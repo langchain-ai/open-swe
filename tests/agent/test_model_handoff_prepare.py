@@ -190,7 +190,7 @@ async def test_initial_handoff_persists_before_work_and_attributes_selected_mode
     ("saved", "expected"),
     [
         ("google_genai:gemini-4-argon", None),
-        (TestModels.GOOGLE, TestModels.GOOGLE),
+        (TestModels.FIREWORKS, TestModels.FIREWORKS),
         (TestModels.FABLE, None),
     ],
 )
@@ -247,7 +247,7 @@ async def test_preparing_a_turn_never_classifies_its_route(handoff: Handoff) -> 
         (TestModels.ALT, None, None),
         (TestModels.PERFORMANCE, "image", None),
         (TestModels.FABLE, None, "unavailable"),
-        (TestModels.GOOGLE, None, "unavailable"),
+        (TestModels.FIREWORKS, None, "unavailable"),
         (TestModels.DEFAULT, None, "unavailable"),
         (TestModels.DEFAULT, None, "persistence"),
     ],

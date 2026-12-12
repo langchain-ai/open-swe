@@ -12,6 +12,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, field_validator, model_validator
+from runtime_api.model_catalog import DISABLED_MODEL_IDS, DISABLED_MODEL_PREFIXES
 from runtime_api.models import (
     DEFAULT_REVIEW_SCOUT_MODEL,
     DEFAULT_ROUTING_BALANCED_MODEL,
@@ -672,7 +673,8 @@ class Settings(Mapping[str, Any]):
                     for key, model in Settings(before).fallbacks.chosen.items()
                     if key != provider
                 }
-            }
+            },
+            reset_provider=provider,
         )
 
     @staticmethod
@@ -697,15 +699,38 @@ class Settings(Mapping[str, Any]):
     @staticmethod
     async def _edit(
         changes_to: Callable[[Mapping[str, Any]], Mapping[str, object]],
+        *,
+        reset_provider: str | None = None,
     ) -> dict[str, object]:
         """Merge the changes ``changes_to`` makes of the locked instance record, validate,
         and persist."""
         async with postgres.session() as session:
-            before = _set_fields(await INSTANCE_SETTINGS.lock("", session=session))
-            update = SettingsUpdate.model_validate({**before, **changes_to(before)})
+            stored = await INSTANCE_SETTINGS.lock("", session=session)
+            before = _set_fields(stored)
+            changes = changes_to(before)
+            update = SettingsUpdate.model_validate({**before, **changes})
             update.apply_fable_policy(fable_enabled=bool(update.fable_enabled))
             value = _record_values(update)
-            await INSTANCE_SETTINGS.put("", value, session=session)
+            persisted = value.copy()
+            for model, effort, _ in _MODEL_PAIRS:
+                if (
+                    model not in changes
+                    and effort not in changes
+                    and stored.get(model) in DISABLED_MODEL_IDS
+                ):
+                    persisted[model] = stored[model]
+                    persisted[effort] = stored.get(effort)
+            backups = stored.get("fallback_models")
+            if isinstance(backups, dict):
+                for provider, target in backups.items():
+                    if provider == reset_provider:
+                        continue
+                    if target in DISABLED_MODEL_IDS or f"{provider}:" in DISABLED_MODEL_PREFIXES:
+                        persisted["fallback_models"] = {
+                            provider: target,
+                            **(persisted.get("fallback_models") or {}),
+                        }
+            await INSTANCE_SETTINGS.put("", persisted, session=session)
         if current_audit_log.get() is not None:
             _bind_settings_changes(
                 {

@@ -362,7 +362,7 @@ async def test_a_breakout_mda_cant_open_starts_no_run(
     [
         ("unknown:model", None),
         (TestModels.FABLE, None),
-        (TestModels.GOOGLE, None),
+        (TestModels.FIREWORKS, None),
         (_NO_NONE_EFFORT_MODEL, "none"),
     ],
 )
@@ -397,7 +397,7 @@ async def test_breakout_rejects_invalid_model_settings_without_creating_thread(
     [
         (None, None, None),
         (TestModels.PERFORMANCE, None, None),
-        (None, "high", TestModels.GOOGLE),
+        (None, "high", TestModels.FIREWORKS),
     ],
 )
 async def test_web_breakout_does_not_post_or_bind_slack(
@@ -443,10 +443,10 @@ async def test_web_breakout_does_not_post_or_bind_slack(
         (
             "C1",
             "C1",
-            TestModels.GOOGLE,
+            TestModels.FIREWORKS,
             None,
-            TestModels.GOOGLE,
-            TestModels.option(TestModels.GOOGLE)["default_effort"],
+            TestModels.FIREWORKS,
+            TestModels.option(TestModels.FIREWORKS)["default_effort"],
         ),
         ("C1", "C1", None, "none", _NONE_EFFORT_MODEL, "none"),
     ],

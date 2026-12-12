@@ -1674,6 +1674,7 @@ async def _enrich_system_run_start_command(
         configurable["agent_model_id"] = model_id
         configurable["agent_effort"] = effort
         configurable["model_selection"] = "explicit"
+        configurable["model_selection_changed"] = True
 
     params["assistant_id"] = _ASSISTANT_ID
     params["config"] = {**client_config, "configurable": configurable}

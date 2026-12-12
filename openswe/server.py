@@ -55,6 +55,7 @@ from langchain_core.tools import tool as as_tool
 from langchain_quickjs._ptc import is_valid_ptc_tool_name, to_camel_case
 from langsmith.sandbox import SandboxRetryableConnectionError
 from pydantic import JsonValue, TypeAdapter
+from runtime_api.model_catalog import DISABLED_MODEL_IDS
 from runtime_api.models import DEFAULT_LLM_MAX_TOKENS, make_model, provider_model_kwargs
 
 from openswe.agent_api.tokens import AGENT_TURN_KEY, AgentTurnSettings
@@ -2415,7 +2416,22 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
         "repo_instructions": repo_instructions,
         "tool_mode": tool_mode,
     }
-    if settings_changed or {**thread_settings, **resolved_settings} != thread_settings:
+    preserve_selection = False
+    if isinstance(indexed_settings, dict) and not cfg.model_selection_changed:
+        routes = indexed_settings.get("routing_models")
+        preserve_selection = any(
+            indexed_settings.get(key) in DISABLED_MODEL_IDS
+            for key in ("model_id", "subagent_model_id", "requested_model")
+        ) or (
+            isinstance(routes, dict)
+            and any(
+                isinstance(route, dict) and route.get("model_id") in DISABLED_MODEL_IDS
+                for route in routes.values()
+            )
+        )
+    if not preserve_selection and (
+        settings_changed or {**thread_settings, **resolved_settings} != thread_settings
+    ):
         async with aphase(thread_id, "factory.store_settings"):
             await store_thread_settings(client, thread_id, {**thread_settings, **resolved_settings})
 

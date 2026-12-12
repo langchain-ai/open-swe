@@ -19,7 +19,7 @@ class ModelOption(TypedDict):
     hidden: NotRequired[bool]
 
 
-SUPPORTED_MODELS: list[ModelOption] = [
+_ALL_MODELS: list[ModelOption] = [
     {
         "id": "anthropic:claude-opus-5-5",
         "label": "Opus 5.5",
@@ -136,7 +136,11 @@ SUPPORTED_MODELS: list[ModelOption] = [
     },
 ]
 
+DISABLED_MODEL_PREFIXES = ("google_genai:",)
+SUPPORTED_MODELS = [m for m in _ALL_MODELS if not m["id"].startswith(DISABLED_MODEL_PREFIXES)]
+
 SUPPORTED_MODEL_IDS: frozenset[str] = frozenset(m["id"] for m in SUPPORTED_MODELS)
+DISABLED_MODEL_IDS = tuple(m["id"] for m in _ALL_MODELS if m["id"] not in SUPPORTED_MODEL_IDS)
 # The providers of the supported models, in catalog order.
 MODEL_PROVIDERS: tuple[str, ...] = tuple(
     dict.fromkeys(m["id"].partition(":")[0] for m in SUPPORTED_MODELS)

@@ -713,7 +713,7 @@ def text_only_model(monkeypatch: pytest.MonkeyPatch) -> str:
 
 @pytest.fixture
 def hidden_model(monkeypatch: pytest.MonkeyPatch) -> str:
-    """Mark ``TestModels.GOOGLE`` hidden for this test, regardless of the live catalog."""
+    """Mark ``TestModels.FIREWORKS`` hidden for this test, regardless of the live catalog."""
     from tests.support.models import TestModels
 
-    return TestModels.make_hidden(monkeypatch, TestModels.GOOGLE)
+    return TestModels.make_hidden(monkeypatch, TestModels.FIREWORKS)

@@ -195,7 +195,7 @@ async def _agent_catalog(
             or Settings(
                 {
                     **_MODEL_DEFAULTS,
-                    "default_agent_routing_fast_model": TestModels.GOOGLE,
+                    "default_agent_routing_fast_model": TestModels.FIREWORKS,
                     "default_agent_routing_fast_reasoning_effort": "low",
                     "default_agent_routing_balanced_model": TestModels.DEFAULT,
                     "default_agent_routing_balanced_reasoning_effort": TestModels.DEFAULT_EFFORT,
@@ -233,6 +233,29 @@ def _models(agent: dict[str, object]) -> SurfaceModels:
 
 def _main_model(agent: dict[str, object]) -> ModelChoice:
     return _models(agent).main
+
+
+@pytest.mark.asyncio
+async def test_followup_keeps_disabled_thread_choice() -> None:
+    saved = {"model_id": "google_genai:gemini-4-carbon", "effort": "high"}
+    await index.create("thread-ctx", runtime="mda", metadata={"agent_settings": saved})
+    agent = await _agent_catalog(thread_settings=saved)
+    assert _main_model(agent).model_id != saved["model_id"]
+    thread = await index.get("thread-ctx")
+    assert thread and thread.metadata["agent_settings"] == saved
+
+    config = _base_config()
+    config["configurable"].update(
+        agent_model_id=TestModels.PERFORMANCE,
+        agent_effort="high",
+        model_selection="explicit",
+        model_selection_changed=True,
+    )
+    await _agent_catalog(config, thread_settings=saved)
+    switched = await index.get("thread-ctx")
+    assert switched and isinstance(snapshot := switched.metadata["agent_settings"], dict)
+    followup = await _agent_catalog(thread_settings=snapshot)
+    assert _main_model(followup).model_id == TestModels.PERFORMANCE
 
 
 @pytest.mark.asyncio
@@ -390,18 +413,18 @@ async def test_admin_model_changes_only_affect_new_threads(legacy_thread: bool) 
     snapshot = json.loads(json.dumps(store.call_args.args[2]))
     changed_defaults = Settings(
         {
-            "default_agent_model": TestModels.GOOGLE,
+            "default_agent_model": TestModels.FIREWORKS,
             "default_agent_reasoning_effort": "high",
-            "default_agent_subagent_model": TestModels.GOOGLE,
+            "default_agent_subagent_model": TestModels.FIREWORKS,
             "default_agent_subagent_reasoning_effort": "high",
-            "default_thread_title_model": TestModels.GOOGLE,
+            "default_thread_title_model": TestModels.FIREWORKS,
             "default_thread_title_reasoning_effort": "high",
             "model_routing_enabled": True,
             **{
                 f"default_agent_routing_{tier}_{field}": value
                 for tier in ("fast", "balanced", "performance")
                 for field, value in (
-                    ("model", TestModels.GOOGLE),
+                    ("model", TestModels.FIREWORKS),
                     ("reasoning_effort", "high"),
                 )
             },
@@ -423,7 +446,7 @@ async def test_admin_model_changes_only_affect_new_threads(legacy_thread: bool) 
     assert {
         choice.model_id
         for choice in (fresh_models.main, fresh_models.subagent, *fresh_models.routes.values())
-    } == {TestModels.GOOGLE}
+    } == {TestModels.FIREWORKS}
 
 
 @pytest.mark.parametrize(

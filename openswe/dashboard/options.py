@@ -4,6 +4,7 @@ The table itself is shared with the MDA runtime (``runtime_api.models``); what t
 deployment and global settings choose from it is the backend's.
 """
 
+from runtime_api.model_catalog import DISABLED_MODEL_IDS
 from runtime_api.models import (
     DEFAULT_MODEL_EFFORT,
     DEFAULT_MODEL_ID,
@@ -96,6 +97,8 @@ def normalize_model_choice(model_id: object, effort: object) -> tuple[str | None
 def default_model_pair() -> tuple[str, str]:
     """Deployment fallback used when the global settings do not set a default."""
     model_id = ENV.LLM_MODEL_ID.get(DEFAULT_MODEL_ID)
+    if model_id in DISABLED_MODEL_IDS:
+        return DEFAULT_MODEL_ID, DEFAULT_MODEL_EFFORT
     effort = ENV.LLM_REASONING_EFFORT.get()
     for model in SUPPORTED_MODELS:
         if model["id"] == model_id and model.get("can_be_default", True):

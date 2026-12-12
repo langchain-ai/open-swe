@@ -12,6 +12,7 @@ from fireworks import AsyncFireworks
 from langchain_core.messages import HumanMessage
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
+from runtime_api import model_catalog
 from runtime_api import models as model
 from runtime_api.gateway_auth import GatewayBearer, GatewayFailure
 
@@ -145,6 +146,8 @@ async def test_fireworks_sdk_uses_allowlisted_gateway_path() -> None:
 async def test_gemini_sdk_uses_allowlisted_gateway_path(
     monkeypatch: pytest.MonkeyPatch, model_name: str, effort: str
 ) -> None:
+    monkeypatch.setattr(model, "DISABLED_MODEL_PREFIXES", ())
+    monkeypatch.setattr(model_catalog, "SUPPORTED_MODELS", model_catalog._ALL_MODELS)
     paths: list[str] = []
     services: list[str | None] = []
     routes: list[str | None] = []
@@ -312,6 +315,7 @@ def test_make_model_refuses_unsupported_gateway_provider(monkeypatch: pytest.Mon
 async def test_gateway_bearer_sends_a_fresh_token_per_request(
     monkeypatch: pytest.MonkeyPatch, model_id: str, path_prefix: str
 ) -> None:
+    monkeypatch.setattr(model, "DISABLED_MODEL_PREFIXES", ())
     seen: list[tuple[str, dict[str, str]]] = []
 
     async def handler(request: web.Request) -> web.Response:

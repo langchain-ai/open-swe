@@ -32,7 +32,7 @@ WORKSPACE_MODEL = TestModels.ANTHROPIC_ALT
 MODEL = TestModels.pick(
     effort="max",
     without_effort="none",
-    exclude=frozenset({WORKSPACE_MODEL, TestModels.GOOGLE, TestModels.PERFORMANCE}),
+    exclude=frozenset({WORKSPACE_MODEL, TestModels.FIREWORKS, TestModels.PERFORMANCE}),
 )
 COORDINATOR = str(uuid4())
 OWNER = "owner"

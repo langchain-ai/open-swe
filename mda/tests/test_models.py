@@ -124,7 +124,6 @@ def test_an_anthropic_model_streams() -> None:
     "model_id",
     [
         DEFAULT_MODEL_ID,
-        next(m["id"] for m in SUPPORTED_MODELS if m["id"].startswith("google_genai:")),
         next(m["id"] for m in SUPPORTED_MODELS if m["id"].startswith("fireworks:")),
         "baseten:moonshot/kimi",
     ],

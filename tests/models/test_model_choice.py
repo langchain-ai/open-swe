@@ -23,7 +23,7 @@ def _models() -> RunModels:
         model=_MAIN,
         subagent_model=_MAIN,
         routes={"fast": _FAST},
-        fallback_models={"google_genai": TestModels.OPENAI},
+        fallback_models={"fireworks": TestModels.OPENAI},
         fallback_model_id=_FALLBACK,
     )
 
@@ -34,7 +34,7 @@ def test_a_model_falls_back_to_the_other_provider_reading_images_as_it_does() ->
     assert fallback is not None and fallback.model_id == PROVIDER_FALLBACK_MODELS["anthropic"]
     assert fallback.reads_images is True
     assert fallback.kwargs["reasoning"] == {"effort": "medium", "summary": "auto"}
-    assert FallbackModels().spec(TestModels.GOOGLE) is None
+    assert FallbackModels().spec(TestModels.FIREWORKS) is None
 
 
 @pytest.mark.parametrize(
@@ -42,7 +42,11 @@ def test_a_model_falls_back_to_the_other_provider_reading_images_as_it_does() ->
     [
         (FallbackModels(), PROVIDER_FALLBACK_MODELS["openai"], "default"),
         (_DEPLOYMENT, _FALLBACK, "env"),
-        (FallbackModels({"openai": TestModels.GOOGLE}, _FALLBACK), TestModels.GOOGLE, "setting"),
+        (
+            FallbackModels({"openai": TestModels.FIREWORKS}, _FALLBACK),
+            TestModels.FIREWORKS,
+            "setting",
+        ),
         (FallbackModels({"openai": None}, _FALLBACK), None, "setting"),
         # Another provider's choice leaves this one's to the deployment.
         (FallbackModels({"anthropic": None}, _FALLBACK), _FALLBACK, "env"),
@@ -81,11 +85,11 @@ def test_a_fallback_is_never_the_model_itself() -> None:
         ),
         # A model the runtime picks itself falls back to its provider's chosen backup too.
         (
-            {"requested_model": TestModels.GOOGLE},
+            {"requested_model": TestModels.FIREWORKS},
             chosen_model(
-                TestModels.GOOGLE,
+                TestModels.FIREWORKS,
                 None,
-                fallbacks=FallbackModels({"google_genai": TestModels.OPENAI}),
+                fallbacks=FallbackModels({"fireworks": TestModels.OPENAI}),
             ),
         ),
     ],

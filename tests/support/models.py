@@ -27,7 +27,7 @@ class TestModels:
     OPENAI: ClassVar[str]
     ANTHROPIC: ClassVar[str]
     ANTHROPIC_ALT: ClassVar[str]
-    GOOGLE: ClassVar[str]
+    FIREWORKS: ClassVar[str]
     ALT: ClassVar[str]
 
     @classmethod
@@ -89,8 +89,8 @@ TestModels.ANTHROPIC = (
 TestModels.ANTHROPIC_ALT = TestModels.pick(
     provider="anthropic", exclude=frozenset({TestModels.ANTHROPIC})
 )
-TestModels.GOOGLE = TestModels.pick(provider="google_genai", effort="high")
+TestModels.FIREWORKS = TestModels.pick(provider="fireworks", effort="high")
 TestModels.ALT = TestModels.pick(
-    exclude=frozenset({TestModels.DEFAULT, TestModels.PERFORMANCE, TestModels.GOOGLE}),
+    exclude=frozenset({TestModels.DEFAULT, TestModels.PERFORMANCE, TestModels.FIREWORKS}),
     effort="high",
 )

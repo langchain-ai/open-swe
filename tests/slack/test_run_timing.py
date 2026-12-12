@@ -16,6 +16,7 @@ from openswe.input_messages import RunMessage, human_input, system_input
 from openswe.slack import run_timing
 from openswe.slack.run_timing import SlackRunTimeline
 from openswe.utils.otlp_metrics import OtlpMetrics
+from tests.support.models import TestModels
 
 POSTED_TS = "1767225600.123456"  # 2026-01-01T00:00:00.123456Z
 POSTED_MS = 1_767_225_600_123
@@ -165,7 +166,7 @@ async def test_run_completion_times_the_slack_message_it_started(
                 output_at=POSTED_MS + 3_000,
                 calls=("c1",),
                 **{
-                    REPLY_MODEL_ID_KEY: "google_genai:gemini-4-carbon",
+                    REPLY_MODEL_ID_KEY: TestModels.DEFAULT,
                     MODEL_SELECTION_KEY: "explicit",
                 },
             ),
@@ -182,7 +183,7 @@ async def test_run_completion_times_the_slack_message_it_started(
             {
                 "source": "slack",
                 "trigger": "person",
-                "model": "gemini-4-carbon",
+                "model": TestModels.DEFAULT.partition(":")[2],
                 "model_selection": "explicit",
             },
         ),
@@ -190,7 +191,10 @@ async def test_run_completion_times_the_slack_message_it_started(
     ]
     (timing,) = [r for r in caplog.records if r.getMessage() == "Slack run timing"]
     assert (timing.first_generation_ms, timing.first_reply_ms) == (3_000, 5_000)  # type: ignore[attr-defined]
-    assert (timing.model, timing.model_selection) == ("gemini-4-carbon", "explicit")  # type: ignore[attr-defined]
+    assert (timing.model, timing.model_selection) == (
+        TestModels.DEFAULT.partition(":")[2],
+        "explicit",
+    )  # type: ignore[attr-defined]
 
 
 async def test_a_message_is_timed_as_its_run_replies_and_posts_and_only_once(

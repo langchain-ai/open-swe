@@ -3610,7 +3610,7 @@ async def test_a_coordinator_picks_the_model_its_worker_runs_on(
     worker_model_id = next(
         m["id"]
         for m in SUPPORTED_MODELS
-        if m["id"].startswith("google_genai:") and not m.get("hidden", False)
+        if m["id"].startswith("fireworks:") and not m.get("hidden", False)
     )
     coordinator_model = ModelSpec(model_id=coordinator_model_id, kwargs={})
     catalog = COORDINATOR_CATALOG.model_copy(

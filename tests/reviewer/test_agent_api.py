@@ -958,11 +958,11 @@ def test_every_model_a_run_starts_with_falls_back_to_its_providers_backup() -> N
         models=SurfaceModels(
             main=ModelChoice(TestModels.ANTHROPIC, {}),
             subagent=ModelChoice(TestModels.OPENAI, {}),
-            routes={"fast": ModelChoice(TestModels.GOOGLE, {})},
+            routes={"fast": ModelChoice(TestModels.FIREWORKS, {})},
             vision=ModelChoice(TestModels.ANTHROPIC_ALT, {}),
         )
     )
-    chosen = {"anthropic": None, "google_genai": TestModels.OPENAI}
+    chosen = {"anthropic": None, "fireworks": TestModels.OPENAI}
     models = RunCatalog(RunKind(), RUN, surface, {}, fallbacks=FallbackModels(chosen)).models()
 
     def fallback(spec: ModelSpec | None) -> str | None:

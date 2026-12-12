@@ -1623,7 +1623,7 @@ _DEFAULT_OPTION = next(m for m in SUPPORTED_MODELS if m["id"] == TestModels.ANTH
 @pytest.mark.parametrize(
     ("pick", "pinned"),
     [
-        ((TestModels.GOOGLE, "high"), (TestModels.GOOGLE, "high")),
+        ((TestModels.FIREWORKS, "high"), (TestModels.FIREWORKS, "high")),
         # Not the workspace's effort for its default model, which differs here.
         (
             (TestModels.ANTHROPIC_ALT, None),

@@ -177,6 +177,7 @@ async def test_a_machine_run_uses_the_model_its_client_names(machine: _FakeClien
     assert configurable["agent_model_id"] == TestModels.PERFORMANCE
     assert configurable["agent_effort"] == "medium"
     assert configurable["model_selection"] == "explicit"
+    assert configurable["model_selection_changed"] is True
 
 
 @pytest.mark.parametrize(
