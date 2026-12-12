@@ -8,6 +8,7 @@ from openswe.database.postgres import (
     require_configured,
     session,
     transaction,
+    warm,
 )
 
 __all__ = [
@@ -18,4 +19,5 @@ __all__ = [
     "require_configured",
     "session",
     "transaction",
+    "warm",
 ]

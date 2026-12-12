@@ -6,7 +6,9 @@ loop-affine a run leaves in that registry is unusable from the next run's loop
 and strands the thread permanently.
 
 The same loop serves every request, so one request running seconds of plain
-Python freezes all the others; ``watch_for_stalls`` logs what it was running.
+Python freezes all the others; ``watch_for_stalls`` logs what it was running,
+and exports how long the loop took to answer each of its pings as the
+``open_swe_event_loop_lag`` histogram.
 A garbage collection holds the loop the same way, whatever the loop was running
 when it began; ``GcPauses.watch`` logs each long one, and ``GcPauses.freeze_startup_objects``
 keeps everything startup made out of every later collection;
@@ -28,6 +30,7 @@ from dataclasses import dataclass
 from typing import Final
 
 from openswe.config import ENV
+from openswe.utils.otlp_metrics import OtlpMetrics
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +40,7 @@ ISOLATED_LOOPS_ENV = "BG_JOB_ISOLATED_LOOPS"
 _PING_INTERVAL_SECONDS: Final = 0.1
 _UNRECOVERED_REPORT_FACTOR: Final = 10
 _LOG_RECORD_FIELDS: Final = frozenset(vars(logging.makeLogRecord({})))
+_LAG_METRIC: Final = "open_swe_event_loop_lag"
 
 
 def pin_single_event_loop() -> None:
@@ -126,8 +130,11 @@ class StallWatchdog:
             except RuntimeError:
                 logger.debug("Event loop closed; stall watchdog exiting", exc_info=True)
                 return
+            if answered.wait(self._threshold):
+                self._record_lag(time.monotonic() - sent)
+                continue
             # A ping left waiting by `stop()` itself is shutdown, not a stall.
-            if answered.wait(self._threshold) or self._stopped.is_set():
+            if self._stopped.is_set():
                 continue
             # Sampled while the loop is still stuck, so the stack shows what holds it.
             stall = self._sample()
@@ -140,7 +147,14 @@ class StallWatchdog:
                 if not reported and stalled >= self._threshold * _UNRECOVERED_REPORT_FACTOR:
                     stall.log(stalled, recovered=False)
                     reported = True
-            stall.log(time.monotonic() - sent, recovered=True)
+            stalled = time.monotonic() - sent
+            self._record_lag(stalled)
+            stall.log(stalled, recovered=True)
+
+    @staticmethod
+    def _record_lag(seconds: float) -> None:
+        """How long a ping waited for the loop, every ping and not only stalls, as a histogram."""
+        OtlpMetrics.record_latencies({_LAG_METRIC: seconds}, attributes={})
 
     def _sample(self) -> _Stall:
         frame = sys._current_frames().get(self._loop_thread)  # noqa: SLF001

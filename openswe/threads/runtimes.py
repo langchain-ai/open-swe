@@ -494,6 +494,25 @@ class MdaRuntime:
             read_timeout=_MDA_BLOB_READ_SECONDS,
         )
 
+    async def warm(self, connections: int) -> None:
+        """Open ``connections`` to MDA in each of the read and write pools.
+
+        The first requests after startup then reuse them instead of each paying a TLS
+        handshake to MDA on a loop still busy with startup.
+        """
+        async with self.read_http as reads, self.http as writes:
+            answered = await asyncio.gather(
+                *(client.get("/ok") for client in (reads, writes) for _ in range(connections)),
+                return_exceptions=True,
+            )
+        failures = [result for result in answered if isinstance(result, BaseException)]
+        if failures:
+            logger.warning(
+                "Opening pooled MDA connections failed",
+                extra={"failed_connections": len(failures)},
+                exc_info=failures[0],
+            )
+
     def sdk(self) -> LangGraphClient:
         """For writes, scoped to the threads the backend owns.
 

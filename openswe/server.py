@@ -376,12 +376,14 @@ def _tool_description_values() -> dict[str, dict[str, object]]:
 def warm_agent_build() -> None:
     """Pay a worker's one-time graph-building costs at startup instead of on its first run.
 
-    That is every exported tool's schemas.
+    That is every exported tool's schemas, and the tools MDA's tool calls are answered
+    with, which take about a second of the loop to build.
     """
     import openswe.tools as tools
 
     functions = [getattr(tools, name) for name in tools.__all__]
     warm_tool_schemas(functions, _tool_description_values())
+    agent_tools_by_name()
 
 
 def _registered_tool_name(value: Any) -> str:

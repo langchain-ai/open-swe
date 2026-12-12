@@ -5,6 +5,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
+from sqlalchemy.pool import QueuePool
 
 from openswe.database import postgres
 from openswe.threads import index
@@ -122,3 +123,11 @@ def _recording(
         return factory()
 
     return open_
+
+
+async def test_warm_leaves_every_pooled_connection_open(registry_db: None) -> None:
+    await postgres.warm()
+
+    pool = postgres.engine().pool
+    assert isinstance(pool, QueuePool)
+    assert pool.checkedin() == pool.size()

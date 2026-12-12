@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from operator import attrgetter
 from pathlib import Path
@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import (
     AsyncSession,
     create_async_engine,
 )
-from sqlalchemy.pool import ConnectionPoolEntry
+from sqlalchemy.pool import ConnectionPoolEntry, QueuePool
 
 from openswe.config import ENV
 
@@ -329,6 +329,29 @@ async def migrate() -> None:
         "Database initialized",
         extra={"database_setting": "POSTGRES_URI", "database_schema": SCHEMA},
     )
+
+
+async def warm() -> None:
+    """Open every connection the pool keeps, so the first requests after startup find them open.
+
+    A new connection is a TCP and TLS handshake, authentication and the search path: round
+    trips that, on a loop still busy with startup, cost each early request a tenth of a
+    second or more.
+    """
+    pool = engine().pool
+    size = pool.size() if isinstance(pool, QueuePool) else 1
+    async with AsyncExitStack() as stack:
+        opened = await asyncio.gather(
+            *(stack.enter_async_context(engine().connect()) for _ in range(size)),
+            return_exceptions=True,
+        )
+    failures = [result for result in opened if isinstance(result, BaseException)]
+    if failures:
+        logger.warning(
+            "Opening pooled PostgreSQL connections failed",
+            extra={"failed_connections": len(failures), "pool_size": size},
+            exc_info=failures[0],
+        )
 
 
 def load_migrations() -> ScriptDirectory:
