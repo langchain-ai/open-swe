@@ -11,8 +11,8 @@
   "dependencies": {
     "@expo/ui": "~58.0.27",
     "@langchain/core": "^1.4.1",
-    "@langchain/langgraph-sdk": "1.18.0-rc.6",
-    "@langchain/react": "2.0.0-rc.6",
+    "@langchain/langgraph-sdk": "1.18.0",
+    "@langchain/react": "2.0.0",
     "@legendapp/list": "^3.9.1",
     "@react-native-async-storage/async-storage": "2.2.0",
     "expo": "~58.0.23",
