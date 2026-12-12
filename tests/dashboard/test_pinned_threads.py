@@ -9,7 +9,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from langgraph_sdk.client import LangGraphClient
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from openswe.dashboard.oauth import require_session
 from openswe.projects.store import PROJECTS
@@ -82,7 +82,7 @@ class ThreadAPI:
         return httpx.Response(204)
 
     async def indexed_search(
-        self, query: thread_index.ThreadSearch
+        self, query: thread_index.ThreadSearch, *, conn: AsyncConnection | None = None
     ) -> list[thread_index.IndexedThread]:
         matches: list[thread_index.IndexedThread] = []
         for thread_id, thread in self.threads.items():

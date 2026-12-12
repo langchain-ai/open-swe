@@ -87,8 +87,13 @@ class KnownWork:
         thread_ids: Sequence[str],
         *,
         preloaded_threads: Mapping[str, IndexedThread] | None = None,
+        pending_of: Sequence[str] = (),
     ) -> Self:
-        """The records, messages and workers of ``thread_ids``, with their workers' messages."""
+        """The records, messages and workers of ``thread_ids``, with their workers' messages.
+
+        ``pending_of`` names more threads whose unconsumed messages to read in the same
+        transaction.
+        """
         unique = list(dict.fromkeys(thread_ids))
         threads: dict[str, IndexedThread] = (
             {tid: preloaded_threads[tid] for tid in unique if tid in preloaded_threads}
@@ -99,11 +104,13 @@ class KnownWork:
         if missing:
             threads.update(await THREADS.get_many(missing))
         covered = list(threads)
-        if not covered:
+        if not covered and not pending_of:
             return cls(threads, pending=(), queued=(), workers={})
         async with postgres.session() as session:
             found = await sidebar_memberships(covered, workers_of=True, session=session)
-            pending = await TaskMessage.pending_threads([*covered, *found], session=session)
+            pending = await TaskMessage.pending_threads(
+                list(dict.fromkeys([*pending_of, *covered, *found])), session=session
+            )
             queued = await QueuedMessage.queued_threads(covered, session=session)
         workers: dict[str, list[SidebarTaskMembership]] = {thread_id: [] for thread_id in covered}
         for worker in found.values():
@@ -293,10 +300,8 @@ class RoutedWork:
         """Batch the sidebar's initial local reads before traversing live routed work."""
         if not thread_ids:
             return {}
-        async with postgres.session() as session:
-            if children is None:
-                children = await sidebar_memberships(thread_ids, workers_of=True, session=session)
-            pending = await TaskMessage.pending_threads([*thread_ids, *children], session=session)
+        if children is None:
+            children = await sidebar_memberships(thread_ids, workers_of=True)
         by_parent: dict[str, list[SidebarTaskMembership]] = {}
         for child in children.values():
             by_parent.setdefault(child.coordinator_thread_id, []).append(child)
@@ -307,7 +312,9 @@ class RoutedWork:
                 if not child.cancelled and not child.launch_error
             ],
             preloaded_threads=preloaded_threads,
+            pending_of=[*thread_ids, *children],
         )
+        pending = known.pending
         reads = asyncio.Semaphore(_WORKER_READS)
         active: dict[str, bool] = {}
         for offset in range(0, len(thread_ids), 8):

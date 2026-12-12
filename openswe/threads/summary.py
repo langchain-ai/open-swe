@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from openswe.agent_api.client import MDA_RUNTIME, RUNTIME_METADATA_KEY
 from openswe.agent_cost import RUN_COST_ESTIMATE_KEY_PREFIX, RUN_COST_KEY_PREFIX
 from openswe.dashboard.admin import is_admin
-from openswe.github.pull_requests import PullRequest
+from openswe.github.pull_requests import DiffStats, PullRequest
 from openswe.review.findings import (
     REVIEWER_THREAD_KIND,
     REVIEWER_UNTITLED,
@@ -467,9 +467,78 @@ def _pull_request_summary(record: object, fallback_title: str) -> dict[str, Any]
 
 
 class ThreadSummary(dict[str, object]):
+    @staticmethod
+    def pull_requests_of(metadata: Mapping[str, Any], title: str) -> list[dict[str, Any]]:
+        """The thread's pull requests as its summary lists them, the latest last."""
+        raw_pull_requests = metadata.get("pull_requests")
+        pull_request_records = raw_pull_requests if isinstance(raw_pull_requests, list) else []
+        pull_requests = [
+            parsed
+            for record in pull_request_records
+            if (parsed := _pull_request_summary(record, title)) is not None
+        ]
+        pr_number = metadata.get("pr_number")
+        pr_url = metadata.get("pr_url")
+        if not pull_requests and isinstance(pr_number, int) and isinstance(pr_url, str):
+            full_name = _metadata_repo(metadata)[2]
+            pr_ref = parse_github_pr_url(pr_url)
+            legacy_repo = (
+                full_name
+                if full_name.count("/") == 1
+                else f"{pr_ref.owner}/{pr_ref.repo}"
+                if pr_ref
+                else "unknown/unknown"
+            )
+            legacy_record = {
+                "repo_full_name": legacy_repo,
+                "number": pr_number,
+                "url": pr_url,
+                "title": metadata.get("pr_title"),
+                "state": metadata.get("pr_state"),
+                "head_ref": metadata.get("branch_name"),
+                "base_ref": metadata.get("base_branch"),
+                "diff_stats": as_json_object(metadata.get("diff_stats")),
+            }
+            legacy_pr = _pull_request_summary(legacy_record, title)
+            if legacy_pr:
+                pull_requests.append(legacy_pr)
+        return pull_requests
+
     @classmethod
-    async def apply_stored_diff_stats(cls, summaries: Sequence[dict[str, object]]) -> None:
-        """Replace the summaries' PR line counts with stored ones in one read."""
+    async def stored_diff_stats(
+        cls, threads: Sequence[ThreadLike]
+    ) -> dict[tuple[str, int], DiffStats]:
+        """Stored line counts of the threads' pull requests in one read, keyed as
+        :meth:`PullRequest.diff_stats_for` keys them; empty when the read fails."""
+        return (
+            await cls._read_diff_stats(
+                [
+                    (pr["repoFullName"], pr["number"])
+                    for thread in threads
+                    for pr in cls.pull_requests_of(thread_metadata(thread), "")
+                ]
+            )
+            or {}
+        )
+
+    @staticmethod
+    async def _read_diff_stats(
+        prs: Sequence[tuple[str, int]],
+    ) -> dict[tuple[str, int], DiffStats] | None:
+        try:
+            return await PullRequest.diff_stats_for(prs)
+        except Exception:
+            logger.warning("Failed to load stored pull request diff stats", exc_info=True)
+            return None
+
+    @classmethod
+    async def apply_stored_diff_stats(
+        cls,
+        summaries: Sequence[dict[str, object]],
+        stored: Mapping[tuple[str, int], DiffStats] | None = None,
+    ) -> None:
+        """Replace the summaries' PR line counts with ``stored`` ones, read here in one
+        read unless given."""
         pull_requests: list[tuple[dict[str, object], str, int]] = []
         for summary in summaries:
             records = summary.get("pullRequests")
@@ -484,13 +553,12 @@ class ThreadSummary(dict[str, object]):
                     pull_requests.append((pr, repo, number))
         if not pull_requests:
             return
-        try:
-            stored = await PullRequest.diff_stats_for(
+        if stored is None:
+            stored = await cls._read_diff_stats(
                 [(repo, number) for _, repo, number in pull_requests]
             )
-        except Exception:
-            logger.warning("Failed to load stored pull request diff stats", exc_info=True)
-            return
+            if stored is None:
+                return
         for pr, repo, number in pull_requests:
             pr["diffStats"] = stored.get((repo.lower(), number), pr.get("diffStats"))
         for summary in summaries:
@@ -596,10 +664,6 @@ async def _thread_summary(
     )
     status = run_status_to_agent_status(thread_status, run_status)
 
-    pr_number = metadata.get("pr_number")
-    pr_url = metadata.get("pr_url")
-    pr_title = metadata.get("pr_title")
-    pr_state = metadata.get("pr_state")
     thread_category, origin, trigger_kind = _thread_classification(metadata)
     review = ReviewSessionMetadata.parse(metadata)
 
@@ -743,35 +807,7 @@ async def _thread_summary(
         # What the thread's Browser panel offers: its browser to watch, or to open.
         "browser": None if browser is None else browser.state,
     }
-    raw_pull_requests = metadata.get("pull_requests")
-    pull_request_records = raw_pull_requests if isinstance(raw_pull_requests, list) else []
-    pull_requests = [
-        parsed
-        for record in pull_request_records
-        if (parsed := _pull_request_summary(record, title)) is not None
-    ]
-    if not pull_requests and isinstance(pr_number, int) and isinstance(pr_url, str):
-        pr_ref = parse_github_pr_url(pr_url)
-        legacy_repo = (
-            full_name
-            if full_name.count("/") == 1
-            else f"{pr_ref.owner}/{pr_ref.repo}"
-            if pr_ref
-            else "unknown/unknown"
-        )
-        legacy_record = {
-            "repo_full_name": legacy_repo,
-            "number": pr_number,
-            "url": pr_url,
-            "title": pr_title,
-            "state": pr_state,
-            "head_ref": metadata.get("branch_name"),
-            "base_ref": metadata.get("base_branch"),
-            "diff_stats": as_json_object(metadata.get("diff_stats")),
-        }
-        legacy_pr = _pull_request_summary(legacy_record, title)
-        if legacy_pr:
-            pull_requests.append(legacy_pr)
+    pull_requests = ThreadSummary.pull_requests_of(metadata, title)
     if pull_requests:
         latest_pr = pull_requests[-1]
         summary["pullRequests"] = pull_requests

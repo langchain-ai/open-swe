@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from openswe.threads import handlers, index, listing, plan_api, summary, workflow_approval_api
 from openswe.users.models import User
@@ -180,9 +181,11 @@ async def test_bot_scope_lists_bot_threads_for_any_user(bot_thread, monkeypatch)
     searches: list[index.ThreadSearch] = []
     search = listing.THREADS.search
 
-    async def record(query: index.ThreadSearch) -> list[index.IndexedThread]:
+    async def record(
+        query: index.ThreadSearch, *, conn: AsyncConnection | None = None
+    ) -> list[index.IndexedThread]:
         searches.append(query)
-        return await search(query)
+        return await search(query, conn=conn)
 
     monkeypatch.setattr(listing.THREADS, "search", record)
     monkeypatch.setattr(
@@ -224,9 +227,11 @@ async def test_owned_automation_scope_searches_only_the_viewers_runs(monkeypatch
     searches: list[index.ThreadSearch] = []
     search = listing.THREADS.search
 
-    async def record(query: index.ThreadSearch) -> list[index.IndexedThread]:
+    async def record(
+        query: index.ThreadSearch, *, conn: AsyncConnection | None = None
+    ) -> list[index.IndexedThread]:
         searches.append(query)
-        return await search(query)
+        return await search(query, conn=conn)
 
     monkeypatch.setattr(listing.THREADS, "search", record)
     monkeypatch.setattr(

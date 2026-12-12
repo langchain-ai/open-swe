@@ -5,14 +5,16 @@ import logging
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
 from fastapi import HTTPException
 from langgraph_sdk.client import LangGraphClient
 from langgraph_sdk.errors import NotFoundError
 from pydantic import BaseModel, Field, model_validator
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from openswe.database import postgres
+from openswe.github.pull_requests import DiffStats
 from openswe.projects.store import NO_PROJECTS, PROJECT_ID_KEY, PROJECTS, ProjectFiling
 from openswe.review.session import ReviewSessionMetadata
 from openswe.slack.client import parse_github_pr_url, parse_slack_thread_url
@@ -243,6 +245,7 @@ async def _search_threads_batch(
     sort_by: _ThreadSortBy = "updated_at",
     text: str | None = None,
     status: index.ThreadStatus | None = None,
+    conn: AsyncConnection | None = None,
 ) -> list[ThreadLike]:
     """A page of threads, best ``text`` matches first when there is one.
 
@@ -260,7 +263,8 @@ async def _search_threads_batch(
                 activity_order=sort_by == "updated_at",
                 text=text,
                 status=status,
-            )
+            ),
+            conn=conn,
         )
     ]
 
@@ -497,24 +501,38 @@ async def _summarize_thread(
     )
 
 
-async def _summarize_threads(
-    client: Any,
-    threads: list[ThreadLike],
-    *,
-    minimal_run_update: bool = False,
-    viewer_login: str | None = None,
-) -> list[dict[str, Any]]:
-    owner_logins = {
-        login.lower()
-        for thread in threads
-        if (metadata := _thread_metadata(thread)).get("owner_type") != "system"
-        and _metadata_string(metadata, "owner_user_id") is None
-        and (login := _metadata_string(metadata, "owner_login"))
-        and ThreadIdentity(login).user_id is None
-    }
-    read_states = {}
-    owner_ids = {}
-    if threads and (viewer_login or owner_logins):
+@dataclass(frozen=True)
+class _SummaryReads:
+    """What summarizing threads reads from PostgreSQL, read up front for all of them."""
+
+    read_states: Mapping[str, JsonObject]
+    owner_ids: Mapping[str, str]
+    diff_stats: Mapping[tuple[str, int], DiffStats]
+
+    @classmethod
+    async def load(cls, threads: Sequence[ThreadLike], viewer_login: str | None) -> Self:
+        """The viewer's read states and the owners' ids in one transaction, alongside the
+        pull requests' stored line counts."""
+        owner_logins = {
+            login.lower()
+            for thread in threads
+            if (metadata := _thread_metadata(thread)).get("owner_type") != "system"
+            and _metadata_string(metadata, "owner_user_id") is None
+            and (login := _metadata_string(metadata, "owner_login"))
+            and ThreadIdentity(login).user_id is None
+        }
+        (read_states, owner_ids), diff_stats = await asyncio.gather(
+            cls._people(threads, viewer_login, owner_logins),
+            ThreadSummary.stored_diff_stats(threads),
+        )
+        return cls(read_states, owner_ids, diff_stats)
+
+    @staticmethod
+    async def _people(
+        threads: Sequence[ThreadLike], viewer_login: str | None, owner_logins: set[str]
+    ) -> tuple[dict[str, JsonObject], dict[str, str]]:
+        if not threads or not (viewer_login or owner_logins):
+            return {}, {}
         async with postgres.session() as session:
             read_states = (
                 await THREAD_READ_STATES.for_threads(
@@ -525,12 +543,18 @@ async def _summarize_threads(
                 if viewer_login
                 else {}
             )
-            owner_ids = {
-                login: str(user.id)
-                for login, user in (
-                    await User.for_github_logins(owner_logins, session=session)
-                ).items()
-            }
+            owners = await User.for_github_logins(owner_logins, session=session)
+        return read_states, {login: str(user.id) for login, user in owners.items()}
+
+
+async def _summarize_threads(
+    client: Any,
+    threads: list[ThreadLike],
+    *,
+    minimal_run_update: bool = False,
+    viewer_login: str | None = None,
+) -> list[dict[str, Any]]:
+    reads = await _SummaryReads.load(threads, viewer_login)
     semaphore = asyncio.Semaphore(_RUN_REFRESH_CONCURRENCY)
 
     async def summarize(thread: ThreadLike) -> dict[str, Any]:
@@ -541,13 +565,13 @@ async def _summarize_threads(
                 refresh_active_run=_should_refresh_latest_run(thread),
                 minimal_run_update=minimal_run_update,
                 viewer_login=viewer_login,
-                read_states=read_states,
-                owner_ids=owner_ids,
+                read_states=reads.read_states,
+                owner_ids=reads.owner_ids,
                 stored_diff_stats=False,
             )
 
     summaries = list(await asyncio.gather(*(summarize(thread) for thread in threads)))
-    await ThreadSummary.apply_stored_diff_stats(summaries)
+    await ThreadSummary.apply_stored_diff_stats(summaries, reads.diff_stats)
     return summaries
 
 
@@ -558,11 +582,14 @@ async def _readable_threads_by_id(
     *,
     include_private: bool = True,
     resolved: bool | None = None,
+    conn: AsyncConnection | None = None,
 ) -> dict[str, ThreadLike]:
     threads_by_id: dict[str, ThreadLike] = {}
     for offset in range(0, len(thread_ids), _PINNED_THREADS_BATCH_SIZE):
         ids = thread_ids[offset : offset + _PINNED_THREADS_BATCH_SIZE]
-        for indexed in await THREADS.search(index.ThreadSearch(ids=list(ids), limit=len(ids))):
+        for indexed in await THREADS.search(
+            index.ThreadSearch(ids=list(ids), limit=len(ids)), conn=conn
+        ):
             thread = indexed.as_langgraph()
             metadata = _thread_metadata(thread)
             thread_id = _thread_id(thread)
@@ -619,6 +646,47 @@ class _CollectedCandidates:
     checked_parents: set[str] = field(default_factory=set)
     summaries: dict[str, JsonObject] = field(default_factory=dict)
 
+    async def read_memberships(
+        self, thread_ids: Sequence[str], *, session: AsyncSession | None = None
+    ) -> None:
+        """Note the task memberships of those of ``thread_ids`` not read yet."""
+        missing = [
+            thread_id for thread_id in thread_ids if thread_id not in self.checked_memberships
+        ]
+        if missing:
+            self.memberships.update(await sidebar_memberships(missing, session=session))
+            self.checked_memberships.update(missing)
+
+    async def read_parents(
+        self,
+        thread_ids: Collection[str],
+        login: str,
+        email: str | None,
+        *,
+        include_private: bool,
+        resolved: bool | None,
+        conn: AsyncConnection | None = None,
+    ) -> None:
+        """Note the readable coordinators of the workers among ``thread_ids`` not read yet."""
+        parent_ids = {
+            membership.coordinator_thread_id
+            for thread_id in thread_ids
+            if (membership := self.memberships.get(thread_id)) is not None
+            and membership.role == "worker"
+        } - self.checked_parents
+        if parent_ids:
+            self.parents.update(
+                await _readable_threads_by_id(
+                    list(parent_ids),
+                    login,
+                    email,
+                    include_private=include_private,
+                    resolved=resolved,
+                    conn=conn,
+                )
+            )
+            self.checked_parents.update(parent_ids)
+
 
 async def attach_task_workers(
     client: LangGraphClient,
@@ -651,6 +719,8 @@ async def attach_task_workers(
         missing_membership_ids = [tid for tid in ids if tid not in collected.checked_memberships]
     else:
         missing_membership_ids = ids
+    related: dict[str, ThreadLike] = dict(collected.parents) if collected is not None else {}
+    indexed_by_id: dict[str, index.IndexedThread] = {}
     async with postgres.session() as session:
         if missing_membership_ids:
             memberships.update(await sidebar_memberships(missing_membership_ids, session=session))
@@ -663,45 +733,45 @@ async def attach_task_workers(
             if worker_parent_ids
             else {}
         )
-    related: dict[str, ThreadLike] = dict(collected.parents) if collected is not None else {}
-    parent_ids = {membership.coordinator_thread_id for membership in memberships.values()}
-    fetch_ids = list(dict.fromkeys([*(pid for pid in parent_ids if pid not in related), *children]))
-    indexed_by_id: dict[str, index.IndexedThread] = {}
-    for offset in range(0, len(fetch_ids), _PINNED_THREADS_BATCH_SIZE):
-        batch_ids = fetch_ids[offset : offset + _PINNED_THREADS_BATCH_SIZE]
-        for indexed in await THREADS.search(
-            index.ThreadSearch(ids=list(batch_ids), limit=len(batch_ids))
-        ):
-            indexed_by_id[indexed.thread_id] = indexed
-            thread = indexed.as_langgraph()
-            metadata = _thread_metadata(thread)
-            thread_id = _thread_id(thread)
-            if (
-                thread_id
-                and thread_is_readable(metadata, login, email)
-                and not thread_is_unlisted(metadata)
-                and (include_private or metadata.get("visibility", "public") == "public")
+        parent_ids = {membership.coordinator_thread_id for membership in memberships.values()}
+        fetch_ids = list(
+            dict.fromkeys([*(pid for pid in parent_ids if pid not in related), *children])
+        )
+        conn = await session.connection()
+        for offset in range(0, len(fetch_ids), _PINNED_THREADS_BATCH_SIZE):
+            batch_ids = fetch_ids[offset : offset + _PINNED_THREADS_BATCH_SIZE]
+            for indexed in await THREADS.search(
+                index.ThreadSearch(ids=list(batch_ids), limit=len(batch_ids)), conn=conn
             ):
-                related[thread_id] = thread
+                indexed_by_id[indexed.thread_id] = indexed
+                thread = indexed.as_langgraph()
+                metadata = _thread_metadata(thread)
+                thread_id = _thread_id(thread)
+                if (
+                    thread_id
+                    and thread_is_readable(metadata, login, email)
+                    and not thread_is_unlisted(metadata)
+                    and (include_private or metadata.get("visibility", "public") == "public")
+                ):
+                    related[thread_id] = thread
     waiting_children = {
         tid: membership
         for tid, membership in children.items()
         if membership.coordinator_thread_id in waiting_ids
     }
-    try:
-        waiting = await RoutedWork.delegated_active_for(
-            waiting_ids,
-            metadata_by_id=metadata_by_id,
-            children=waiting_children,
-            preloaded_threads=indexed_by_id,
-        )
-    except Exception:
-        logger.exception("Could not read delegated work status")
-        waiting = {}
-    for summary in summaries:
-        summary["waitingForDelegatedWork"] = waiting.get(str(summary.get("id")), False)
-    if not memberships:
-        return
+
+    async def waiting_for_delegated_work() -> dict[str, bool]:
+        try:
+            return await RoutedWork.delegated_active_for(
+                waiting_ids,
+                metadata_by_id=metadata_by_id,
+                children=waiting_children,
+                preloaded_threads=indexed_by_id,
+            )
+        except Exception:
+            logger.exception("Could not read delegated work status")
+            return {}
+
     coordinator_children = {
         tid: membership
         for tid, membership in children.items()
@@ -713,11 +783,16 @@ async def attach_task_workers(
         if key in related
         and (resolved is None or _is_thread_resolved(_thread_metadata(related[key])) is resolved)
     ]
-    if filter_workers is not None:
+    if memberships and filter_workers is not None:
         worker_threads = await filter_workers(worker_threads, coordinator_children)
-    workers = await _summarize_threads(
-        client, worker_threads, minimal_run_update=True, viewer_login=login
+    waiting, workers = await asyncio.gather(
+        waiting_for_delegated_work(),
+        _summarize_threads(client, worker_threads, minimal_run_update=True, viewer_login=login),
     )
+    for summary in summaries:
+        summary["waitingForDelegatedWork"] = waiting.get(str(summary.get("id")), False)
+    if not memberships:
+        return
     by_parent: dict[str, list[JsonObject]] = {}
     for worker in workers:
         membership = coordinator_children[str(worker["id"])]
@@ -762,27 +837,22 @@ async def _task_hierarchy_page(
 ) -> JsonObject:
     state = collected if collected is not None else _CollectedCandidates()
     matches = {thread_id: thread for thread in candidates if (thread_id := _thread_id(thread))}
-    missing_memberships = [tid for tid in matches if tid not in state.checked_memberships]
-    if missing_memberships:
-        state.memberships.update(await sidebar_memberships(missing_memberships))
-        state.checked_memberships.update(missing_memberships)
-    memberships = state.memberships
-    parent_ids = {
-        membership.coordinator_thread_id
-        for thread_id, membership in memberships.items()
-        if membership.role == "worker" and thread_id in matches
-    } - state.checked_parents
-    if parent_ids:
-        state.parents.update(
-            await _readable_threads_by_id(
-                list(parent_ids),
+    if any(thread_id not in state.checked_memberships for thread_id in matches):
+        async with postgres.session() as session:
+            await state.read_memberships(list(matches), session=session)
+            await state.read_parents(
+                matches,
                 login,
                 email,
                 include_private=include_private,
                 resolved=resolved,
+                conn=await session.connection(),
             )
+    else:
+        await state.read_parents(
+            matches, login, email, include_private=include_private, resolved=resolved
         )
-        state.checked_parents.update(parent_ids)
+    memberships = state.memberships
     parents = state.parents
     roots: dict[str, ThreadLike] = {}
     activity: dict[str, int] = {}
@@ -927,124 +997,124 @@ async def _collect_thread_candidates(
         batch_limit = _THREADS_SEARCH_PAGE
         while offset < _THREADS_PAGE_SCAN_CAP:
             batch_limit = min(batch_limit, _THREADS_PAGE_SCAN_CAP - offset)
-            batch = await _search_threads_batch(
-                metadata_filter,
-                limit=batch_limit,
-                offset=offset,
-                sort_by=sort_by,
-                text=query,
-                status=index_status,
-            )
-            batch_size = len(batch)
-            if offset == 0 and order_ids:
-                batch_ids = {tid for thread in batch if (tid := _thread_id(thread))}
-                missing_order_ids = [tid for tid in order_ids if tid not in batch_ids]
-                for start in range(0, len(missing_order_ids), _PINNED_THREADS_BATCH_SIZE):
-                    ids = missing_order_ids[start : start + _PINNED_THREADS_BATCH_SIZE]
-                    ordered = await THREADS.search(
-                        index.ThreadSearch(
-                            metadata=metadata_filter,
-                            ids=ids,
-                            limit=len(ids),
-                            status=index_status,
+            # One transaction reads the page and what placing its threads in the list needs.
+            async with postgres.session() as session:
+                conn = await session.connection()
+                batch = await _search_threads_batch(
+                    metadata_filter,
+                    limit=batch_limit,
+                    offset=offset,
+                    sort_by=sort_by,
+                    text=query,
+                    status=index_status,
+                    conn=conn,
+                )
+                batch_size = len(batch)
+                if offset == 0 and order_ids:
+                    batch_ids = {tid for thread in batch if (tid := _thread_id(thread))}
+                    missing_order_ids = [tid for tid in order_ids if tid not in batch_ids]
+                    for start in range(0, len(missing_order_ids), _PINNED_THREADS_BATCH_SIZE):
+                        ids = missing_order_ids[start : start + _PINNED_THREADS_BATCH_SIZE]
+                        ordered = await THREADS.search(
+                            index.ThreadSearch(
+                                metadata=metadata_filter,
+                                ids=ids,
+                                limit=len(ids),
+                                status=index_status,
+                            ),
+                            conn=conn,
                         )
-                    )
-                    batch = [*batch, *(thread.as_langgraph() for thread in ordered)]
-            if not batch:
-                break
-            matching_batch: list[ThreadLike] = []
-            for thread in batch:
-                metadata = _thread_metadata(thread)
-                if thread_source(metadata) == "incidents_agent":
-                    continue
-                review = ReviewSessionMetadata.parse(metadata)
-                if review is not None and not review.owned_by(viewer_login):
-                    continue
-                if metadata.get("visibility", "public") != "public" and (
-                    not include_private
-                    or not thread_is_readable(metadata, viewer_login, viewer_email)
-                ):
-                    continue
-                if surfaced_only and thread_source(metadata) not in SURFACED_SOURCES:
-                    continue
-                if not _metadata_matches_filters(
-                    metadata,
-                    resolved=resolved,
-                    source=source,
-                    query=query,
-                    scope=scope,
-                    automation_id=automation_id,
-                    bot=bot,
-                    repo=repo,
-                    ownerless=ownerless,
-                    admin_threads=admin_threads,
-                    owner=viewer_login if owned else None,
-                    exclude_sources=exclude_sources,
-                    project=project,
-                    filing=filing,
-                ):
-                    continue
-                thread_id = _thread_id(thread)
-                if not thread_id:
-                    continue
-                matching_batch.append(thread)
-            if hierarchy:
+                        batch = [*batch, *(thread.as_langgraph() for thread in ordered)]
+                matching_batch: list[ThreadLike] = []
+                for thread in batch:
+                    metadata = _thread_metadata(thread)
+                    if thread_source(metadata) == "incidents_agent":
+                        continue
+                    review = ReviewSessionMetadata.parse(metadata)
+                    if review is not None and not review.owned_by(viewer_login):
+                        continue
+                    if metadata.get("visibility", "public") != "public" and (
+                        not include_private
+                        or not thread_is_readable(metadata, viewer_login, viewer_email)
+                    ):
+                        continue
+                    if surfaced_only and thread_source(metadata) not in SURFACED_SOURCES:
+                        continue
+                    if not _metadata_matches_filters(
+                        metadata,
+                        resolved=resolved,
+                        source=source,
+                        query=query,
+                        scope=scope,
+                        automation_id=automation_id,
+                        bot=bot,
+                        repo=repo,
+                        ownerless=ownerless,
+                        admin_threads=admin_threads,
+                        owner=viewer_login if owned else None,
+                        exclude_sources=exclude_sources,
+                        project=project,
+                        filing=filing,
+                    ):
+                        continue
+                    thread_id = _thread_id(thread)
+                    if not thread_id:
+                        continue
+                    matching_batch.append(thread)
                 new_threads = [
                     thread
                     for thread in matching_batch
                     if (tid := _thread_id(thread))
-                    and tid not in root_ids
                     and tid not in checked_summaries
+                    and not (hierarchy and tid in root_ids)
                 ]
                 new_ids = [str(_thread_id(thread)) for thread in new_threads]
-                missing_membership_ids = [
-                    tid for tid in new_ids if tid not in state.checked_memberships
-                ]
-                if missing_membership_ids:
-                    state.memberships.update(await sidebar_memberships(missing_membership_ids))
-                    state.checked_memberships.update(missing_membership_ids)
-                if summary_filters and new_threads:
-                    summaries = await _summarize_threads(
-                        client, new_threads, viewer_login=viewer_login
+                if hierarchy or summary_filters:
+                    await state.read_memberships(new_ids, session=session)
+                if hierarchy and not summary_filters:
+                    await state.read_parents(
+                        new_ids,
+                        viewer_login or "",
+                        viewer_email,
+                        include_private=include_private,
+                        resolved=resolved,
+                        conn=conn,
                     )
-                    checked_summaries.update(new_ids)
-                    matches: set[str] = set()
+            if not batch:
+                break
+            if summary_filters and new_threads:
+                checked_summaries.update(new_ids)
+                summaries = await _summarize_threads(client, new_threads, viewer_login=viewer_login)
+                if hierarchy:
                     for summary in summaries:
-                        thread_id = str(summary["id"])
-                        if membership := state.memberships.get(thread_id):
+                        if membership := state.memberships.get(str(summary["id"])):
                             _attach_task_membership(summary, membership, {})
-                        if _summary_matches_filters(
-                            summary,
-                            resolved=resolved,
-                            viewed=viewed,
-                            status=status,
-                            source=None,
-                            query=None,
-                        ):
-                            matches.add(thread_id)
-                            state.summaries[thread_id] = summary
-                    new_threads = [
-                        thread for thread in new_threads if _thread_id(thread) in matches
-                    ]
-                parent_ids = {
-                    membership.coordinator_thread_id
-                    for thread in new_threads
-                    if (membership := state.memberships.get(str(_thread_id(thread)))) is not None
-                    and membership.role == "worker"
-                } - state.checked_parents
-                if parent_ids:
-                    state.parents.update(
-                        await _readable_threads_by_id(
-                            list(parent_ids),
-                            viewer_login or "",
-                            viewer_email,
-                            include_private=include_private,
-                            resolved=resolved,
-                        )
+                else:
+                    _attach_flat_task_memberships(summaries, state.memberships)
+                matches: set[str] = set()
+                for summary in summaries:
+                    if _summary_matches_filters(
+                        summary,
+                        resolved=resolved,
+                        viewed=viewed,
+                        status=status,
+                        source=None if hierarchy else source,
+                        query=None if hierarchy else query,
+                    ):
+                        matches.add(str(summary["id"]))
+                        state.summaries[str(summary["id"])] = summary
+                new_threads = [thread for thread in new_threads if _thread_id(thread) in matches]
+            if hierarchy:
+                new_ids = [str(_thread_id(thread)) for thread in new_threads]
+                if summary_filters:
+                    await state.read_parents(
+                        new_ids,
+                        viewer_login or "",
+                        viewer_email,
+                        include_private=include_private,
+                        resolved=resolved,
                     )
-                    state.checked_parents.update(parent_ids)
-                for thread in new_threads:
-                    thread_id = str(_thread_id(thread))
+                for thread_id in new_ids:
                     membership = state.memberships.get(thread_id)
                     root_ids[thread_id] = (
                         membership.coordinator_thread_id
@@ -1057,31 +1127,6 @@ async def _collect_thread_candidates(
                     thread for thread in matching_batch if _thread_id(thread) in root_ids
                 ]
             elif summary_filters:
-                new_threads = [
-                    thread
-                    for thread in matching_batch
-                    if (tid := _thread_id(thread)) and tid not in checked_summaries
-                ]
-                if new_threads:
-                    new_ids = [str(_thread_id(thread)) for thread in new_threads]
-                    checked_summaries.update(new_ids)
-                    summaries = await _summarize_threads(
-                        client, new_threads, viewer_login=viewer_login
-                    )
-                    memberships = await sidebar_memberships(
-                        [str(summary["id"]) for summary in summaries]
-                    )
-                    _attach_flat_task_memberships(summaries, memberships)
-                    for summary in summaries:
-                        if _summary_matches_filters(
-                            summary,
-                            resolved=resolved,
-                            viewed=viewed,
-                            source=source,
-                            status=status,
-                            query=query,
-                        ):
-                            state.summaries[str(summary["id"])] = summary
                 matching_batch = [
                     thread for thread in matching_batch if _thread_id(thread) in state.summaries
                 ]
@@ -1341,15 +1386,15 @@ async def list_dashboard_threads_page(
         searches = _participant_search_filters(
             search_login, email=search_email, include_all=include_all
         )
-    order = await SIDEBAR_ORDERS.saved(
-        login, SidebarOrderScope(project=project, repo=repo, ownerless=ownerless)
-    )
+    order, filing = SidebarThreadOrder(), NO_PROJECTS
+    if project is not None or repo or ownerless:
+        order, filing = await asyncio.gather(
+            SIDEBAR_ORDERS.saved(
+                login, SidebarOrderScope(project=project, repo=repo, ownerless=ownerless)
+            ),
+            PROJECTS.filing_for(login),
+        )
     order_ids = order.thread_ids
-    filing = (
-        await PROJECTS.filing_for(login)
-        if project is not None or repo or ownerless
-        else NO_PROJECTS
-    )
     if project == "none":
         # Outside every project is what the "no repository" folder already means.
         project, ownerless = None, True
@@ -1457,13 +1502,10 @@ async def list_dashboard_threads_page(
         has_more = len(filtered) > safe_offset + safe_limit
     else:
         window = candidates[safe_offset : safe_offset + safe_limit]
-        items = await _summarize_threads(
-            client,
-            window,
-            viewer_login=login,
+        items, memberships = await asyncio.gather(
+            _summarize_threads(client, window, viewer_login=login),
+            sidebar_memberships([str(_thread_id(thread)) for thread in window]),
         )
         has_more = len(candidates) > safe_offset + safe_limit
-        _attach_flat_task_memberships(
-            items, await sidebar_memberships([str(item["id"]) for item in items])
-        )
+        _attach_flat_task_memberships(items, memberships)
     return {"items": items, "limit": safe_limit, "offset": safe_offset, "hasMore": has_more}

@@ -18,7 +18,7 @@ from langgraph_sdk import get_client
 from langgraph_sdk.errors import APIStatusError
 from pydantic import JsonValue
 from sqlalchemy import event
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from openswe.agent_api.client import MDA_RUNTIME, RUNTIME_METADATA_KEY
 from openswe.agent_api.connections import ACTING_USER_KEY, SENDER_USER_KEY
@@ -29,6 +29,7 @@ from openswe.dashboard.settings import (
     upsert_instance_settings,
 )
 from openswe.database import postgres
+from openswe.github.pull_requests import PullRequest
 from openswe.input_messages import dynamic_context_hash, person_introduction
 from openswe.sandboxes.errors import SandboxDeletedError
 from openswe.slack import routed_work
@@ -1874,9 +1875,11 @@ def _recorded_searches(monkeypatch: pytest.MonkeyPatch) -> list[thread_index.Thr
     searches: list[thread_index.ThreadSearch] = []
     search = thread_listing.THREADS.search
 
-    async def record(query: thread_index.ThreadSearch) -> list[thread_index.IndexedThread]:
+    async def record(
+        query: thread_index.ThreadSearch, *, conn: AsyncConnection | None = None
+    ) -> list[thread_index.IndexedThread]:
         searches.append(query)
-        return await search(query)
+        return await search(query, conn=conn)
 
     monkeypatch.setattr(thread_listing.THREADS, "search", record)
     return searches
@@ -2280,8 +2283,26 @@ async def test_task_hierarchy_opt_in_visibility_and_idle_refresh(
 ) -> None:
     monkeypatch.setattr(thread_listing, "_THREADS_SEARCH_PAGE", 2)
     threads = _make_threads(5, resolved_before=0)
-    for thread in threads:
-        cast(dict[str, object], thread["metadata"])["latest_run_status"] = "success"
+    for number, thread in enumerate(threads, start=1):
+        cast(dict[str, object], thread["metadata"]).update(
+            latest_run_status="success",
+            pull_requests=[
+                {
+                    "repo_full_name": "acme/repo",
+                    "number": number,
+                    "url": f"https://github.com/acme/repo/pull/{number}",
+                    "diff_stats": {"files": 1, "additions": 1, "deletions": 1},
+                }
+            ],
+        )
+        await PullRequest(
+            owner="acme",
+            repo="repo",
+            number=number,
+            changed_files=number,
+            additions=10 * number,
+            deletions=0,
+        ).save()
     await _index_threads(threads)
     memberships = {
         "t0": SidebarTaskMembership("t0", "task", "worker", "t3", "Thread 0"),
@@ -2310,6 +2331,8 @@ async def test_task_hierarchy_opt_in_visibility_and_idle_refresh(
     parent = first["items"][0]
     assert parent["status"] == "finished"
     assert [worker["id"] for worker in parent["taskWorkers"]] == ["t0", "t1"]
+    assert parent["diffStats"] == {"files": 4, "additions": 40, "deletions": 0}
+    assert parent["taskWorkers"][0]["diffStats"] == {"files": 1, "additions": 10, "deletions": 0}
     await thread_index.update("t1", {"visibility": "private", "owner_login": "someone-else"})
     await thread_index.set_status("t0", "busy")
     running = await thread_listing.list_dashboard_threads_page("octocat", hierarchy=True)

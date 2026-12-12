@@ -23,6 +23,7 @@ from typing import Final, Literal, NamedTuple
 import httpx
 import httpx2
 from pydantic import JsonValue, TypeAdapter
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from openswe.agent_api.client import (
     MDA_GRAPH_ID,
@@ -225,8 +226,10 @@ class ThreadStore:
         # Thread id to (expiry on the monotonic clock, trace project), oldest first.
         self._trace_projects: dict[str, tuple[float, str]] = {}
 
-    async def search(self, query: index.ThreadSearch) -> list[IndexedThread]:
-        return await query.run()
+    async def search(
+        self, query: index.ThreadSearch, *, conn: AsyncConnection | None = None
+    ) -> list[IndexedThread]:
+        return await query.run(conn=conn)
 
     async def get_many(self, thread_ids: Sequence[str]) -> dict[str, IndexedThread]:
         """Indexed threads by id, importing any unindexed legacy threads on first read."""

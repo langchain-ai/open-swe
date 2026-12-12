@@ -343,6 +343,7 @@ async def test_admin_can_read_artifact_but_not_mutate(private_thread, monkeypatc
     assert exc.value.status_code == 404
 
 
+@pytest.mark.usefixtures("registry_db")
 async def test_private_candidates_filtered_before_pagination(private_thread, monkeypatch):
     thread, client = private_thread
     public = {"thread_id": "public-thread", "metadata": {"source": "dashboard"}}
@@ -392,6 +393,7 @@ async def test_private_candidates_filtered_before_pagination(private_thread, mon
     assert search.scanned == 2000
 
 
+@pytest.mark.usefixtures("registry_db")
 @pytest.mark.parametrize(("viewed", "status"), [(False, None), (None, "finished")])
 async def test_filtered_hierarchy_bounds_run_summaries(
     monkeypatch: pytest.MonkeyPatch, viewed: bool | None, status: str | None

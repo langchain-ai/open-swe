@@ -281,7 +281,14 @@ class ThreadSearch(BaseModel):
         await conn.execute(text(f"SET LOCAL statement_timeout = '{TEXT_SEARCH_TIMEOUT}'"))
         await conn.execute(text("SET LOCAL pg_trgm.word_similarity_threshold = 0.5"))
 
-    async def run(self) -> list[IndexedThread]:
+    async def run(self, *, conn: AsyncConnection | None = None) -> list[IndexedThread]:
+        """The matching threads, read in ``conn``'s transaction when given.
+
+        A text search's limits then hold for the rest of that transaction.
+        """
+        if conn is None:
+            async with transaction() as connection:
+                return await self.run(conn=connection)
         where, params = self._where()
         order = "ASC" if self.sort_order == "asc" else "DESC"
         ordering = self.sort_by
@@ -290,19 +297,18 @@ class ThreadSearch(BaseModel):
         columns, ranking = _COLUMNS, ""
         if self.text:
             columns, ranking = f"{_COLUMNS}, {_RANK} AS rank", "rank DESC, "
-        async with transaction() as conn:
-            await self._limit_text_search(conn)
-            rows = (
-                await conn.execute(
-                    text(
-                        f"SELECT {columns} FROM thread_index WHERE {where} "
-                        f"ORDER BY {ranking}{ordering} {order}, thread_id {order} "
-                        "LIMIT :limit OFFSET :offset"
-                    ),
-                    {**params, "limit": self.limit, "offset": self.offset},
-                )
-            ).mappings()
-            return [IndexedThread.from_row(row) for row in rows]
+        await self._limit_text_search(conn)
+        rows = (
+            await conn.execute(
+                text(
+                    f"SELECT {columns} FROM thread_index WHERE {where} "
+                    f"ORDER BY {ranking}{ordering} {order}, thread_id {order} "
+                    "LIMIT :limit OFFSET :offset"
+                ),
+                {**params, "limit": self.limit, "offset": self.offset},
+            )
+        ).mappings()
+        return [IndexedThread.from_row(row) for row in rows]
 
     async def count(self) -> int:
         where, params = self._where()
