@@ -6,8 +6,10 @@ import pytest
 from cryptography.fernet import Fernet
 from fastmcp.server.auth.oauth_proxy.models import (
     ClientCode,
+    EndedGrant,
     OAuthTransaction,
     ProxyDCRClient,
+    RotatedRefreshToken,
     UpstreamTokenSet,
 )
 from fastmcp.server.auth.providers.github import GitHubProvider
@@ -101,6 +103,7 @@ async def test_entries_keep_readable_metadata_and_no_plaintext_secret(oauth_db: 
         client_id="client-1",
         created_at=now,
         raw_token_data={"access_token": "gho_access_secret", "id_token": "id_token_secret"},
+        upstream_claims={"email": "claims_email_secret"},
     )
     code = ClientCode(
         code="authorization_code_secret",
@@ -135,7 +138,12 @@ async def test_entries_keep_readable_metadata_and_no_plaintext_secret(oauth_db: 
     read, entry = await _saved_document("mcp-upstream-tokens", "upstream-1", tokens)
     assert read == tokens
     assert "upstream-1" in entry
-    assert not {"gho_access_secret", "ghr_refresh_secret", "id_token_secret"} & _words(entry)
+    assert not {
+        "gho_access_secret",
+        "ghr_refresh_secret",
+        "id_token_secret",
+        "claims_email_secret",
+    } & _words(entry)
     read, entry = await _saved_document("mcp-authorization-codes", code.code, code)
     assert read == code
     assert not {"authorization_code_secret", "gho_idp_secret"} & _words(entry)
@@ -146,6 +154,18 @@ async def test_entries_keep_readable_metadata_and_no_plaintext_secret(oauth_db: 
     read, entry = await _saved_document("mcp-oauth-proxy-clients", "client-1", client)
     assert read == client
     assert "client_secret_value" not in _words(entry)
+    rotated = RotatedRefreshToken(
+        client_id="client-1",
+        upstream_token_id="upstream-1",
+        rotated_at=now,
+    )
+    read, entry = await _saved_document("mcp-rotated-refresh-tokens", "rotated-hash", rotated)
+    assert read == rotated
+    assert "upstream-1" in entry
+    ended = EndedGrant(ended_at=now)
+    read, entry = await _saved_document("mcp-ended-grants", "upstream-1", ended)
+    assert read == ended
+    assert "ended_at" in entry
 
 
 def _words(text: str) -> set[str]:

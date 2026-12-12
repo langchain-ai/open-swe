@@ -182,6 +182,11 @@ COLLECTIONS: Final[Mapping[str, OAuthCollection]] = {
         OAuthCollection(
             "mcp-refresh-tokens", frozenset({"client_id", "scopes", "expires_at", "created_at"})
         ),
+        OAuthCollection(
+            "mcp-rotated-refresh-tokens",
+            frozenset({"client_id", "upstream_token_id", "rotated_at"}),
+        ),
+        OAuthCollection("mcp-ended-grants", frozenset({"ended_at"})),
         OAuthCollection("mcp-jti-mappings", frozenset({"jti", "upstream_token_id", "created_at"})),
         OAuthCollection("mcp-consent-csrf-tokens", frozenset({"txn_id", "expires_at"})),
     )
