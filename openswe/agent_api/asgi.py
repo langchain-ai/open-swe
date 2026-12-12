@@ -150,3 +150,18 @@ class StatusRecorder:
     @property
     def succeeded(self) -> bool:
         return self.status is not None and 200 <= self.status < 300
+
+
+class NotFoundHeld:
+    """A ``send`` that passes on every answer but a 404, which it drops, so the request can
+    be sent again once what it found missing exists."""
+
+    def __init__(self, send: Send) -> None:
+        self._send = send
+        self.not_found = False
+
+    async def __call__(self, message: Message) -> None:
+        if message["type"] == "http.response.start" and int(message["status"]) == 404:
+            self.not_found = True
+        if not self.not_found:
+            await self._send(message)

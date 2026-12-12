@@ -26,7 +26,10 @@ from openswe.slack.oauth import SLACK_TEAM_ID
 from openswe.source_context import SourceContext
 from openswe.threads.final_message import KEY as FINAL_MESSAGE_KEY
 from openswe.threads.identity import ThreadIdentity
+from openswe.threads.index import Runtime
 from openswe.threads.read_state import THREAD_READ_STATES
+from openswe.threads.runtimes import RUNTIMES
+from openswe.threads.store import THREADS
 from openswe.threads.subagents import ThreadSubagents
 from openswe.threads.workflow_review import WorkflowReview
 from openswe.trace_metadata import (
@@ -796,45 +799,6 @@ async def _thread_summary(
     return summary
 
 
-def _status_of(run: Any) -> str | None:
-    raw = run.get("status") if isinstance(run, dict) else getattr(run, "status", None)
-    return raw.lower() if isinstance(raw, str) else None
-
-
-async def _latest_run_info(
-    client: Any, thread_id: str, *, timeout: float | None = None
-) -> tuple[str | None, str | None, str | None]:
-    try:
-        async with asyncio.timeout(timeout):
-            runs = await client.runs.list(thread_id, limit=1)
-            # Follow-ups queued behind the live run are newer than it, and so is one
-            # withdrawn from the queue; the live run is still the one that says what
-            # the thread is doing. LangGraph also marks the thread idle when that
-            # withdrawal cancels a pending run, so this is the only busy signal left.
-            if runs and _status_of(runs[0]) in {"pending", "interrupted"}:
-                runs = await client.runs.list(thread_id, status="running", limit=1) or runs
-    except Exception:  # noqa: BLE001
-        logger.debug("Could not fetch latest run for thread %s", thread_id, exc_info=True)
-        return None, None, None
-    if not runs:
-        return None, None, None
-    run = runs[0]
-    raw_id = (
-        (run.get("run_id") or run.get("id"))
-        if isinstance(run, dict)
-        else (getattr(run, "run_id", None) or getattr(run, "id", None))
-    )
-    run_id = raw_id if isinstance(raw_id, str) and raw_id else None
-    raw_metadata = run.get("metadata") if isinstance(run, dict) else getattr(run, "metadata", None)
-    trace_project: str | None = None
-    if isinstance(raw_metadata, Mapping):
-        raw_project = raw_metadata.get(TRACE_PROJECT_KEY)
-        trace_project = (
-            raw_project if isinstance(raw_project, str) and raw_project else default_trace_project()
-        )
-    return _status_of(run), run_id, trace_project
-
-
 async def _refresh_latest_run_metadata(
     client: Any,
     thread: ThreadLike,
@@ -843,20 +807,40 @@ async def _refresh_latest_run_metadata(
     return_minimal: bool = False,
     runs_timeout: float | None = None,
 ) -> tuple[ThreadLike, str | None, str | None, str | None]:
+    """The thread with its latest run recorded in its metadata, and that run's status, id
+    and trace project, all from one read of the thread's runtime.
+
+    The trace project is ``None`` only when that read failed: a thread with no run yet
+    traces into the default project.
+    """
     record = timings if timings is not None else {}
     thread_id = thread.get("thread_id") or thread.get("id")
     if not isinstance(thread_id, str) or not thread_id:
         return thread, None, None, None
-    with phase(record, "runs_list"):
-        latest_run_status, latest_run_id, latest_trace_project = await _latest_run_info(
-            client, thread_id, timeout=runs_timeout
-        )
     metadata = thread_metadata(thread)
+    runtime: Runtime = "mda" if metadata.get(RUNTIME_METADATA_KEY) == MDA_RUNTIME else "local"
+    with phase(record, "runs_list"):
+        try:
+            async with asyncio.timeout(runs_timeout):
+                run = await RUNTIMES.runs_on(runtime).latest_run(thread_id)
+        except Exception:  # noqa: BLE001
+            logger.debug("Could not fetch latest run for thread %s", thread_id, exc_info=True)
+            return thread, None, None, None
+    trace_project = THREADS.trace_project_of(run)
+    if run is None:
+        return thread, None, None, trace_project
     metadata_update: dict[str, Any] = {}
-    if latest_run_status and latest_run_status != metadata.get("latest_run_status"):
-        metadata_update["latest_run_status"] = latest_run_status
-    if latest_run_id and latest_run_id != metadata.get("latest_run_id"):
-        metadata_update["latest_run_id"] = latest_run_id
+    if run.status != metadata.get("latest_run_status"):
+        metadata_update["latest_run_status"] = run.status
+    if run.run_id != metadata.get("latest_run_id"):
+        metadata_update["latest_run_id"] = run.run_id
+    if not run.active and metadata.get(LATEST_RUN_TRACE_PROJECT_RUN_ID_KEY) != run.run_id:
+        # A settled thread's summary reads its trace project from here, not its runtime.
+        raw_project = run.metadata.get(TRACE_PROJECT_KEY)
+        metadata_update[LATEST_RUN_TRACE_PROJECT_KEY] = (
+            raw_project if isinstance(raw_project, str) else ""
+        )
+        metadata_update[LATEST_RUN_TRACE_PROJECT_RUN_ID_KEY] = run.run_id
     if metadata_update:
         with phase(record, "thread_update"):
             try:
@@ -871,4 +855,4 @@ async def _refresh_latest_run_metadata(
                 )
             else:
                 thread = {**as_thread_dict(thread), "metadata": {**metadata, **metadata_update}}
-    return thread, latest_run_status, latest_run_id, latest_trace_project
+    return thread, run.status, run.run_id, trace_project

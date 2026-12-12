@@ -1390,6 +1390,10 @@ class _MdaThreads(_SdkThreads):
             return None
         response.raise_for_status()
         runs = [run for run in _runs.validate_python(response.json()) if not run.taken][:1]
+        # Follow-ups queued behind the live run are newer than it, and so is one withdrawn
+        # from the queue; the live run is still the one that says what the thread is doing.
+        # LangGraph also marks the thread idle when that withdrawal cancels a pending run,
+        # so this is the only busy signal left.
         if runs and runs[0].status in {"pending", "interrupted"}:
             async with self.runtime.read_http as client:
                 response = await client.get(

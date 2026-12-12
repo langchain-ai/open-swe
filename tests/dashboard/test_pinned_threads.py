@@ -16,8 +16,8 @@ from openswe.projects.store import PROJECTS
 from openswe.slack import routed_work
 from openswe.tasks.store import SidebarTaskMembership
 from openswe.threads import index as thread_index
-from openswe.threads import listing, pins, routes, summary
-from openswe.threads.runtimes import MdaRun
+from openswe.threads import listing, pins, routes, runtimes, summary
+from openswe.threads.runtimes import MdaRun, _SdkThreads
 from openswe.tools import threads as threads_tool
 from openswe.users.models import User
 
@@ -72,7 +72,8 @@ class ThreadAPI:
             await asyncio.sleep(0)
             self.active_runs -= 1
             status = self.run_statuses.get(thread_id, "running")
-            return httpx.Response(200, json=[{"run_id": thread_id, "status": status}])
+            run = {"run_id": thread_id, "status": status, "created_at": "2026-09-02T00:00:00Z"}
+            return httpx.Response(200, json=[run])
         assert request.method == "PATCH", "Pinned polling must never GET full threads"
         assert request.headers["Prefer"] == "return=minimal"
         body = cast(dict[str, object], json.loads(request.content))
@@ -136,6 +137,7 @@ async def thread_api(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ThreadAPI
     ) as http:
         client = LangGraphClient(http)
         monkeypatch.setattr(listing, "langgraph_client", lambda: client)
+        monkeypatch.setattr(runtimes.Runtimes, "local", property(lambda _: _SdkThreads(client)))
         monkeypatch.setattr(summary, "get_langsmith_trace_url", AsyncMock(return_value=None))
         monkeypatch.setattr(summary, "is_admin", lambda email, *, login: email == "admin@test")
         yield api

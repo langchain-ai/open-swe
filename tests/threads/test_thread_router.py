@@ -168,8 +168,13 @@ class _Harness:
             ),
         )
 
+        # Whether MDA lacks the thread, as when it swept it or never got it.
+        self.lost_on_mda = False
+
         def mda_reads(request: httpx2.Request) -> httpx2.Response:
             self.read.append((request.method, request.url.path))
+            if self.lost_on_mda:
+                return httpx2.Response(404, json={"detail": "Thread not found"})
             if (request.method, request.url.path) == ("GET", f"/threads/{THREAD}"):
                 return httpx2.Response(200, json={"metadata": {"owner": CHANNEL_OWNER}})
             return httpx2.Response(200, json={})
@@ -382,6 +387,7 @@ async def test_a_read_of_a_thread_mda_wont_make_is_not_found(
 ) -> None:
     harness = _Harness(monkeypatch)
     await index.create(THREAD, runtime="mda", metadata={"owner_login": "ada"})
+    harness.lost_on_mda = True
     request = httpx.Request("POST", "http://mda.test/threads")
     missing = NotFoundError(
         "thread not found", response=httpx.Response(404, request=request), body=None
@@ -393,7 +399,41 @@ async def test_a_read_of_a_thread_mda_wont_make_is_not_found(
     status, body = await harness.request("GET", f"/threads/{THREAD}/runs?limit=1")
 
     assert (status, body) == (404, {"detail": f"Thread {THREAD} not found"})
-    assert harness.read == []
+    assert harness.read == [("GET", f"/threads/{THREAD}/runs")]
+
+
+@pytest.mark.parametrize(
+    ("lost", "remembered"),
+    [
+        (False, True),
+        # As after a restart, before this process has made or seen the thread on MDA.
+        (True, False),
+        # MDA swept a thread this process made there.
+        (True, True),
+    ],
+)
+async def test_a_read_asks_mda_to_make_the_thread_only_once_it_answered_it_lacks_it(
+    monkeypatch: pytest.MonkeyPatch, lost: bool, remembered: bool
+) -> None:
+    harness = _Harness(monkeypatch)
+    await index.create(THREAD, runtime="mda", metadata={"owner_login": "ada"})
+    if not remembered:
+        harness.runtimes.mda_runtime._mda_threads.discard(THREAD)
+    harness.lost_on_mda = lost
+
+    async def make(**_: object) -> dict[str, JsonValue]:
+        harness.lost_on_mda = False
+        return {}
+
+    create = AsyncMock(side_effect=make)
+    sdk = SimpleNamespace(threads=SimpleNamespace(create=create))
+    monkeypatch.setattr(runtimes.MdaRuntime, "sdk", lambda self: sdk)
+
+    status, body = await harness.request("GET", f"/threads/{THREAD}/runs?limit=1")
+
+    assert (status, body) == (200, {})
+    assert harness.read == [("GET", f"/threads/{THREAD}/runs")] * (2 if lost else 1)
+    assert create.await_count == (1 if lost else 0)
 
 
 async def test_a_run_its_thread_may_not_start_is_forbidden(

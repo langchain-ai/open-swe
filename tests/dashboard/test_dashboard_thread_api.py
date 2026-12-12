@@ -20,6 +20,7 @@ from pydantic import JsonValue
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from openswe.agent_api.client import MDA_RUNTIME, RUNTIME_METADATA_KEY
 from openswe.agent_api.connections import ACTING_USER_KEY, SENDER_USER_KEY
 from openswe.dashboard import deps, oauth, profiles
 from openswe.dashboard.settings import (
@@ -49,6 +50,7 @@ from openswe.threads.store import SANDBOX_DELETED
 from openswe.trace_metadata import TRACE_PROJECT_KEY, RunOrigin
 from openswe.users import User
 from openswe.users.models import UserIdentity
+from openswe.utils.tracing import default_trace_project
 from tests.conftest import LangSmithUsers, ThreadStoreOverClient, patch_thread_module
 from tests.support.models import TestModels
 
@@ -1986,15 +1988,17 @@ class _PageCost(NamedTuple):
     statements: int
 
 
-def _count_runtime_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+def _count_runtime_calls(monkeypatch: pytest.MonkeyPatch, *, ran: bool = True) -> list[str]:
     """Every request to an agent runtime, MDA's or this deployment's Agent Server; each
-    thread has one finished run, traced into a routed project."""
+    thread has one finished run, traced into a routed project, or none without ``ran``."""
     calls: list[str] = []
 
     def runs(path: str) -> list[dict[str, JsonValue]] | None:
         parts = path.strip("/").split("/")
         if len(parts) != 3 or parts[0] != "threads" or parts[2] != "runs":
             return None
+        if not ran:
+            return []
         return [
             {
                 "run_id": f"run-{parts[1]}",
@@ -2095,6 +2099,33 @@ async def test_thread_list_calls_the_agent_runtime_the_same_for_any_page_size(
     costs = await _thread_list_costs(monkeypatch)
 
     assert costs[20].runtime_calls == costs[5].runtime_calls
+
+
+@pytest.mark.parametrize("ran", [True, False])
+async def test_thread_list_reads_each_unsettled_threads_runs_once(
+    monkeypatch: pytest.MonkeyPatch, ran: bool
+) -> None:
+    from openswe.utils import langsmith as langsmith_utils
+
+    async def project_url(project: str | None) -> str:
+        return f"https://smith.langchain.com/projects/{project}"
+
+    monkeypatch.setattr(langsmith_utils, "_compose_langsmith_project_url", project_url)
+    threads = _make_threads(5, resolved_before=0)
+    for thread in threads:
+        cast(dict[str, object], thread["metadata"])[RUNTIME_METADATA_KEY] = MDA_RUNTIME
+    await _index_threads(threads)
+    calls = _count_runtime_calls(monkeypatch, ran=ran)
+
+    page = await thread_listing.list_dashboard_threads_page("octocat", email=None, limit=5)
+
+    # The read that says how each thread is doing also names the project its link opens.
+    reads = sorted(call for call in calls if call.startswith("GET "))
+    assert reads == sorted(f"GET /threads/t{index}/runs" for index in range(5))
+    project = "routed-traces" if ran else default_trace_project()
+    assert {item["traceUrl"] for item in page["items"]} == {
+        f"https://smith.langchain.com/projects/{project}/t/t{index}" for index in range(5)
+    }
 
 
 async def test_cold_hierarchy_sidebar_with_settled_workers_makes_no_runtime_calls(
@@ -2228,20 +2259,17 @@ async def test_followup_run_does_not_reuse_previous_runs_stored_trace_project(
             "latest_run_trace_project_run_id": "run-a",
         },
     }
-    client = SimpleNamespace(
-        runs=SimpleNamespace(
-            list=AsyncMock(
-                return_value=[
-                    {
-                        "run_id": "run-b",
-                        "status": "running",
-                        "metadata": {TRACE_PROJECT_KEY: "project-b"},
-                    }
-                ]
-            )
-        ),
-        threads=SimpleNamespace(update=AsyncMock()),
+    run = MdaRun.model_validate(
+        {
+            "run_id": "run-b",
+            "status": "running",
+            "created_at": "2026-12-01T00:00:00Z",
+            "metadata": {TRACE_PROJECT_KEY: "project-b"},
+        }
     )
+    runs = SimpleNamespace(latest_run=AsyncMock(return_value=run))
+    monkeypatch.setattr(RUNTIMES, "runs_on", lambda _runtime: runs)
+    client = SimpleNamespace(threads=SimpleNamespace(update=AsyncMock()))
 
     summaries = await thread_listing._summarize_threads(client, [thread], viewer_login="octocat")
     assert summaries[0]["traceUrl"] == "https://smith.langchain.com/projects/project-b/t/t-followup"
@@ -2486,16 +2514,23 @@ async def test_status_filter_refreshes_threads_missing_run_status(monkeypatch) -
         async def update(self, *, thread_id, metadata):
             return None
 
-    class FakeRuns:
-        async def list(self, thread_id, limit=1):
-            run_list_thread_ids.append(thread_id)
-            return [{"id": f"run-{thread_id}", "status": run_statuses[thread_id]}]
-
     class FakeClient:
         threads = FakeThreads()
-        runs = FakeRuns()
+
+    async def latest_run(thread_id: str) -> MdaRun:
+        run_list_thread_ids.append(thread_id)
+        return MdaRun.model_validate(
+            {
+                "run_id": f"run-{thread_id}",
+                "status": run_statuses[thread_id],
+                "created_at": "2026-12-01T00:00:00Z",
+            }
+        )
 
     patch_thread_module(monkeypatch, "langgraph_client", lambda: FakeClient())
+    monkeypatch.setattr(
+        RUNTIMES, "runs_on", lambda _runtime: SimpleNamespace(latest_run=latest_run)
+    )
 
     result = await thread_listing.list_dashboard_threads_page(
         "octocat", email=None, limit=25, offset=0, status="finished"
@@ -2525,16 +2560,23 @@ async def test_running_filter_reads_only_threads_that_can_run(monkeypatch) -> No
         async def update(self, *, thread_id, metadata):
             return None
 
-    class FakeRuns:
-        async def list(self, thread_id, limit=1):
-            run_list_thread_ids.append(thread_id)
-            return [{"id": f"run-{thread_id}", "status": "running"}]
-
     class FakeClient:
         threads = FakeThreads()
-        runs = FakeRuns()
+
+    async def latest_run(thread_id: str) -> MdaRun:
+        run_list_thread_ids.append(thread_id)
+        return MdaRun.model_validate(
+            {
+                "run_id": f"run-{thread_id}",
+                "status": "running",
+                "created_at": "2026-12-01T00:00:00Z",
+            }
+        )
 
     patch_thread_module(monkeypatch, "langgraph_client", lambda: FakeClient())
+    monkeypatch.setattr(
+        RUNTIMES, "runs_on", lambda _runtime: SimpleNamespace(latest_run=latest_run)
+    )
 
     result = await thread_listing.list_dashboard_threads_page(
         "octocat", email=None, include_all=True, status="running"

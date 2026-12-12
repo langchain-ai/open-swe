@@ -44,6 +44,7 @@ from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from openswe.agent_api.asgi import (
+    NotFoundHeld,
     StatusRecorder,
     forward,
     json_body,
@@ -566,10 +567,10 @@ class ThreadRouter:
             if write is None:
                 return
             mda = RUNTIMES.mda_runtime
-            # The channel created its threads there; the backend's own may need it.
-            if channel_of(thread.metadata) is None and not await _ensure_remote_thread(
-                send, thread_id
-            ):
+            # The channel created its threads there; the backend's own may need it, but a
+            # read asks MDA to make it only once MDA has answered that it lacks it.
+            made_by_backend = channel_of(thread.metadata) is None
+            if not reads and made_by_backend and not await _ensure_remote_thread(send, thread_id):
                 return
             if not reads:
                 http = mda.http
@@ -578,6 +579,15 @@ class ThreadRouter:
             else:
                 http = mda.read_http
             async with http:
+                if reads and made_by_backend:
+                    held = NotFoundHeld(send)
+                    await forward(http, scope, held, body, headers=write.headers)
+                    if not held.not_found:
+                        return
+                    # MDA may have swept a thread this process remembers making there.
+                    mda.forget_thread(thread_id)
+                    if not await _ensure_remote_thread(send, thread_id):
+                        return
                 await forward(http, scope, send, body, headers=write.headers)
             return
         if thread is not None:
