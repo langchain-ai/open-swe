@@ -5,7 +5,7 @@ Only authorized admin threads can discover events globally across repositories a
 Counts and the newest payload shapes use the same repository and visibility scope.
 Event visibility is enforced per item: public by default, private only in its user’s private thread, and admin-only only in an authorized admin thread.
 
-Admin threads also see `robin` events for Robin-generated activity, such as `task.suggested`.
+Admin threads also see `robin` events for Robin-generated activity.
 Track global image builds with `background_task`; use the observed event catalog rather than assuming a refresh event is published.
 
 Admin threads also see `reviewer` events: `run.started`, `run.completed`, `run.failed`, `run.canceled`, `finding.created`, `finding.updated`, `review.published`, and `review.publish_failed`.

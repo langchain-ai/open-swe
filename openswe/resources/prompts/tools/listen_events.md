@@ -20,7 +20,7 @@ Every subscription requires a bounded timeout that wakes this thread even if eve
 
 Args:
 - action: `subscribe` creates a subscription and returns its `subscription_id`; `list` shows this thread's outstanding subscriptions, each with `trigger_count` (events matched) and `last_triggered_at`; `cancel` removes the one named by `subscription_id`.
-- sources: `github` and/or `slack`; admin threads may also name `robin` for Robin-generated events such as `task.suggested`, or `human_review` for review requests, assignment, notifications, and deadlines; `reviewer` covers automated review runs, findings, and publication outcomes.
+- sources: `github` and/or `slack`; admin threads may also name `robin` for Robin-generated events, or `human_review` for review requests, assignment, notifications, and deadlines; `reviewer` covers automated review runs, findings, and publication outcomes.
   Empty excludes admin-only sources (`robin`, `human_review`, `reviewer`), which must be named.
 - repo: A GitHub repository (`owner/name`); only its events match.
 - pr_url: A GitHub pull request URL; only that pull request's events match (reviews, comments, pushes, CI).

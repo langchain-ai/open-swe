@@ -52,7 +52,6 @@ from openswe.tools.plan_walkthrough import (
     walkthrough_split_hunks,
 )
 from openswe.tools.record_human_input import record_human_input
-from openswe.tools.suggest_task import suggest_task
 from openswe.ui_invalidations import Topic
 from openswe.walkthrough.checkout import CheckoutError, CheckoutRateLimited, PinnedCheckout
 from openswe.walkthrough.planner import PlannerUnavailableError, PlanWorkspace
@@ -309,7 +308,6 @@ def scout_tools() -> list[BaseTool]:
             walkthrough_split_hunks,
             walkthrough_move_to_other,
             record_human_input,
-            suggest_task,
         ]
     )
 

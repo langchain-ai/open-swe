@@ -104,7 +104,6 @@ from openswe.tools import (
     publish_review,
     reply_to_finding_thread,
     resolve_finding_thread,
-    suggest_task,
     update_finding,
 )
 from openswe.tools.review_apps import ReviewAppTools
@@ -1147,13 +1146,12 @@ async def resolve_reviewer_models(cfg: RunConfig) -> ReviewerModels:
 
 # A run for a newly deployed preview does only the apps' work (``reviewer_event``
 # ``"preview_ready"``): it can add and publish findings that work turns up, but gets nothing
-# that changes the review's existing findings, replies on the pull request or suggests tasks.
+# that changes the review's existing findings or replies on the pull request.
 PREVIEW_READY_EXCLUDED_TOOLS: Final = frozenset(
     {
         "update_finding",
         "resolve_finding_thread",
         "reply_to_finding_thread",
-        "suggest_task",
     }
 )
 
@@ -1171,7 +1169,6 @@ def reviewer_tools() -> list[BaseTool]:
             reply_to_finding_thread,
             fetch_url,
             http_request,
-            suggest_task,
         ]
     )
 

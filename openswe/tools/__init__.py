@@ -100,7 +100,6 @@ _TOOL_MODULES = {
     "slack_search": "openswe.slack.tools.search",
     "slack_breakout_thread": "openswe.slack.tools.start_new_thread",
     "submit_thread_feedback": ".submit_thread_feedback",
-    "suggest_task": ".suggest_task",
     "trigger_automation": ".automations",
     "update_automation": ".automations",
     "update_finding": ".update_finding",
@@ -205,7 +204,6 @@ __all__ = [
     "slack_search",
     "slack_breakout_thread",
     "submit_thread_feedback",
-    "suggest_task",
     "trigger_automation",
     "update_automation",
     "update_finding",
@@ -307,7 +305,6 @@ if TYPE_CHECKING:
     from openswe.tools.settings import patch_settings, read_settings
     from openswe.tools.snapshotctl import snapshotctl
     from openswe.tools.submit_thread_feedback import submit_thread_feedback
-    from openswe.tools.suggest_task import suggest_task
     from openswe.tools.switch_to_performance_model import switch_to_performance_model
     from openswe.tools.threads import (
         get_thread,
