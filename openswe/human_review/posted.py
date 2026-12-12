@@ -1,13 +1,19 @@
 """Watch pull requests people post in any Slack channel the bot listens in."""
 
 import logging
+import re
 
 from sqlalchemy.exc import IntegrityError
 
 from openswe.github.http import GitHubAppUnavailable
 from openswe.github.pull_request_status import PullRequestClient
 from openswe.human_review.requests import HumanReviewRequest
-from openswe.human_review.standard import record_pull_request, settle
+from openswe.human_review.standard import (
+    ReviewChannelUnknownError,
+    in_review_channel,
+    record_pull_request,
+    settle,
+)
 from openswe.human_review.supplementary import SupplementaryReviews
 from openswe.slack.client import GitHubPrRef
 from openswe.slack.pr_links import linked_pull_requests
@@ -15,6 +21,7 @@ from openswe.users import User
 from openswe.utils.preview import skip_on_preview
 
 logger = logging.getLogger(__name__)
+_SLACK_LINK = re.compile(r"<https?://[^\s|<>]+(?:\|[^<>\n]*)?>|https?://[^\s<>]+", re.I)
 
 
 async def watch_post(channel_id: str, message_ts: str, slack_user_id: str, text: str) -> None:
@@ -27,10 +34,15 @@ async def watch_post(channel_id: str, message_ts: str, slack_user_id: str, text:
     user = await User.for_identity("slack", slack_user_id)
     if user is None:
         return
+    links_only = not _SLACK_LINK.sub("", text).strip() and all(
+        linked_pull_requests(match.group()) for match in _SLACK_LINK.finditer(text)
+    )
     requests: list[HumanReviewRequest] = []
     for ref in refs:
         if (
-            request := await _watch_pull_request(channel_id, message_ts, user, ref, refs)
+            request := await _watch_pull_request(
+                channel_id, message_ts, user, ref, refs, links_only=links_only
+            )
         ) is not None:
             requests.append(request)
     if not requests:
@@ -50,6 +62,8 @@ async def _watch_pull_request(
     user: User,
     pr_ref: GitHubPrRef,
     refs: list[GitHubPrRef],
+    *,
+    links_only: bool,
 ) -> HumanReviewRequest | None:
     extra = {
         "pr_repo_full_name": f"{pr_ref.owner}/{pr_ref.repo}",
@@ -62,7 +76,12 @@ async def _watch_pull_request(
         return
     try:
         async with PullRequestClient.as_app(pr_ref.owner, pr_ref.repo, pr_ref.number) as pull:
+            if not links_only and not await in_review_channel(pull.repo, channel_id):
+                return
             recorded = await record_pull_request(pull)
+    except ReviewChannelUnknownError:
+        logger.warning("Could not verify a Slack review channel", extra=extra, exc_info=True)
+        return
     except GitHubAppUnavailable:
         logger.info("Posted pull request is outside the GitHub App's reach", extra=extra)
         return

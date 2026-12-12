@@ -1489,15 +1489,23 @@ async def test_review_author_allowlist_requires_valid_default_branch_settings(
     )
 
 
-@pytest.mark.usefixtures("registry_db")
+@pytest.mark.usefixtures("registry_db", "slack_api")
 @pytest.mark.parametrize(
-    ("default", "override", "expected"),
-    [(True, None, True), (False, None, False), (True, False, False), (False, True, True)],
+    ("default", "override", "expected", "watched_post"),
+    [
+        (True, None, True, ""),
+        (False, None, False, ""),
+        (True, False, False, ""),
+        (False, True, True, ""),
+        (False, True, True, "replace"),
+        (False, True, True, "restore"),
+    ],
 )
 async def test_review_request_snapshots_merge_mode_and_preserves_it_on_reuse(
     default: bool,
     override: bool | None,
     expected: bool,
+    watched_post: str,
 ) -> None:
     from openswe.dashboard.settings import Settings
     from openswe.human_review import standard
@@ -1507,6 +1515,28 @@ async def test_review_request_snapshots_merge_mode_and_preserves_it_on_reuse(
 
     pr = await PullRequest(owner="lc", repo="repo", number=7, author="ada").save()
     pr = await pr.link_thread("implementation")
+    watched = None
+    if watched_post:
+        watched = await HumanReviewRequest(
+            pull_request_id=pr.id,
+            head_sha="abc",
+            kind="posted",
+            slack_channel_id="C2",
+            slack_message_ts="2.0",
+            auto_merge=False,
+            run_config={
+                "posted_pr_urls": [pr.url],
+                "supplementary_reviews": {
+                    "design": {
+                        "assessment_requested": True,
+                        "reason": "New navigation",
+                        "github_login": "grace",
+                        "github_requested": True,
+                        "slack_notified": True,
+                    }
+                },
+            },
+        ).save()
     details = MagicMock(head_sha="abc", body="Fix")
     ref = GitHubPrRef(owner="lc", repo="repo", number=7, url=pr.url)
     with (
@@ -1520,7 +1550,9 @@ async def test_review_request_snapshots_merge_mode_and_preserves_it_on_reuse(
             AsyncMock(return_value=Settings({"human_review_auto_merge_enabled": default})),
         ),
         patch.object(standard, "_assignment_minutes", AsyncMock(return_value=120)),
-        patch.object(standard, "_schedule", AsyncMock(return_value=True)) as schedule,
+        patch.object(
+            standard, "_schedule", AsyncMock(return_value=watched_post != "restore")
+        ) as schedule,
         patch.object(HumanReviewRequest, "permalink", AsyncMock(return_value="")),
         patch.object(ReviewCard, "post_standard", AsyncMock(return_value="1.0")),
         patch.object(
@@ -1532,9 +1564,20 @@ async def test_review_request_snapshots_merge_mode_and_preserves_it_on_reuse(
         result = await standard._request_review(
             ref, MagicMock(), Origin(), channel="", inline_summary="Fix", auto_merge=override
         )
-        assert result.success and result.auto_merge is expected
         request = await HumanReviewRequest.active_for("lc", "repo", 7)
+        if watched_post == "restore":
+            assert not result.success
+            assert watched is not None and request is not None and request.id == watched.id
+            return
+        assert result.success and not result.reused and result.auto_merge is expected
         assert request is not None and request.auto_merge is expected
+        assert request.kind == "standard" and request.slack_message_ts == "1.0"
+        if watched is not None:
+            retired = await HumanReviewRequest.get(watched.id)
+            assert retired is not None and retired.state == "superseded"
+            assert request.run_config == {
+                "supplementary_reviews": watched.run_config["supplementary_reviews"]
+            }
         assert request.pull_request.thread_ids == ["implementation"]
         async with HumanReviewRequest.locked(request.id) as (_, locked):
             assert locked is not None
@@ -1555,14 +1598,15 @@ async def test_review_request_snapshots_merge_mode_and_preserves_it_on_reuse(
 
 @pytest.mark.parametrize("trigger", ["event", "deadline"])
 @pytest.mark.parametrize(
-    ("auto_merge", "pending", "activity", "design_only"),
+    ("auto_merge", "pending", "activity", "design_only", "published"),
     [
-        (False, False, "idle", False),
-        (False, True, "idle", False),
-        (True, True, "idle", False),
-        (True, False, "idle", True),
+        (False, False, "idle", False, True),
+        (False, True, "idle", False, True),
+        (True, True, "idle", False, True),
+        (True, False, "idle", True, True),
+        (True, False, "idle", False, False),
         *[
-            (True, False, status, False)
+            (True, False, status, False, True)
             for status in ("idle", "busy", "pending", "running", "unknown", "unavailable")
         ],
     ],
@@ -1575,6 +1619,7 @@ async def test_only_auto_merge_requests_merge_when_approved(
     auto_merge: bool,
     pending: bool,
     activity: str,
+    published: bool,
     github_app: AsyncMock,
 ) -> None:
     from openswe.expedited_review.readiness import Readiness
@@ -1606,6 +1651,7 @@ async def test_only_auto_merge_requests_merge_when_approved(
     )
     request.pull_request = pr
     request.thread_id = "review-request"
+    request.slack_message_ts = "1.0" if published else ""
     request.created_at = datetime.now(UTC) - timedelta(hours=3)
     if design_only:
         request.run_config = {"supplementary_reviews": {"design": {"github_login": "grace"}}}
@@ -1665,7 +1711,7 @@ async def test_only_auto_merge_requests_merge_when_approved(
         else:
             await standard.settle_pull_request("lc", "repo", 7)
         held = auto_merge and activity != "idle"
-        assert merge.await_count == int(auto_merge and not held and not design_only)
+        assert merge.await_count == int(published and auto_merge and not held and not design_only)
         if merge.await_args is not None:
             assert merge.await_args.args[1] == "def"
         # The settle reads the reviews once, inside the readiness check.

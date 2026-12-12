@@ -102,17 +102,29 @@ def review(monkeypatch: pytest.MonkeyPatch) -> HumanReviewRequest:
 
 
 @pytest.mark.parametrize(
-    "path,assess",
+    "path,state,schedules",
     [
-        ("smith-frontend/src/pages/NewFlow.tsx", True),
-        ("smith-frontend/src/pages/NewFlow.test.tsx", False),
-        ("smith-frontend/src/__tests__/ManyScreens.tsx", False),
-        ("smith-frontend/package.json", False),
+        ("smith-frontend/src/pages/NewFlow.tsx", {}, True),
+        ("smith-frontend/src/pages/NewFlow.test.tsx", {}, False),
+        ("smith-frontend/src/__tests__/ManyScreens.tsx", {}, False),
+        ("smith-frontend/package.json", {}, False),
+        ("smith-frontend/src/pages/NewFlow.tsx", {"assessment_requested": True}, False),
+        (
+            "smith-frontend/src/pages/NewFlow.tsx",
+            {"assessment_requested": True, "reason": "New navigation", "github_requested": True},
+            True,
+        ),
+        (
+            "smith-frontend/src/pages/NewFlow.tsx",
+            {"reason": "New navigation", "github_requested": True, "slack_notified": True},
+            False,
+        ),
     ],
 )
-async def test_only_configured_paths_schedule_an_assessment(
-    review: HumanReviewRequest, path: str, assess: bool
+async def test_start_schedules_only_unfinished_reviews_for_matching_paths(
+    review: HumanReviewRequest, path: str, state: dict[str, object], schedules: bool
 ) -> None:
+    review.run_config = _stored(**state)
     engineer = _user("engineer")
     participant = HumanReviewParticipant(user_id=engineer.id, decision="review")
     participant.user = engineer
@@ -122,7 +134,7 @@ async def test_only_configured_paths_schedule_an_assessment(
         patch.object(deadlines.queue, "schedule", AsyncMock()) as schedule,
     ):
         await SupplementaryReviews(review).start(MagicMock())
-    assert bool(schedule.await_count) is assess
+    assert bool(schedule.await_count) is schedules
     assert review.participants == [participant]
 
 

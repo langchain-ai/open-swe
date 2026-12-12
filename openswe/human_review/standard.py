@@ -62,6 +62,7 @@ from openswe.human_review.requests import (
     AUTO_ASSIGN_ASKED,
     HumanReviewParticipant,
     HumanReviewRequest,
+    PostedReviewChangedError,
 )
 from openswe.human_review.settling import SETTLED_KINDS, SettleTarget
 from openswe.human_review.supplementary import (
@@ -475,7 +476,15 @@ async def _request_review(
         return _failure("Pass supplementary_review and supplementary_review_reason together.")
     # An open card stays correctable whatever has happened to the pull request since.
     active = await HumanReviewRequest.active_for(pr_ref.owner, pr_ref.repo, pr_ref.number)
-    if active is not None:
+    # A supplementary-only request adds to the post rather than opening a standard card.
+    displaced = (
+        active
+        if active is not None
+        and active.kind == "posted"
+        and (inline_summary or not supplementary_review)
+        else None
+    )
+    if active is not None and displaced is None:
         result = await _existing(active, auto_merge)
         if not result.success:
             return result
@@ -569,13 +578,15 @@ async def _request_review(
             else auto_merge
         )
         with apm_span("human_review.save_request", span_tags):
-            request = await request.save()
-    except IntegrityError:
-        # A concurrent request opened one first; the partial unique index allows only one.
+            request = await request.save(replacing_posted=displaced)
+    except (IntegrityError, PostedReviewChangedError) as exc:
+        # A concurrent request can take the unique slot while this one validates the PR.
         winner = await HumanReviewRequest.active_for(pr_ref.owner, pr_ref.repo, pr_ref.number)
-        if winner is None:
-            raise
-        return await _existing(winner, auto_merge, target.id if channel.strip() else "")
+        if winner is not None and winner.kind != "posted":
+            return await _existing(winner, auto_merge, target.id if channel.strip() else "")
+        if winner is not None or isinstance(exc, PostedReviewChangedError):
+            return _failure("The pull request's review request changed meanwhile. Try again.")
+        raise
     # Without its deadlines a request could wait forever on a reviewer who never approves.
     with apm_span("human_review.schedule_deadlines", span_tags):
         deadlines = [
@@ -588,23 +599,28 @@ async def _request_review(
         # Independent; one left behind by a discarded request finds it gone and does nothing.
         scheduled = all(await asyncio.gather(*deadlines))
     if not scheduled:
-        await _discard(request.id)
+        await _discard(request.id, displaced)
         return _failure("Robin could not schedule the review request's deadlines. Try again.")
     try:
         with apm_span("human_review.post_card", span_tags):
             message_ts = await ReviewCard(request).post_standard()
     except SlackRequestError as exc:
-        await _discard(request.id)
+        await _discard(request.id, displaced)
         return _failure(
             f"Could not post in #{target.name or target.id}: {exc.code}. "
             "For a private channel, invite the bot first."
         )
     except BaseException:
-        await _discard(request.id)
+        await _discard(request.id, displaced)
         raise
     request.slack_message_ts = message_ts
     with apm_span("human_review.save_request", span_tags):
         request = await request.save()
+    if request.auto_merge:
+        await SettleTarget.queue(pr_ref.owner, pr_ref.repo, pr_ref.number)
+    if displaced is not None:
+        await ReviewCard(displaced).update_blocked_reactions()
+        await ReviewPicks(displaced).release("a standard review replaced the watched post")
     if not in_thread and origin.slack_channel_id and origin.slack_thread_ts:
         with apm_span("human_review.point_to_card", span_tags):
             await _point_to_card(request, origin, target)
@@ -634,10 +650,18 @@ async def _request_review(
     )
 
 
-async def _discard(request_id: UUID) -> None:
+async def _discard(request_id: UUID, displaced: HumanReviewRequest | None) -> None:
     async with HumanReviewRequest.locked(request_id) as (session, row):
         if row is not None:
             await session.delete(row)
+    if displaced is not None:
+        try:
+            await ReviewCard(displaced).reopen()
+        except IntegrityError:
+            logger.info(
+                "Another review request opened before the watched post could be restored",
+                extra={"request_id": str(displaced.id)},
+            )
 
 
 async def _request_github_review(request: HumanReviewRequest, login: str) -> bool:
@@ -1291,7 +1315,7 @@ async def _settle(request: HumanReviewRequest, pull: PullRequestClient) -> bool:
         await ReviewCard(await _set_detail(request, waiting)).refresh()
         return True
     async with HumanReviewRequest.locked(request.id) as (_, row):
-        if row is None or row.state != "open":
+        if row is None or row.state != "open" or not row.slack_message_ts:
             return True
         result = None
         hold = None

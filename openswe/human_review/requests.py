@@ -59,6 +59,11 @@ from openswe.users import User
 from openswe.utils.json_types import JsonObject
 from openswe.webhooks.event_log import EventLog, EventRefs
 
+
+class PostedReviewChangedError(Exception):
+    """The watched Slack post stopped being the active request before replacement."""
+
+
 RequestKind = Literal["expedited", "standard", "posted"]
 RequestState = Literal["open", "merged", "rejected", "superseded", "cancelled"]
 # ``approve`` and ``reject`` are Slack votes on an expedited card; ``review`` is a
@@ -778,12 +783,37 @@ class HumanReviewRequest(Base):
             session, key=PullRequestKey.of(pr.owner, pr.repo, pr.number)
         )
 
-    async def save(self) -> Self:
+    async def save(self, *, replacing_posted: Self | None = None) -> Self:
         cls = type(self)
         # A request never stored has nothing to compare against, so skip reading it back.
         previous = None if inspect(self).transient else await cls.get(self.id)
         before = previous.event_state() if previous is not None else None
+        displaced = None
+        displaced_before = None
         async with postgres.session() as session:
+            if replacing_posted is not None:
+                displaced = await session.scalar(
+                    select(cls)
+                    .options(selectinload(cls.participants))
+                    .where(
+                        cls.id == replacing_posted.id,
+                        cls.pull_request_id == self.pull_request_id,
+                        cls.kind == "posted",
+                        cls.state == "open",
+                    )
+                    .with_for_update(of=cls)
+                )
+                if displaced is None:
+                    raise PostedReviewChangedError
+                if SUPPLEMENTARY_REVIEWS_KEY in displaced.run_config:
+                    self.run_config = {
+                        **self.run_config,
+                        SUPPLEMENTARY_REVIEWS_KEY: displaced.run_config[SUPPLEMENTARY_REVIEWS_KEY],
+                    }
+                displaced_before = displaced.event_state()
+                displaced.state = "superseded"
+                displaced.detail = "replaced by a standard review"
+                await session.flush()  # Free the unique open-request slot before inserting.
             session.add(self)
             await session.flush()
             stored = await session.scalar(
@@ -795,6 +825,9 @@ class HumanReviewRequest(Base):
                 await stored.invalidate(session)
         if stored is None:
             raise RuntimeError(f"human review request {self.id} vanished during save")
+        if displaced is not None and displaced_before is not None:
+            displaced.pull_request = stored.pull_request
+            await displaced.log_changes(displaced_before)
         if before is None:
             await stored.log_event("request.created", snapshot=stored.event_state())
         else:

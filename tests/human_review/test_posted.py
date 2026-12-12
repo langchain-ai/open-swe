@@ -263,6 +263,43 @@ async def test_multiple_prs_clear_approval_reactions_but_keep_blockers(
     assert "pr-queued" not in reactions and "merged" in reactions
 
 
+@pytest.mark.parametrize(
+    ("text", "review_channel", "watched"),
+    [
+        ("We’re profiling first ({link}), and I’ll follow up here.", False, False),
+        ("Please review {link} when you have time.", True, True),
+        ("{link}", False, True),
+    ],
+)
+async def test_watching_a_post_requires_review_context(
+    registry_db: None,
+    monkeypatch: pytest.MonkeyPatch,
+    github_app: AsyncMock,
+    text: str,
+    review_channel: bool,
+    watched: bool,
+) -> None:
+    user = User()
+    async with postgres.session() as session:
+        session.add(user)
+    pr = await PullRequest(owner="lc", repo="repo", number=7).save()
+    details = PullRequestPayload.model_validate({"state": "open", "head": {"sha": "abc"}})
+    monkeypatch.setattr(User, "for_identity", AsyncMock(return_value=user))
+    monkeypatch.setattr(User, "for_login", AsyncMock(return_value=user))
+    monkeypatch.setattr(posted, "in_review_channel", AsyncMock(return_value=review_channel))
+    monkeypatch.setattr(posted, "record_pull_request", AsyncMock(return_value=(pr, details)))
+    monkeypatch.setattr(posted.SupplementaryReviews, "start", AsyncMock())
+    monkeypatch.setattr(posted, "settle", AsyncMock())
+
+    await posted.watch_post("C1", "1.0", "U1", text.format(link=f"<{pr.url}|#7>"))
+
+    active = await HumanReviewRequest.active_for("lc", "repo", 7)
+    if watched:
+        assert active is not None and active.kind == "posted"
+    else:
+        assert active is None
+
+
 @pytest.mark.parametrize("skip", ["external_author", "already_watched"])
 async def test_skipped_links_do_not_block_registered_posts_positive_reactions(
     registry_db: None, monkeypatch: pytest.MonkeyPatch, github_app: AsyncMock, skip: str

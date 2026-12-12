@@ -125,12 +125,15 @@ class SupplementaryReview:
         """Queue the assessment, or record an agent's reason that the review is needed."""
         if self.request.state != "open":
             return
-        if not reason and self.state.assessment_requested:
-            return
         async with HumanReviewRequest.locked(self.request.id) as (_, row):
             if row is None or row.state != "open":
                 return
             state = self.state_of(row)
+            if not reason and (
+                (state.assessment_requested and not state.reason)
+                or (state.github_requested and (state.slack_notified or state.dm_notified))
+            ):
+                return
             if reason and not state.reason:
                 state.reason = " ".join(reason.split())[:320]
                 state.area = area
