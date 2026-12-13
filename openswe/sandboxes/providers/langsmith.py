@@ -84,6 +84,9 @@ _KILL_TIMEOUT_SECONDS = 5.0
 _START_TIMEOUT_SECONDS = 10.0
 # The most entries the sandbox file API returns for one listing.
 _LS_MAX_ENTRIES = 1000
+# A file API listing answers in well under a second, but the odd one stalls connecting
+# or in the guest for minutes; the listing command answers those instead.
+_FILE_API_LS_TIMEOUT_SECONDS = 5.0
 # Above this, a file API read would pull the whole file into the worker to return
 # one page; the base class's read script pages inside the sandbox instead.
 _FILE_API_READ_MAX_BYTES = 2 * 1024 * 1024
@@ -813,12 +816,19 @@ class TimeoutLangSmithSandbox(LangSmithSandbox):
         """List through the sandbox file API, keeping the listing command for its edge cases.
 
         The file API caps a listing and answers a file path with no entries, so a
-        capped, empty or failed listing is redone by the base class's command.
+        capped, empty, failed or stalled listing is redone by the base class's command.
         """
         try:
-            listing = await self._aget_sandbox().ls(path, limit=_LS_MAX_ENTRIES)
+            async with asyncio.timeout(_FILE_API_LS_TIMEOUT_SECONDS):
+                listing = await self._aget_sandbox().ls(path, limit=_LS_MAX_ENTRIES)
         except ResourceNotFoundError:
             return LsResult(error=f"Path '{path}': path_not_found")
+        except TimeoutError:
+            logger.warning(
+                "Sandbox file API listing stalled; using the listing command",
+                extra={"timeout_seconds": _FILE_API_LS_TIMEOUT_SECONDS},
+            )
+            return await super().als(path)
         except SandboxClientError:
             logger.debug(
                 "Sandbox file API listing failed; using the listing command", exc_info=True
