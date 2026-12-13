@@ -96,7 +96,9 @@ def test_image_stamp_and_dashboard_provenance(
     if dashboard_kind == "replaced":
         stamp.write_text(json.dumps({"built_at": "2026-09-23T00:00:00Z"}))
     info = build_info()
-    assert before <= datetime.fromisoformat(info["backend"]["built_at"]) <= datetime.now(UTC)
+    built_at = datetime.fromisoformat(info["backend"]["built_at"])
+    assert built_at.tzinfo is not None
+    assert before <= built_at <= datetime.now(UTC)
     assert info["backend"]["commit"] == (source_commit or "platform-sha")
     assert info["dashboard"]["commit"] == (
         (source_commit or "platform-sha") if dashboard_kind == "bundled" else None

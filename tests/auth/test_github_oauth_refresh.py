@@ -22,6 +22,7 @@ def test_expires_at_from_github_response() -> None:
     expires = expires_at_from_github_response(data, field="expires_in")
     assert expires is not None
     exp = datetime.fromisoformat(expires)
+    assert exp.tzinfo is not None
     assert exp > datetime.now(UTC)
 
 

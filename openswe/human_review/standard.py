@@ -1052,8 +1052,7 @@ class ReviewStatus(BaseModel):
         now = datetime.now(UTC)
         picks: list[PendingPick] = []
         for pick in request.picks:
-            snoozed = request.run_config.get(f"review_snoozed:{pick.user_id}")
-            until = datetime.fromisoformat(snoozed) if isinstance(snoozed, str) else None
+            until = request.snoozed_until(pick.user_id)
             picks.append(
                 PendingPick(
                     github_login=pick.github_login,
@@ -1808,8 +1807,8 @@ async def expire_picks(request: HumanReviewRequest, *, due_at: datetime | None =
     timing = AutoAssignTiming(due_at=due_at or now, trigger="deadline")
     stale: list[HumanReviewParticipant] = []
     for pick in request.picks:
-        snoozed = request.run_config.get(f"review_snoozed:{pick.user_id}")
-        if isinstance(snoozed, str) and (until := datetime.fromisoformat(snoozed)) > now:
+        until = request.snoozed_until(pick.user_id)
+        if until is not None and until > now:
             await _schedule(request, "pick_expiry", until - now)
             continue
         if pick.joined_at is None or now - pick.joined_at >= wait:
@@ -1961,10 +1960,12 @@ async def run_deadline(
     if step.startswith("snooze:"):
         user_id = UUID(step.removeprefix("snooze:"))
         participant = request.participant(user_id)
-        snoozed = request.run_config.get(f"review_snoozed:{user_id}")
-        if participant is None or participant.decision != "picked" or not isinstance(snoozed, str):
+        if participant is None or participant.decision != "picked":
             return {"status": "inactive"}
-        remaining = datetime.fromisoformat(snoozed) - datetime.now(UTC)
+        until = request.snoozed_until(user_id)
+        if until is None:
+            return {"status": "inactive"}
+        remaining = until - datetime.now(UTC)
         if remaining > timedelta(0):
             await _schedule(request, step, remaining)
             return {"status": "snoozed"}

@@ -228,6 +228,15 @@ class HumanReviewRequest(Base):
         """People Open SWE asked to review who have not accepted yet."""
         return [p for p in self.participants if p.decision == "picked"]
 
+    def snoozed_until(self, user_id: UUID) -> datetime | None:
+        value = self.run_config.get(f"review_snoozed:{user_id}")
+        if not isinstance(value, str):
+            return None
+        until = datetime.fromisoformat(value)
+        if until.tzinfo is None:
+            raise ValueError("Review snooze deadline must include a timezone")
+        return until
+
     @property
     def auto_assign_asked(self) -> bool:
         """Someone asked Open SWE to find this request a reviewer."""

@@ -142,11 +142,9 @@ async def test_the_bot_starts_a_system_thread_with_no_person_on_it(machine: _Fak
     built = request.built_from(enriched)
     run_metadata = built.metadata
     assert run_metadata["invocation_started_at"] == configurable["invocation_started_at"]
-    assert (
-        started
-        <= datetime.fromisoformat(configurable["invocation_started_at"])
-        <= datetime.now(UTC)
-    )
+    invocation_started_at = datetime.fromisoformat(configurable["invocation_started_at"])
+    assert invocation_started_at.tzinfo is not None
+    assert started <= invocation_started_at <= datetime.now(UTC)
     assert MdaRuntime.run_body("thread-1", built, write=ChannelWrite())["metadata"] == run_metadata
     assert run_metadata.items() >= tags.items()
     assert not reserved.keys() & run_metadata.keys()

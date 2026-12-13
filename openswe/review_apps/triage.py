@@ -100,7 +100,10 @@ class AppTriage:
                 REVIEW_TRIAGE, scope, self.key, found.model_dump(mode="json"), by=None
             )
             return found
-        abandoned = datetime.fromisoformat(found.created_at) + self.CLAIM
+        created_at = datetime.fromisoformat(found.created_at)
+        if created_at.tzinfo is None:
+            raise ValueError("Triage timestamp must include a timezone")
+        abandoned = created_at + self.CLAIM
         while found.verdict == "pending":
             if datetime.now(UTC) >= abandoned:
                 return None

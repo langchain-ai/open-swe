@@ -66,6 +66,7 @@ async def test_report_distinguishes_capture_delivery_period_and_suppression(
     assert report["cohorts"] == []
     assert report["data_source"] == "event_projections"
     processed_at = datetime.fromisoformat(report["last_processed_at"])
+    assert processed_at.tzinfo is not None
     assert before_delivery <= processed_at <= datetime.now(UTC)
     assert not report["has_pending_events"]
     assert not report["has_failed_events"]

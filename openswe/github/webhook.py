@@ -1446,8 +1446,13 @@ class PreviewReady:
                 extra={"repository": f"{owner}/{repo}", "pr_number": number},
                 exc_info=True,
             )
+        if not again:
+            return
+        expires_at = datetime.fromisoformat(deadline)
+        if expires_at.tzinfo is None:
+            raise ValueError("Preview deadline must include a timezone")
         due = datetime.now(UTC) + cls.LOOK
-        if again and due < datetime.fromisoformat(deadline):
+        if due < expires_at:
             await queue.schedule(cls.RECONCILE, job.payload, due_at=due, key=job.key)
 
     @staticmethod

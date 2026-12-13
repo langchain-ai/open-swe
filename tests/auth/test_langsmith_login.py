@@ -579,11 +579,9 @@ async def test_desktop_login_is_independent_and_pkce_bound(langsmith_client) -> 
     }
     assert "refresh_token" not in access
     assert server.issued_at is not None
-    assert (
-        datetime.now(UTC)
-        < datetime.fromisoformat(access["expires_at"])
-        <= server.issued_at + timedelta(seconds=3600)
-    )
+    expires_at = datetime.fromisoformat(access["expires_at"])
+    assert expires_at.tzinfo is not None
+    assert datetime.now(UTC) < expires_at <= server.issued_at + timedelta(seconds=3600)
     me = await client.get("/dashboard/api/me")
     assert me.status_code == 200
     assert me.json()["github_login"] is None and me.json()["auth_provider"] == "langsmith"
