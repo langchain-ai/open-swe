@@ -161,6 +161,16 @@ class UserRecords:
             )
             return list(keys)
 
+    async def discard(self, login: str, value: JsonObject, key: str = "") -> bool:
+        """Delete the record only while it still holds ``value``; whether it did."""
+        async with postgres.session() as session:
+            deleted = await session.scalar(
+                delete(UserRecord)
+                .where(self._where(login, key), UserRecord.value == value)
+                .returning(UserRecord.key)
+            )
+            return deleted is not None
+
     async def delete(self, login: str, key: str = "") -> None:
         async with postgres.session() as session:
             await session.execute(delete(UserRecord).where(self._where(login, key)))

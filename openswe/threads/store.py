@@ -101,6 +101,9 @@ _REPLAY_ONLY: Final[Mapping[str, tuple[str, ...]]] = {
 _BACKEND_ONLY_MDA_KEYS: Final[frozenset[str]] = frozenset(
     {
         MDA_TENANT_KEY,
+        "relayed_thread",
+        "user_mount_scope",
+        "user_files_owner",
         "agent_settings",
         "dashboard_started_runs",
         "final_message",

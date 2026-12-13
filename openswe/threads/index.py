@@ -162,8 +162,12 @@ class IndexedThread(BaseModel):
 
     @staticmethod
     def updatable(metadata: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
-        """``metadata`` an update may write: every key but the tenant, set once at creation."""
-        return {key: value for key, value in metadata.items() if key != MDA_TENANT_KEY}
+        """``metadata`` an update may write: except backend-pinned authority fields."""
+        return {
+            key: value
+            for key, value in metadata.items()
+            if key not in {MDA_TENANT_KEY, "relayed_thread", "user_mount_scope", "user_files_owner"}
+        }
 
     async def update_if_current(
         self, metadata: Mapping[str, JsonValue], status: ThreadStatus
@@ -350,7 +354,14 @@ async def create(
     updated_at: datetime | None = None,
 ) -> IndexedThread:
     """Index a thread; with ``do_nothing`` an existing one is returned as it is."""
+    from openswe.sandboxes.user_mount import UserMount
+
     meta = dict(metadata or {})
+    meta.pop("user_mount_scope", None)
+    meta.pop("user_files_owner", None)
+    if runtime == "mda" and created_at is None:
+        if owner := await UserMount.for_new_thread(meta):
+            meta["user_files_owner"] = str(owner)
     external_sandbox_id = (
         meta.get("sandbox_id")
         if meta.get("sandbox_owner") == "external"
@@ -574,6 +585,30 @@ async def update(
         )
         if row is not None and metadata.keys() & {"updated_at_ms", "title", "resolved"}:
             await Topic.THREADS.activity(conn, IndexedThread.from_row(row).metadata)
+    return None if row is None else IndexedThread.from_row(row)
+
+
+@SHARED_READS.forgets
+async def pin_user_mount(thread_id: str, scope: str, sandbox_id: str) -> IndexedThread | None:
+    """Pin one scope before granting access, even when first runs race."""
+    async with transaction() as conn:
+        result = await conn.execute(
+            text(
+                "UPDATE thread_index SET metadata = metadata || CAST(:patch AS jsonb), "
+                "updated_at = clock_timestamp() WHERE thread_id = :thread_id "
+                "AND metadata ->> 'sandbox_id' = :sandbox_id "
+                "AND metadata ->> 'visibility' = 'private' "
+                "AND (NOT (metadata ? 'user_mount_scope') OR metadata ->> 'user_mount_scope' = :scope) "
+                f"RETURNING {_COLUMNS}"
+            ),
+            {
+                "thread_id": thread_id,
+                "sandbox_id": sandbox_id,
+                "scope": scope,
+                "patch": json.dumps({"user_mount_scope": scope}),
+            },
+        )
+        row = result.mappings().first()
     return None if row is None else IndexedThread.from_row(row)
 
 

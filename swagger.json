@@ -6181,6 +6181,18 @@
             ],
             "title": "Experimental Proactivity"
           },
+          "experimental_user_files": {
+            "agent_feature_flag": true,
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experimental User Files"
+          },
           "personal_listening_channel_id": {
             "anyOf": [
               {

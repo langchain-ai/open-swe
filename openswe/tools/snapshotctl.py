@@ -83,8 +83,19 @@ async def publish_execution_image() -> dict[str, object]:
     thread_id = configurable().thread_id
     if not thread_id:
         return {"ok": False, "error": "no thread_id in the current run config"}
-    from openswe.sandboxes.state import get_sandbox_backend, unwrap_sandbox_backend
+    from openswe.sandboxes.state import (
+        get_sandbox_backend,
+        unwrap_sandbox_backend,
+    )
+    from openswe.threads.store import THREADS
 
+    thread = await THREADS.get(thread_id, fresh=True)
+    if (
+        thread is None
+        or thread.metadata.get("sandbox_host_thread_id")
+        or "user_mount_scope" in thread.metadata
+    ):
+        return {"ok": False, "error": "Cannot publish a sandbox with a private user mount"}
     backend = unwrap_sandbox_backend(await get_sandbox_backend(thread_id))
     try:
         run_id = await EXECUTION_IMAGES.publish(str(backend.id))

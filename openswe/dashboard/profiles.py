@@ -126,6 +126,9 @@ class ProfileUpdate(AgentPreferencesPatch):
     experimental_background_callbacks: bool | None = Field(
         default=None, json_schema_extra={"agent_feature_flag": True}
     )
+    experimental_user_files: bool | None = Field(
+        default=None, json_schema_extra={"agent_feature_flag": True}
+    )
     slack_onboarding_dismissed: bool = False
 
 
@@ -185,6 +188,11 @@ async def upsert_profile(
                 update.experimental_background_callbacks
                 if update.experimental_background_callbacks is not None
                 else existing.get("experimental_background_callbacks")
+            ),
+            "experimental_user_files": (
+                update.experimental_user_files
+                if update.experimental_user_files is not None
+                else existing.get("experimental_user_files")
             ),
             "slack_onboarding_dismissed": (
                 update.slack_onboarding_dismissed

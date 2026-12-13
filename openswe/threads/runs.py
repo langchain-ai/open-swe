@@ -1163,6 +1163,8 @@ async def _enrich_run_start_command(
             except ProjectError as exc:
                 raise HTTPException(exc.status_code, str(exc)) from exc
             extra_metadata: dict[str, JsonValue] = {}
+            if relayed_from is not None:
+                extra_metadata["relayed_thread"] = True
             if project is not None:
                 extra_metadata[PROJECT_ID_KEY] = str(project.id)
             if external_sandbox is not None:

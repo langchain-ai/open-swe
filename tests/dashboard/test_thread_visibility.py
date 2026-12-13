@@ -480,6 +480,7 @@ async def test_owner_shares_only_title_and_conversation_text(sharing_store):
     original.metadata.update(
         title="Example",
         sandbox_id="sbx",
+        user_mount_scope="tenant:owner",
         browser_name="browser",
         admin_thread=True,
         source_context={"private": True},
@@ -559,6 +560,7 @@ async def test_owner_shares_only_title_and_conversation_text(sharing_store):
     copy_id = store.THREADS.create.await_args.args[0]
     assert copy_id != original.thread_id
     assert store.THREADS.create.await_args.kwargs["metadata"]["visibility"] == "private"
+    assert "user_mount_scope" not in store.THREADS.create.await_args.kwargs["metadata"]
     handlers.RUNTIMES.mda.seed_messages.assert_awaited_once_with(
         copy_id,
         [

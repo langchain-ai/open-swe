@@ -632,6 +632,15 @@ async def bind_mda_sandbox(
     """
     raw = await get_sandbox_metadata(thread_id)
     metadata = ThreadMetadata.model_validate(raw)
+    if "user_mount_scope" in raw and (
+        metadata.task_id is not None or metadata.sandbox_owner != "mda"
+    ):
+        raise SandboxUnreachableError(
+            thread_id,
+            sandbox_id,
+            "Private mount authority changed",
+            reason="Cannot reuse a mounted sandbox under a different authority.",
+        )
     if metadata.task_id is not None:
         return
     if metadata.sandbox_owner == "external":
@@ -670,6 +679,22 @@ async def bind_mda_sandbox(
         )
     if not (metadata.sandbox_owner == "mda" and sandbox_id in (None, metadata.sandbox_id)):
         await _bind_mda_sandbox(thread_id, sandbox_id, raw)
+    from openswe.sandboxes.user_mount import UserMount, eligible
+
+    if "user_mount_scope" in raw or (raw.get("user_files_owner") and eligible(raw)):
+        try:
+            bound = sandbox_id or metadata.sandbox_id
+            if not bound:
+                raise PermissionError("Missing user sandbox binding")
+            async with asyncio.timeout(255):
+                await UserMount.attach(thread_id, bound)
+        except Exception as exc:
+            raise SandboxUnreachableError(
+                thread_id,
+                sandbox_id,
+                "Private mount unavailable",
+                reason="Could not mount /mnt/user; refusing to use a local directory instead.",
+            ) from exc
     if sandbox_id is None and metadata.sandbox_id is None:
         raise SandboxUnreachableError(
             thread_id,
