@@ -286,6 +286,15 @@ class RunAuth(BaseModel):
             return None
         return signed
 
+    @property
+    def sender_login(self) -> str | None:
+        """The GitHub login of the person whose own message started the run, when the run
+        acts for them; None for anyone else, such as the thread's owner."""
+        person = self.person
+        if not person.github_linked or not person.user_id or self.sender_user_id != person.user_id:
+            return None
+        return (person.github_login or "").strip() or None
+
     def compare_owner_rules(self, by_login: bool) -> None:
         """Log whether comparing the signed ids decides ownership as comparing logins does,
         which still decides it. A run signed without both ids compares nothing; ``at_start``

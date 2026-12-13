@@ -1311,8 +1311,9 @@ async def _enrich_run_start_command(
 
     overrides["model_selection"] = model_selection
     review_page_pr_url = client_configurable.get("review_chat_pr_url")
-    if isinstance(review_page_pr_url, str):
+    if isinstance(review_page_pr_url, str) and relayed_from is None:
         overrides["review_page_pr_url"] = review_page_pr_url
+        overrides["review_page_message_id"] = message_id
     if (page_tools := client_configurable.get("page_tools")) is not None:
         page_owner = await User.for_person(ThreadIdentity(login).person)
         if page_owner is not None:
