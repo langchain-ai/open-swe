@@ -53,6 +53,10 @@ class ExpeditedReviewIneligible(Exception):
     """The diff or author needs the standard review workflow instead."""
 
 
+class ExpeditedReviewInterrupted(Exception):
+    """The saved request changed before its card could be posted."""
+
+
 @dataclass(frozen=True, slots=True)
 class PulledRequest:
     """A pull request and its changed files as GitHub gave them, read together once for
@@ -459,10 +463,10 @@ class ExpeditedReviewNomination:
             requested_by_user_id=requester.id if requester is not None else None,
         )
         diff_image: asyncio.Future[str | None] | None = None
+        card = ReviewCard(approval)
         try:
             if not payload.draft:
-                # Hosting the card's diff image takes seconds, so it runs while the request
-                # is saved; every way out below that posts no card cancels it.
+                # Hosting the card's diff image takes seconds, so it runs while the request is saved.
                 diff_image = asyncio.ensure_future(
                     SlackDiffImage(
                         ExpeditedDiff(files, exclusions).shown, f"diff-{head_sha[:12]}.png"
@@ -495,30 +499,37 @@ class ExpeditedReviewNomination:
                     "next": "The full draft card was sent only to the author by DM. The thread card "
                     "will be posted once they mark it ready. Keep a /baby-sit watch on the PR.",
                 }
+            card.request = approval
             with apm_span("expedited_review.post_card", span_tags):
-                message_ts = await ReviewCard(approval).post_expedited(
+                posted = await card.post_expedited_once(
                     title=payload.title, files=files, diff_image=diff_image
                 )
-            approval.slack_message_ts = message_ts
-            with apm_span("expedited_review.save_request", span_tags):
-                card = ReviewCard(await approval.save())
+            approval = card.request
         except SlackRequestError as exc:
             if diff_image is not None:
                 diff_image.cancel()
-            await self.rollback(approval, displaced)
+            await self.rollback(card.request, displaced)
             return self.failure(f"Could not post the approval card in Slack: {exc.code}")
         except BaseException:
             if diff_image is not None:
                 diff_image.cancel()
-            await self.rollback(approval, displaced)
+            await self.rollback(card.request, displaced)
             raise
-        # Copying the card to the review channel and clearing older ones read GitHub and
-        # Slack again, for seconds; whoever asked for the review waits on neither.
-        with apm_span("expedited_review.schedule_broadcast", span_tags):
-            scheduled = await schedule(card.request, BROADCAST_STEP, timedelta(0))
+        if not posted and diff_image is not None and (unused_file_id := diff_image.result()):
+            await SlackDiffImage.delete_unused(unused_file_id)
+        if not approval.active or not approval.slack_message_ts:
+            raise ExpeditedReviewInterrupted(
+                "The expedited review changed before its card was posted."
+            )
+        # The recovery path broadcasts the card itself if it won the race to post it.
+        scheduled = False
+        if posted:
+            with apm_span("expedited_review.schedule_broadcast", span_tags):
+                scheduled = await schedule(approval, BROADCAST_STEP, timedelta(0))
+            if not scheduled:
+                with apm_span("expedited_review.broadcast", span_tags):
+                    await card.broadcast_configured()
         if not scheduled:
-            with apm_span("expedited_review.broadcast", span_tags):
-                await card.broadcast_configured()
             with apm_span("expedited_review.remove_superseded", span_tags):
                 await card.remove_superseded()
         with apm_span("expedited_review.prompt_author_ready", span_tags):

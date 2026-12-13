@@ -1,7 +1,10 @@
 """Dashboard review selection without an agent run or pre-existing PR record."""
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, patch
+from uuid import UUID
 
 import pytest
 from fastapi import HTTPException
@@ -14,7 +17,7 @@ from openswe.github.http import GitHubClient, RepoFileUnreadableError
 from openswe.github.pull_request_status import PullRequestClient
 from openswe.github.pull_requests import PullRequest, PullRequestPayload
 from openswe.github.repo_files import RepoSettings
-from openswe.human_review import routes
+from openswe.human_review import lifecycle, routes, standard
 from openswe.human_review.dashboard import DashboardReviewRequest
 from openswe.human_review.lifecycle import ReviewCard
 from openswe.human_review.requests import HumanReviewRequest
@@ -73,11 +76,70 @@ async def test_review_channel_lookup_failure_is_actionable(
         assert "make sure Robin has access" in raised.value.detail
 
 
+async def test_nomination_keeps_card_posted_by_concurrent_settlement(
+    registry_db: None, github_app: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ALLOWED_GITHUB_USERS", "alice")
+    await User.sign_in("github", "1", login="alice")
+    pr = GitHubPrRef(owner="lc", repo="repo", number=7, url="https://github.com/lc/repo/pull/7")
+    files = [ChangedFile(filename="app.py", additions=1, patch="+x")]
+    nomination = ExpeditedReviewNomination(
+        pr,
+        Origin(),
+        "token",
+        pulled=PulledRequest(
+            {"state": "open", "head": {"sha": "abc"}, "user": {"login": "alice"}}, files
+        ),
+    )
+    monkeypatch.setattr(
+        "openswe.expedited_review.nomination.latest_review_states", AsyncMock(return_value={})
+    )
+    monkeypatch.setattr(RepoSettings, "cached", AsyncMock(return_value=RepoSettings()))
+    monkeypatch.setattr(ChangedFile, "of_pull", AsyncMock(return_value=files))
+    monkeypatch.setattr(
+        SlackDiffImage,
+        "upload",
+        AsyncMock(
+            side_effect=lambda tags: "F-kept" if "human_review.request_id" in tags else "F-unused"
+        ),
+    )
+    delete_unused = AsyncMock()
+    monkeypatch.setattr(SlackDiffImage, "delete_unused", delete_unused)
+    monkeypatch.setattr(lifecycle, "channel_choices", AsyncMock(return_value=[]))
+    monkeypatch.setattr(lifecycle, "own_choices", AsyncMock(return_value=[]))
+    channel = SlackChannel(id="C1", name="reviews")
+    monkeypatch.setattr(SlackChannel, "load", AsyncMock(return_value=channel))
+    post = AsyncMock(side_effect=["1.0", "2.0"])
+    monkeypatch.setattr(SlackChannel, "post", post)
+
+    save = HumanReviewRequest.save
+
+    async def save_and_settle(row: HumanReviewRequest) -> HumanReviewRequest:
+        stored = await save(row)
+        if stored.unpublished:
+            # A webhook sees the committed request before nomination records a message.
+            assert await standard.settle(stored)
+        return stored
+
+    monkeypatch.setattr(HumanReviewRequest, "save", save_and_settle)
+    assert (await nomination.start(channel.id))["success"] is True
+
+    request = await HumanReviewRequest.active_for(pr.owner, pr.repo, pr.number)
+    assert request is not None
+    assert request.slack_message_ts == request.slack_thread_ts == "1.0"
+    assert request.slack_diff_file_id == "F-kept"
+    post.assert_awaited_once()
+    delete_unused.assert_awaited_once_with("F-unused")
+
+
 @pytest.mark.parametrize(
     "case",
     [
         "eligible",
         "record_failed",
+        "request_cancelled",
+        "request_removed",
+        "post_failed",
         "custom_summary",
         "large",
         "unregistered",
@@ -167,13 +229,26 @@ async def test_dashboard_selects_review_workflow(
     monkeypatch.setattr(SlackChannel, "name_for", AsyncMock(return_value="reviews"))
     monkeypatch.setattr(HumanReviewRequest, "log_event", AsyncMock())
 
+    saved: dict[UUID, HumanReviewRequest] = {}
+
     async def save_request(row: HumanReviewRequest) -> HumanReviewRequest:
-        if case == "active_save_failed" or (
-            case in {"active_timestamp_failed", "active_cleanup_failed"} and row.slack_message_ts
-        ):
+        if case == "active_save_failed":
             raise RuntimeError("save failed")
+        saved[row.id] = row
+        if uploads:
+            uploads[0].set_result(None)
         return row
 
+    @asynccontextmanager
+    async def locked(request_id: UUID) -> AsyncIterator[tuple[None, HumanReviewRequest | None]]:
+        row = saved[request_id]
+        if case == "request_cancelled":
+            row.state = "cancelled"
+        yield None, None if case == "request_removed" else row
+        if case in {"active_timestamp_failed", "active_cleanup_failed"}:
+            raise RuntimeError("save failed")
+
+    monkeypatch.setattr(HumanReviewRequest, "locked", locked)
     files_started = asyncio.Event()
 
     async def read_pull() -> JsonObject | None:
@@ -272,7 +347,7 @@ async def test_dashboard_selects_review_workflow(
             AsyncMock(
                 return_value="1.0",
                 side_effect=SlackRequestError("post_failed")
-                if case == "active_post_failed"
+                if case in {"active_post_failed", "post_failed"}
                 else None,
             ),
         ) as post,
@@ -290,8 +365,8 @@ async def test_dashboard_selects_review_workflow(
         if case in {"active_save_failed", "active_timestamp_failed", "active_cleanup_failed"}:
             with pytest.raises(RuntimeError, match="save failed"):
                 await DashboardReviewRequest(pr_ref, Origin(requester=requester), "token").request()
-            # No card was posted, so the diff image hosted for it is not left behind.
-            assert [upload.cancelled() for upload in uploads] == [True]
+            # A failed initial save cancels the upload before it completes.
+            assert [upload.cancelled() for upload in uploads] == [case == "active_save_failed"]
             discard.assert_awaited_once()
             reopen.assert_awaited_once()
             if case == "active_save_failed":
@@ -310,10 +385,20 @@ async def test_dashboard_selects_review_workflow(
     if case == "active_post_failed":
         assert not result.success
         assert "post_failed" in result.error
-        assert [upload.cancelled() for upload in uploads] == [True]
         discard.assert_awaited_once()
         reopen.assert_awaited_once()
         standard.assert_not_awaited()
+        return
+    if case in {"request_cancelled", "request_removed"}:
+        assert not result.success
+        assert "changed before its card was posted" in result.error
+        post.assert_not_awaited()
+        standard.assert_not_awaited()
+        return
+    if case == "post_failed":
+        assert result.success
+        assert result.request_id == "standard"
+        standard.assert_awaited_once()
         return
     if case == "active_unposted":
         assert not result.success

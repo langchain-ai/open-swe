@@ -209,6 +209,33 @@ class ReviewCard:
                 agent_thread_id=approval.thread_id or None,
             )
 
+    async def post_expedited_once(
+        self,
+        *,
+        title: str,
+        files: list[ChangedFile],
+        diff_image: asyncio.Future[str | None] | None = None,
+        configured_channel: str | None = None,
+    ) -> bool:
+        """Post and record the card once across nomination and recovery."""
+        if diff_image is not None:
+            await diff_image  # Don't hold the row lock while Slack processes the upload.
+        async with HumanReviewRequest.locked(self.request.id) as (_, row):
+            if row is None:
+                return False
+            self.request = row
+            if not row.unpublished:
+                return False
+            if configured_channel is not None and "expedited_review_channel" not in row.run_config:
+                row.run_config = {
+                    **row.run_config,
+                    "expedited_review_channel": configured_channel,
+                }
+            row.slack_message_ts = await self.post_expedited(
+                title=title, files=files, diff_image=diff_image
+            )
+        return True
+
     @property
     def _span_tags(self) -> dict[str, object]:
         return {"human_review.request_id": str(self.request.id)}
@@ -311,29 +338,22 @@ class ReviewCard:
                 extra={"request_id": str(self.request.id)},
             )
             return False
-        async with HumanReviewRequest.locked(self.request.id) as (_, row):
-            if row is None or not row.unpublished:
-                return True
-            pr = row.pull_request
-            settings = await RepoSettings.cached(pr.owner, pr.repo)
-            row.run_config = {
-                **row.run_config,
-                "expedited_review_channel": settings.channel_for_files(
-                    [file.filename for file in files]
-                ),
-            }
-            try:
-                row.slack_message_ts = await ReviewCard(row).post_expedited(
-                    title=row.pull_request.title, files=files
-                )
-            except SlackRequestError as exc:
-                logger.warning(
-                    "Could not publish ready expedited card",
-                    extra={"request_id": str(row.id), "slack_error": exc.code},
-                )
-                return False
-        self.request = row
-        await self.broadcast_configured()
+        pr = self.request.pull_request
+        settings = await RepoSettings.cached(pr.owner, pr.repo)
+        try:
+            posted = await self.post_expedited_once(
+                title=pr.title,
+                files=files,
+                configured_channel=settings.channel_for_files([file.filename for file in files]),
+            )
+        except SlackRequestError as exc:
+            logger.warning(
+                "Could not publish ready expedited card",
+                extra={"request_id": str(self.request.id), "slack_error": exc.code},
+            )
+            return False
+        if posted:
+            await self.broadcast_configured()
         return True
 
     async def post_standard(self) -> str:

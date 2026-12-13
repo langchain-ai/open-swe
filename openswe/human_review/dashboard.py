@@ -7,6 +7,7 @@ from uuid import UUID
 from openswe.dashboard.settings import get_settings
 from openswe.expedited_review.nomination import (
     ExpeditedReviewIneligible,
+    ExpeditedReviewInterrupted,
     ExpeditedReviewNomination,
     PulledRequest,
 )
@@ -61,7 +62,7 @@ class DashboardReviewRequest:
                     inline_summary=inline_summary,
                     replace_standard=False,
                 )
-            except ExpeditedReviewIneligible as exc:
+            except (ExpeditedReviewIneligible, ExpeditedReviewInterrupted) as exc:
                 return RequestResult(success=False, error=str(exc))
             except GitHubAppUnavailable:
                 return RequestResult(success=False, error=_APP_UNAVAILABLE)
@@ -109,6 +110,8 @@ class DashboardReviewRequest:
                                     inline_summary=inline_summary,
                                     replace_standard=False,
                                 )
+                            except ExpeditedReviewInterrupted as exc:
+                                return RequestResult(success=False, error=str(exc))
                             except ExpeditedReviewIneligible as exc:
                                 logger.info(
                                     "Dashboard review falling back to standard review",

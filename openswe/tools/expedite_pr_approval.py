@@ -10,7 +10,11 @@ from openswe.audit_logs.tools import audit_tool
 from openswe.dashboard import repo_access
 from openswe.dashboard.settings import get_settings
 from openswe.expedited_review.eligibility import Exclusion
-from openswe.expedited_review.nomination import ExpeditedReviewIneligible, ExpeditedReviewNomination
+from openswe.expedited_review.nomination import (
+    ExpeditedReviewIneligible,
+    ExpeditedReviewInterrupted,
+    ExpeditedReviewNomination,
+)
 from openswe.github.token import resolve_github_token
 from openswe.human_review.lifecycle import ReviewCard
 from openswe.human_review.requests import HumanReviewRequest
@@ -112,5 +116,5 @@ async def expedite_pr_approval(
         return await ExpeditedReviewNomination(pr_ref, origin, token).start(
             channel_id, thread_ts, inline_summary, excluded
         )
-    except ExpeditedReviewIneligible as exc:
+    except (ExpeditedReviewIneligible, ExpeditedReviewInterrupted) as exc:
         return _failure(str(exc))
