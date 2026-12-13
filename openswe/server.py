@@ -287,7 +287,6 @@ from openswe.tools.merge_queue import (
     merge_queue_recovery_status,
     merge_queue_resume,
 )
-from openswe.tools.note_on_diff import note_on_diff
 from openswe.tools.page_commands import PageTools
 from openswe.tools.propose_pr_review import propose_pr_review
 from openswe.tools.propose_review_comment import propose_review_comment
@@ -649,8 +648,7 @@ def _is_subagent_excluded_tool(name: str) -> bool:
         # Only the parent's own turn can say where the work stands.
         "submit_thread_feedback",
         "submit_review_assessment_feedback",
-        # The review page reads both from the parent's transcript.
-        "note_on_diff",
+        # The review page reads it from the parent's transcript.
         "add_review_comment",
         "get_thread",
         "list_threads",
@@ -813,7 +811,6 @@ AGENT_TOOLS: Final = (
     submit_review_assessment_feedback,
     propose_review_comment,
     propose_pr_review,
-    note_on_diff,
     add_review_comment,
     *ADMIN_TOOLS,
     local_ls,
@@ -1076,7 +1073,6 @@ _RUNTIME_TOOLS = frozenset(
         "http_request",
         "slack_no_reply_needed",
         "record_human_input",
-        "note_on_diff",
         "propose_review_comment",
         "propose_pr_review",
     }

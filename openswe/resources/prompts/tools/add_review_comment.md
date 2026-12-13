@@ -4,7 +4,7 @@ The comment is on GitHub at once, but only the user sees it until they submit th
 Use it when the user asks you to add, leave or post a review comment.
 It works only when the user wrote from the pull request's review page; anywhere else, draft the comment with `propose_review_comment`.
 Write the body as the user would, in the first person, without mentioning that you wrote it.
-To point something out to the user alone, use `note_on_diff`; to let them vet a comment before it reaches GitHub, use `propose_review_comment`.
+To let the user vet a comment before it reaches GitHub, use `propose_review_comment`.
 
 Args:
 - file: Path of a file in the diff, as it appears in `/pr/diff.patch`.

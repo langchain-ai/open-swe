@@ -3,11 +3,11 @@
   "headroom_chars": 200,
   "scenarios": {
     "non_admin": {
-      "total": 90894,
+      "total": 90642,
       "groups": {
         "system": 53278,
         "context": 9044,
-        "code_tools": 20659,
+        "code_tools": 20407,
         "native_tools": 7913
       },
       "sections": {
@@ -76,7 +76,6 @@
           "tools.manageThread": 619,
           "tools.monitor": 385,
           "tools.moveThreadToProject": 235,
-          "tools.noteOnDiff": 252,
           "tools.openPullRequest": 269,
           "tools.outputIframe": 183,
           "tools.patchSettings": 538,
@@ -125,11 +124,11 @@
       }
     },
     "admin": {
-      "total": 99998,
+      "total": 99746,
       "groups": {
         "system": 56660,
         "context": 9044,
-        "code_tools": 26381,
+        "code_tools": 26129,
         "native_tools": 7913
       },
       "sections": {
@@ -214,7 +213,6 @@
           "tools.manageThread": 619,
           "tools.monitor": 385,
           "tools.moveThreadToProject": 235,
-          "tools.noteOnDiff": 252,
           "tools.openPullRequest": 269,
           "tools.outputIframe": 183,
           "tools.patchSettings": 538,

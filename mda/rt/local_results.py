@@ -68,19 +68,6 @@ def _comment_text(body: str) -> str:
     return text
 
 
-def note_on_diff(
-    file: str, line: int, body: str, start_line: int | None = None, side: DiffSide = "RIGHT"
-) -> dict[str, object]:
-    try:
-        return {
-            "noted": True,
-            "range": _range(file, line, start_line, side),
-            "body": _comment_text(body),
-        }
-    except ValueError as exc:
-        return {"noted": False, "error": str(exc)}
-
-
 def propose_review_comment(
     file: str, line: int, body: str, start_line: int | None = None, side: DiffSide = "RIGHT"
 ) -> dict[str, object]:

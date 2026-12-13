@@ -434,7 +434,6 @@ async def test_a_thread_left_unbound_ends_the_run_and_tells_the_backend(
         (_spec("fetch_url", runtime_runs=True), True),
         (_spec("record_human_input", runtime_runs=True), True),
         (_spec("slack_no_reply_needed", runtime_runs=True), True),
-        (_spec("note_on_diff", runtime_runs=True), True),
         # The backend runs it unless it marks the tool for this runtime.
         (_spec("fetch_url"), False),
         (_spec("http_request", runtime_runs=True), False),

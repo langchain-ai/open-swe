@@ -20,7 +20,6 @@ from langgraph.types import Command
 
 from openswe.prompts import prompt
 from openswe.slack.tools.no_reply_needed import slack_no_reply_needed
-from openswe.tools.note_on_diff import note_on_diff
 from openswe.tools.propose_pr_review import propose_pr_review
 from openswe.tools.propose_review_comment import propose_review_comment
 from openswe.tools.record_human_input import record_human_input
@@ -68,7 +67,6 @@ def _mdas(answer: object) -> str:
 @pytest.mark.parametrize(
     ("backend", "copy", "arguments"),
     [
-        *((note_on_diff, _MDA.note_on_diff, lines) for lines in _DIFF_LINES),
         *((propose_review_comment, _MDA.propose_review_comment, lines) for lines in _DIFF_LINES),
         (propose_pr_review, _MDA.propose_pr_review, {"event": "APPROVE"}),
         (propose_pr_review, _MDA.propose_pr_review, {"event": "COMMENT", "body": "  Looks good  "}),

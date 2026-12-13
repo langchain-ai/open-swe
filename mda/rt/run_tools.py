@@ -115,7 +115,6 @@ _LISTED_BRIEFLY: Final = frozenset(
         "manage_review_shadow",
         "manage_sandbox_github_budget",
         "merge_expedited_pr",
-        "note_on_diff",
         "output_iframe",
         "patch_settings",
         "preview_app",
