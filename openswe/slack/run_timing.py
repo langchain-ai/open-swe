@@ -22,7 +22,10 @@ on runs that finished.
 Each latency is labelled by what posted the message (``trigger``): a ``person``, an
 allowed Slack ``bot``, a ``reaction`` that summoned Robin, or a Robin
 ``background_event`` handed to the thread's agent, which nobody is waiting on.
-The ``first_generation`` latency also carries the model and how it was picked.
+The ``first_generation`` latency also carries the model and how it was picked. A
+message that queued behind a run still going in its thread is labelled ``queued``: its
+run starts only once that one ends, so its wait is how long the thread was busy, not
+how long Robin took to start.
 
 When MDA's Slack channel opened a LangSmith trace for the message (``SlackSendTrace``),
 the completion webhook also adds a span per stage the run went through and closes the
@@ -51,6 +54,7 @@ from openswe.config import ENV
 from openswe.dashboard.ttft import DashboardRunTimeline, DashboardSendTrace, ReplyModel
 from openswe.input_messages import RunInput
 from openswe.invocation import resolve_invocation_id
+from openswe.threads.index import IndexedThread
 from openswe.threads.workflow_approval import WORKFLOW_PUSH_RETRY_KEY
 from openswe.utils.otlp_metrics import OtlpMetrics
 
@@ -60,6 +64,8 @@ logger = logging.getLogger(__name__)
 TRIGGER_TS_KEY: Final = "slack_trigger_ts"
 # The run metadata naming what posted that message (``SlackRunTimeline.trigger_of``).
 TRIGGER_KEY: Final = "slack_trigger"
+# The run metadata marking a message that queued behind a run still going in its thread.
+QUEUED_KEY: Final = "slack_queued_behind_run"
 # What posted a message, by its sender, as the latencies' ``trigger`` label.
 _SYSTEM_TRIGGERS: Final[dict[str, str]] = {
     "system:background-event": "background_event",
@@ -156,9 +162,11 @@ class SlackRunTimeline:
         trace: SlackSendTrace | None = None,
         reported: bool = True,
         trigger: str = "person",
+        queued: bool = False,
     ) -> None:
         self.posted_at_ms = posted_at_ms
         self.trigger = trigger
+        self.queued = queued
         # Whether the wait goes to the latency histograms (see ``of_run``).
         self.reported = reported
         self.run_id = run_id
@@ -198,7 +206,20 @@ class SlackRunTimeline:
             posted,
             run_id=run_id,
             trigger=trigger if isinstance(trigger, str) and trigger in _TRIGGERS else "person",
+            queued=metadata.get(QUEUED_KEY) is True,
         )
+
+    @staticmethod
+    def queues_behind(*, interrupts: bool, thread: IndexedThread | None) -> bool:
+        """Whether a message's run waits for a run still going in its thread.
+
+        A message that doesn't interrupt is enqueued, and its run starts only once the
+        thread's current one ends; ``thread`` is read before this message's own run marks
+        it busy. Only the index's own status counts: a channel's run sets it as it starts
+        and the run-complete webhook settles it, while ``latest_run_status`` can still read
+        "pending" long after a dashboard or scheduled run ended.
+        """
+        return not interrupts and thread is not None and thread.status == "busy"
 
     @staticmethod
     def trigger_of(run_input: RunInput) -> str:
@@ -252,6 +273,7 @@ class SlackRunTimeline:
             created_at_ms=created_at_ms,
             trace=trace,
             trigger=message.trigger,
+            queued=message.queued,
             # A push approval's card says at once that Robin will retry the push, so
             # nobody waits on this run's first reply. Its run also queues behind
             # whatever the thread is doing, so counting it would report how long the
@@ -449,6 +471,15 @@ class SlackRunTimeline:
             (self._STAGES[name], began, ended) for (_, began), (name, ended) in pairwise(points)
         ]
 
+    def labels(self) -> dict[str, str]:
+        """What every latency of this message carries: ``queued`` only on one that waited
+        for an earlier run, so a startup latency is everything without it."""
+        return {
+            "source": "slack",
+            "trigger": self.trigger,
+            **({"queued": "true"} if self.queued else {}),
+        }
+
     async def record(self, *, thread_id: str) -> None:
         """Record the marks the run reached that no report recorded yet to the histograms
         and the log; never raises."""
@@ -463,8 +494,7 @@ class SlackRunTimeline:
             OtlpMetrics.record_latencies(
                 {_METRICS[name]: value},
                 attributes={
-                    "source": "slack",
-                    "trigger": self.trigger,
+                    **self.labels(),
                     **(self._model.attributes() if name == "first_generation" else {}),
                 },
             )
@@ -474,6 +504,7 @@ class SlackRunTimeline:
                 "agent_thread_id": thread_id,
                 "run_id": self.run_id,
                 "slack_trigger": self.trigger,
+                **({"slack_queued": True} if self.queued else {}),
                 **self._model.attributes(),
                 **{f"{name}_ms": round(value * 1000) for name, value in seconds.items()},
             },

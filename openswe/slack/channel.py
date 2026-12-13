@@ -62,7 +62,7 @@ from openswe.slack.payloads import SlackChannelContext, SlackEventEnvelope, Slac
 from openswe.slack.records import lookup_slack_thread_id
 from openswe.slack.request import SlackRequest
 from openswe.slack.retry import SlackRetry
-from openswe.slack.run_timing import TRIGGER_KEY, SlackRunTimeline
+from openswe.slack.run_timing import QUEUED_KEY, TRIGGER_KEY, SlackRunTimeline
 from openswe.slack.solo_threads import allow_solo_thread_followup, track_explicit_mention
 from openswe.slack.tools.search import SlackSearchGrant
 from openswe.slack.webhook import SlackTurnRead
@@ -879,6 +879,8 @@ async def _prepare_run(
             ),
             index.get(thread_id),
         )
+    if SlackRunTimeline.queues_behind(interrupts=prepared.interrupts, thread=indexed):
+        run_config["metadata"][QUEUED_KEY] = True
     with apm_span("slack_turn.prepare_run.payload", {}):
         async with shared_thread_reads(seed=indexed):
             rewritten = await RUNTIMES.mda_runtime.run_payload(

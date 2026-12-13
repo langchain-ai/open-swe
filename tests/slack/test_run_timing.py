@@ -1,5 +1,6 @@
 import json
 import logging
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -15,6 +16,7 @@ from openswe.dashboard import ttft
 from openswe.input_messages import RunMessage, human_input, system_input
 from openswe.slack import run_timing
 from openswe.slack.run_timing import SlackRunTimeline
+from openswe.threads.index import IndexedThread, ThreadStatus
 from openswe.utils.otlp_metrics import OtlpMetrics
 from tests.support.models import TestModels
 
@@ -231,6 +233,31 @@ async def test_a_message_is_timed_as_its_run_replies_and_posts_and_only_once(
     assert len(recorded.latencies) == 2
 
 
+async def test_a_queued_messages_reports_label_its_latencies_as_the_run_goes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorded = _Recorded(monkeypatch)
+    # What a queued message's run token carries.
+    token = {"slack_trigger_ts": POSTED_TS, "slack_queued_behind_run": True}
+
+    await SlackRunTimeline.replied(
+        token,
+        [_reply("", output_at=POSTED_MS + 95_000)],
+        thread_id="thread-1",
+        run_id="run-1",
+        invocation_id="inv-1",
+        first=True,
+    )
+    await SlackRunTimeline.posted(
+        token,
+        json.dumps({"success": True, "message_ts": "1767225700.123456"}),
+        thread_id="thread-1",
+        run_id="run-1",
+    )
+
+    assert [labels.get("queued") for _, labels in recorded.latencies] == ["true", "true"]
+
+
 async def test_a_completion_delivered_again_times_the_message_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -388,6 +415,47 @@ async def test_a_queued_message_is_timed_from_its_own_run_not_the_one_it_waited_
         "open_swe_slack_thread_first_generation": 45.0,
         "open_swe_slack_thread_first_reply": 50.0,
     }
+
+
+async def test_a_queued_messages_latencies_are_labelled_queued(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorded = _Recorded(monkeypatch)
+    run = _finished_run(
+        _QUEUED_BEHIND_A,
+        created_at="2026-01-01T00:00:00.500+00:00",
+        started_at="2026-01-01T00:00:35.123+00:00",
+        slack_queued_behind_run=True,
+    )
+
+    await SlackRunTimeline.settle(run)
+
+    assert len(recorded.latencies) == 2
+    assert all(labels.get("queued") == "true" for _, labels in recorded.latencies)
+
+
+def test_only_a_message_enqueued_while_its_thread_works_queues_behind_a_run() -> None:
+    now = datetime.now(UTC)
+
+    def thread(status: ThreadStatus, **metadata: str) -> IndexedThread:
+        return IndexedThread(
+            thread_id="thread-1",
+            runtime="mda",
+            metadata=dict(metadata),
+            status=status,
+            created_at=now,
+            updated_at=now,
+        )
+
+    assert SlackRunTimeline.queues_behind(interrupts=False, thread=thread("busy"))
+    # A dashboard or scheduled run leaves "pending" behind after it ends; only the
+    # index's own status says the thread is still working.
+    assert not SlackRunTimeline.queues_behind(
+        interrupts=False, thread=thread("idle", latest_run_status="pending")
+    )
+    assert not SlackRunTimeline.queues_behind(interrupts=True, thread=thread("busy"))
+    assert not SlackRunTimeline.queues_behind(interrupts=False, thread=thread("idle"))
+    assert not SlackRunTimeline.queues_behind(interrupts=False, thread=None)
 
 
 async def test_a_run_resumed_after_a_drain_keeps_its_earlier_output(

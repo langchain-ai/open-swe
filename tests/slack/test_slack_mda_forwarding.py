@@ -41,7 +41,7 @@ from openswe.slack.dm import CONCIERGE_TS
 from openswe.slack.payloads import SlackChannelContext
 from openswe.slack.request import SlackRequest
 from openswe.threads.identity import ThreadIdentity
-from openswe.threads.index import IndexedThread
+from openswe.threads.index import IndexedThread, ThreadStatus
 from openswe.threads.runtimes import MdaRuntime
 from openswe.threads.store import THREADS
 from openswe.users import User
@@ -803,6 +803,43 @@ async def _start(app: FastAPI, msg_id: str = "msg_delivery-1", **fields: JsonVal
     answered = await _post_endpoint(app, _message(**fields), signed=True, msg_id=msg_id)
     assert answered.status_code == 200, answered.text
     return answered.json()
+
+
+@pytest.mark.parametrize(
+    ("interrupts", "status", "queued"),
+    [(False, "busy", True), (True, "busy", False), (False, "idle", False)],
+)
+async def test_a_message_that_waits_for_its_threads_current_run_is_marked_queued(
+    monkeypatch: pytest.MonkeyPatch,
+    slack_api: SlackAPI,
+    interrupts: bool,
+    status: ThreadStatus,
+    queued: bool,
+) -> None:
+    # Its run starts only once the thread's current one ends, so its first reply times
+    # how long the thread was busy, not how long Robin took to start.
+    monkeypatch.setattr(mda_forwarding, "owned_thread", AsyncMock(return_value=_MDA_THREAD))
+    monkeypatch.setattr(webhook_common, "resolve_slack_channel_context", _CHANNEL_CONTEXT)
+    await SlackChannel.save_all({"id": "C1", "name": "engineering"})
+    _prepared(monkeypatch, interrupts=interrupts, prompt=_PROMPT)
+    now = datetime.now(UTC)
+    thread = IndexedThread(
+        thread_id=_MDA_THREAD,
+        runtime="mda",
+        metadata={},
+        status=status,
+        created_at=now,
+        updated_at=now,
+    )
+    monkeypatch.setattr(slack_channel.index, "get", AsyncMock(return_value=thread))
+
+    start = await _start(_start_app(monkeypatch), clean_text="@openswe and B?")
+
+    expected = True if queued else None
+    assert start["run"]["metadata"].get("slack_queued_behind_run") is expected
+    # The run's reports time the message from its token as it runs, before completion.
+    token = verify_runtime_token(start["run"]["context"]["__run_token"])
+    assert token.metadata.get("slack_queued_behind_run") is expected
 
 
 _NO_RUN = {

@@ -107,6 +107,9 @@ _TOKEN_METADATA_KEYS: Final = (
     "dashboard_client",
     "slack_trigger_ts",
     "slack_trigger",
+    # Whether that message queued behind a run still going in its thread, so its reports
+    # label the wait (``SlackRunTimeline.queues_behind``).
+    "slack_queued_behind_run",
 )
 # Whom a run is for, which ``MdaRuntime.run_payload`` settles before signing its token and
 # writes the same into its config metadata, whatever its caller sent.
