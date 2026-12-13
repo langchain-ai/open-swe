@@ -46,6 +46,7 @@ from openswe.dashboard.settings import Settings
 from openswe.dashboard.settings_cache import cached_settings
 from openswe.dispatch import COMPLETION_WEBHOOK_URL
 from openswe.execution import ExecutionProfile
+from openswe.middleware.plugin_chat import PluginChatTools
 from openswe.prompts import common_prompt, prompt
 from openswe.run_config import RunConfig
 from openswe.sandboxes.tool_models import ToolDescription
@@ -269,20 +270,24 @@ class RunCatalog:
         )
 
     @cached_property
+    def _client_tools(self) -> frozenset[str]:
+        """The tools the run's client answers itself, in a later run, so never from code."""
+        client = PluginChatTools.of_run(RunConfig.from_config(self.config), self.run.thread_id)
+        return frozenset(tool.name for tool in client.tools) if client is not None else frozenset()
+
+    @cached_property
     def _specs(self) -> list[ToolSpec]:
         surface = self.surface
         tools = {
             **{name: surface.always_offered[name] for name in surface.disabled()},
             **self._backend_tools(),
         }
-        # A client's own tool of the same name is the client's to run.
-        clients = {spec.name for spec in RunConfig.from_config(self.config).client_tools}
         return self.specs_for(
             tools,
             surface.catalog(),
             self.config,
             from_code=surface.tool_mode != "traditional",
-            clients=clients,
+            clients=self._client_tools,
         )
 
     @staticmethod
@@ -292,17 +297,16 @@ class RunCatalog:
         config: RunnableConfig,
         *,
         from_code: bool,
-        clients: set[str] | None = None,
+        clients: frozenset[str] = frozenset(),
     ) -> list[ToolSpec]:
         specs: list[ToolSpec] = []
-        client_names = clients or ()
         for described in descriptions:
             tool = tools.get(described.name)
             if tool is None:
                 continue
             connections = operation_connections(described.name, config)
             conn_key = tuple(connections)
-            is_client = described.name in client_names
+            is_client = described.name in clients
             cache_key = (
                 id(tool),
                 described.name,
@@ -323,7 +327,7 @@ class RunCatalog:
                 parameters=described.parameters,
                 reads=injections.reads,
                 reads_all=injections.reads_all,
-                code_name=code_name(described.name) if from_code else None,
+                code_name=code_name(described.name) if from_code and not is_client else None,
                 seconds=call_seconds(described.name),
                 connections=connections,
                 runtime_runs=not is_client and runtime_runs(described.name),
@@ -365,10 +369,11 @@ class RunCatalog:
         disabled = surface.disabled()
         tools = {**dict.fromkeys(disabled), **self._backend_tools()}
         excluded = self._excluded()
-        # Called from MDA's code mode, never offered to the model as schemas.
+        # Called from MDA's code mode, never offered to the model as schemas. A client's
+        # tool answers in a later run, so the model calls it directly.
         from_code_only = {
             name
-            for name in tools.keys() - excluded
+            for name in tools.keys() - excluded - self._client_tools
             if code_only(name) and (surface.code_mode or name in surface.integration_names)
         }
         # Integrations stay on the backend, which finds them for the run's search and its
@@ -385,7 +390,7 @@ class RunCatalog:
         searches = surface.code_mode or surface.mcp_search or bool(withheld)
         offered = tools.keys() | _FILE_TOOLS | ({SEARCH_TOOLS} if searches else set())
         # Code mode calls tools past the model's list, so what the run excludes stays out.
-        from_code = offered - excluded if surface.code_mode else frozenset()
+        from_code = offered - excluded - self._client_tools if surface.code_mode else frozenset()
         if surface.tool_mode == "code":
             from_code_only = {
                 name

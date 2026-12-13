@@ -703,6 +703,49 @@ async def test_the_runtime_runs_only_the_backends_own_tools_that_read_nothing_of
     assert {spec.name for spec in specs if spec.runtime_runs} == {"fetch_url"}
 
 
+@pytest.mark.parametrize("plugin", [False, True], ids=["responses-client", "plugin-chat"])
+async def test_code_mode_offers_a_clients_tool_directly_never_from_eval(plugin: bool) -> None:
+    """The client answers its tool in a later run, which a call from `eval` cannot wait for."""
+    from openswe.agent_api.run_catalog import RunCatalog
+    from openswe.middleware.plugin_chat import PluginChatTools
+    from openswe.sandboxes.tool_runtime import ModelChoice, SurfaceModels
+    from openswe.tools import fetch_url
+
+    name = "example__lookup" if plugin else "http_request"
+    spec = {"kind": "function", "name": name, "parameters": {"type": "object"}}
+    config: RunnableConfig = {
+        "configurable": (
+            {
+                "plugin_chat": {
+                    "chat_id": str(uuid.uuid4()),
+                    "plugin": "Example",
+                    "prefix": "example__",
+                    "tools": [spec],
+                }
+            }
+            if plugin
+            else {"client_tools": [spec]}
+        )
+    }
+    client = PluginChatTools.of_run(RunConfig.from_config(config), RUN.thread_id)
+    assert client is not None
+    model = ModelChoice("openai:gpt-6.1-sol", {})
+    surface = ToolSurface(
+        base_tools=[fetch_url, *client.tools],
+        models=SurfaceModels(main=model, subagent=model),
+        tool_mode="code",
+    )
+    surface.code_mode = True
+    await surface.prepare()
+
+    catalog = RunCatalog(RunKind(), RUN, surface, config).build()
+    code_names = {op.name: op.code_name for op in catalog.operations}
+
+    assert code_names[name] is None
+    assert code_names["fetch_url"] == "fetchUrl"
+    assert name not in {*catalog.code_only, *catalog.also_from_code}
+
+
 async def test_a_starting_run_describes_its_tools_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """The tool set and the catalog list the same specs, which a run with hundreds of
     integrations would otherwise work out twice as it starts."""
