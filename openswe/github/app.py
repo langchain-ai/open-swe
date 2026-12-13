@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import math
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
@@ -54,7 +55,8 @@ _SHARED_TOKEN_WRITE_TIMEOUT = 2.0
 # Replicas reach the refresh margin together and each mints; the last write wins. Each
 # replica re-reads the shared token this often and adopts it, so they converge again.
 _SHARED_TOKEN_RECHECK_SECONDS = 60.0
-# scope key -> monotonic time this replica last read the shared token.
+# scope key -> monotonic time this replica last read the shared token. A key it never read
+# is due at once: the monotonic clock starts near zero on a freshly booted host.
 _SHARED_TOKEN_CHECKED: dict[ScopeKey, float] = {}
 
 
@@ -356,7 +358,7 @@ async def get_github_app_installation_token_with_expiry(
             _shares(key)
             and not longer_lived
             and time.monotonic()
-            >= _SHARED_TOKEN_CHECKED.get(key, 0.0) + _SHARED_TOKEN_RECHECK_SECONDS
+            >= _SHARED_TOKEN_CHECKED.get(key, -math.inf) + _SHARED_TOKEN_RECHECK_SECONDS
         ):
             checked = True
             _SHARED_TOKEN_CHECKED[key] = time.monotonic()

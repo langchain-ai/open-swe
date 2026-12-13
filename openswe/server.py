@@ -1347,6 +1347,25 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
     async def _rejoin(self, state: PrepareRunState, runtime: Runtime) -> None:  # noqa: ARG002
         await resolve_github_token(self._config, self._thread_id)
 
+    def _prepared_work_dir(
+        self, bound: Mapping[str, object], sandbox: Mapping[str, object]
+    ) -> str | None:
+        """Use the directory MDA will ready when it opened the bound sandbox."""
+        if sandbox.get("sandbox_owner") == "external":
+            configured = sandbox.get("sandbox_work_dir")
+            return configured if isinstance(configured, str) else ""
+        if self._sandbox_pending:
+            return sandbox_setup.WORK_DIR
+        if self._sandbox_id is None:
+            return None
+        if self._turn.coordinator_thread_id is not None and (
+            sandbox.get("sandbox_owner") != "mda"
+            or sandbox.get("sandbox_id") != self._sandbox_id
+            or bound.get("sandbox_id") != self._sandbox_id
+        ):
+            return None
+        return sandbox_setup.WORK_DIR
+
     async def _attach_sandbox(
         self, identity: asyncio.Task[CollaboratorIdentity | None], bound: Mapping[str, object]
     ) -> tuple[CollaboratorIdentity | None, SandboxBackendProtocol]:
@@ -1596,38 +1615,28 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
         await resolving_token
         bound, sandbox_meta = await sandbox_metadata
         external_sandbox = sandbox_meta.get("sandbox_owner") == "external"
-        raw_work_dir = sandbox_meta.get("sandbox_work_dir")
-        external_work_dir = raw_work_dir if isinstance(raw_work_dir, str) else ""
+        work_dir = self._prepared_work_dir(bound, sandbox_meta)
         # Files a Slack message brought are written once the sandbox is bound: by this turn's
         # preparation where MDA opened the sandbox first, or by ``bind_sandbox`` where MDA
         # opens it behind preparation.
-        if external_sandbox and not slack_files_pending(bound):
-            if triggering_user_identity_task is not None:
-                await triggering_user_identity_task
-            work_dir = external_work_dir
-        elif not external_sandbox and (
-            self._sandbox_pending
-            or (self._sandbox_id is not None and not slack_files_pending(bound))
+        if work_dir is None or (
+            (external_sandbox or not self._sandbox_pending) and slack_files_pending(bound)
         ):
-            if triggering_user_identity_task is not None:
-                await triggering_user_identity_task
-            work_dir = sandbox_setup.WORK_DIR
-        else:
             identity_task = triggering_user_identity_task or asyncio.create_task(
                 self._triggering_user_identity(as_json_object(self._config), resolving_token)
             )
             _identity, sandbox_backend = await self._attach_sandbox(identity_task, bound)
-            if not external_sandbox and isinstance(sandbox_backend, TimeoutLangSmithSandbox):
+            if work_dir is None and isinstance(sandbox_backend, TimeoutLangSmithSandbox):
                 sandbox_backend.reset_git_identity(
                     await ThreadMetadata.model_validate(bound).git_identity()
                 )
             async with aphase(self._thread_id, "prepare.slack_files"):
                 await upload_files(self._thread_id, bound, sandbox_backend)
-            if external_sandbox:
-                work_dir = external_work_dir
-            else:
+            if work_dir is None:
                 async with aphase(self._thread_id, "prepare.work_dir"):
                     work_dir = await resolve_sandbox_work_dir(sandbox_backend)
+        elif triggering_user_identity_task is not None:
+            await triggering_user_identity_task
         if stale_execution := take_stale_boot(self._thread_id):
             await StaleExecutionReporter.report(self._thread_id, stale_execution)
         # A dashboard switched back to Auto drops the route the thread kept.

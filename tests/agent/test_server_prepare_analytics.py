@@ -12,11 +12,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from runtime_api.loop import RunStarted
 
 import openswe.server as server
-from openswe.agent_api.tokens import AgentTurnSettings
+from openswe.agent_api import agent
+from openswe.agent_api.tokens import AgentTurnSettings, RunSettings
 from openswe.execution import ExecutionProfile
 from openswe.middleware.prepare_run import PrepareRunState
 from openswe.prompt import SystemPrompt, TurnContext, construct_system_prompt
@@ -318,6 +320,63 @@ async def test_public_scope_resolves_profile_via_installation_token(
         "https://api.github.com/user",
     ]
     assert prepare_harness["recorded"]["github_user_id"] == 99
+
+
+@pytest.mark.parametrize(
+    ("worker", "pending_files", "opened", "expected"),
+    [
+        (True, False, "sandbox-test", "/workspace"),
+        (False, True, "sandbox-test", "/workspace"),
+        (True, False, None, "/home/robin"),
+    ],
+)
+async def test_prepare_probes_only_when_mda_did_not_open_the_bound_sandbox(
+    prepare_harness: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    worker: bool,
+    pending_files: bool,
+    opened: str | None,
+    expected: str,
+) -> None:
+    prepare_harness["thread_metadata"] = {}
+    host = {"sandbox_owner": "mda", "sandbox_id": "sandbox-test"}
+    bound: dict[str, object] = {**host}
+    if worker:
+        bound = {
+            "sandbox_id": "sandbox-test",
+            "task_id": "task-1",
+            "sandbox_host_thread_id": "host",
+        }
+    if pending_files:
+        bound["slack_files_pending"] = [{"path": "/workspace/.open-swe/slack-files/brief.txt"}]
+    metadata = {"thread-1": bound, "host": host}
+    monkeypatch.setattr(server, "get_sandbox_metadata", AsyncMock(side_effect=metadata.__getitem__))
+    monkeypatch.setattr(agent, "load_thread_settings", AsyncMock(return_value={}))
+    probe = AsyncMock(return_value="/home/robin")
+    monkeypatch.setattr(server, "resolve_sandbox_work_dir", probe)
+    upload = AsyncMock()
+    monkeypatch.setattr(server, "upload_files", upload)
+    attach = AsyncMock(return_value=MagicMock())
+    proxy = _ReadyProxy()
+    monkeypatch.setattr(proxy, "ready", attach)
+    monkeypatch.setattr(server, "get_or_create_sandbox_backend_proxy", lambda _: proxy)
+
+    config = cast(RunnableConfig, _slack_config(github_login=None))
+    turn = AgentTurnSettings(
+        title_model_id="openai:gpt-5", coordinator_thread_id="host" if worker else None
+    )
+    [prepare] = await agent.AgentKind().preparation(
+        config, RunSettings(agent=turn), sandbox_id=opened
+    )
+    prepared = await prepare.abefore_agent({"messages": [HumanMessage("Help me")]}, Runtime())
+
+    assert prepared is not None and prepared["work_dir"] == expected
+    if pending_files:
+        upload.assert_awaited_once_with("thread-1", bound, attach.return_value)
+    if opened is not None:
+        probe.assert_not_awaited()
+        if not pending_files:
+            attach.assert_not_awaited()
 
 
 async def test_a_thread_keeps_its_system_prompt_while_each_turn_says_where_it_came_from(

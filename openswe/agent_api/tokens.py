@@ -93,7 +93,7 @@ class AgentTurnSettings(BaseModel):
 
     @property
     def reaches_sandbox(self) -> bool:
-        """Whether preparing a turn connects to the thread's sandbox even where MDA keeps it."""
+        """Whether preparing a turn must check the sandbox MDA opened is its coordinator's."""
         return self.coordinator_thread_id is not None
 
 

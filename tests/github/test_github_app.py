@@ -347,7 +347,7 @@ async def test_replicas_converge_on_the_last_shared_token(
     expires = datetime.now(UTC) + timedelta(hours=1)
     await github_app._share_token(key, "token-other", expires.isoformat(), expires)
     assert await github_app.get_github_app_installation_token() == "token-1"
-    monkeypatch.setitem(github_app._SHARED_TOKEN_CHECKED, key, 0.0)
+    monkeypatch.delitem(github_app._SHARED_TOKEN_CHECKED, key)
     assert await github_app.get_github_app_installation_token() == "token-other"
     assert len(minted) == 1
 

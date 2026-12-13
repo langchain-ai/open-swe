@@ -67,7 +67,7 @@ class AgentKind(RunKind):
             config,
             turn,
             repo_instructions=repo_instructions if isinstance(repo_instructions, str) else None,
-            sandbox_id=None if turn.reaches_sandbox else sandbox_id,
+            sandbox_id=sandbox_id,
             sandbox_pending=sandbox_pending and not turn.reaches_sandbox,
         )
         return [prepare]
