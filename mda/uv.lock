@@ -1442,7 +1442,7 @@ typing = [
     { name = "pillow", specifier = ">=11" },
     { name = "stagehand", specifier = "==4.5.0" },
     { name = "stagehand-middleware", specifier = "==0.1.2" },
-    { name = "ty", specifier = ">=0.0.80,<1.2.1" },
+    { name = "ty", specifier = ">=0.0.80,<1.3.1" },
 ]
 
 [[package]]
