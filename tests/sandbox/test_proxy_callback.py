@@ -844,3 +844,28 @@ async def test_env_vars_carry_placeholder_not_token(
     assert github["ttl_seconds"] == proxy_callback.CALLBACK_TTL_SECONDS
     tokens.bot.assert_not_awaited()
     tokens.person.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("signer")
+async def test_a_private_threads_api_calls_get_no_callback_the_proxy_calls_every_time(
+    monkeypatch: pytest.MonkeyPatch, langsmith_users: LangSmithUsers
+) -> None:
+    """The budget counts only the calls made with Robin's app token, so the proxy asks about
+    every call only in a sandbox whose thread makes them with it. A private thread's go out
+    as its owner, and its proxy keeps the answer as it does any other host's. A personal
+    automation an event started is private too, but keeps Robin's token."""
+    _budget(monkeypatch, "enforce")
+    adopt = AsyncMock(return_value=AdoptedSandbox(rules=[], env_vars={}))
+    monkeypatch.setattr(LiveSandboxProxy, "adopt", adopt)
+    owner = langsmith_users.add("octocat")
+    private = {"owner_type": "user", "owner_user_id": str(owner.id), "visibility": "private"}
+
+    async def asked_every_time(**metadata: object) -> bool:
+        thread_id = await _thread(f"box-{uuid.uuid4()}", **metadata)
+        config = (await ManagedSandbox.for_thread(thread_id)).proxy_config
+        assert config is not None and isinstance(callbacks := config["callbacks"], list)
+        return any(isinstance(each, dict) and "full_request" in each for each in callbacks)
+
+    assert await asked_every_time()
+    assert not await asked_every_time(**private)
+    assert await asked_every_time(**private, automation_creator_user_id=str(owner.id))

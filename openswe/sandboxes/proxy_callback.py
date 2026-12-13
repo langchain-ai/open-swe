@@ -8,7 +8,9 @@ signed for the sandbox the request leaves from, and the backend answers for the 
 the sandbox belongs to while that thread is still bound to it. The proxy keeps an answer
 for ``CALLBACK_TTL_SECONDS``, except while the sandbox GitHub budget meters API calls
 (``openswe.github.sandbox_budget``): then ``api.github.com`` has its own callback, which the
-proxy calls for every request, and each call is counted before it is answered.
+proxy calls for every request, and each call is counted before it is answered. A private
+thread's calls go out as its owner and are never counted, so its sandbox has no such
+callback (``ManagedSandbox.for_thread``).
 
 The Agent Auth connections the thread's owner, or Robin's bot for a shared thread, turned on
 for the sandbox (``openswe.connections.sandbox_use``) have a callback of their own after

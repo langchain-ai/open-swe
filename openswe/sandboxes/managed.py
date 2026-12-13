@@ -35,6 +35,7 @@ from openswe.sandboxes.lifecycle import (
     SandboxCredentialPolicy,
     TaskWorkerSandbox,
 )
+from openswe.sandboxes.personal_access import personal_thread
 from openswe.sandboxes.providers.langsmith import LangSmithCreateOptions, LiveSandboxProxy
 from openswe.sandboxes.proxy_callback import SandboxProxyCallback
 from openswe.sandboxes.state import get_sandbox_metadata
@@ -180,6 +181,9 @@ class ManagedSandbox(BaseModel):
             SandboxGitHubBudget.meters(),
             ThreadConnections.for_sandbox(sandbox_metadata),
         )
+        # Only calls made with Robin's app token are counted (``CallingSandbox.meter``). A
+        # private thread's go out as its owner, so the proxy need not ask about each of them.
+        metered = metered and not personal_thread(sandbox_metadata)
         env_vars = SandboxProxyCallback.env_vars(
             github=reaches_github,
             connections=connections,

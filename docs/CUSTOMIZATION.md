@@ -65,6 +65,7 @@ An instance admin meters those calls under **Sandbox GitHub API budget** in **De
 
 If counting fails, such as when the database is unavailable, the call goes through.
 A mode change reaches a sandbox's proxy config at its thread's next run.
+The sandbox of a private thread that reaches GitHub as its owner is not on the installation's token: its calls are never metered, and `api.github.com` is answered there as under `off`.
 
 ### Who creates sandboxes
 
