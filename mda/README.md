@@ -51,6 +51,7 @@ Every call is authenticated with the run token.
 - **`search_tools`, `resolve_tool`:** the catalog leaves the run's integrations (MCP tools) out: hundreds of them would put about a megabyte in each run's context, which the Agent Server copies into every checkpoint.
   The backend keeps every tool the run started with in PostgreSQL by digest (`run_tool_sets`), which the run token signs and the catalog names (`tool_set`).
   The deployment reads each set once per process (`tool_set`) and `search_tools` searches it here, with the BM25 index in `runtime_api.tool_search.ToolIndex`; the backend serves no search.
+  LangChain's `ToolSearchMiddleware` offers `search_tools` and, in traditional mode, `call_tool` (`rt/search_tools.py`), over the tools of the set the model isn't offered directly.
   The run calls a tool by the name a search gave it: `tools.<name>` in code mode for a tool it has none for, or a direct call by a name its tools don't have, is looked up in the set here, and only a name it has asks `resolve_tool` for the run's grant of it (`BackendTools` in `rt/run_tools.py`, through the vendored code mode's `resolve_tool`).
   A name that is none throws `TypeError` in code mode.
 - **MCP servers:** the backend serves the LangSmith Managed Tools kits' tools as operations.

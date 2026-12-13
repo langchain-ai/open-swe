@@ -22,6 +22,7 @@ from deepagents.backends.protocol import ExecuteResponse, SandboxBackendProtocol
 from deepagents.middleware.summarization import DEEPAGENTS_DEFAULT_SUMMARY_PROMPT
 from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.types import ModelRequest, ModelResponse
+from langchain.tools import ToolRuntime
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, BaseCallbackHandler
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import (
@@ -43,6 +44,7 @@ from langchain_quickjs.middleware import REPLState
 from langgraph.config import get_config
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
+from langgraph.runtime import Runtime
 from langgraph.store.memory import InMemoryStore
 from langgraph.types import Command
 from langgraph_sdk.auth.types import AuthContext, BaseUser, ThreadsCreate, ThreadsRead
@@ -243,6 +245,12 @@ def late_tool_pages() -> list[LateTools | int]:
 
 
 @pytest.fixture
+def discovered() -> dict[str, ToolSpec]:
+    """The integration tools that finished listing, by name and code name."""
+    return {}
+
+
+@pytest.fixture
 def backend_calls(
     monkeypatch: pytest.MonkeyPatch,
     prepared: Prepared,
@@ -251,6 +259,7 @@ def backend_calls(
     operation_contents: dict[str, str | OperationResult],
     kept_tools: KeptTools,
     late_tool_pages: list[LateTools | int],
+    discovered: dict[str, ToolSpec],
 ) -> BackendCalls:
     """Every call the runs make on the backend: its endpoint, its bearer and, for an
     operation, the name and grant it was called with."""
@@ -260,7 +269,6 @@ def backend_calls(
     monkeypatch.setattr(GenericFakeChatModel, "bind_tools", lambda self, *args, **kwargs: self)
     request = httpx2.Request("POST", "https://backend.invalid")
     calls: BackendCalls = []
-    discovered: dict[str, ToolSpec] = {}
 
     async def post(
         url: str, *, headers: dict[str, str], json: dict[str, JsonValue], **kwargs: object
@@ -2226,7 +2234,8 @@ async def test_code_only_search_and_files_are_hidden_but_callable(
             else ToolCall(
                 name="eval",
                 args={
-                    "code": 'console.log(await tools.searchTools({query: "lookup"})); console.log(await tools.ls({path: "/"}));'
+                    # Code reads what a search finds as objects.
+                    "code": 'console.log((await tools.searchTools({query: "lookup"}))[0].name); console.log(await tools.ls({path: "/"}));'
                 },
                 id="code",
             )
@@ -2264,7 +2273,9 @@ async def test_code_only_search_and_files_are_hidden_but_callable(
     assert all(("call_tool" in names) == (mode == "traditional") for names in offered)
     if wrong_mode:
         assert any("Error:" in output for output in outputs)
-    elif mode == "traditional":
+    elif mode == "code":
+        assert any(output.startswith("<stdout>\nlookup\n") for output in outputs)
+    else:
         assert any(
             hook == "operation" and operation == "withheld_lookup:found-grant"
             for hook, _, operation in backend_calls
@@ -2275,17 +2286,24 @@ async def test_code_only_search_and_files_are_hidden_but_callable(
     )
 
 
+@pytest.mark.parametrize("gemini", [False, True])
 async def test_traditional_call_tool_runs_a_found_tool_and_explains_a_bad_call(
-    monkeypatch: pytest.MonkeyPatch, backend_calls: BackendCalls
+    monkeypatch: pytest.MonkeyPatch, backend_calls: BackendCalls, gemini: bool
 ) -> None:
     listed: list[list[str]] = []
     outputs: dict[str, str] = {}
     answered_as: dict[str, str | None] = {}
+    notebook_args = {"date:Date:start": "2026-12-12"}
+    monkeypatch.setattr(search_tools, "calls_google_genai", lambda model: gemini)
 
     def bind(
         model: GenericFakeChatModel, tools: list[BaseTool], **kwargs: object
     ) -> GenericFakeChatModel:
         listed.append([tool.name for tool in tools])
+        dispatcher = next(tool for tool in tools if tool.name == "call_tool")
+        schema = convert_to_openai_tool(dispatcher)["function"]["parameters"]
+        arguments = schema["properties"]["arguments"]
+        assert (arguments.get("type") == "string") == gemini
         return model
 
     original = GenericFakeChatModel._agenerate
@@ -2296,9 +2314,19 @@ async def test_traditional_call_tool_runs_a_found_tool_and_explains_a_bad_call(
         answers = [m for m in messages if isinstance(m, ToolMessage)]
         outputs.update({str(m.tool_call_id): m.text for m in answers})
         answered_as.update({str(m.tool_call_id): m.name for m in answers})
+        for message in messages:
+            if isinstance(message, AIMessage):
+                for tool_call in message.tool_calls:
+                    if tool_call["id"] == "found":
+                        assert tool_call["name"] == "call_tool"
+                        assert tool_call["args"]["arguments"] == (
+                            json.dumps(notebook_args) if gemini else notebook_args
+                        )
         return await original(model, messages)
 
     def call(call_id: str, name: object, arguments: object = None) -> AIMessage:
+        if gemini and isinstance(arguments, dict):
+            arguments = json.dumps(arguments)
         args = {"name": name, **({} if arguments is None else {"arguments": arguments})}
         return AIMessage(content="", tool_calls=[ToolCall(name="call_tool", args=args, id=call_id)])
 
@@ -2313,11 +2341,11 @@ async def test_traditional_call_tool_runs_a_found_tool_and_explains_a_bad_call(
                     call("offered", "lookup", {}),
                     call("file", "read_file", {"file_path": "/x"}),
                     call("unknown", "not_a_tool", {}),
+                    call("not-a-name", ["lookup"], {}),
                     call("strict", "strict_lookup", {}),
                     call("not-object", "withheld_lookup", "[1]"),
-                    call("empty-list", "withheld_lookup", []),
-                    # Some models send the arguments object as a JSON string.
-                    call("found", "withheld_lookup", "{}"),
+                    call("bad-json", "withheld_lookup", "{oops"),
+                    call("found", "withheld_lookup", notebook_args),
                     AIMessage(content="done"),
                 ]
             )
@@ -2332,12 +2360,14 @@ async def test_traditional_call_tool_runs_a_found_tool_and_explains_a_bad_call(
     )
     await _run(InMemoryStore(), "dispatch", _context("agent", "dispatch", catalog))
 
+    # The tools offered directly are called directly, never through `call_tool`.
     assert "call it directly" in outputs["offered"]
     assert "call it directly" in outputs["file"]
-    assert "no tool named `not_a_tool`" in outputs["unknown"]
-    assert f"needs id. Its parameters: {json.dumps(_STRICT_LOOKUP.parameters)}" in outputs["strict"]
-    assert "must be an object" in outputs["not-object"]
-    assert "must be an object" in outputs["empty-list"]
+    assert "No tool named 'not_a_tool'" in outputs["unknown"]
+    assert "name: Input should be a valid string" in outputs["not-a-name"]
+    assert "Missing required argument(s) for strict_lookup: id." in outputs["strict"]
+    for call_id in ("not-object", "bad-json"):
+        assert "must be one JSON object encoded as a string" in outputs[call_id]
     assert outputs["found"] == "found"
     operations = [op for hook, _, op in backend_calls if hook == "operation"]
     assert operations == ["withheld_lookup:found-grant"]
@@ -2467,8 +2497,73 @@ async def test_late_integration_tools_become_callable_without_rebinding_the_mode
     assert len(systems) == 1
 
 
+async def test_call_tool_runs_an_integration_tool_that_finished_listing_without_a_search(
+    monkeypatch: pytest.MonkeyPatch,
+    backend_calls: BackendCalls,
+    discovered: dict[str, ToolSpec],
+) -> None:
+    late = ToolSpec(
+        name="mcp_records_fetch",
+        description="Fetch a record from the integration.",
+        parameters={
+            "type": "object",
+            "properties": {"record": {"type": "string"}},
+            "required": ["record"],
+        },
+        grant="late-grant",
+    )
+    outputs: dict[str, tuple[str, str]] = {}
+    original = GenericFakeChatModel._agenerate
+
+    async def generate(
+        model: GenericFakeChatModel, messages: list[BaseMessage], **kwargs: object
+    ) -> ChatResult:
+        for m in messages:
+            if isinstance(m, ToolMessage):
+                outputs[str(m.tool_call_id)] = (m.text, str(m.name))
+        if "early" in outputs:
+            # Listing finishes, and the run never searches again.
+            discovered[late.name] = late
+        return await original(model, messages)
+
+    def call(call_id: str, arguments: dict[str, JsonValue]) -> AIMessage:
+        args: dict[str, JsonValue] = {"name": late.name, "arguments": arguments}
+        return AIMessage(content="", tool_calls=[ToolCall(name="call_tool", args=args, id=call_id)])
+
+    monkeypatch.setattr(GenericFakeChatModel, "_agenerate", generate)
+    monkeypatch.setattr(
+        agent,
+        "_DEFAULT_MODEL",
+        GenericFakeChatModel(
+            messages=iter(
+                [
+                    call("early", {"record": "one"}),
+                    call("missing", {}),
+                    call("retry", {"record": "one"}),
+                    AIMessage(content="done"),
+                ]
+            )
+        ),
+    )
+    catalog = _catalog("lookup", "grant").model_copy(
+        update={"tool_set": "late-retry", "search_tools": True, "mcp_pending": True}
+    )
+    await _run(InMemoryStore(), "late-retry", _context("agent", "late-retry", catalog))
+
+    assert "still loading" in outputs["early"][0]
+    assert outputs["missing"] == (
+        f"Error: Missing required argument(s) for {late.name}: record.",
+        "call_tool",
+    )
+    assert outputs["retry"] == ("found", "call_tool")
+    assert [value for hook, _, value in backend_calls if hook == "operation"] == [
+        f"{late.name}:late-grant"
+    ]
+
+
+@pytest.mark.parametrize("mode", ["traditional", "code"])
 async def test_sync_subagent_uses_its_runs_prompt_model_and_tools(
-    monkeypatch: pytest.MonkeyPatch, backend_calls: BackendCalls
+    monkeypatch: pytest.MonkeyPatch, backend_calls: BackendCalls, kept_tools: KeptTools, mode: str
 ) -> None:
     observed: list[tuple[str, str, set[str]]] = []
 
@@ -2521,9 +2616,18 @@ async def test_sync_subagent_uses_its_runs_prompt_model_and_tools(
     monkeypatch.setattr("rt.run_tools.build_model", build)
     monkeypatch.setattr(agent, "_DEFAULT_MODEL", _calling())
     store = InMemoryStore()
+    # The run's set holds the subagent's tools too, which a search never takes off its list.
+    kept_tools.tools.extend(
+        ToolSpec(name=f"operation_{index}", description="An operation.", parameters={})
+        for index in range(2)
+    )
     for index in range(2):
         catalog = _catalog(f"operation_{index}", f"grant-{index}").model_copy(
             update={
+                "tool_mode": mode,
+                "tool_set": f"subagent-{mode}",
+                "search_tools": True,
+                "code_only": [f"operation_{index}", "search_tools"] if mode == "code" else [],
                 "models": RunModels(
                     model=ModelSpec(model_id=f"parent-{index}", kwargs={}),
                     subagent_model=ModelSpec(model_id=f"child-{index}", kwargs={}),
@@ -2533,7 +2637,7 @@ async def test_sync_subagent_uses_its_runs_prompt_model_and_tools(
                         name="general-purpose",
                         description="Run the task",
                         system_prompt=f"Prompt for child-{index}",
-                        tools=[f"operation_{index}"],
+                        tools=[f"operation_{index}", "search_tools"],
                     )
                 ],
             }
@@ -2543,8 +2647,9 @@ async def test_sync_subagent_uses_its_runs_prompt_model_and_tools(
     for token, model, tools in observed:
         index = token[-1]
         assert model == f"child-{index}"
-        assert f"operation_{index}" in tools
+        assert {f"operation_{index}", "search_tools"} <= tools
         assert f"operation_{1 - int(index)}" not in tools
+        assert "call_tool" not in tools
     assert {model for _, model, _ in observed} == {"child-0", "child-1"}
     assert [(bearer, operation) for _, bearer, operation in backend_calls if operation] == [
         ("Bearer token-0", "operation_0:grant-0"),
@@ -3311,13 +3416,24 @@ async def test_search_tools_says_when_nothing_matches_and_lists_the_rest_briefly
     monkeypatch.setattr(search_tools, "_startup_tool_index", read)
     backend = MagicMock(spec=OpenSweBackend)
     backend.run.awaiting_adoption = False
-    backend.run.catalog = Catalog()
-    tool = search_tools.search_tools_tool(backend)
-    missing = await tool.ainvoke({"query": "+linear search issues"})
-    assert isinstance(missing, str) and "+linear search issues" in missing
-    found = await tool.ainvoke({"query": "+datadog search"})
-    assert [("parameters" in match) for match in found] == [True] * 3 + [False] * 2
-    assert all("\n" not in match["description"] for match in found[3:])
+    backend.run.catalog = Catalog(search_tools=True)
+    # The agent is offered one of them directly.
+    search = search_tools.RunToolSearch(backend, AsyncMock(return_value={"datadog_search_4"}))
+    runtime = cast(ToolRuntime, MagicMock(state={}))
+
+    async def found(query: str) -> str:
+        catalog = await search.searchable({}, Runtime())
+        return search.format(await search.aretrieve(query, catalog, runtime), "dispatch")
+
+    assert "+linear search issues" in await found("+linear search issues")
+    matches = json.loads(await found("+datadog search"))
+    # A tool the model is offered directly is never found.
+    assert [match["name"] for match in matches] == [f"datadog_search_{n}" for n in range(4)]
+    assert [("parameters" in match) for match in matches] == [True] * 3 + [False]
+    assert "\n" not in matches[3]["description"]
+    # Code mode reads the same matches as objects.
+    in_code = await search.code_tool("Search.").ainvoke({"query": "+datadog search"})
+    assert [match["name"] for match in in_code] == [f"datadog_search_{n}" for n in range(5)]
 
 
 async def test_rare_code_tools_are_listed_whole_without_a_search_to_find_them(

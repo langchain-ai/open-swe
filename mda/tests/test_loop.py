@@ -656,7 +656,7 @@ async def test_a_route_kept_for_one_run_still_reaches_its_subagents(
 
 def test_a_subagent_call_takes_the_runs_route(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("rt.run_tools.build_model", lambda spec, **_: spec.model_id)
-    tools = RunTools(Catalog(models=_MODELS), MagicMock(), MagicMock())
+    tools = RunTools(Catalog(models=_MODELS), MagicMock(), MagicMock(), MagicMock())
 
     assert tools.subagent_model_for("fast") == _FAST.model_id
     assert tools.subagent_model_for("default") == _MAIN.model_id

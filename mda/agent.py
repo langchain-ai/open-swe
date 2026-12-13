@@ -44,7 +44,6 @@ from managed_deepagents.sandbox import SandboxDefinition
 from pydantic import BaseModel, ConfigDict
 from rt.backend import OpenSweBackend, RunContext
 from rt.browser import AgentBrowserMiddleware, ReportedBrowserMiddleware, ReviewBrowserMiddleware
-from rt.call_tool import CallToolMiddleware
 from rt.factory_timing import FactoryTiming
 from rt.file_tools import FILE_TOOLS, FileToolsMiddleware
 from rt.gateway import RUN_GATEWAY
@@ -286,6 +285,7 @@ def _parts(graph: Graph) -> _Parts:
                     RunToolsMiddleware(
                         toolsets, subagent=subagent, after_load=message_times.stamp_before_model
                     ),
+                    toolsets.tool_search(subagent),
                     RunSubagentMiddleware(toolsets, subagent),
                     *model_call_guards(subagent=True),
                 ],
@@ -347,8 +347,6 @@ def _parts(graph: Graph) -> _Parts:
                 pre_model=[refresh_checkouts, breakout_and_stamp],
             ),
             managed_sandbox,
-            # Outside the reports, so a call through `call_tool` is reported as the tool it runs.
-            CallToolMiddleware(toolsets, backend_tools),
             *reports,
             files,
             TaskErrorMiddleware(),
@@ -356,6 +354,9 @@ def _parts(graph: Graph) -> _Parts:
             slack_move,
             RunToolsMiddleware(toolsets, backend_tools=backend_tools, after_load=list_and_stamp),
             code_mode,
+            # Inside the run's tools, so it sees the tools each call offers; a call through
+            # `call_tool` is stored, reported and run as the tool it names.
+            toolsets.tool_search(),
             DescribedToolsMiddleware(backend),
             *([browser(backend)] if (browser := _BROWSERS.get(graph)) else []),
             # The system prompt in the order of how many runs share each part, for the

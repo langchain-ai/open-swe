@@ -120,12 +120,18 @@ class ToolIndex:
             if tool.code_name is not None:
                 self._by_name.setdefault(tool.code_name, tool)
 
-    def search(self, query: str) -> list[ToolSpec]:
+    @property
+    def tools(self) -> list[ToolSpec]:
+        """Every tool a search may return."""
+        return self._candidates
+
+    def search(self, query: str, among: Container[str] | None = None) -> list[ToolSpec]:
         """The tools that best match ``query``: the one it names exactly, then those whose
         name matches, then those whose description or parameter names do, each by BM25.
 
         Each ``+word`` keeps only the tools whose name or ``code_name`` contains it, so
         a search for a service that is not connected finds nothing rather than another's.
+        ``among`` names the only tools it may return.
         """
         required = {word.casefold() for word in _REQUIRED.findall(query)}
         terms = _tokens(query)
@@ -137,6 +143,7 @@ class ToolIndex:
                 (tool is not named, -name, -text, tool.name, tool)
                 for tool, name, text in zip(self._candidates, names, texts, strict=True)
                 if (required or name > 0 or text > 0 or tool is named)
+                and (among is None or tool.name in among)
                 and all(
                     word in tool.name.casefold() or word in (tool.code_name or "").casefold()
                     for word in required

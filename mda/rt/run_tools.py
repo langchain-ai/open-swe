@@ -9,17 +9,25 @@ model, and the run's limit on model calls, are the run's too.
 """
 
 import asyncio
+import json
 import logging
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Final
 
-from langchain.agents.middleware import AgentMiddleware, ModelCallLimitMiddleware
+from langchain.agents.middleware import (
+    AgentMiddleware,
+    ModelCallLimitMiddleware,
+    ToolSearchMiddleware,
+)
+from langchain.agents.middleware.tool_search import DISPATCH_TOOL_NAME
 from langchain.agents.middleware.types import AgentState, ModelRequest, ModelResponse
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
     SystemMessage,
+    ToolCall,
     ToolMessage,
 )
 from langchain_core.tools import BaseTool
@@ -45,7 +53,7 @@ from rt.loop import latest_with_id, visible_messages
 from rt.mcp import McpTools
 from rt.models import build_model
 from rt.sandbox_use import TOOL_RESULT_INLINE_CHARS
-from rt.search_tools import McpToolsPendingError, resolve_tool, run_tool_index, search_tools_tool
+from rt.search_tools import McpToolsPendingError, RunToolSearch, resolve_tool, run_tool_index
 from rt.slack_move import MOVE_TOOL, SlackMoveMiddleware
 from rt.tools import backend_tool, operation_tool, run_id
 from rt.tracing import MIDDLEWARE_TRACE_POLICY
@@ -173,11 +181,16 @@ class RunTools:
     its MCP servers (``connect``), their tools too."""
 
     def __init__(
-        self, catalog: Catalog, backend: OpenSweBackend, files: FileToolsMiddleware
+        self,
+        catalog: Catalog,
+        backend: OpenSweBackend,
+        files: FileToolsMiddleware,
+        search: RunToolSearch,
     ) -> None:
         self.catalog = catalog
         self._backend = backend
         self._files = files
+        self._search = search
         self._operations = [operation_tool(spec, backend) for spec in catalog.operations]
         self.runs_last = frozenset(spec.name for spec in catalog.operations if spec.runs_last)
         # None until the run connects to the MCP servers its catalog names.
@@ -212,15 +225,11 @@ class RunTools:
         """
         catalog = self.catalog
         tools = [*self._operations, *mcp.tools]
-        searched = (
-            [search_tools_tool(self._backend, catalog.search_tools_description)]
-            if catalog.search_tools
-            else []
-        )
+        searched: list[BaseTool] = []
+        if catalog.search_tools:
+            description = catalog.search_tools_description or self._search.tool.description
+            searched = [self._search.tool.model_copy(update={"description": description})]
         self.by_name = {tool.name: tool for tool in (*tools, *searched)}
-        # What the model calls by name itself, so not through ``call_tool``: the run's own
-        # tools, and the graph's file, shell and Slack move tools.
-        self.called_directly = frozenset(self.by_name) | FILE_TOOLS | {MOVE_TOOL}
         # Every schema offered costs each call its context, and OpenAI answers some
         # requests carrying hundreds with nothing; the tools the model seldom needs are
         # called from code. A run with code mode calls its MCP servers' tools from code
@@ -235,7 +244,11 @@ class RunTools:
         # A move from code goes through MDA too, as the model's own call of it does.
         moves = SlackMoveMiddleware(self._backend)
         self.from_code = [
-            moves.code_tool(tool) if tool.name == MOVE_TOOL else tool
+            moves.code_tool(tool)
+            if tool.name == MOVE_TOOL
+            else self._search.code_tool(tool.description)
+            if tool.name == SEARCH_TOOLS
+            else tool
             for tool in [
                 *in_code,
                 *(
@@ -248,6 +261,31 @@ class RunTools:
             ]
         ] + self._files.code_tools([*catalog.also_from_code, *catalog.code_only])
         self.hidden = self.excluded | code_only
+
+    def listed(self, subagent: str | None) -> frozenset[str]:
+        """What the agent, or ``subagent``, calls by name itself, so never searches for:
+        the run's own tools it is offered, and the graph's file, shell and Slack move
+        tools."""
+        if subagent is None:
+            own = {tool.name for tool in self.offered}
+        else:
+            spec = self.subagents.get(subagent)
+            own = set() if spec is None else {tool.name for tool in self.subagent_tools(spec)}
+        return frozenset(own) | FILE_TOOLS | {MOVE_TOOL}
+
+    def unsearched(self, subagent: str | None) -> frozenset[str]:
+        """The tool search's tools a model call goes without: all of them in a run that
+        does not search, and ``call_tool`` but for traditional mode's agent, whose
+        subagents call what they find by name. A subagent whose tools leave
+        ``search_tools`` out goes without it too."""
+        if not self.catalog.search_tools:
+            return frozenset({SEARCH_TOOLS, DISPATCH_TOOL_NAME})
+        if subagent is None:
+            traditional = self.catalog.tool_mode == "traditional"
+            return frozenset() if traditional else frozenset({DISPATCH_TOOL_NAME})
+        spec = self.subagents.get(subagent)
+        searches = spec is not None and (spec.tools is None or SEARCH_TOOLS in spec.tools)
+        return frozenset({DISPATCH_TOOL_NAME} | (set() if searches else {SEARCH_TOOLS}))
 
     async def connect(self) -> None:
         """Load the tools of the MCP servers the run connects to itself, once for the run.
@@ -281,6 +319,9 @@ class RunToolsets:
         self._backend = backend
         self._files = files
         self._runs = RunLocal[list[RunTools]](list)
+        # ``search_tools`` and ``call_tool`` for the agent and each subagent, over each
+        # run's tool set less what that caller is offered directly.
+        self._searches: dict[str | None, RunToolSearch] = {}
 
     def get(self, run: Run | None = None) -> RunTools:
         run = run if run is not None else self._backend.run
@@ -288,7 +329,7 @@ class RunToolsets:
             raise RuntimeError("The run has yet to read its tool specs")
         held = self._runs.get(run)
         if not held or held[0].catalog is not run.catalog:
-            held[:] = [RunTools(run.catalog, self._backend, self._files)]
+            held[:] = [RunTools(run.catalog, self._backend, self._files, self._search(None))]
         return held[0]
 
     def named(self, name: str) -> BaseTool | None:
@@ -312,6 +353,20 @@ class RunToolsets:
         tools = await self.ready(state)
         await tools.connect()
         return tools
+
+    def tool_search(self, subagent: str | None = None) -> ToolSearchMiddleware:
+        """The graph's tool search for the agent, or for ``subagent``."""
+        return self._search(subagent).middleware
+
+    def _search(self, subagent: str | None) -> RunToolSearch:
+        if subagent not in self._searches:
+            self._searches[subagent] = RunToolSearch(
+                self._backend, partial(self._listed, subagent=subagent)
+            )
+        return self._searches[subagent]
+
+    async def _listed(self, state: Mapping[str, object], subagent: str | None) -> frozenset[str]:
+        return (await self.ready(state)).listed(subagent)
 
 
 class BackendTools:
@@ -343,6 +398,11 @@ class BackendTools:
         if spec is None and (spec := await resolve_tool(self._backend, name)) is not None:
             run.backend_tools[name] = spec
         return spec
+
+    async def known(self, name: str) -> bool:
+        """Whether the run's tool search already knows the tool called as ``name``."""
+        index = await run_tool_index(self._backend)
+        return index is not None and index.resolve(name) is not None
 
     async def close_code_names(self, name: str) -> list[str]:
         """The code names nearest ``name``, which resolves to no tool, that the calling run
@@ -381,8 +441,8 @@ class RunToolsMiddleware(AgentMiddleware):
         self._subagent = subagent
         self._backend_tools = backend_tools
         self._after_load = after_load
-        # The ``task`` tool as each run describes its subagents, by the description.
-        self._task_tools = RunLocal[dict[tuple[int, str], BaseTool]](dict)
+        # ``task`` and ``search_tools`` as each run describes them, by the description.
+        self._described_tools = RunLocal[dict[tuple[int, str], BaseTool]](dict)
         self._turns = RunLocal[TurnOrder](TurnOrder)
 
     async def abefore_model(self, state: AgentState, runtime: Runtime) -> dict[str, object] | None:  # noqa: ARG002
@@ -408,9 +468,10 @@ class RunToolsMiddleware(AgentMiddleware):
             hidden |= frozenset(ModelCall.model_validate(planned).hidden_tools)
         if not tools.subagents:
             hidden |= {_TASK_TOOL}
+        hidden |= tools.unsearched(self._subagent)
         offered = [
             self._described(tool, tools)
-            if isinstance(tool, BaseTool) and tool.name == _TASK_TOOL
+            if isinstance(tool, BaseTool) and tool.name in {_TASK_TOOL, SEARCH_TOOLS}
             else tool
             for tool in request.tools
             if getattr(tool, "name", None) not in hidden
@@ -419,16 +480,22 @@ class RunToolsMiddleware(AgentMiddleware):
         missing = [tool for tool in own if tool.name not in names | hidden]
         return await handler(request.override(tools=[*offered, *missing]))
 
-    def _described(self, task: BaseTool, tools: RunTools) -> BaseTool:
-        """``task`` describing the run's own subagents."""
-        description = task.description
-        for spec in tools.subagents.values():
-            description = description.replace(subagent_description(spec.name), spec.description)
-        key = (id(task), description)
-        task_tools = self._task_tools.get(current_run())
-        if key not in task_tools:
-            task_tools[key] = task.model_copy(update={"description": description})
-        return task_tools[key]
+    def _described(self, tool: BaseTool, tools: RunTools) -> BaseTool:
+        """``task`` describing the run's own subagents, or ``search_tools`` as the run's
+        catalog describes it."""
+        description = tool.description
+        if tool.name == SEARCH_TOOLS:
+            description = tools.catalog.search_tools_description or description
+        else:
+            for spec in tools.subagents.values():
+                description = description.replace(subagent_description(spec.name), spec.description)
+        if description == tool.description:
+            return tool
+        key = (id(tool), description)
+        described = self._described_tools.get(current_run())
+        if key not in described:
+            described[key] = tool.model_copy(update={"description": description})
+        return described[key]
 
     async def awrap_tool_call(
         self, request: ToolCallRequest, handler: ToolHandler
@@ -442,10 +509,80 @@ class RunToolsMiddleware(AgentMiddleware):
             request, lambda call: self._call(call, handler, tools), tools.runs_last
         )
 
+    async def _dispatch_problem(self, request: ToolCallRequest, tools: RunTools) -> str | None:
+        """Why ``call_tool`` cannot run the tool it names, where the run knows better than
+        the tool search: one the caller calls directly, or an integration still listing."""
+        named = request.tool_call["args"].get("name")
+        if not isinstance(named, str):
+            return None
+        if named in tools.listed(self._subagent):
+            return f"`{named}` is in your tool list: call it directly."
+        if self._backend_tools is not None and tools.catalog.mcp_pending:
+            try:
+                await self._backend_tools.resolve(named)
+            except McpToolsPendingError as exc:
+                return str(exc)
+        return None
+
+    async def _late_dispatch(
+        self, request: ToolCallRequest, tools: RunTools
+    ) -> ToolCallRequest | str | None:
+        """``call_tool`` of an integration tool that finished listing after the run's last
+        model call, as a call of that tool: the tool search only knew the tools listed then.
+        A call that leaves out an argument the tool requires gets why instead; the backend
+        checks the rest but not these."""
+        if self._backend_tools is None or not tools.catalog.mcp_pending:
+            return None
+        named = request.tool_call["args"].get("name")
+        arguments = request.tool_call["args"].get("arguments") or {}
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except ValueError:
+                return None
+        if not isinstance(named, str) or not isinstance(arguments, dict):
+            return None
+        # The tool search checked the call of any tool it knew.
+        if await self._backend_tools.known(named):
+            return None
+        spec = await self._backend_tools.resolve(named)
+        if spec is None:
+            return None
+        required = spec.parameters.get("required")
+        missing = [
+            key
+            for key in (required if isinstance(required, list) else ())
+            if isinstance(key, str) and key not in arguments
+        ]
+        if missing:
+            return f"Missing required argument(s) for {named}: {', '.join(missing)}."
+        call = ToolCall(name=named, args=arguments, id=request.tool_call["id"], type="tool_call")
+        return request.override(tool_call=call, tool=self._backend_tools.tool(named))
+
     async def _call(
         self, request: ToolCallRequest, handler: ToolHandler, tools: RunTools
     ) -> ToolMessage | Command:
         name = request.tool_call["name"]
+        if name == DISPATCH_TOOL_NAME and (problem := await self._dispatch_problem(request, tools)):
+            return ToolMessage(
+                content=f"Error: {problem}",
+                tool_call_id=request.tool_call["id"],
+                name=name,
+                status="error",
+            )
+        late = await self._late_dispatch(request, tools) if name == DISPATCH_TOOL_NAME else None
+        if isinstance(late, str):
+            return ToolMessage(
+                content=f"Error: {late}",
+                tool_call_id=request.tool_call["id"],
+                name=name,
+                status="error",
+            )
+        if late is not None:
+            result = await self._call(late, handler, tools)
+            if isinstance(result, ToolMessage):
+                return result.model_copy(update={"name": DISPATCH_TOOL_NAME})
+            return result
         # Subagents have no `eval`, so they call the run's tools directly in either mode.
         code_arm = tools.catalog.tool_mode == "code" and self._subagent is None
         wrong_mode = (tools.catalog.tool_mode == "traditional" and name == _EVAL_TOOL) or (

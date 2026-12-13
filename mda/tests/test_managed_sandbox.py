@@ -27,7 +27,7 @@ from rt.mcp import McpServer
 from rt.sandbox_binding import SandboxBinding
 from rt.sandbox_setup import SandboxUnavailableError
 from rt.sandbox_use import TOOL_RESULT_INLINE_CHARS, SandboxUse
-from rt.search_tools import search_tools_tool
+from rt.search_tools import RunToolSearch
 from rt.tool_errors import SandboxUnreachableError
 from rt.tools import operation_tool
 from runtime_api.catalog import McpServerSpec, ToolSpec
@@ -47,7 +47,7 @@ def _graph_tool(name: str) -> BaseTool:
 
 
 def _search_tools() -> BaseTool:
-    return search_tools_tool(MagicMock())
+    return RunToolSearch(MagicMock(), AsyncMock(return_value=frozenset())).tool
 
 
 def _backend_operation() -> BaseTool:

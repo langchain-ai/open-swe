@@ -329,6 +329,7 @@ def test_code_mode_offers_the_move_through_mda() -> None:
         Catalog(operations=[move, lookup], code_only=["slack_move_thread", "lookup"]),
         cast(Any, object()),
         cast(Any, files),
+        cast(Any, object()),
     )
 
     by_name = {tool.name: tool for tool in tools.from_code}

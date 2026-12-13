@@ -35,10 +35,12 @@ from langchain_core.messages import (
     BaseMessage,
     HumanMessage,
     SystemMessage,
+    ToolCall,
     ToolMessage,
 )
 from langchain_core.outputs import ChatGenerationChunk
 from langchain_core.tools import tool
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from langchain_fireworks import ChatFireworks
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_google_genai.chat_models import ChatGoogleGenerativeAIError
@@ -75,6 +77,7 @@ from rt.model_retries import ModelCallTimeoutError, ModelRetriesMiddleware
 from rt.models import ModelSpec, build_model
 from rt.run_prompt import RunPromptMiddleware, ThreadPromptMiddleware
 from rt.run_tools import RunModelCallLimit, RunToolsMiddleware
+from rt.search_tools import RobinToolSearchMiddleware
 from rt.tools import STATE_KEY
 from rt.tracing import TurnTrace
 from runtime_api.catalog import (
@@ -1580,6 +1583,55 @@ async def test_a_transient_failure_goes_to_the_fallback(error: BaseException) ->
 
     assert response.result[0].content == "answered"
     assert attempts.models == [_ANTHROPIC, _OPENAI]
+
+
+@pytest.mark.parametrize("gemini_first", [False, True])
+async def test_fallback_rebinds_dispatch_schema_and_replays_arguments_for_each_provider(
+    gemini_first: bool,
+) -> None:
+    gemini = ChatGoogleGenerativeAI(
+        model="gemini-3.8-flash", api_key=SecretStr("test"), vertexai=False
+    )
+    primary, fallback = (gemini, _OPENAI) if gemini_first else (_OPENAI, gemini)
+    search = RobinToolSearchMiddleware(loading="dispatch")
+    arguments = {"date:Date:start": "2026-12-12"}
+    history = AIMessage(
+        content="",
+        tool_calls=[
+            ToolCall(
+                name="call_tool", args={"name": "lookup", "arguments": arguments}, id="dispatch"
+            )
+        ],
+    )
+    request = ModelRequest(
+        model=primary,
+        messages=[history, ToolMessage(content="ok", name="call_tool", tool_call_id="dispatch")],
+        tools=list(search.tools),
+    )
+
+    async def answer(attempt: ModelRequest) -> ModelResponse:
+        dispatcher = next(t for t in attempt.tools if getattr(t, "name", None) == "call_tool")
+        schema = convert_to_openai_tool(dispatcher)["function"]["parameters"]
+        assert (schema["properties"]["arguments"].get("type") == "string") == (
+            attempt.model is gemini
+        )
+        replayed = attempt.messages[0]
+        assert isinstance(replayed, AIMessage)
+        assert replayed.tool_calls[0]["args"]["arguments"] == (
+            json.dumps(arguments) if attempt.model is gemini else arguments
+        )
+        assert replayed.tool_calls[0]["id"] == "dispatch"
+        if attempt.model is primary:
+            raise _status_error(503)
+        return ModelResponse(result=[AIMessage(content="answered")])
+
+    async def attempt(request: ModelRequest) -> ModelResponse:
+        response = await search.awrap_model_call(request, answer)
+        assert isinstance(response, ModelResponse)
+        return response
+
+    response = await call_with_fallback(request, attempt, lambda: fallback, backoff_schedule=(0,))
+    assert response.result[0].content == "answered"
 
 
 async def test_attempts_alternate_between_the_model_and_its_fallback() -> None:

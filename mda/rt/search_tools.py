@@ -5,17 +5,32 @@ the schemas it needs to call them and the name code mode calls them by. The run'
 catalog leaves its integrations out; the backend keeps every tool, and the run reads
 the set its catalog names (``Catalog.tool_set``) once per process and searches it
 here, supplemented by integration tools that finished listing after startup.
+LangChain's ``ToolSearchMiddleware`` offers the search to the model and, in
+traditional mode, ``call_tool``; ``RunToolSearch`` gives it that set, ranked by
+``runtime_api.tool_search``, and searches the same set for code mode.
 """
 
 import asyncio
+import json
 import logging
 import threading
+import weakref
 from collections import OrderedDict
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextvars import ContextVar
 from json import JSONDecodeError
-from typing import Final
+from typing import Final, Literal, NoReturn
 
+from langchain.agents.middleware import ToolSearchMiddleware
+from langchain.agents.middleware.tool_search import DISPATCH_TOOL_NAME, SearchHit
+from langchain.agents.middleware.types import ModelRequest
+from langchain.tools import ToolRuntime
+from langchain_core.messages import AIMessage, AnyMessage, ToolMessage
 from langchain_core.tools import BaseTool, StructuredTool
 from langchain_quickjs import UnresolvedToolError
+from langgraph.prebuilt.tool_node import ToolCallRequest
+from langgraph.runtime import Runtime
+from langgraph.types import Command
 from pydantic import JsonValue, ValidationError
 from runtime_api.catalog import SEARCH_TOOLS, Catalog, ToolSpec
 from runtime_api.endpoint import call
@@ -31,6 +46,7 @@ from runtime_api.tool_search import (
 )
 
 from rt.backend import BackendCallError, OpenSweBackend, Run, RunLocal
+from rt.models import calls_google_genai
 from rt.prompts import prompt
 from rt.sandbox_use import SandboxUse
 from rt.tools import run_id
@@ -151,39 +167,227 @@ async def resolve_tool(backend: OpenSweBackend, name: str) -> ToolSpec | None:
     return resolved.tool
 
 
-def search_tools_tool(backend: OpenSweBackend, description: str | None = None) -> BaseTool:
-    """``search_tools`` over every tool the run may call."""
+class SpecTool(BaseTool):
+    """A tool of the run's set as a search finds it. The run calls the tool itself
+    through ``BackendTools``, never this."""
 
-    async def search_tools(query: str) -> list[dict[str, JsonValue]] | str:
-        run = backend.run
-        if run.awaiting_adoption:
-            await run.adopt_current(run_id())
-        startup = await _startup_tool_index(backend)
-        index: ToolIndex | None = startup
-        pending = False
-        if run.catalog.mcp_pending:
-            late_search = _late_search.get(run)
-            await late_search.refresh(run, startup)
-            index, pending = late_search.index or startup, late_search.pending
-        found = [] if index is None else index.search(query)
+    spec: ToolSpec
+
+    @classmethod
+    def of(cls, spec: ToolSpec) -> SpecTool:
+        return cls(
+            name=spec.name, description=spec.description, args_schema=spec.parameters, spec=spec
+        )
+
+    def _run(self, *_args: object, **_kwargs: object) -> NoReturn:
+        raise NotImplementedError(f"`{self.name}` runs through the backend.")
+
+
+# What the search running in this context looked for, and whether integration tools
+# were still loading: ``format_results`` is given only what it found.
+_searched: ContextVar[tuple[str, bool]] = ContextVar("searched", default=("", False))
+
+
+class RobinToolSearchMiddleware(ToolSearchMiddleware):
+    """Keep Gemini from mangling argument keys such as Notion's ``date:Date:start``."""
+
+    def prepare_request(
+        self, request: ModelRequest, catalog: Mapping[str, BaseTool]
+    ) -> ModelRequest:
+        request = super().prepare_request(request, catalog)
+        if not calls_google_genai(request.model):
+            return request
+        tools = list(request.tools)
+        for i, tool in enumerate(tools):
+            if isinstance(tool, BaseTool) and tool.name == DISPATCH_TOOL_NAME:
+                tools[i] = tool.model_copy(
+                    update={
+                        "description": (
+                            f"Run a tool found by {self.search_tool_name}. Pass its exact name and "
+                            'encode its arguments as one JSON string, such as `{"query": "x"}`.'
+                        ),
+                        "args_schema": {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string"},
+                                "arguments": {"type": "string", "default": "{}"},
+                            },
+                            "required": ["name"],
+                        },
+                    }
+                )
+                return request.override(
+                    tools=tools,
+                    messages=[self._gemini_history(message) for message in request.messages],
+                )
+        return request
+
+    @staticmethod
+    def _gemini_history(message: AnyMessage) -> AnyMessage:
+        if not isinstance(message, AIMessage):
+            return message
+        calls = []
+        for tool_call in message.tool_calls:
+            arguments = tool_call["args"].get("arguments")
+            if tool_call["name"] == DISPATCH_TOOL_NAME and isinstance(arguments, dict):
+                tool_call = {
+                    **tool_call,
+                    "args": {**tool_call["args"], "arguments": json.dumps(arguments)},
+                }
+            calls.append(tool_call)
+        return (
+            message.model_copy(update={"tool_calls": calls})
+            if calls != message.tool_calls
+            else message
+        )
+
+    async def awrap_tool_call(
+        self,
+        request: ToolCallRequest,
+        handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command]],
+    ) -> ToolMessage | Command:
+        call = request.tool_call
+        arguments = call["args"].get("arguments")
+        if call["name"] == DISPATCH_TOOL_NAME and isinstance(arguments, str):
+            try:
+                parsed: object = json.loads(arguments)
+            except JSONDecodeError:
+                parsed = None
+            if not isinstance(parsed, dict):
+                return ToolMessage(
+                    content="Error: `arguments` must be one JSON object encoded as a string.",
+                    tool_call_id=call["id"],
+                    name=DISPATCH_TOOL_NAME,
+                    status="error",
+                )
+            request = request.override(
+                tool_call={**call, "args": {**call["args"], "arguments": parsed}}
+            )
+        return await super().awrap_tool_call(request, handler)
+
+
+class RunToolSearch:
+    """The run's tool set as ``ToolSearchMiddleware`` searches it: ranked by its
+    ``ToolIndex``, and shown as the run has always shown a search.
+
+    ``listed`` gives the tools the caller is offered directly, which the middleware
+    would otherwise take off its list as searchable.
+    """
+
+    def __init__(
+        self,
+        backend: OpenSweBackend,
+        listed: Callable[[Mapping[str, object]], Awaitable[frozenset[str]]],
+    ) -> None:
+        self._backend = backend
+        self._listed = listed
+        # Each index's tools as a search finds them, made once per index.
+        self._tools: weakref.WeakKeyDictionary[ToolIndex, dict[str, SpecTool]] = (
+            weakref.WeakKeyDictionary()
+        )
+        # ``search_tools``, with ``call_tool`` for traditional mode's model.
+        self.middleware = RobinToolSearchMiddleware(
+            retriever=self,
+            searchable_tools=self.searchable,
+            loading="dispatch",
+            format_results=self.format,
+            search_tool_name=SEARCH_TOOLS,
+        )
+        self.tool = SandboxUse.free(
+            next(tool for tool in self.middleware.tools if tool.name == SEARCH_TOOLS)
+        )
+
+    def code_tool(self, description: str) -> BaseTool:
+        """``search_tools`` for code mode, which answers its matches as objects."""
+
+        async def search_tools(query: str) -> list[dict[str, JsonValue]] | str:
+            index, pending = await self._searched_index()
+            found = [] if index is None else index.search(query)
+            return self.results(found, query, pending)
+
+        return SandboxUse.free(
+            StructuredTool.from_function(
+                coroutine=search_tools, name=SEARCH_TOOLS, description=description
+            )
+        )
+
+    async def searchable(
+        self,
+        state: Mapping[str, object],
+        runtime: Runtime,  # noqa: ARG002
+    ) -> list[BaseTool]:
+        """The run's tools a search finds and ``call_tool`` runs, as far as the run knows
+        them; never waits for integrations still listing."""
+        if not self._backend.run.catalog.search_tools:
+            return []
+        index = await run_tool_index(self._backend)
+        if index is None:
+            return []
+        listed = await self._listed(state)
+        return [tool for name, tool in self._spec_tools(index).items() if name not in listed]
+
+    def retrieve(self, query: str, tools: Sequence[BaseTool], runtime: ToolRuntime) -> NoReturn:
+        raise NotImplementedError
+
+    async def aretrieve(
+        self,
+        query: str,
+        tools: Sequence[BaseTool],  # noqa: ARG002
+        runtime: ToolRuntime,
+    ) -> list[SearchHit]:
+        """The run's tools that best match ``query``, as its index ranks them, with the
+        integration tools that finished listing since the run's last model call."""
+        index, pending = await self._searched_index()
+        _searched.set((query, pending))
+        if index is None:
+            return []
+        listed = await self._listed(runtime.state)
+        among = {name: tool for name, tool in self._spec_tools(index).items() if name not in listed}
+        return [SearchHit(among[spec.name]) for spec in index.search(query, among)]
+
+    def format(
+        self,
+        hits: Sequence[SearchHit],
+        loading: Literal["bind", "dispatch"] | None,  # noqa: ARG002
+    ) -> str:
+        """The matches as the model reads them."""
+        query, pending = _searched.get()
+        found = [hit.tool.spec for hit in hits if isinstance(hit.tool, SpecTool)]
+        results = self.results(found, query, pending)
+        return results if isinstance(results, str) else json.dumps(results, ensure_ascii=False)
+
+    @staticmethod
+    def results(
+        found: Sequence[ToolSpec], query: str, pending: bool
+    ) -> list[dict[str, JsonValue]] | str:
+        """The best matches with their schemas, the rest a line each."""
         if not found:
             return prompt("tools/search-tools-empty", query=query, pending=pending)
-        matches = [
-            (ToolIndex.match(tool) if rank < DETAILED else ToolIndex.brief(tool)).model_dump(
+        matches: list[dict[str, JsonValue]] = [
+            (ToolIndex.match(spec) if rank < DETAILED else ToolIndex.brief(spec)).model_dump(
                 mode="json"
             )
-            for rank, tool in enumerate(found)
+            for rank, spec in enumerate(found)
         ]
         if pending:
             matches.append({"notice": prompt("tools/search-tools-loading")})
         return matches
 
-    # It searches an index in this process and the backend's tool listings, never the sandbox.
-    return SandboxUse.free(
-        StructuredTool.from_function(
-            coroutine=search_tools,
-            name=SEARCH_TOOLS,
-            # The backend's description, which says how to call what it finds.
-            description=description or "Search the tools available in this run.",
-        )
-    )
+    async def _searched_index(self) -> tuple[ToolIndex | None, bool]:
+        """The index a search reads, after a bounded check for integration tools that
+        finished listing, and whether some are still listing."""
+        backend = self._backend
+        run = backend.run
+        if run.awaiting_adoption:
+            await run.adopt_current(run_id())
+        startup = await _startup_tool_index(backend)
+        if not run.catalog.mcp_pending:
+            return startup, False
+        late_search = _late_search.get(run)
+        await late_search.refresh(run, startup)
+        return late_search.index or startup, late_search.pending
+
+    def _spec_tools(self, index: ToolIndex) -> dict[str, SpecTool]:
+        if index not in self._tools:
+            self._tools[index] = {spec.name: SpecTool.of(spec) for spec in index.tools}
+        return self._tools[index]
