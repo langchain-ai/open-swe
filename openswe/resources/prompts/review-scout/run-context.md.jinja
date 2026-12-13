@@ -11,9 +11,11 @@ Read the change with `walkthrough_read`, which names every hunk and changed line
 The pull request moved since the plan was made, and the plan below was carried over.
 Place only the unplanned hunks, next to the chunks they belong with.
 {% else %}
-Send the hunks that are only noise to Other with `walkthrough_move_to_other`, then place the chunks in reading order with `walkthrough_plan_chunk`, each gathering the related hunks across files.
-Split a hunk with `walkthrough_split_hunks` when only part of it belongs.
+Place chunks in reading order, gathering related hunks across files.
 {% endif %}
+Split a hunk with `walkthrough_split_hunks` first when only part of it belongs.
+When placing a chunk with `walkthrough_plan_chunk`, include any hunks you already know are noise in the same call's `other` field.
+Use `walkthrough_move_to_other` separately when only noise remains or you need to restore hunks.
 
 # The plan now
 

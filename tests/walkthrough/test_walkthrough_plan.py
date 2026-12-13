@@ -188,21 +188,34 @@ async def test_a_chunk_too_large_for_a_command_line_still_renders(
 
 
 async def test_a_chunk_takes_whole_hunks_across_files_and_a_hunk_is_placed_once(
-    repo: Path, checkout: PinnedCheckout
+    repo: Path, checkout: PinnedCheckout, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     base = _git(repo, "rev-parse", "HEAD").strip()
     _git(repo, "checkout", "-qb", "feature")
     head = _commit(
         repo,
-        {"core.py": "import os\n\ndef a():\n    return 2\n", "cli.py": "print(a())\n"},
+        {
+            "core.py": "import os\n\ndef a():\n    return 2\n",
+            "cli.py": "print(a())\n",
+            "pnpm-lock.yaml": "lock: 1\n",
+        },
         "return 2",
     )
     index = await _pin(checkout, base, head)
     plan = Plan.start(head, index)
-    both = (FileHunks(path="core.py", hunks=["-4"]), FileHunks(path="cli.py", hunks=["+1"]))
+    _stored_as(monkeypatch, plan)
+    workspace = PlanWorkspace(AsyncMock(), checkout, head, base, index, plan)
+    both = [FileHunks(path="core.py", hunks=["-4"]), FileHunks(path="cli.py", hunks=["+1"])]
+    await workspace.plan_chunk(
+        title="Return 2 and print it",
+        show=both,
+        explanation="Print the new return value.",
+        other=[FileHunks(path="pnpm-lock.yaml", hunks=["+1"])],
+    )
 
-    chunk = _place(plan, index, "Return 2 and print it", *both)
-
+    assert workspace.complete
+    assert plan.other == _added("pnpm-lock.yaml", (1, 1))
+    [chunk] = plan.chunks
     assert chunk.lines == _added("cli.py", (1, 1)) | _added("core.py", (4, 4)) | _deleted(
         "core.py", (4, 4)
     )
