@@ -1,14 +1,17 @@
 """Cloud terminal and sandbox service credentials for a thread's sandbox."""
 
 import asyncio
+import hashlib
 import json
 import logging
 import posixpath
 import shlex
+from collections.abc import AsyncIterator
 from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
 
 from fastapi import APIRouter, HTTPException, Response, WebSocket, WebSocketDisconnect
+from langsmith.sandbox import AsyncCommandHandle, AsyncSandbox, SandboxOperationError
 
 from openswe.audit_logs.middleware import audit_endpoint
 from openswe.dashboard.deps import SESSION_DEP
@@ -79,6 +82,199 @@ async def api_thread_terminal_connection(
     }
 
 
+class _TerminalHistoryLost(Exception):
+    """The kept shell is alive, but the output the tab is missing is no longer retained."""
+
+
+class _TerminalShell:
+    """A dashboard terminal tab's shell in its thread's sandbox.
+
+    A tab that sends a session key keeps one shell, under a command ID derived from the
+    thread, the person and that key, which outlives dropped websockets and backend restarts
+    until nobody has attached to it for `_IDLE_TIMEOUT`. Reattaching resumes its output
+    from the byte offset the tab already holds, so the tab picks up where it stopped.
+    A tab without a key gets a shell that ends with its websocket.
+    """
+
+    _IDLE_TIMEOUT = 30 * 60
+    _PID_DIR = "/tmp/robin-terminal"
+    _MAX_SESSION_KEY = 128
+    _MAX_OFFSET = 2**53 - 1
+    # Reattaching can't resume these sessions: the shell is gone or the tab's offset is
+    # past its output. The shell is then started, or replayed from its start.
+    _RESTARTABLE = frozenset({"CommandNotFound", "SessionExpired", "InvalidOffset"})
+
+    def __init__(self, sandbox: AsyncSandbox, cwd: str, command_id: str | None) -> None:
+        self.sandbox = sandbox
+        self.cwd = cwd
+        self.command_id = command_id
+        self.handle: AsyncCommandHandle | None = None
+        # Set while `handle` is the shell's live stream; input and resizes wait for it.
+        self.attached = asyncio.Event()
+        self.kill_requested = False
+
+    @classmethod
+    def requested(cls, websocket: WebSocket) -> tuple[str | None, int | None]:
+        """The tab's session key and the stdout offset it already holds, if it sent them."""
+        session_key = websocket.query_params.get("session") or None
+        if session_key is not None and (
+            len(session_key) > cls._MAX_SESSION_KEY
+            or not session_key.isascii()
+            or not session_key.replace("-", "").isalnum()
+        ):
+            session_key = None
+        raw_offset = websocket.query_params.get("offset")
+        offset = None
+        if (
+            raw_offset is not None
+            and 0 < len(raw_offset) <= 16
+            and raw_offset.isascii()
+            and raw_offset.isdigit()
+        ):
+            offset = int(raw_offset)
+            if offset > cls._MAX_OFFSET:
+                offset = None
+        return session_key, offset
+
+    @staticmethod
+    def command_id_for(thread_id: str, login: str, session_key: str | None) -> str | None:
+        if not session_key:
+            return None
+        digest = hashlib.sha256("\0".join((thread_id, login, session_key)).encode()).hexdigest()
+        return f"robin-terminal-{digest[:32]}"
+
+    def _pid_file(self) -> str:
+        return posixpath.join(self._PID_DIR, f"{self.command_id}.pid")
+
+    def _command(self) -> str:
+        if self.command_id is None:
+            return _CLOUD_TERMINAL_SHELL
+        # A reattached handle has no pid, so the shell records its own for resizing.
+        return (
+            f"mkdir -p {self._PID_DIR} && echo $$ > {shlex.quote(self._pid_file())}; "
+            f"{_CLOUD_TERMINAL_SHELL}"
+        )
+
+    async def _attach(self, handle: AsyncCommandHandle) -> None:
+        self.handle = handle
+        self.attached.set()
+        if self.kill_requested:
+            await handle.kill()
+
+    async def _detach(self) -> None:
+        self.attached.clear()
+        handle, self.handle = self.handle, None
+        if handle is not None:
+            try:
+                await handle.aclose()
+            except Exception:  # noqa: BLE001
+                logger.debug("Cloud terminal failed to close a stale stream", exc_info=True)
+
+    async def messages(self, offset: int | None) -> AsyncIterator[dict[str, object]]:
+        """The tab's messages: where its output resumes, then the output and the exit.
+
+        `attached` names the stdout offset the output that follows starts at; a tab whose
+        own offset differs drops what it holds first.
+        """
+        if self.command_id is not None and offset is not None:
+            try:
+                await self._attach(
+                    await self.sandbox.reconnect(self.command_id, stdout_offset=offset, pty=True)
+                )
+                yield {"type": "attached", "offset": offset}
+                async for message in self._output():
+                    yield message
+                return
+            except SandboxOperationError as exc:
+                if exc.error_type == "ReadOffsetUnavailable":
+                    # Replaying from the start would fail the same way, and starting
+                    # over would end a shell that is still running.
+                    raise _TerminalHistoryLost from exc
+                if exc.error_type not in self._RESTARTABLE:
+                    raise
+                logger.info(
+                    "Cloud terminal could not resume its shell",
+                    extra={"command_id": self.command_id, "error_type": exc.error_type},
+                )
+            await self._detach()
+        # With a command ID this starts the shell or, if it is still alive, replays it.
+        await self._attach(
+            await self.sandbox.run(
+                self._command(),
+                cwd=self.cwd,
+                timeout=0,
+                command_id=self.command_id,
+                idle_timeout=-1 if self.command_id is None else self._IDLE_TIMEOUT,
+                kill_on_disconnect=self.command_id is None,
+                pty=True,
+                wait=False,
+            )
+        )
+        yield {"type": "attached", "offset": 0}
+        async for message in self._output():
+            yield message
+
+    async def _output(self) -> AsyncIterator[dict[str, object]]:
+        handle = self.handle
+        assert handle is not None
+        async for chunk in handle:
+            end = chunk.offset + len(chunk.data.encode())
+            yield {"type": "output", "data": chunk.data, "offset": end}
+        result = await handle.result
+        yield {"type": "exit", "exitCode": result.exit_code}
+
+    async def send_input(self, data: str) -> None:
+        await self.attached.wait()
+        handle = self.handle
+        assert handle is not None
+        try:
+            await handle.send_input(data)
+        except Exception:
+            # A resumed stream can turn out to be dead and be replaced; keystrokes sent
+            # to it are lost, but the terminal carries on with the new stream.
+            if handle is self.handle:
+                raise
+            logger.debug("Cloud terminal dropped input for a replaced stream", exc_info=True)
+
+    async def resize(self, cols: int, rows: int) -> None:
+        await self.attached.wait()
+        handle = self.handle
+        assert handle is not None
+        if self.command_id is not None:
+            # A shell that has just started may not have recorded its pid yet.
+            pid_file = shlex.quote(self._pid_file())
+            await self.sandbox.run(
+                f"for _ in $(seq 50); do [ -s {pid_file} ] && break; sleep 0.1; done; "
+                f'pid=$(cat {pid_file}) && stty cols {cols} rows {rows} < "/proc/$pid/fd/0"'
+            )
+        elif handle.pid is not None:
+            await self.sandbox.run(f"stty cols {cols} rows {rows} < /proc/{handle.pid}/fd/0")
+
+    async def kill(self) -> None:
+        if self.kill_requested:
+            return
+        self.kill_requested = True
+        if self.handle is not None:
+            await self.handle.kill()
+
+    async def release(self) -> None:
+        """Detach from a kept shell, or end any other one."""
+        handle = self.handle
+        if handle is None:
+            return
+        if self.command_id is None:
+            await handle.kill()
+            return
+        try:
+            await handle.aclose()
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "Cloud terminal failed to detach from its shell",
+                exc_info=True,
+                extra={"command_id": self.command_id},
+            )
+
+
 async def _cloud_terminal(websocket: WebSocket, thread_id: str, session: dict[str, Any]) -> None:
     try:
         sandbox_id, repo_name = await get_dashboard_terminal_sandbox(
@@ -89,7 +285,7 @@ async def _cloud_terminal(websocket: WebSocket, thread_id: str, session: dict[st
         return
 
     await websocket.accept(subprotocol=_CLOUD_TERMINAL_SUBPROTOCOL)
-    client = handle = None
+    client = shell = None
     try:
         await asyncio.wait_for(_CLOUD_TERMINAL_SLOTS.acquire(), timeout=0.01)
     except TimeoutError:
@@ -98,29 +294,22 @@ async def _cloud_terminal(websocket: WebSocket, thread_id: str, session: dict[st
     try:
         from openswe.sandboxes.providers.langsmith import connect_async_langsmith_sandbox
 
+        session_key, offset = _TerminalShell.requested(websocket)
         client, sandbox = await connect_async_langsmith_sandbox(sandbox_id)
         cwd = posixpath.join("/workspace", repo_name) if repo_name else "/workspace"
         if not (await sandbox.run(f"test -d {shlex.quote(cwd)}")).success:
             cwd = "/workspace"
-        handle = await sandbox.run(
-            _CLOUD_TERMINAL_SHELL,
-            cwd=cwd,
-            timeout=0,
-            idle_timeout=-1,
-            kill_on_disconnect=True,
-            pty=True,
-            wait=False,
+        shell = _TerminalShell(
+            sandbox, cwd, _TerminalShell.command_id_for(thread_id, session["sub"], session_key)
         )
 
         async def output() -> None:
-            assert handle is not None
-            async for chunk in handle:
-                await websocket.send_text(json.dumps({"type": "output", "data": chunk.data}))
-            result = await handle.result
-            await websocket.send_text(json.dumps({"type": "exit", "exitCode": result.exit_code}))
+            assert shell is not None
+            async for message in shell.messages(offset):
+                await websocket.send_text(json.dumps(message))
 
         async def input_() -> None:
-            assert handle is not None
+            assert shell is not None
             while True:
                 message = await websocket.receive_json()
                 if not isinstance(message, dict):
@@ -128,7 +317,9 @@ async def _cloud_terminal(websocket: WebSocket, thread_id: str, session: dict[st
                 if message.get("type") == "input" and isinstance(message.get("data"), str):
                     data = message["data"]
                     if len(data.encode()) <= 64 * 1024:
-                        await handle.send_input(data)
+                        await shell.send_input(data)
+                elif message.get("type") == "kill":
+                    await shell.kill()
                 elif message.get("type") == "resize":
                     cols, rows = message.get("cols"), message.get("rows")
                     if (
@@ -138,9 +329,8 @@ async def _cloud_terminal(websocket: WebSocket, thread_id: str, session: dict[st
                         and isinstance(rows, int)
                         and not isinstance(rows, bool)
                         and 1 <= rows <= 500
-                        and handle.pid is not None
                     ):
-                        await sandbox.run(f"stty cols {cols} rows {rows} < /proc/{handle.pid}/fd/0")
+                        await shell.resize(cols, rows)
 
         output_task = asyncio.create_task(output())
         input_task = asyncio.create_task(input_())
@@ -154,6 +344,15 @@ async def _cloud_terminal(websocket: WebSocket, thread_id: str, session: dict[st
             task.result()
     except WebSocketDisconnect:
         pass
+    except _TerminalHistoryLost:
+        # Retrying would fail the same way: the tab has to restart its terminal.
+        try:
+            await websocket.close(
+                code=1000,
+                reason="Earlier terminal output is no longer available; restart the terminal",
+            )
+        except Exception:  # noqa: BLE001
+            pass
     except Exception as exc:  # noqa: BLE001
         logger.warning("Cloud terminal failed for thread %s: %s", thread_id, type(exc).__name__)
         try:
@@ -163,11 +362,15 @@ async def _cloud_terminal(websocket: WebSocket, thread_id: str, session: dict[st
         except Exception:  # noqa: BLE001
             pass
     finally:
-        if handle is not None:
-            await handle.kill()
-        if client is not None:
-            await client.aclose()
-        _CLOUD_TERMINAL_SLOTS.release()
+        try:
+            if shell is not None:
+                await shell.release()
+        finally:
+            try:
+                if client is not None:
+                    await client.aclose()
+            finally:
+                _CLOUD_TERMINAL_SLOTS.release()
 
 
 @router.websocket("/threads/{thread_id}/terminal")
