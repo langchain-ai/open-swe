@@ -12,6 +12,7 @@ from openswe.dashboard.repo_access import require_repo_access_for_user
 from openswe.dashboard.settings_cache import cached_settings
 from openswe.dispatch import dispatch_agent_run
 from openswe.prompts import prompt
+from openswe.run_auth import RunAuth
 from openswe.run_config import Repo, RunConfig
 from openswe.slack import mda_forwarding, webhook
 from openswe.slack.blocks import block_payload
@@ -327,8 +328,13 @@ async def slack_breakout_thread(
                 }
 
     requester_context = cfg.slack_thread
+    invoker_id: uuid.UUID | None = None
     if owner_login and not cfg.background_task_completion:
         user = await User.for_login("github", owner_login)
+        auth = RunAuth.current(cfg)
+        # A login can be inherited by a system turn; only the signed actor can delegate.
+        if user is not None and auth is not None and auth.acting_user_id == str(user.id):
+            invoker_id = user.id
         requester_id = user.slack_user_id if user else ""
         requester_context = SlackThreadRef(
             triggering_user_id=requester_id,
@@ -493,6 +499,8 @@ async def slack_breakout_thread(
         value = cfg.get(key)
         if value:
             new_configurable[key] = value
+    if invoker_id is not None:
+        new_configurable["user_id"] = str(invoker_id)
     if model_choice is not None:
         new_configurable["agent_model_id"], new_configurable["agent_effort"] = model_choice
         new_configurable["model_selection"] = "explicit"
@@ -524,6 +532,7 @@ async def slack_breakout_thread(
         source="slack",
         thread_title=None,
         client=client,
+        on_behalf_of=invoker_id,
     )
     run_id = run.get("run_id") if isinstance(run, dict) else None
     if isinstance(run_id, str) and run_id:

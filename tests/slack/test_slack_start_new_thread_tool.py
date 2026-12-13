@@ -7,8 +7,11 @@ from unittest.mock import AsyncMock
 import httpx2
 import pytest
 
+from openswe.agent_api.connections import ACTING_USER_KEY, SENDER_USER_KEY
 from openswe.credential_scope import pr_author_login, private_credential_login
 from openswe.dashboard.settings import Settings
+from openswe.dispatch import prepare_durable_run
+from openswe.run_auth import PRRequesterRequired, RunAuth
 from openswe.slack import solo_threads, staged_files
 from openswe.slack.channels import SlackChannel
 from openswe.users.models import User, UserIdentity
@@ -700,6 +703,7 @@ async def test_slack_breakout_thread_success(
         ("public", "system", "bob", False, True),
         ("public", "system", "", False, True),
         ("public", "system", "bob", True, True),
+        ("public", "system", "inherited-login", False, True),
         ("public", "user", "alice", True, False),
         ("private", "user", "alice", True, False),
         ("public", "user", "", False, False),
@@ -727,17 +731,19 @@ async def test_breakout_preserves_requester_and_credential_scope(
     monkeypatch.setattr(
         "openswe.credential_scope.INTEGRATIONS.listens_to_channel", AsyncMock(return_value=False)
     )
-    monkeypatch.setattr(
-        slack_breakout_tool.User,
-        "for_login",
-        AsyncMock(
-            return_value=User(
-                display_name=actor,
-                identities=[UserIdentity(provider="slack", external_id=linked_slack_id)],
-            )
+    user = (
+        User(
+            display_name=actor,
+            identities=[UserIdentity(provider="slack", external_id=linked_slack_id)]
             if linked_slack_id
-            else None
-        ),
+            else [],
+        )
+        if actor
+        else None
+    )
+    monkeypatch.setattr(User, "for_login", AsyncMock(return_value=user))
+    monkeypatch.setattr(
+        User, "for_identity", AsyncMock(return_value=user if linked_slack_id else None)
     )
     metadata = {
         "visibility": visibility,
@@ -760,9 +766,16 @@ async def test_breakout_preserves_requester_and_credential_scope(
     monkeypatch.setattr(slack_breakout_tool, "get_langsmith_trace_url", _fake_trace_url)
     monkeypatch.setattr(slack_breakout_tool, "dispatch_agent_run", dispatch)
 
-    result = await slack_breakout_tool.slack_breakout_thread(
-        "Title", "Instructions", destination="C1"
+    user_id = str(user.id) if user is not None else None
+    if user_id is not None:
+        config["configurable"]["user_id"] = user_id
+    auth = RunAuth.from_config(config).model_copy(
+        update={"acting_user_id": user_id if actor != "inherited-login" else None}
     )
+    with RunAuth.bind(auth):
+        result = await slack_breakout_tool.slack_breakout_thread(
+            "Title", "Instructions", destination="C1"
+        )
 
     assert result["success"] is allowed
     if not allowed:
@@ -795,6 +808,23 @@ async def test_breakout_preserves_requester_and_credential_scope(
     assert child_metadata["owner_type"] == ("user" if user_owned else "system")
     assert await pr_author_login() == (actor if user_owned else None)
     assert await private_credential_login() == (actor if visibility == "private" else None)
+    if visibility == "public":
+        invoker = user_id if direct and actor != "inherited-login" else None
+        run_config = await prepare_durable_run(
+            "agent",
+            {"configurable": child_config},
+            None,
+            source="slack",
+            on_behalf_of=dispatch.call_args.kwargs.get("on_behalf_of"),
+        )
+        assert run_config["metadata"].get(ACTING_USER_KEY) == invoker
+        assert SENDER_USER_KEY not in run_config["metadata"]
+        monkeypatch.setattr("openswe.run_config.get_config", lambda: run_config)
+        if invoker is not None:
+            assert await pr_author_login(for_creation=True) == actor
+        else:
+            with pytest.raises(PRRequesterRequired):
+                await pr_author_login(for_creation=True)
     if user_owned:
         assert child_metadata["owner_login"] == actor
     else:
