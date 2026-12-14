@@ -44,6 +44,7 @@ from managed_deepagents.sandbox import SandboxDefinition
 from pydantic import BaseModel, ConfigDict
 from rt.backend import OpenSweBackend, RunContext
 from rt.browser import AgentBrowserMiddleware, ReportedBrowserMiddleware, ReviewBrowserMiddleware
+from rt.context_window import RoutedWindowMiddleware
 from rt.factory_timing import FactoryTiming
 from rt.file_tools import FILE_TOOLS, FileToolsMiddleware
 from rt.gateway import RUN_GATEWAY
@@ -366,6 +367,7 @@ def _parts(graph: Graph) -> _Parts:
             OutputLimitContinuationMiddleware(),
             RunModelCallLimit(backend, _MODEL_CALL_LIMIT),
             *model_call_guards(),
+            RoutedWindowMiddleware(),
             # Innermost, so only the agent's own model calls are its thread's main conversation.
             RootAgentTraceMiddleware(lambda: backend.run.catalog.trace_metadata),
         ],

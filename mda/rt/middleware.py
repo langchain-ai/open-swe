@@ -113,6 +113,7 @@ from rt.backend import (
     since_last_reply,
     subagent_of,
 )
+from rt.context_window import RoutedContextOverflowError, routing_from
 from rt.first_output import FirstOutput
 from rt.gateway import RUN_GATEWAY
 from rt.git_evidence import turn_git
@@ -1022,10 +1023,15 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelResponse:
         try:
-            response = await self._call_planned(request, handler)
+            # Before this call's model is swapped in, the model deepagents' summarization
+            # compacts for: the call is checked against it as it goes out.
+            with routing_from(request.model):
+                response = await self._call_planned(request, handler)
         except GraphBubbleUp:
             # Paused before the call for an MCP server's connection the person has not
             # granted; another model would be paused alike.
+            raise
+        except RoutedContextOverflowError:
             raise
         except Exception as exc:
             await self._report_failure(exc)

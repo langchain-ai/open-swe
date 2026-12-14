@@ -75,6 +75,7 @@ from rt.backend import (
     RunContext,
     held_state,
 )
+from rt.context_window import RoutedContextOverflowError
 from rt.file_tools import FileToolsMiddleware
 from rt.gateway import RUN_GATEWAY
 from rt.git_evidence import TurnGit, turn_git
@@ -4068,38 +4069,37 @@ def _reporting_backend(
     return backend
 
 
-async def test_a_model_call_that_fails_the_run_reports_why_before_it_raises(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("routed_overflow", [False, True], ids=["provider", "before-send"])
+async def test_a_model_call_reports_provider_errors_but_not_local_overflow(
+    monkeypatch: pytest.MonkeyPatch, routed_overflow: bool
 ) -> None:
     from langchain.agents.middleware.types import ModelRequest
 
     monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
     model = FakeListChatModel(responses=["done"])
     monkeypatch.setattr("rt.middleware.build_model", lambda *args, **kwargs: model)
-    body: dict[str, object] = {"error": {"code": "context_length_exceeded"}}
-    request = httpx2.Request("POST", "https://api.openai.com/v1/responses")
-    error = openai.BadRequestError(
-        "too long", response=httpx2.Response(400, request=request, json=body), body=body
-    )
+    error: Exception
+    if routed_overflow:
+        error = RoutedContextOverflowError("too long")
+    else:
+        body: dict[str, object] = {"error": {"code": "context_length_exceeded"}}
+        request = httpx2.Request("POST", "https://api.openai.com/v1/responses")
+        error = openai.BadRequestError(
+            "too long", response=httpx2.Response(400, request=request, json=body), body=body
+        )
     reported: list[tuple[str, dict[str, JsonValue]]] = []
     middleware = BackendRunMiddleware(_reporting_backend(monkeypatch, reported))
 
-    with pytest.raises(openai.BadRequestError) as caught:
+    with pytest.raises(type(error)) as caught:
         await middleware.awrap_model_call(
             ModelRequest(model=model, messages=[], state=_planned_with_fallback()),
             AsyncMock(side_effect=error),
         )
 
     assert caught.value is error
-    # Taken by the backend before the run fails, so the completion webhook finds it.
-    assert reported == [
-        (
-            "model_failed",
-            ModelFailed(
-                run_id="run-1", code="context_too_long", error_type="BadRequestError"
-            ).model_dump(mode="json"),
-        )
-    ]
+    assert reported == (
+        [] if routed_overflow else [_model_failed("context_too_long", "BadRequestError")]
+    )
 
 
 class _SummaryModel(FakeListChatModel):
