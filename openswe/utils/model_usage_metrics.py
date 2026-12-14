@@ -101,6 +101,7 @@ class ModelUsageMetrics:
             "call_position": position,
         }
         cost_usd = None
+        cache_miss_cost_usd = None
         if reply.usage_metadata and tags["model"] != "unknown":
             price = await ModelPrices.get(tags["model"], tags["provider"])
             if price is not None:
@@ -110,6 +111,11 @@ class ModelUsageMetrics:
                     cache_creation=cache_creation,
                     cache_creation_1h=cache_creation_1h,
                     output=usage.get("output_tokens", 0),
+                )
+                cache_miss_cost_usd = price.cache_miss_cost(
+                    uncached=counts["input"],
+                    cache_creation=cache_creation,
+                    cache_creation_1h=cache_creation_1h,
                 )
         tagged = ",".join(f"{key}:{ModelUsageMetrics._tag(value)}" for key, value in tags.items())
         logger.info(
@@ -130,6 +136,8 @@ class ModelUsageMetrics:
                 "output_tokens": usage.get("output_tokens", 0),
                 # ``None`` when LangSmith has no price for the model: never a guessed $0.
                 "cost_usd": cost_usd,
+                # The part of ``cost_usd`` a full prompt-cache hit would have saved.
+                "cache_miss_cost_usd": cache_miss_cost_usd,
                 "billed_robin_user_id": billed_robin_user_id,
             },
         )

@@ -90,6 +90,17 @@ class ModelPrice:
             + output * self.completion
         )
 
+    def cache_miss_cost(
+        self, *, uncached: int, cache_creation: int, cache_creation_1h: int = 0
+    ) -> float:
+        """What a reply's input cost beyond reading every input token from the cache."""
+        cache_creation_1h = min(cache_creation_1h, cache_creation)
+        return (
+            uncached * (self.prompt - self.cache_read)
+            + (cache_creation - cache_creation_1h) * (self.cache_write - self.cache_read)
+            + cache_creation_1h * (self.cache_write_1h - self.cache_read)
+        )
+
 
 def _rate(value: object) -> float | None:
     if isinstance(value, bool):

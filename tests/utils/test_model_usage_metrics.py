@@ -230,6 +230,10 @@ async def test_anthropic_cache_writes_use_their_ttl_rates(
 
     (observed,) = [r for r in caplog.records if r.message == "Model usage observed"]
     assert observed.__dict__["cost_usd"] == pytest.approx(4.56)
+    # What the uncached input and both cache writes cost over cache reads.
+    assert observed.__dict__["cache_miss_cost_usd"] == pytest.approx(
+        10_000 * 3.6e-6 + 100_000 * 4.6e-6 + 500_000 * 7.6e-6
+    )
     assert observed.__dict__["uncached_input_tokens"] == 10_000
     assert observed.__dict__["cache_creation_tokens"] == 600_000
 
@@ -249,6 +253,7 @@ async def test_a_model_langsmith_does_not_price_logs_no_cost(
 
     (observed,) = [r for r in caplog.records if r.message == "Model usage observed"]
     assert observed.__dict__["cost_usd"] is None
+    assert observed.__dict__["cache_miss_cost_usd"] is None
     assert observed.__dict__["billed_robin_user_id"] is None
 
 
