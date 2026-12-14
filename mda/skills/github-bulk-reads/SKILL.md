@@ -1,6 +1,6 @@
 ---
 name: github-bulk-reads
-description: Read GitHub data in bulk with fewer API requests to avoid rate limits — CI timing and history, Actions runs, jobs and logs, or many pull requests. Read this before scripting or looping over more than a handful of GitHub API calls.
+description: Read GitHub Actions runs, jobs and logs, CI history, or many pull requests in bulk, without one API call per item. Read this before any per-run, per-job or per-PR loop of GitHub API calls.
 ---
 
 # Bulk GitHub reads
