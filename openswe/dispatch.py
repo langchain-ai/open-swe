@@ -31,6 +31,7 @@ from langgraph_sdk import get_client
 from langgraph_sdk.client import LangGraphClient
 from langgraph_sdk.schema import Run
 from pydantic import BaseModel, ConfigDict, JsonValue
+from runtime_api.stream import SERVER_STREAM_MODES
 
 from openswe.agent_api.connections import ACTING_USER_KEY, SENDER_USER_KEY
 from openswe.config import ENV
@@ -145,17 +146,6 @@ def channel_of(metadata: Mapping[str, object] | None) -> str | None:
     """The MDA channel ``metadata`` (a run's or a thread's) names, whatever the provider."""
     channel = (metadata or {}).get(CHANNEL_METADATA_KEY)
     return channel if isinstance(channel, str) and channel else None
-
-
-# The modes ``@langchain/react`` 2.0's thread view starts its own runs in, which it
-# joins every run in, whoever started it: a join carries only the run's own modes.
-SERVER_STREAM_MODES: Final[tuple[str, ...]] = (
-    "updates",
-    "messages-tuple",
-    "custom",
-    "tools",
-    "lifecycle",
-)
 
 
 @dataclass(frozen=True)

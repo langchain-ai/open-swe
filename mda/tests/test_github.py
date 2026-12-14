@@ -38,6 +38,7 @@ from runtime_api.github import (
     PlannedGitHubIssueRun,
     PullRequestBranches,
 )
+from runtime_api.stream import SERVER_STREAM_MODES
 
 _THREAD = GitHubChannelThread(id=str(uuid.uuid4()), channel=ChannelName(name="github"))
 _TAGS = ["@openswe", "@open-swe", "@openswe-dev"]
@@ -445,6 +446,7 @@ async def test_an_issue_mention_starts_the_run_it_wrote_on_the_issues_thread(
             "input": act.issue_run.input,
             "context": {"__run_token": "signed"},
             "metadata": {"channel": "github"},
+            "stream": {"stream_mode": list(SERVER_STREAM_MODES)},
             "webhook": "https://backend.example/webhooks/run-complete",
         }
     ]
@@ -554,7 +556,9 @@ async def test_a_mention_while_the_thread_waits_only_points_to_the_decision(
         _event("issue_comment", _comment("@openswe go", on_pr=False)), waiting
     )
 
-    assert started == [{"input": github.ACTS_WHILE_WAITING}]
+    assert started == [
+        {"input": github.ACTS_WHILE_WAITING, "stream": {"stream_mode": list(SERVER_STREAM_MODES)}}
+    ]
     [act] = backend.called(ACT_ON_GITHUB_DELIVERY)
     assert act.issue_run is not None and act.issue_run.waiting is True
     assert act.issue_run.input is None
@@ -608,6 +612,7 @@ async def test_each_automation_starts_on_the_thread_the_backend_planned(
         "input": triage.input,
         "context": triage.context,
         "metadata": triage.metadata,
+        "stream": {"stream_mode": list(SERVER_STREAM_MODES)},
         "thread": {"mode": "persistent", "id": str(triage.thread_id)},
     }
     [rules] = backend.called(GITHUB_AUTOMATION_RULES)
@@ -632,7 +637,10 @@ async def test_automations_start_while_the_issues_thread_waits(backend: _Backend
 
     started = _runs(await github.on_event(_event("issues", _issue()), waiting))
 
-    assert started[0] == {"input": github.ACTS_WHILE_WAITING}
+    assert started[0] == {
+        "input": github.ACTS_WHILE_WAITING,
+        "stream": {"stream_mode": list(SERVER_STREAM_MODES)},
+    }
     assert len(normalize_run_inputs(started, RunChannel(name="github", provider="github"))) == 2
     assert started[1].get("thread") == {
         "mode": "persistent",
@@ -737,6 +745,7 @@ async def test_a_comment_starts_on_the_pull_requests_own_thread(backend: _Backen
             "input": backend.comment_run.input,
             "context": backend.comment_run.context,
             "metadata": backend.comment_run.metadata,
+            "stream": {"stream_mode": list(SERVER_STREAM_MODES)},
             "thread": thread,
             "multitask_strategy": "interrupt",
         }

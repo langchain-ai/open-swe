@@ -55,6 +55,7 @@ from runtime_api.slack import (
     SlackTurnStart,
     StartSlackTurn,
 )
+from runtime_api.stream import SERVER_STREAM_MODES
 
 from rt import slack_prompt
 from rt.input_messages import ChannelIdentity
@@ -828,6 +829,7 @@ def run_result(
             ],
         }
     started: ChannelRun = {
+        "stream": {"stream_mode": list(SERVER_STREAM_MODES)},
         "input": run_input,
         "context": run.context,
         "metadata": run.metadata,

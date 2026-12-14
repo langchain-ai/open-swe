@@ -43,6 +43,7 @@ from runtime_api.linear import (
     PlanLinearSession,
     RepositoryChoice,
 )
+from runtime_api.stream import SERVER_STREAM_MODES
 
 from rt.images import extract_image_urls, fetch_image_block
 from rt.input_messages import RunInput, human_input, system_input, system_introduction
@@ -327,6 +328,7 @@ async def start_session(
     if isinstance(started, LinearSessionDeclined):
         return _declined(decline_text(started))
     run: ChannelRun = {
+        "stream": {"stream_mode": list(SERVER_STREAM_MODES)},
         "input": await turn.run_input(started),
         "context": started.context,
         "metadata": started.metadata,

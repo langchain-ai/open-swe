@@ -39,6 +39,7 @@ from runtime_api.linear import (
     LinearTriggerEvent,
     PlanLinearAutomations,
 )
+from runtime_api.stream import SERVER_STREAM_MODES
 
 from rt.intake import ask_backend
 from rt.linear import delivery_of, record
@@ -304,6 +305,7 @@ async def start_automations(
         if planned is None:
             continue
         run: ChannelRun = {
+            "stream": {"stream_mode": list(SERVER_STREAM_MODES)},
             "input": planned.input,
             "thread": {"mode": "persistent", "id": str(planned.thread_id)},
             "context": planned.context,

@@ -54,6 +54,7 @@ from runtime_api.linear import (
     RepositoryChoice,
     RepositoryPolicy,
 )
+from runtime_api.stream import SERVER_STREAM_MODES
 
 _THREAD = LinearChannelThread(id=str(uuid.uuid4()), channel=ChannelName(name="linear"))
 _RUN = LinearSessionRun(
@@ -248,6 +249,7 @@ async def test_a_session_turn_starts_the_run_the_backend_planned(
     assert {key: value for key, value in run.items() if key != "input"} == {
         "context": _RUN.context,
         "metadata": _RUN.metadata,
+        "stream": {"stream_mode": list(SERVER_STREAM_MODES)},
         "webhook": _RUN.webhook,
     }
     introduction, issue, human = cast(dict[str, list[dict[str, object]]], run["input"])["messages"]

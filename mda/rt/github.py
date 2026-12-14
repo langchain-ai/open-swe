@@ -48,6 +48,7 @@ from runtime_api.github import (
     GitHubThreadRun,
     PlannedGitHubIssueRun,
 )
+from runtime_api.stream import SERVER_STREAM_MODES
 
 from rt.github_automations import SubjectEvent
 from rt.github_issues import IssueMention, is_login
@@ -202,9 +203,10 @@ async def _issue_runs(
     if not planned.starts:
         return []
     if planned.run is None or request.input is None:
-        return [{"input": ACTS_WHILE_WAITING}]
+        return [{"input": ACTS_WHILE_WAITING, "stream": {"stream_mode": list(SERVER_STREAM_MODES)}}]
     await mention.acknowledge()
     run: GitHubRun = {
+        "stream": {"stream_mode": list(SERVER_STREAM_MODES)},
         "input": request.input,
         "context": planned.run.context,
         "metadata": planned.run.metadata,
@@ -219,6 +221,7 @@ def _thread_run(
 ) -> GitHubRun:
     """A run on the thread the backend planned it on: an automation's, or the pull request's."""
     started: GitHubRun = {
+        "stream": {"stream_mode": list(SERVER_STREAM_MODES)},
         "input": run.input,
         "context": run.context,
         "metadata": run.metadata,

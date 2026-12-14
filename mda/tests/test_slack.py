@@ -437,6 +437,10 @@ def test_a_turn_redirects_the_work_in_progress_or_waits_as_the_backend_says(
         result, RunChannel(name="slack", provider="slack", conversation_thread_id=_THREAD_ID)
     )
     assert "thread" not in normalized
+    # A dashboard join can replay the conversation without streaming the state on every step.
+    assert normalized["stream"] == {
+        "stream_mode": ["updates", "messages-tuple", "custom", "tools", "lifecycle"]
+    }
 
 
 def test_a_breakouts_run_belongs_to_its_new_slack_thread() -> None:
