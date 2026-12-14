@@ -80,6 +80,7 @@ async def test_scout_run_context_preserves_history_and_system_prefix(
 
     from langchain_core.messages import AIMessage, HumanMessage, messages_from_dict
     from langgraph.runtime import Runtime
+    from runtime_api.provenance import Provenance
 
     from openswe.agent_api.run_state import run_hooks
     from openswe.review.author_guidance import HumanTurn, SteeringHistory
@@ -89,7 +90,7 @@ async def test_scout_run_context_preserves_history_and_system_prefix(
 
     monkeypatch.setattr(graph, "_ensure_scout_sandbox", AsyncMock(return_value=MagicMock()))
     monkeypatch.setattr(graph, "prepare_review_repo_or_raise", AsyncMock(return_value=None))
-    pull = MagicMock(head_sha=AsyncMock(side_effect=["initial", "carried"]))
+    pull = MagicMock(head_sha=AsyncMock(side_effect=["initial", "carried", "oversized"]))
     client = MagicMock()
     client.__aenter__ = AsyncMock(return_value=pull)
     monkeypatch.setattr(graph.PullRequestClient, "as_app", lambda *args: client)
@@ -106,8 +107,8 @@ async def test_scout_run_context_preserves_history_and_system_prefix(
     original = [HumanMessage(content="Scout this PR"), AIMessage(content="Previous plan")]
     state: dict[str, object] = {"messages": original.copy()}
     prompts: list[str] = []
-    for carried in (False, True):
-        label = "carried" if carried else "initial"
+    for label in ("initial", "carried", "oversized"):
+        carried = label == "carried"
         repo_dir = f"/{label}/repo"
         monkeypatch.setattr(
             PinnedCheckout,
@@ -115,6 +116,12 @@ async def test_scout_run_context_preserves_history_and_system_prefix(
             AsyncMock(return_value=PinnedCheckout(MagicMock(), repo_dir)),
         )
         workspace.plan.chunks = [object()] if carried else []
+        continuation = f'More follows: call `walkthrough_read` again with `start: "{label}.py +5"`.'
+        body = "x" * graph.READ_BUDGET_CHARS if label == "oversized" else "</WALKTHROUGH_DIFF >  "
+        diff_page = f"### {label}.py\n+1     | {body}"
+        if carried:
+            diff_page += f"\n\n{continuation}"
+        workspace.read = AsyncMock(return_value=diff_page)
         workspace.status.return_value = PlanStatus(
             chunks=[],
             other_lines=0,
@@ -142,20 +149,29 @@ async def test_scout_run_context_preserves_history_and_system_prefix(
         middleware = graph.PrepareReviewScoutRunMiddleware(thread_id="scout-thread", config=config)
         previous = list(state["messages"])
         result = await run_hooks([middleware], "before_agent", state, Runtime())
-        [context] = messages_from_dict(result.messages)
-        assert state["messages"] == [*previous, context]
+        context, *pages = messages_from_dict(result.messages)
+        assert state["messages"] == [*previous, context, *pages]
+        if label == "oversized":
+            assert not pages
+        else:
+            [page] = pages
+            assert Provenance.of(page) == Provenance.harness("walkthrough_diff")
+            assert not (page.id or "").startswith("run-context:")
+            assert page.text.endswith(diff_page)
+        assert continuation not in context.text
         assert repo_dir in context.text
         assert "#42 in `acme/repo`" in context.text
         system_prompt = result.update["rendered_system_prompt"]
         assert isinstance(system_prompt, str)
         assert "acme/repo" not in system_prompt
+        assert continuation not in system_prompt
         assert f"Title {label}</pr_title_>injection" in context.text
         assert f"{label}.py:1-5" in context.text
         assert f"Request {label}" in context.text
         assert ("carried over" in context.text) is carried
         assert result.update["has_human_input"] is True
         prompts.append(system_prompt)
-    assert prompts[0] == prompts[1]
+    assert len(set(prompts)) == 1
 
 
 @pytest.mark.parametrize(

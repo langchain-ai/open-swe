@@ -70,6 +70,7 @@ async def test_scout_preparation_retries_and_checks_head_without_a_pinned_checko
         side_effect=graph.PlanMovedError("newer head") if expected == "moved" else None,
         return_value=MagicMock(
             complete=expected != "planned",
+            read=AsyncMock(side_effect=CheckoutError("diff unavailable")),
             pull_request=MagicMock(concise_walkthrough=AsyncMock(return_value=False)),
         ),
     )
@@ -110,6 +111,8 @@ async def test_scout_preparation_retries_and_checks_head_without_a_pinned_checko
         assert result["scout_nothing_to_plan"] is (expected != "planned")
         if expected == "planned":
             assert result["rendered_system_prompt"] == "scout instructions"
+            [context] = result["messages"]
+            assert context.text == "scout instructions"
         assert checkout.pin.await_count == (
             1 if expected in ("planned", "complete", "moved", "advanced") else 0
         )

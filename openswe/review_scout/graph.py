@@ -53,8 +53,9 @@ from openswe.tools.plan_walkthrough import (
 )
 from openswe.tools.record_human_input import record_human_input
 from openswe.ui_invalidations import Topic
+from openswe.utils.startup_trace import asubphase
 from openswe.walkthrough.checkout import CheckoutError, CheckoutRateLimited, PinnedCheckout
-from openswe.walkthrough.planner import PlannerUnavailableError, PlanWorkspace
+from openswe.walkthrough.planner import READ_BUDGET_CHARS, PlannerUnavailableError, PlanWorkspace
 from openswe.walkthrough.record import PlanMovedError, Walkthrough
 
 logger = logging.getLogger(__name__)
@@ -113,6 +114,24 @@ class PrepareReviewScoutRunMiddleware(BasePrepareRunMiddleware):
             "base_sha": cfg.base_sha,
             "head_sha": cfg.head_sha,
         }
+
+    @staticmethod
+    async def _first_page(workspace: PlanWorkspace) -> HumanMessage | None:
+        """Give the scout the default walkthrough read, leaving the tool as a fallback."""
+        try:
+            async with asubphase("walkthrough_read"), asyncio.timeout(5):
+                page = await workspace.read()
+        except Exception:  # noqa: BLE001
+            logger.warning("Could not preload the walkthrough diff", exc_info=True)
+            return None
+        # The reader adds lockfile notes and a continuation after budgeting the diff.
+        # Leave oversized pages to the tool's normal offloading instead of cutting off the cursor.
+        if len(page) > READ_BUDGET_CHARS:
+            return None
+        return HumanMessage(
+            content=f"{prompt('review-scout/first-page')}\n\n{page}",
+            additional_kwargs=Provenance.harness("walkthrough_diff").stamp(),
+        )
 
     async def _prepare(self, state: PrepareRunState, runtime: Runtime) -> dict[str, Any]:  # noqa: ARG002
         cfg = RunConfig.from_config(self._config)
@@ -223,20 +242,26 @@ class PrepareReviewScoutRunMiddleware(BasePrepareRunMiddleware):
             carried=bool(workspace.plan.chunks),
             plan=workspace.status().model_dump(),
         )
-        history = await SteeringHistory.load(cfg.repo.owner, cfg.repo.name, cfg.pr_number)
+        async with asyncio.TaskGroup() as group:
+            read = group.create_task(self._first_page(workspace))
+            history = await SteeringHistory.load(cfg.repo.owner, cfg.repo.name, cfg.pr_number)
         if history is not None:
             human_input = prompt("review-scout/human-input", messages=history.messages_block())
             run_context = f"{run_context}\n\n{human_input}"
+        messages = [
+            HumanMessage(
+                content=run_context,
+                id=f"run-context:{uuid.uuid4()}",
+                additional_kwargs=Provenance.harness("run_context").stamp(),
+            )
+        ]
+        # Only the run context is restored after compaction. The diff can age out like a tool result.
+        if (first_page := read.result()) is not None:
+            messages.append(first_page)
         return {
             "work_dir": work_dir,
             **system_prompt.state(),
-            "messages": [
-                HumanMessage(
-                    content=run_context,
-                    id=f"run-context:{uuid.uuid4()}",
-                    additional_kwargs=Provenance.harness("run_context").stamp(),
-                )
-            ],
+            "messages": messages,
             "scout_nothing_to_plan": False,
             "human_input_summary": "",
             "has_human_input": history is not None,
