@@ -532,7 +532,7 @@ async def _trusted_skills_prompt(
     trusted_ref: str,
 ) -> tuple[str | None, bool]:
     """Load the pinned skills prompt and report whether any source failed."""
-    prompt = None
+    skills_prompt = None
     error_type = None
     try:
         async with asyncio.timeout(_TRUSTED_SKILLS_TIMEOUT_SECONDS):
@@ -556,15 +556,16 @@ async def _trusted_skills_prompt(
                 if errors and error_type is None:
                     error_type = "SkillsSourceLoadFailed"
                 if middleware.system_prompt_template:
-                    prompt = middleware.system_prompt_template.format(
+                    skills_prompt = middleware.system_prompt_template.format(
                         skills_locations=middleware.format_skills_locations(),
                         skills_load_warnings=middleware._format_skills_load_warnings(errors),  # noqa: SLF001
                         skills_list=middleware.format_skills_list(
                             update.get("skills_metadata", [])
                         ),
+                        skill_script_usage=prompt("reviewer/skill-scripts"),
                     )
-                if error_type is None and prompt is not None:
-                    await files.remember_prompt(prompt)
+                if error_type is None and skills_prompt is not None:
+                    await files.remember_prompt(skills_prompt)
     except Exception as exc:  # noqa: BLE001
         error_type = type(exc).__name__
     if error_type is not None:
@@ -577,7 +578,7 @@ async def _trusted_skills_prompt(
                 "review_skills_fallback": not (cfg.review_shadow or cfg.is_eval),
             },
         )
-    return prompt, error_type is not None
+    return skills_prompt, error_type is not None
 
 
 class PrepareReviewerRunMiddleware(BasePrepareRunMiddleware):
