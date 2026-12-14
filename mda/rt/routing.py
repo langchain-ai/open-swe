@@ -11,11 +11,13 @@ keeps its own for the runs it answers from their plan. Both ask the questions in
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from time import perf_counter
 
 from langchain_core.messages import HumanMessage
+from pydantic import JsonValue
 from runtime_api.classifier import Jev
 from runtime_api.provenance import Provenance
-from runtime_api.route_questions import TaskRoute
+from runtime_api.route_questions import TaskDecision, TaskRoute
 
 from rt.gateway import RUN_GATEWAY
 from rt.input_messages import input_message_text
@@ -32,6 +34,9 @@ class Route:
     # What Jev said the request is, by question, which the trace records. Not part of the
     # route itself, so two routes compare equal without them.
     answers: dict[str, str] = field(default_factory=dict, compare=False)
+    # How Jev reached its answers and how long it took, when this run asked it.
+    decision: TaskDecision | None = field(default=None, compare=False)
+    latency_ms: float | None = field(default=None, compare=False)
 
     @property
     def task_type(self) -> str | None:
@@ -39,9 +44,21 @@ class Route:
         return self.answers.get("task_type")
 
     @property
-    def trace_metadata(self) -> dict[str, str]:
-        """Jev's answers, for the turn's trace."""
-        return {f"jev_{question}": choice for question, choice in self.answers.items()}
+    def trace_metadata(self) -> dict[str, JsonValue]:
+        """Jev's answers for the turn's trace, with how sure it was and how long it took."""
+        metadata: dict[str, JsonValue] = {
+            f"jev_{question}": choice for question, choice in self.answers.items()
+        }
+        if self.decision is not None:
+            for question, confidence in self.decision.confidence.items():
+                metadata[f"jev_{question}_confidence"] = round(confidence, 3)
+            for question, outcome in self.decision.outcomes.items():
+                metadata[f"jev_{question}_outcome"] = outcome
+            if self.decision.error is not None:
+                metadata["jev_error"] = self.decision.error
+        if self.latency_ms is not None:
+            metadata["jev_latency_ms"] = self.latency_ms
+        return metadata
 
 
 # Jev as the run in progress: the person's login when its model calls use it, else this
@@ -85,7 +102,16 @@ class RouteClassifier:
     async def classify(self, messages: Sequence[object]) -> Route:
         """The route the person's latest request takes; ``default`` for this run alone when
         the classifier cannot say."""
+        started = perf_counter()
         decision = await TaskRoute.decide(self.latest_task(messages), prompt=prompt, jev=RUN_JEV)
-        if decision.route is None:
-            return Route("default", persist=False, answers=decision.answers)
-        return Route(decision.route, persist=decision.persist, answers=decision.answers)
+        latency_ms = round((perf_counter() - started) * 1000, 1)
+        route, persist = (
+            ("default", False) if decision.route is None else (decision.route, decision.persist)
+        )
+        return Route(
+            route,
+            persist=persist,
+            answers=decision.answers,
+            decision=decision,
+            latency_ms=latency_ms,
+        )

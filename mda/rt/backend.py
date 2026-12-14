@@ -369,7 +369,7 @@ class Run:
         self.route: str | None = None
         self.requested: bool | None = None
         # Jev's answers about the run's request, for its trace, once the classifier ran.
-        self.classified: dict[str, str] = {}
+        self.classified: dict[str, JsonValue] = {}
         self.wakeup_calls: set[str] = set()
         self._locals: dict[object, object] = {}
         self._adopting = asyncio.Lock()

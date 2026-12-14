@@ -28,14 +28,30 @@ class TaskDecision:
     persist: bool
     # Jev's own choice for each question, sure or not; a question it gave none for is left out.
     answers: dict[str, str] = field(default_factory=dict)
+    # How sure Jev was of each choice; a question it gave no usable confidence for is left out.
+    confidence: dict[str, float] = field(default_factory=dict)
+    # Whether each question's choice counted: accepted, low_confidence or classifier_failure.
+    outcomes: dict[str, str] = field(default_factory=dict)
+    # Why a question got no usable answer from Jev, such as a missing key or a failed call.
+    error: str | None = None
 
     @classmethod
     def of(
         cls, route: RouteName | None, persist: bool, decisions: dict[str, JevDecision]
     ) -> TaskDecision:
-        """The decision, with the choices ``decisions`` recorded."""
-        answers = {name: d.choice for name, d in decisions.items() if d.choice is not None}
-        return cls(route=route, persist=persist, answers=answers)
+        """The decision, with the choices ``decisions`` recorded and how Jev reached them."""
+        return cls(
+            route=route,
+            persist=persist,
+            answers={name: d.choice for name, d in decisions.items() if d.choice is not None},
+            confidence={
+                name: d.confidence for name, d in decisions.items() if d.confidence is not None
+            },
+            outcomes={name: d.outcome for name, d in decisions.items()},
+            error=next(
+                (d.reason for d in decisions.values() if d.outcome == "classifier_failure"), None
+            ),
+        )
 
 
 class TaskRoute:

@@ -130,10 +130,18 @@ async def test_a_confident_choice_is_kept_for_the_thread(
 
     # A specified change runs on Balanced, and the trace records what Jev said about it.
     assert route == Route("balanced")
-    assert route.trace_metadata == {
+    metadata = route.trace_metadata
+    assert isinstance(metadata.pop("jev_latency_ms"), float)
+    assert metadata == {
         "jev_task_type": "lookup",
         "jev_investigate": "no",
         "jev_carve_out": "specified_design",
+        "jev_task_type_confidence": 0.9,
+        "jev_investigate_confidence": 0.9,
+        "jev_carve_out_confidence": 0.9,
+        "jev_task_type_outcome": "accepted",
+        "jev_investigate_outcome": "accepted",
+        "jev_carve_out_outcome": "accepted",
     }
     [asked] = _Classifier.asked
     assert asked["state"] == "Rename the flag"
@@ -173,6 +181,7 @@ async def test_without_a_gateway_key_the_classifier_is_not_asked(
     route = await RouteClassifier().classify([HumanMessage(content="Fix it")])
 
     assert route == Route("default", persist=False)
+    assert route.trace_metadata["jev_error"] == "missing_credentials"
     assert _Classifier.asked == []
 
 
