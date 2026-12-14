@@ -889,6 +889,8 @@ def agent_tools_by_name() -> Mapping[str, BaseTool]:
 _INTEGRATIONS_TTL_SECONDS: Final = 300.0
 _INTEGRATIONS_LIMIT: Final = 128
 _integrations: dict[str | None, tuple[float, dict[str, BaseTool]]] = {}
+type _ListingKey = tuple[asyncio.AbstractEventLoop, str | None]
+_integration_loads: dict[_ListingKey, asyncio.Task[dict[str, BaseTool]]] = {}
 
 
 def _keep_integrations(key: str | None, tools: dict[str, BaseTool]) -> None:
@@ -907,19 +909,25 @@ async def integration_tools(
 ) -> Mapping[str, BaseTool]:
     """The MCP tools the run may call, by name, loaded as its plan loads them; ``fresh``
     lists them again rather than reuse what this replica kept."""
-    cfg = RunConfig.from_config(config)
     try:
         login = await private_credential_login(config)
     except Exception:
         logger.exception("Cannot resolve thread credential scope; omitting MCP tools")
         return {}
-    loaded = None if fresh else _integrations.get(login)
-    if loaded is not None and loaded[0] > time.monotonic():
-        tools = MCPTools(loaded[1].values())
-    else:
-        tools = await _run_mcp_tools(cfg.thread_id or "", login)
-        _keep_integrations(login, {tool.name: tool for tool in tools})
-    return {tool.name: tool for tool in tools}
+    previous = _integrations.get(login)
+    if not fresh and previous is not None and previous[0] > time.monotonic():
+        return previous[1].copy()
+
+    # Parallel calls can land together on a replica that didn't start the run.
+    key = (asyncio.get_running_loop(), login)
+    listing = _integration_loads.get(key)
+    if listing is None:
+        cfg = RunConfig.from_config(config)
+        listing = _integration_loads[key] = asyncio.create_task(
+            AgentMcpCatalog.for_call(cfg.thread_id or "", login)
+        )
+        listing.add_done_callback(lambda done: AgentMcpCatalog.finish(key, done))
+    return (await asyncio.shield(listing)).copy()
 
 
 async def _mcp_tools_for(
@@ -955,6 +963,22 @@ class AgentMcpCatalog:
     """Discovery in progress for an agent run, with the run's tool filters."""
 
     @staticmethod
+    async def for_call(thread_id: str, login: str | None) -> dict[str, BaseTool]:
+        previous = _integrations.get(login)
+        # Only the startup prompt needs the list of services the owner could connect.
+        tools = await _run_mcp_tools(thread_id, login, connectable=False)
+        by_name = {tool.name: tool for tool in tools}
+        if tools.reusable and _integrations.get(login) is previous:
+            _keep_integrations(login, by_name)
+        return by_name
+
+    @staticmethod
+    def finish(key: _ListingKey, listing: asyncio.Task[dict[str, BaseTool]]) -> None:
+        _integration_loads.pop(key, None)
+        if not listing.cancelled() and (error := listing.exception()) is not None:
+            logger.warning("MCP tool lookup failed", exc_info=error)
+
+    @staticmethod
     async def discover(
         thread_id: str,
         config: RunnableConfig,
@@ -968,9 +992,14 @@ class AgentMcpCatalog:
         login, known = await scope
         if not known or (turn is not None and login != turn.credential_login):
             return MCPTools()
+        previous = _integrations.get(login)
         tools = await _run_mcp_tools(
             thread_id, login, listing_wait=listing_wait, connectable=connectable
         )
+        # Share a complete listing before applying this run's filters. A slower
+        # discovery must not replace a newer listing fetched by a tool call.
+        if tools.reusable and _integrations.get(login) is previous:
+            _keep_integrations(login, {tool.name: tool for tool in tools})
         return tools.without("status_page_update") if cfg.source == "incidents_agent" else tools
 
     @classmethod

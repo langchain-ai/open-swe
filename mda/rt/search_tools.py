@@ -102,7 +102,10 @@ class _LateToolSearch:
                 return
             self.pending = late.pending
             listed = dict(self._listed) if late.pending else {}
-            listed.update((tool.name, tool) for tool in late.tools)
+            # Keep the route first advertised under a name through partial refreshes.
+            for tool in late.tools:
+                prior = self._listed.get(tool.name)
+                listed[tool.name] = prior if prior and prior.mcp_target != tool.mcp_target else tool
             if listed != self._listed:
                 self._listed = listed
                 base = startup if startup is not None else _StartupToolIndex(KeptTools(digest=""))
@@ -153,7 +156,8 @@ async def run_tool_index(backend: OpenSweBackend) -> ToolIndex | None:
 async def resolve_tool(backend: OpenSweBackend, name: str) -> ToolSpec | None:
     """Resolve the run's grant for a tool known by its own name or its code name."""
     index = await run_tool_index(backend)
-    if index is not None and index.resolve(name) is None:
+    advertised = index.resolve(name) if index is not None else None
+    if index is not None and advertised is None:
         run = backend.run
         mcp_name = name.startswith("mcp_") or (name.startswith("mcp") and name[3:4].isupper())
         if not (mcp_name and run.catalog.mcp_pending and _late_search.get(run).pending):
@@ -164,6 +168,12 @@ async def resolve_tool(backend: OpenSweBackend, name: str) -> ToolSpec | None:
         raise McpToolsPendingError(
             f"{name} did not run: integration tools are still loading. Retry shortly."
         )
+    if (
+        advertised is not None
+        and resolved.tool is not None
+        and (advertised.mcp_target != resolved.tool.mcp_target)
+    ):
+        return None
     return resolved.tool
 
 

@@ -46,6 +46,7 @@ from openswe.dashboard.settings import Settings
 from openswe.dashboard.settings_cache import cached_settings
 from openswe.dispatch import COMPLETION_WEBHOOK_URL
 from openswe.execution import ExecutionProfile
+from openswe.mcp.runtime import MCPTools
 from openswe.middleware.plugin_chat import PluginChatTools
 from openswe.prompts import common_prompt, prompt
 from openswe.run_config import RunConfig
@@ -246,7 +247,7 @@ class RunCatalog:
             self.defaults.bind() if self.defaults is not None else nullcontext(),
         ):
             tools, catalog = await asyncio.gather(self._keep_tool_set(), self.granted())
-            settings = self.settings().model_copy(update={"tools": tools})
+            settings = self.settings().model_copy(update={"tools": tools, "mcp_targets": True})
         return RunStart(catalog=catalog.model_copy(update={"tool_set": tools}), settings=settings)
 
     async def _keep_tool_set(self) -> str:
@@ -306,6 +307,7 @@ class RunCatalog:
                 continue
             connections = operation_connections(described.name, config)
             conn_key = tuple(connections)
+            target = MCPTools.target(tool)
             is_client = described.name in clients
             cache_key = (
                 id(tool),
@@ -314,6 +316,7 @@ class RunCatalog:
                 from_code,
                 is_client,
                 conn_key,
+                target,
             )
             cached = _SPEC_CACHE.get(cache_key)
             if cached is not None and cached.parameters == described.parameters:
@@ -330,6 +333,7 @@ class RunCatalog:
                 code_name=code_name(described.name) if from_code and not is_client else None,
                 seconds=call_seconds(described.name),
                 connections=connections,
+                mcp_target=target,
                 runtime_runs=not is_client and runtime_runs(described.name),
                 runs_last=runs_last(described.name),
             )
@@ -577,7 +581,7 @@ class RunCatalog:
                         update={
                             "grant": None
                             if operation.name in catalog.disabled
-                            else self.run.grant(operation.name)
+                            else self.run.grant(operation.name, operation.mcp_target)
                         }
                     )
                     for operation in catalog.operations

@@ -63,6 +63,17 @@ class MCPTools(list[BaseTool]):
         self.connectable: list[str] = []
         self.loading: list[str] = []
         self.discovery_pending = False
+        self.stale = False
+
+    @property
+    def reusable(self) -> bool:
+        """Only keep a complete listing. A stale one is already being refreshed."""
+        return bool(self) and not self.pending and not self.failures and not self.stale
+
+    @staticmethod
+    def target(tool: BaseTool | None) -> str | None:
+        value = (tool.metadata or {}).get("mcp_target") if isinstance(tool, _MCPTool) else None
+        return value if isinstance(value, str) else None
 
     @property
     def pending(self) -> bool:
@@ -96,6 +107,7 @@ class MCPTools(list[BaseTool]):
         only this listing's services to connect, so ``more`` never offers one."""
         combined = self.where(lambda _tool: True)
         combined.extend(more)
+        combined.stale = self.stale or more.stale
         combined.failures = list(dict.fromkeys([*self.failures, *more.failures]))
         combined.loading = list(dict.fromkeys([*self.loading, *more.loading]))
         return combined
@@ -107,6 +119,7 @@ class MCPTools(list[BaseTool]):
         kept.connectable = list(self.connectable)
         kept.loading = list(self.loading)
         kept.discovery_pending = self.discovery_pending
+        kept.stale = self.stale
         return kept
 
 
@@ -460,7 +473,14 @@ def _wrap_tool(
         args_schema=definition.input_schema,
         response_format="content_and_artifact",
         handle_tool_error=True,
-        metadata={"mcp_tool_name": definition.name, "mcp_provenance": provenance},
+        metadata={
+            "mcp_tool_name": definition.name,
+            "mcp_provenance": provenance,
+            # Match the identity checked at invocation, independent of token rotation.
+            "mcp_target": hashlib.sha256(
+                json.dumps((namespace, name, url, transport, definition.name)).encode()
+            ).hexdigest(),
+        },
     )
 
 
@@ -592,6 +612,7 @@ async def load_mcp_tools(
             for outcome in get_args(CatalogOutcome.__value__)
         },
     )
+    result.stale = bool(outcomes["stale"])
     result.extend(tool for tools, _ in groups for tool in tools)
     result.loading = [
         record.name

@@ -10,7 +10,7 @@ run in, and what its middleware does around each model call.
 from collections.abc import Mapping
 from typing import ClassVar, Final, Literal, Self
 
-from pydantic import BaseModel, JsonValue, model_validator
+from pydantic import BaseModel, Field, JsonValue, model_validator
 
 from runtime_api.connections import ConnectionRef
 from runtime_api.provenance import Provenance
@@ -69,6 +69,8 @@ class ToolSpec(BaseModel):
     code_name: str | None = None
     # The backend's grant of this operation to this run, sent with each call of it.
     grant: str | None = None
+    # Opaque identity of the MCP route offered to this run. No URL or credentials.
+    mcp_target: str | None = Field(default=None, exclude_if=lambda value: value is None)
     # How long a call of it may take, when shorter than a tool call's allowance.
     seconds: float | None = None
     # The connections its tool reads its credentials from, which the runtime reads as

@@ -217,7 +217,9 @@ async def test_a_slow_listing_never_holds_up_a_run(remote, monkeypatch):
     monkeypatch.setattr(runtime, "_CATALOG_TTL", timedelta(0))
     gate.clear()
     allowed.append("delete")
-    assert len(await runtime.load_mcp_tools(kit)) == 1
+    tools = await runtime.load_mcp_tools(kit)
+    assert len(tools) == 1
+    assert not tools.reusable
     gate.set()
     await eventually(2)
 
@@ -304,3 +306,89 @@ async def test_deferred_discovery_is_resolved_and_called_under_the_same_run_gran
     denied = await call.operation(operation)
     assert denied.status == "error" and "no longer available" in denied.content
     await discovery
+
+
+@pytest.mark.parametrize("replica", ["warm", "cold", "late"])
+async def test_an_older_run_never_calls_a_replacement_server(remote, monkeypatch, replica):
+    monkeypatch.setattr(server, "_integrations", {})
+    monkeypatch.setattr(server, "private_credential_login", AsyncMock(return_value="alice"))
+    monkeypatch.setattr(AgentKind, "credentials", AsyncMock())
+    monkeypatch.setenv("REMOTE_RUNTIME_TOKEN_SECRET", "test-signing-secret")
+    records = {"docs": record("docs")}
+    kit = source(("managed_tools", str(uuid4())), records)
+    monkeypatch.setattr(server.PersonalTools, "source", lambda self: kit)
+    sent = AsyncMock(return_value=CallToolResult(content=[]))
+    fake_mcp_server(monkeypatch, call=sent)
+
+    async def discover():
+        return await server.AgentMcpCatalog.discover(
+            "thread",
+            {},
+            RunConfig.parse({}),
+            server._credential_scope({}),
+            listing_wait=1,
+            connectable=False,
+        )
+
+    original = await discover()
+    run = RemoteRun(
+        thread_id="thread",
+        assistant_id="agent",
+        configurable={},
+        settings=RunSettings(
+            tools="kept",
+            mcp_targets=True,
+            agent=AgentTurnSettings(
+                credential_login="alice",
+                title_model_id="model",
+                mcp_pending=replica == "late",
+            ),
+        ),
+    )
+    caller = TokenRun(AgentKind(), run, "run")
+    kept = ToolSet([]) if replica == "late" else caller._late_set(original)
+    monkeypatch.setattr(ToolSet, "kept", AsyncMock(return_value=kept))
+    lookup = ToolLookup(name="mcp_docs_search")
+    spec = (await caller.resolve_tool(lookup)).tool
+    assert spec and spec.mcp_target and spec.grant
+    assert "docs.example" not in spec.grant
+    operation = RunOperation(name=spec.name, grant=spec.grant, request_id="one")
+    assert (await caller.operation(operation)).status == "success"
+    sent.assert_awaited_once()
+    sent.reset_mock()
+
+    if replica == "warm":
+        # An old saved tool set has no target. Only a run started before the
+        # rollout can still use such a grant, even after another lookup.
+        legacy_spec = spec.model_copy(update={"mcp_target": None, "grant": None})
+        legacy = run.model_copy(update={"settings": RunSettings(tools="old"), "grant_id": "old"})
+        with monkeypatch.context() as patch:
+            patch.setattr(ToolSet, "kept", AsyncMock(return_value=ToolSet([legacy_spec])))
+            for current in (run, legacy):
+                calls = TokenRun(AgentKind(), current, "run")
+                saved = (await calls.resolve_tool(lookup)).tool
+                assert saved and saved.mcp_target is None
+                answer = await calls.operation(operation.model_copy(update={"grant": saved.grant}))
+                assert answer.status == ("success" if current is legacy else "error")
+        sent.assert_awaited_once()
+        sent.reset_mock()
+
+    records["docs"] = record("docs", url="https://replacement.example/mcp", revision="new")
+    replacement = await discover()
+    if replica == "cold":
+        server._integrations.clear()
+    denied = await caller.operation(operation)
+    assert denied.status == "error" and "connection changed" in denied.content
+    sent.assert_not_awaited()
+
+    # A run that started with the replacement may use it.
+    monkeypatch.setattr(ToolSet, "kept", AsyncMock(return_value=caller._late_set(replacement)))
+    new_run = TokenRun(AgentKind(), run.model_copy(update={"grant_id": "new-run"}), "next")
+    updated = (await new_run.resolve_tool(lookup)).tool
+    assert updated and updated.mcp_target != spec.mcp_target
+    result = await new_run.operation(
+        RunOperation(name=updated.name, grant=updated.grant, request_id="two")
+    )
+    assert result.status == "success"
+    sent.assert_awaited_once()
+    assert sent.await_args.args[0].url == records["docs"].url

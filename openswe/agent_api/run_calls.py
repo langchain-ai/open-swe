@@ -645,9 +645,19 @@ class TokenRun:
                         else f"{request.name} is no longer available in this run",
                         status="error",
                     )
-        result = await Operation(
-            offered or await self.kind.tool(self.config, request.name), request
-        ).run(
+        tool = offered or await self.kind.tool(self.config, request.name)
+        # A warm replica may have listed a replacement server under the same name.
+        # A cold replica may never have seen the one this run was offered.
+        target = self.run.mcp_target(request.grant)
+        # Keep the prior dispatch contract for outstanding name-only grants until
+        # those tokens expire. New runs must never accept one for a routed tool.
+        if (target is not None or self.run.settings.mcp_targets) and MCPTools.target(
+            tool
+        ) != target:
+            return OperationResult(
+                content="MCP connection changed; start a new run", status="error"
+            )
+        result = await Operation(tool, request).run(
             config=self.config,
             state=await asyncio.to_thread(self._operation_state, request),
             guards=ShellGuards(self.kind.shell_guards),
@@ -706,7 +716,10 @@ class TokenRun:
         """The specs of the tools the run's catalog names, with the run's grant of each."""
         specs = (await self._tool_set()).specs(request.names)
         return ToolSpecs(
-            tools=[tool.model_copy(update={"grant": self.run.grant(tool.name)}) for tool in specs]
+            tools=[
+                tool.model_copy(update={"grant": self.run.grant(tool.name, tool.mcp_target)})
+                for tool in specs
+            ]
         )
 
     async def tool_set(self, _request: RunRequest) -> KeptTools:
@@ -776,7 +789,9 @@ class TokenRun:
                 return ResolvedTool(pending=tools.pending)
         if tool is None:
             return ResolvedTool()
-        return ResolvedTool(tool=tool.model_copy(update={"grant": self.run.grant(tool.name)}))
+        return ResolvedTool(
+            tool=tool.model_copy(update={"grant": self.run.grant(tool.name, tool.mcp_target)})
+        )
 
     async def check_shell(self, request: ShellCheck) -> ShellVerdict:
         """Whether the push and pull request guards let ``request``'s command run as it is."""

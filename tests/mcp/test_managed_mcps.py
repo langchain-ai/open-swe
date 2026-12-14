@@ -685,15 +685,110 @@ async def test_a_server_added_after_the_last_listing_still_runs_its_tools(monkey
     )
     monkeypatch.setattr(backend, "_integrations", {})
     monkeypatch.setattr(backend, "private_credential_login", AsyncMock(return_value="alice"))
-    listings = AsyncMock(side_effect=[[old], [old, new]])
+    listings = AsyncMock(side_effect=[runtime.MCPTools([old]), runtime.MCPTools([old, new])])
     monkeypatch.setattr(backend, "_run_mcp_tools", listings)
     monkeypatch.setattr(agent, "agent_tools_by_name", dict)
     config = {"configurable": {"thread_id": "t"}}
 
+    await backend.AgentMcpCatalog.discover(
+        "t",
+        config,
+        backend.RunConfig.from_config(config),
+        asyncio.sleep(0, result=("alice", True)),
+        listing_wait=0.25,
+        connectable=True,
+    )
     kind = agent.AgentKind()
     assert await kind.tool(config, old.name) is old
+    assert listings.await_count == 1
     assert await kind.tool(config, new.name) is new
     assert listings.await_count == 2
+    listings.assert_awaited_with("t", "alice", connectable=False)
+
+
+@pytest.mark.parametrize("state", ["pending", "failed", "superseded"])
+async def test_incomplete_or_slow_discovery_keeps_the_better_listing(monkeypatch, state):
+    from openswe import server as backend
+
+    monkeypatch.setattr(backend, "_integrations", {})
+    monkeypatch.setattr(backend, "private_credential_login", AsyncMock(return_value="alice"))
+    good = SimpleNamespace(name="current")
+    partial = runtime.MCPTools([SimpleNamespace(name="partial")])
+    if state == "pending":
+        partial.loading = ["other"]
+    elif state == "failed":
+        partial.failures = ["other unavailable"]
+
+    async def discover(*args, **kwargs):
+        if state == "superseded":
+            backend._keep_integrations("alice", {good.name: good})
+        return partial
+
+    if state != "superseded":
+        backend._keep_integrations("alice", {good.name: good})
+    monkeypatch.setattr(backend, "_run_mcp_tools", discover)
+    config = {"configurable": {"thread_id": "t"}}
+    await backend.AgentMcpCatalog.discover(
+        "t",
+        config,
+        backend.RunConfig.from_config(config),
+        asyncio.sleep(0, result=("alice", True)),
+        listing_wait=0.25,
+        connectable=True,
+    )
+    assert await backend.integration_tools(config) == {good.name: good}
+
+
+async def test_parallel_tool_calls_share_a_cold_listing_only_for_the_same_owner(monkeypatch):
+    from openswe import server as backend
+
+    monkeypatch.setattr(backend, "_integrations", {})
+    monkeypatch.setattr(
+        backend, "private_credential_login", AsyncMock(side_effect=["alice", "alice", None])
+    )
+
+    async def load(thread, login, *, connectable):
+        assert not connectable
+        await asyncio.sleep(0)
+        return runtime.MCPTools([SimpleNamespace(name=login or "bot")])
+
+    listings = AsyncMock(side_effect=load)
+    monkeypatch.setattr(backend, "_run_mcp_tools", listings)
+    config = {"configurable": {"thread_id": "t"}}
+    first, second, bot = await asyncio.gather(
+        *(backend.integration_tools(config) for _ in range(3))
+    )
+    assert list(first) == list(second) == ["alice"]
+    assert list(bot) == ["bot"]
+    assert listings.await_count == 2
+
+
+async def test_a_cancelled_call_leaves_another_call_its_listing(monkeypatch):
+    from openswe import server as backend
+
+    monkeypatch.setattr(backend, "_integrations", {})
+    monkeypatch.setattr(backend, "private_credential_login", AsyncMock(return_value="alice"))
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def load(*args, **kwargs):
+        started.set()
+        await release.wait()
+        return runtime.MCPTools([SimpleNamespace(name="current")])
+
+    listings = AsyncMock(side_effect=load)
+    monkeypatch.setattr(backend, "_run_mcp_tools", listings)
+    config = {"configurable": {"thread_id": "t"}}
+    first = asyncio.create_task(backend.integration_tools(config))
+    await asyncio.wait_for(started.wait(), 2)
+    second = asyncio.create_task(backend.integration_tools(config))
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    release.set()
+    assert list(await second) == ["current"]
+    assert listings.await_count == 1
+    assert not backend._integration_loads
 
 
 async def test_the_bot_calls_its_own_kit_as_its_profile_with_robins_key(monkeypatch, remote):

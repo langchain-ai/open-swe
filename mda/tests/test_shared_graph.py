@@ -2377,7 +2377,9 @@ async def test_traditional_call_tool_runs_a_found_tool_and_explains_a_bad_call(
 
 
 @pytest.mark.parametrize("mode", ["code", "traditional"])
+@pytest.mark.parametrize("replaced", [False, True])
 async def test_late_integration_tools_become_callable_without_rebinding_the_model(
+    replaced: bool,
     monkeypatch: pytest.MonkeyPatch,
     backend_calls: BackendCalls,
     late_tool_pages: list[LateTools | int],
@@ -2389,7 +2391,9 @@ async def test_late_integration_tools_become_callable_without_rebinding_the_mode
         description="Fetch a record from the integration.",
         parameters={"type": "object", "properties": {"record": {"type": "string"}}},
         grant="late-grant",
+        mcp_target="first",
     )
+    settled = late.model_copy(update={"mcp_target": "second"}) if replaced else late
     shadow = ToolSpec(
         name="withheld_lookup",
         description="This late tool must not shadow the startup tool.",
@@ -2400,7 +2404,7 @@ async def test_late_integration_tools_become_callable_without_rebinding_the_mode
             500,
             LateTools(tools=[late, shadow], pending=True),
             LateTools(pending=True),
-            LateTools(tools=[late]),
+            LateTools(tools=[settled]),
         ]
     )
     outputs: dict[str, str] = {}
@@ -2482,11 +2486,13 @@ async def test_late_integration_tools_become_callable_without_rebinding_the_mode
     assert "late-grant" not in outputs["found"]
     assert late.name in outputs["partial"] and "still loading" in outputs["partial"]
     assert late.name in outputs["settled"] and "still loading" not in outputs["settled"]
-    assert "found" in outputs["called"]
     assert late.name in outputs["after"] and "still loading" not in outputs["after"]
-    assert [(hook, value) for hook, _, value in backend_calls if hook == "operation"] == [
-        ("operation", f"{late.name}:late-grant")
-    ]
+    operations = [value for hook, _, value in backend_calls if hook == "operation"]
+    if replaced:
+        assert operations == []
+    else:
+        assert "found" in outputs["called"]
+        assert operations == [f"{late.name}:late-grant"]
     exact_name = late.code_name if mode == "code" else late.name
     assert [value for hook, _, value in backend_calls if hook == "resolve_tool"] == [
         exact_name,

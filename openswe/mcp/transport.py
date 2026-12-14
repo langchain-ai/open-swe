@@ -5,6 +5,8 @@ from urllib.parse import urlsplit
 
 import httpx2
 
+from openswe.dashboard.langsmith_oauth import langsmith_issuer
+from openswe.utils.http_pool import pooled_transport
 from openswe.utils.url_safety import UnsafeUrlError, pinned_url, resolve_and_validate
 
 
@@ -25,7 +27,20 @@ class MCPTransport(httpx2.AsyncBaseTransport):
     def __init__(self, url: str) -> None:
         parsed = urlsplit(url)
         self._origin = (parsed.scheme, parsed.hostname, parsed.port or 443)
-        self._transport = httpx2.AsyncHTTPTransport(trust_env=False)
+        # The pool sees a pinned IP, so two hosts on the same IP must never share
+        # it. Only keep connections for the deployment's fixed LangSmith origin.
+        issuer = urlsplit(langsmith_issuer())
+        self._transport: httpx2.AsyncBaseTransport
+        if parsed.scheme == "https" and self._origin == (
+            issuer.scheme,
+            issuer.hostname,
+            issuer.port or 443,
+        ):
+            self._transport = pooled_transport(
+                f"mcp:{issuer.hostname}:{issuer.port or 443}", trust_env=False
+            )
+        else:
+            self._transport = httpx2.AsyncHTTPTransport(trust_env=False)
 
     async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
         url = str(request.url)

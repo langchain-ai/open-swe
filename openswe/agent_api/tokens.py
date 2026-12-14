@@ -114,6 +114,8 @@ class RunSettings(BaseModel):
     # The digest of every tool the run started with, kept in ``run_tool_sets``;
     # its catalog lists only those the model is offered.
     tools: str | None = None
+    # Pre-rollout tokens have neither this claim nor targets in their immutable tool set.
+    mcp_targets: bool = False
     execution: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     # Where a channel rule's kickoff run answers.
     slack_thread: dict[str, JsonValue] | None = None
@@ -152,22 +154,27 @@ class RemoteRun(BaseModel):
     # keeps it, so holding one never extends it.
     expires_at: int | None = None
 
-    def grant(self, operation: str) -> str | None:
+    def grant(self, operation: str, mcp_target: str | None = None) -> str | None:
         """The grant of ``operation`` to this run, which its calls of it must carry; None
         for one the run's catalog offers but disables."""
         keys = _signing_keys()
         if not keys or operation in self.settings.disabled_tools:
             return None
-        return _grant(keys[0], self, operation)
+        return _grant(keys[0], self, operation, mcp_target)
+
+    @staticmethod
+    def mcp_target(grant: str | None) -> str | None:
+        """The route the grant covers, checked against the actual tool before dispatch."""
+        return (grant or "").partition(".")[2] or None
 
     def granted(self, operation: str, grant: str | None) -> bool:
         """Whether this run may call ``operation``: its catalog granted it, under any live key."""
-        return (
-            grant is not None
-            and operation not in self.settings.disabled_tools
-            and any(
-                hmac.compare_digest(_grant(key, self, operation), grant) for key in _signing_keys()
-            )
+        if not grant or not grant.isascii() or operation in self.settings.disabled_tools:
+            return False
+        target = self.mcp_target(grant)
+        return any(
+            hmac.compare_digest(_grant(key, self, operation, target), grant)
+            for key in _signing_keys()
         )
 
 
@@ -176,9 +183,12 @@ def _signing_keys() -> list[str]:
     return [key.strip() for key in secret.split(",") if key.strip()]
 
 
-def _grant(key: str, run: RemoteRun, operation: str) -> str:
+def _grant(key: str, run: RemoteRun, operation: str, target: str | None) -> str:
     message = f"{run.thread_id}\n{run.grant_id}\n{operation}".encode()
-    return hmac.new(key.encode(), message, hashlib.sha256).hexdigest()[:32]
+    if target is not None:
+        message += f"\n{target}".encode()
+    signature = hmac.new(key.encode(), message, hashlib.sha256).hexdigest()[:32]
+    return signature if target is None else f"{signature}.{target}"
 
 
 def runtime_tokens_configured() -> bool:
