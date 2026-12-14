@@ -1097,20 +1097,37 @@ class SlackFileDownloadError(Exception):
         self.code = code
 
 
-async def download_slack_file(url: str) -> bytes:
+async def download_slack_file(url: str, *, max_bytes: int | None = None) -> bytes:
     """Download a Slack-hosted file (``url_private``) with the bot token.
 
     The token is only ever sent to Slack-owned hosts; redirects keep the SSRF
     host validation. Raises :class:`SlackFileDownloadError` on failure.
     """
+
+    def slack_file_origin(target: str) -> bool:
+        try:
+            parsed = urlparse(target)
+            host = parsed.hostname or ""
+            return (
+                parsed.scheme == "https"
+                and parsed.port in (None, 443)
+                and parsed.username is None
+                and (host == "files.slack.com" or host.endswith(".files.slack.com"))
+            )
+        except ValueError as exc:
+            raise SlackFileDownloadError("unsafe_download_url") from exc
+
+    if not slack_file_origin(url):
+        raise SlackFileDownloadError("unsafe_download_url")
     token = await SlackBotToken.read()
+    limit = (
+        min(max_bytes, SLACK_FILE_DOWNLOAD_MAX_BYTES)
+        if max_bytes is not None
+        else SLACK_FILE_DOWNLOAD_MAX_BYTES
+    )
 
-    def auth_headers(original_url: str, current_url: str) -> dict[str, str] | None:
-        def slack_host(target: str) -> bool:
-            host = (urlparse(target).hostname or "").lower()
-            return host == "files.slack.com" or host.endswith(".files.slack.com")
-
-        if slack_host(original_url) and slack_host(current_url):
+    def auth_headers(_original_url: str, current_url: str) -> dict[str, str] | None:
+        if slack_file_origin(current_url):
             return {"Authorization": f"Bearer {token}"}
         return None
 
@@ -1131,11 +1148,11 @@ async def download_slack_file(url: str) -> bytes:
                     content_length = int(response.headers.get("Content-Length", ""))
                 except ValueError:
                     content_length = 0
-                if content_length > SLACK_FILE_DOWNLOAD_MAX_BYTES:
+                if content_length > limit:
                     raise SlackFileDownloadError("file_too_large")
                 content = bytearray()
                 async for chunk in response.aiter_bytes():
-                    if len(content) + len(chunk) > SLACK_FILE_DOWNLOAD_MAX_BYTES:
+                    if len(content) + len(chunk) > limit:
                         raise SlackFileDownloadError("file_too_large")
                     content.extend(chunk)
                 return bytes(content)

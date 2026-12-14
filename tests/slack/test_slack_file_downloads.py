@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import urlparse
 
@@ -103,6 +104,129 @@ async def test_download_slack_file_skips_redirect_body_and_drops_token(download_
         "cdn.example",
     ]
     assert all(request.url.host == "1.1.1.1" for request in requests)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source_private", "sandbox_unavailable"), [(False, False), (False, True), (True, False)]
+)
+async def test_read_linked_slack_thread_stages_only_authorized_selected_images(
+    download_http,
+    slack_api,
+    grant_tool_access,
+    monkeypatch: pytest.MonkeyPatch,
+    source_private: bool,
+    sandbox_unavailable: bool,
+) -> None:
+    from deepagents.backends.protocol import FileUploadResponse
+
+    from openswe import event_claims
+    from openswe.sandboxes import state
+    from openswe.slack.channels import SlackChannel
+    from openswe.slack.tools import read_thread_messages as reader
+
+    monkeypatch.setattr(SlackChannel, "save_all", AsyncMock())
+    monkeypatch.setattr(event_claims, "remaining", AsyncMock(return_value=0))
+    grant_tool_access(slack_public_channel="CDEST", slack_context=True)
+    messages = [
+        {
+            "ts": "1.0",
+            "user": "U1",
+            "text": "Mockup",
+            "files": [
+                {
+                    "mimetype": "image/png",
+                    "url_private": "https://files.slack.com/files-pri/T1-FROOT/screenshot.png",
+                }
+            ],
+        },
+        {
+            "ts": "2.0",
+            "bot_id": "B1",
+            "text": "Design preview",
+            "files": [
+                {"mimetype": mime_type, "url_private": f"https://files.slack.com/{path}"}
+                for mime_type, path in [
+                    ("image/heic", "files-pri/T1-FOK/photo.HEIC"),
+                    ("image/png", "files-pri/T1-FUPLOAD/screenshot.png"),
+                    ("image/png", "files-pri/T1-FDENIED/screenshot.png"),
+                    ("image/svg+xml", "files-pri/T1-FSVG/diagram.svg"),
+                    ("image/png", "files-pri/T1-FLATE/screenshot.png"),
+                    ("image/png", "files-pri/T1-FOVER/screenshot.png"),
+                ]
+            ],
+        },
+    ]
+    for channel in ["CDEST", "CSOURCE"]:
+        slack_api.respond(
+            {
+                "ok": True,
+                "channel": {
+                    "id": channel,
+                    "is_channel": True,
+                    "is_private": channel == "CSOURCE" and source_private,
+                    "is_ext_shared": False,
+                    "is_pending_ext_shared": False,
+                },
+            }
+        )
+    slack_api.respond({"ok": True, "messages": messages})
+    slack_api.respond({"ok": True, "user": {"profile": {"display_name": "Alice"}}})
+    monkeypatch.setattr(reader.RunConfig, "from_runtime", lambda: SimpleNamespace(thread_id="run"))
+    written: dict[str, bytes] = {}
+
+    async def upload(files: list[tuple[str, bytes]]) -> list[FileUploadResponse]:
+        if any(data == b"err" for _, data in files):
+            raise OSError("sandbox upload unavailable")
+        written.update(files)
+        return [FileUploadResponse(path=path) for path, _ in files]
+
+    monkeypatch.setattr(
+        state,
+        "get_sandbox_backend",
+        AsyncMock(
+            return_value=SimpleNamespace(aupload_files=upload),
+            side_effect=OSError("sandbox unavailable") if sandbox_unavailable else None,
+        ),
+    )
+    responses, requests = download_http
+    responses.extend(
+        [
+            httpx2.Response(200, content=b"img"),
+            httpx2.Response(200, content=b"err"),
+            httpx2.Response(403),
+            httpx2.Response(200, content=b"png"),
+        ]
+    )
+
+    result = await reader.slack_read_thread_messages("CSOURCE", "1.0", image_message_ts="2.0")
+
+    if source_private:
+        assert result["success"] is False
+        assert not requests and not written
+        return
+    assert result["success"] is True
+    assert "Design preview" in result["formatted"]
+    assert result["image_message_timestamps"] == ["1.0", "2.0"]
+    assert result["human_timestamps"] == ["1.0"]
+    if sandbox_unavailable:
+        assert result["image_paths"] == [] and result["images_not_staged"] == 6
+        assert not requests and not written
+        return
+    assert result["images_not_staged"] == 4
+    photo, screenshot = result["image_paths"]
+    assert photo.startswith(f"{staged_files.SLACK_FILE_DIR}/") and photo.endswith(".heic")
+    assert screenshot.endswith(".png")
+    assert written == {photo: b"img", screenshot: b"png"}
+    assert {request.url.path for request in requests} == {
+        "/files-pri/T1-FOK/photo.HEIC",
+        "/files-pri/T1-FUPLOAD/screenshot.png",
+        "/files-pri/T1-FDENIED/screenshot.png",
+        "/files-pri/T1-FLATE/screenshot.png",
+    }
+    assert all(
+        request.headers["Authorization"] == "Bearer test-slack-token" for request in requests
+    )
 
 
 @pytest.mark.asyncio
