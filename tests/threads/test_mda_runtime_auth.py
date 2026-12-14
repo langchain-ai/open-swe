@@ -595,7 +595,7 @@ async def test_a_run_started_on_a_sandbox_deployment_goes_to_a_thread_it_made(
     async def ensure_remote_thread(self: runtimes.MdaRuntime, thread_id: str) -> None:
         made.append(thread_id)
 
-    async def indexed_thread(thread_id: str) -> None:
+    async def indexed_thread(thread_id: str, *, fresh: bool = False) -> None:
         return None
 
     def handler(request: httpx2.Request) -> httpx2.Response:
