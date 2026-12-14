@@ -57,6 +57,7 @@ from openswe.github.repo_cache import forget_cached_repos
 from openswe.github.work import INSTALLATION_EVENTS, delivery_work
 from openswe.human_review.completed_reviews import CompletedReview
 from openswe.mda_channels.api import ChannelCall
+from openswe.merge_queue.advisory import AdvisoryCaseRef
 from openswe.merge_queue.controller import wake_native_queue
 from openswe.merge_queue.validation_contract import ValidationDispatch
 from openswe.review.sandboxes import ReviewSandboxes
@@ -300,6 +301,8 @@ async def take_forwarded_delivery(call: ChannelCall, delivery: GitHubDelivery) -
     """
     body = json.dumps(delivery.payload).encode()
     refs = EventRefs.github(body)
+    if delivery.event == "workflow_run" and _allowed(delivery, refs, check_suppression=False):
+        await AdvisoryCaseRef.schedule(delivery.payload)
     if not _allowed(delivery, refs):
         if delivery.event == "check_run":
             # A dropped CI delivery can still say a preview is deployed (``PreviewReady``).

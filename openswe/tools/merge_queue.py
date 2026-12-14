@@ -1,12 +1,16 @@
 """Recovery operations authorized by the current run's bound queue thread."""
 
+from typing import Annotated
 from uuid import UUID
 
-from pydantic import JsonValue
+from pydantic import Field, JsonValue, StringConstraints
 
 from openswe.audit_logs.tools import audit_tool
+from openswe.merge_queue.advisory import AdvisoryTriage
 from openswe.merge_queue.diagnosis import QueueRecovery
 from openswe.merge_queue.recovery import (
+    QuarantineFailedRun,
+    QuarantineTestIdentity,
     RecoveryMember,
     RecoveryProposal,
     RecoveryQuarantine,
@@ -75,3 +79,42 @@ async def merge_queue_notify(event_id: str) -> dict[str, JsonValue]:
     """Deliver one confirmed recovery outcome to this thread's Slack conversation."""
     service = await QueueRecovery.current()
     return await service.notify(event_id)
+
+
+async def merge_queue_advisory_status() -> dict[str, JsonValue]:
+    """Read the exact failed advisory run, tested candidate and historical batch members."""
+    return await (await AdvisoryTriage.current()).status()
+
+
+@audit_tool()
+async def merge_queue_advisory_report(
+    cause: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)],
+    next_step: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)
+    ],
+) -> dict[str, JsonValue]:
+    """Update this advisory run's Slack alert with its diagnosis and next step."""
+    return await (await AdvisoryTriage.current()).report(cause, next_step)
+
+
+@audit_tool()
+async def merge_queue_advisory_quarantine(
+    failed_run: QuarantineFailedRun,
+    reason: Annotated[str, Field(min_length=1, max_length=2000)],
+    test_identity_id: UUID | None = None,
+    test: QuarantineTestIdentity | None = None,
+) -> dict[str, JsonValue]:
+    """Quarantine one proven bad test by its existing production Homebase identity."""
+    return await (await AdvisoryTriage.current()).quarantine(
+        failed_run, reason, test_identity_id, test
+    )
+
+
+@audit_tool()
+async def merge_queue_advisory_notify(
+    fix_number: Annotated[int, Field(gt=0, strict=True)],
+    reason: Annotated[str, Field(min_length=1, max_length=1000)],
+    culprit_number: Annotated[int, Field(gt=0, strict=True)] | None = None,
+) -> dict[str, JsonValue]:
+    """Ask the landed culprit author, or for a pre-existing issue the latest editor of the fix’s affected files, to review."""
+    return await (await AdvisoryTriage.current()).notify(culprit_number, fix_number, reason)

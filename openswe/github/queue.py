@@ -81,6 +81,7 @@ class ValidationRun(Snapshot):
     path: str
     event: str
     display_title: str
+    created_at: datetime | None = None
     run_attempt: int
     status: str
     conclusion: str | None

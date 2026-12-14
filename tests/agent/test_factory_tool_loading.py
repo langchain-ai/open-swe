@@ -39,10 +39,14 @@ def _config() -> RunnableConfig:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("initial_plan_mode", [False, True])
-@pytest.mark.parametrize("github_login", ["octocat", None])
+@pytest.mark.parametrize(
+    ("github_login", "advisory"),
+    [("octocat", None), (None, None), ("octocat", "bound"), ("octocat", "unbound")],
+)
 async def test_mcp_tools_load_for_non_admins_with_legacy_plan_state(
     initial_plan_mode: bool,
     github_login: str | None,
+    advisory: str | None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("CONFIGURED_ADMINS", "workspace-admin")
@@ -66,7 +70,11 @@ async def test_mcp_tools_load_for_non_admins_with_legacy_plan_state(
     )
 
     thread_id = "thread-factory-tools"
-    await index.create(thread_id, runtime="mda", metadata={"visibility": "public"})
+    await index.create(
+        thread_id,
+        runtime="mda",
+        metadata={"visibility": "public", **({"merge_queue_advisory": True} if advisory else {})},
+    )
     SANDBOX_BACKENDS.pop(thread_id, None)
     with (
         patch(
@@ -99,12 +107,17 @@ async def test_mcp_tools_load_for_non_admins_with_legacy_plan_state(
         config = _config()
         config["configurable"]["github_login"] = github_login
         config["configurable"]["plan_mode"] = initial_plan_mode
+        if advisory == "bound":
+            config["configurable"]["started_by_id"] = "merge_queue_advisory:fixture:1:1"
         surface = ToolSurface()
         await agent_catalog(config, surface)
 
     tool_names = {
         tool.name if hasattr(tool, "name") else tool.__name__ for tool in surface.base_tools
     }
+    assert ("schedule_thread_wakeup" in tool_names) == (advisory is None)
+    advisory_tools = {"merge_queue_advisory_status", "merge_queue_advisory_report"}
+    assert tool_names & advisory_tools == (advisory_tools if advisory == "bound" else set())
     # Personal managed tools load only in private threads, so neither tool is offered here.
     assert not tool_names & {"connect_managed_tools", "discover_managed_tools"}
     assert not tool_names.intersection(

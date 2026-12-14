@@ -4,13 +4,14 @@ import asyncio
 import hashlib
 import json
 import logging
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Final, Self
+from typing import Final, Literal, Self
 from uuid import NAMESPACE_URL, UUID, uuid5, uuid7
 
 from langchain_core.messages import ToolMessage
+from langchain_core.tools import BaseTool
 from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 from sqlalchemy import select
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_fixed
@@ -135,8 +136,9 @@ class QueueRecovery:
         self.config, self.queue = config, queue
 
     @classmethod
-    async def current(cls) -> Self:
-        config = await QueueConfiguration.load()
+    async def current(cls, config: QueueConfiguration | None = None) -> Self:
+        if config is None:
+            config = await QueueConfiguration.load()
         if config is None or config.mode != "native" or config.recovery is None:
             raise PermissionError("Automatic queue recovery is disabled")
         repository = await Repository.get(config.repository)
@@ -156,6 +158,11 @@ class QueueRecovery:
         return cls(config, queue)
 
     async def operator(self) -> User:
+        user = await self.operator_identity()
+        await self.require_slack_channel()
+        return user
+
+    async def operator_identity(self) -> User:
         settings = self.config.recovery
         assert settings is not None
         user = await User.get(settings.operator_id)
@@ -166,10 +173,14 @@ class QueueRecovery:
             or user.email.lower() not in self.config.operator_emails
         ):
             raise PermissionError("Recovery requires a linked, authorized queue operator")
+        return user
+
+    async def require_slack_channel(self) -> None:
+        settings = self.config.recovery
+        assert settings is not None
         channel = await SlackChannel.load(settings.channel_id, use_cache=False)
         if channel is None or not channel.can_listen:
             raise PermissionError("Recovery channel is no longer verified and readable")
-        return user
 
     @retry(
         retry=retry_if_exception_type(QueueBusy),
@@ -826,24 +837,26 @@ class QueueRecovery:
             await event_claims.release(scope, key)
 
     async def create_thread(
-        self, thread_id: str, operator: User, *, watchdog: bool = False, repair: bool = False
+        self,
+        thread_id: str,
+        operator: User,
+        *,
+        kind: Literal["recovery", "watchdog", "repair", "advisory"] = "recovery",
     ) -> IndexedThread:
         owner, name = self.config.repository.split("/", 1)
-        private = watchdog or repair
-        title = (
-            "Merge queue conflict repair"
-            if repair
-            else "Merge queue watchdog"
-            if watchdog
-            else "Merge queue recovery"
-        )
-        marker = {"merge_queue_watchdog" if watchdog else "merge_queue_recovery": True}
+        private = kind != "recovery"
+        title = {
+            "repair": "Merge queue conflict repair",
+            "watchdog": "Merge queue watchdog",
+            "recovery": "Merge queue recovery",
+            "advisory": "Merge queue advisory triage",
+        }[kind]
         return await THREADS.create(
             thread_id,
             title=title,
             metadata={
                 "source": "dashboard" if private else "slack",
-                **({} if repair else marker),
+                **({} if kind == "repair" else {f"merge_queue_{kind}": True}),
                 "visibility": "private" if private else "public",
                 "owner_type": "user",
                 "owner_user_id": str(operator.id),
@@ -915,7 +928,7 @@ class QueueRecovery:
         removal_id = work.removal_id(pull, self.config.repository, validation.dispatch_actor_id)
         if removal_id is None:
             return
-        thread = await self.create_thread(work.thread_id, operator, repair=True)
+        thread = await self.create_thread(work.thread_id, operator, kind="repair")
         if thread.metadata.get("owner_user_id") != str(operator.id):
             return
         if await RUNTIMES.runs_on(thread.runtime).latest_run(thread.thread_id):
@@ -1067,7 +1080,7 @@ class QueueRecovery:
         await self.schedule_watchdog()
         operator = await self.operator()
         thread_id = self.watchdog_thread_id()
-        thread = await self.create_thread(thread_id, operator, watchdog=True)
+        thread = await self.create_thread(thread_id, operator, kind="watchdog")
         latest = await RUNTIMES.runs_on(thread.runtime).latest_run(thread_id)
         if latest and latest.active:
             return
@@ -1235,6 +1248,12 @@ class QueueRecovery:
             raise
 
     async def quarantine(self, request: RecoveryQuarantine) -> dict[str, JsonValue]:
+        return await self.quarantine_identity(request, self.quarantine_retry(request))
+
+    @asynccontextmanager
+    async def quarantine_retry(
+        self, request: RecoveryQuarantine
+    ) -> AsyncGenerator[tuple[BaseTool, UUID]]:
         from openswe.merge_queue.controller import QueueController
 
         if self.config.repository != "langchain-ai/langchainplus":
@@ -1247,17 +1266,7 @@ class QueueRecovery:
             history, state = await self.bound()
             if request.batch_id != history.batch.id:
                 raise PermissionError("Quarantine belongs to another recovery sequence")
-            tools = await load_mcp_tools(BotTools().source(), connection_name="lmt")
-            matches = [
-                tool
-                for tool in tools
-                if (tool.metadata or {}).get("mcp_tool_name")
-                == "homebase_prod_bot_flaky_tests_quarantine"
-            ]
-            if len(matches) != 1:
-                raise ValueError(
-                    "Production Homebase quarantine tool is unavailable in Robin's bot kit"
-                )
+            tool = await self.quarantine_tool()
             snapshot = await repo.native_queue(self.queue.target_branch)
             if snapshot.repository_id != self.config.repository_id:
                 raise PermissionError("Queue repository identity changed")
@@ -1272,6 +1281,24 @@ class QueueRecovery:
             await self.queue.check_native_retry(
                 proposal, state.thread_id, snapshot, lease, trust=self.config.native_trust
             )
+            yield tool, proposal.request_key
+
+    @staticmethod
+    async def quarantine_tool() -> BaseTool:
+        tools = await load_mcp_tools(BotTools().source(), connection_name="lmt")
+        name = "homebase_prod_bot_flaky_tests_quarantine"
+        matches = [tool for tool in tools if (tool.metadata or {}).get("mcp_tool_name") == name]
+        if len(matches) != 1:
+            raise ValueError(
+                "Production Homebase quarantine tool is unavailable in Robin's bot kit"
+            )
+        return matches[0]
+
+    @staticmethod
+    async def quarantine_identity(
+        request: RecoveryQuarantine, invocation: AbstractAsyncContextManager[tuple[BaseTool, UUID]]
+    ) -> dict[str, JsonValue]:
+        async with invocation as (tool, request_key):
             arguments: dict[str, JsonValue] = {"reason": request.reason}
             if request.test_identity_id is not None:
                 arguments["test_identity_ids"] = [str(request.test_identity_id)]
@@ -1281,11 +1308,10 @@ class QueueRecovery:
                 arguments["failed_run"] = request.failed_run.model_dump(
                     mode="json", exclude_none=True
                 )
-            tool = matches[0]
             response = await tool.ainvoke(
                 {
                     "type": "tool_call",
-                    "id": str(proposal.request_key),
+                    "id": str(request_key),
                     "name": tool.name,
                     "args": arguments,
                 }

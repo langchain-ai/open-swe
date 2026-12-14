@@ -166,6 +166,10 @@ The bound recovery tool uses Robin's bot credential for production Homebase, not
 It checks the current failed candidate and both retry budgets before writing.
 Set the workflow quarantine endpoint to production Homebase and verify in a controlled queue run that a retry picks up only the intended new identity.
 
+Advisory triage runs for the LangChainPlus native queue with recovery and validation configured.
+The GitHub App needs `workflow_run` events and Actions read access; the recovery operator needs permission to open fixes.
+Each verified failure gets one internal alert and a private investigation; without verified batch evidence, Robin diagnoses and reports only.
+
 For an approved retry whose candidate, base and queue members are unchanged, the controller reopens the failed attempt once and asks the gateway to rerun the failed suite in the same GitHub run.
 The gateway accepts it only for its own failed service-validation dispatch when every failed job belongs to one suite, and reruns that suite's trusted setup job.
 GitHub repeats the setup job and everything that depends on it, so the suite fetches a fresh quarantine snapshot and passing suites and smoke are not repeated.

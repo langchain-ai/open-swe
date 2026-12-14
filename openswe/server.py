@@ -278,6 +278,10 @@ from openswe.tools.manage_review_repos import manage_review_repos
 from openswe.tools.manage_review_shadow import manage_review_shadow
 from openswe.tools.manage_sandbox_github_budget import manage_sandbox_github_budget
 from openswe.tools.merge_queue import (
+    merge_queue_advisory_notify,
+    merge_queue_advisory_quarantine,
+    merge_queue_advisory_report,
+    merge_queue_advisory_status,
     merge_queue_cancel_validation,
     merge_queue_dequeue,
     merge_queue_escalate_watchdog,
@@ -727,6 +731,13 @@ ADMIN_TOOLS = (
 )
 
 
+MERGE_QUEUE_ADVISORY_TOOLS: Final = (
+    merge_queue_advisory_status,
+    merge_queue_advisory_quarantine,
+    merge_queue_advisory_report,
+    merge_queue_advisory_notify,
+)
+
 MERGE_QUEUE_WATCHDOG_TOOLS: Final = (
     merge_queue_cancel_validation,
     merge_queue_recovery_status,
@@ -744,6 +755,7 @@ MERGE_QUEUE_RECOVERY_TOOLS: Final = (
 AGENT_TOOLS: Final = (
     *MERGE_QUEUE_WATCHDOG_TOOLS,
     *MERGE_QUEUE_RECOVERY_TOOLS,
+    *MERGE_QUEUE_ADVISORY_TOOLS,
     merge_queue_dequeue,
     merge_queue_escalate_watchdog,
     http_request,
@@ -2540,7 +2552,13 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
     watchdog_thread = (
         indexed_metadata is not None and indexed_metadata.get("merge_queue_watchdog") is True
     )
+    advisory_thread = (
+        indexed_metadata is not None and indexed_metadata.get("merge_queue_advisory") is True
+    )
+    advisory_run = advisory_thread and (cfg.started_by_id or "").startswith("merge_queue_advisory:")
     withheld = [
+        *(() if advisory_run else MERGE_QUEUE_ADVISORY_TOOLS),
+        *((schedule_thread_wakeup,) if advisory_thread else ()),
         *(() if recovery_thread else MERGE_QUEUE_RECOVERY_TOOLS),
         *(() if recovery_thread or watchdog_thread else MERGE_QUEUE_WATCHDOG_TOOLS),
         *(() if watchdog_thread else (merge_queue_dequeue, merge_queue_escalate_watchdog)),

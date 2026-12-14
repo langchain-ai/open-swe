@@ -68,6 +68,11 @@ class SlackDelivery:
         )
         raise TimeoutError("Slack accepted the message but the response was lost")
 
+    async def chat_update(self, *, ts: str, text: str, **kwargs: object) -> dict[str, JsonValue]:
+        message = next(message for message in self.messages if message["ts"] == ts)
+        message["text"] = text
+        return {"ok": True, "ts": ts, "text": text}
+
 
 class RecoveryTurn:
     def __init__(self, service, state, history, outcome):
@@ -233,6 +238,129 @@ class TestRecoveryDelivery:
         monkeypatch.setattr(diagnosis.SlackClient, "bot", lambda: connection)
         monkeypatch.setenv("SLACK_BOT_USER_ID", "UROBIN")
         return service, state, slack
+
+    @pytest.mark.parametrize("culprit", [42, None])
+    async def test_advisory_slack_delivery(self, monkeypatch, culprit):
+        from openswe.merge_queue import advisory
+
+        service, state, slack = await self.setup(monkeypatch)
+        channel = diagnosis.SlackChannel(
+            id=state.settings.channel_id, payload={"is_member": True, "is_ext_shared": True}
+        )
+        lookup = AsyncMock(return_value=channel)
+        monkeypatch.setattr(diagnosis.SlackChannel, "load", lookup)
+        wake = advisory.AdvisoryCaseRef(routing_id=uuid7(), run_id=123, run_attempt=2)
+        now = datetime.now(UTC)
+        member = RecoveryMember(entry_id="entry-1", number=42, head_sha="a" * 40)
+        batch = Mock(state="landed", created_at=now, deadline=now + timedelta(minutes=2))
+        work = Mock(batch=batch, members=[member])
+        workflow = Mock(created_at=now)
+        case = advisory.AdvisoryTriage(service, wake, workflow, work)
+        monkeypatch.setattr(advisory.AdvisoryTriage, "load", AsyncMock(return_value=case))
+        launch, coalesce = AsyncMock(), AsyncMock()
+        monkeypatch.setattr(case, "launch", launch)
+        monkeypatch.setattr(diagnosis.jobs, "coalesce", coalesce)
+        job = Mock(payload=wake.model_dump(mode="json"))
+        await case.run(job)
+        assert not slack.messages
+        lookup.assert_awaited_once_with(channel.id, use_cache=False)
+        launch.assert_awaited_once()
+
+        channel.payload["is_ext_shared"] = False
+        channel.payload["is_pending_ext_shared"] = False
+        previous = advisory.AdvisoryTriage(
+            service, wake.model_copy(update={"run_attempt": 1}), workflow, None
+        )
+        with pytest.raises(TimeoutError):
+            await previous.announce()
+        batch.state = "active"
+        await case.run(job)
+        assert slack.posts == 2 and "Not yet verified" in str(slack.messages[-1]["text"])
+        coalesce.assert_awaited_once()
+        await case.report("Runner setup failed <@U123>", "No quarantine or fix PR.")
+        await case.run(job)
+        _, root = slack.messages
+        assert "&lt;@U123&gt;" in str(root["text"])
+
+        repository = advisory.REPOSITORY
+        thread = Mock(metadata={"pull_requests": [{"number": 43, "repo_full_name": repository}]})
+        monkeypatch.setattr(advisory.THREADS, "get", AsyncMock(return_value=thread))
+        branch = {"ref": "main"}
+        pulls = {
+            42: {
+                "merged": True,
+                "head": {"sha": member.head_sha},
+                "base": branch,
+                "user": {"login": "author"},
+            },
+            43: {
+                "state": "open",
+                "base": branch,
+                "head": {
+                    "ref": f"robin/advisory-123-{culprit or 'main'}",
+                    "repo": {"full_name": repository},
+                },
+                "changed_files": 3,
+            },
+        }
+        service.config.mode, service.config.check_app_id = "native", None
+        connection = AsyncMock()
+        connection.__aenter__.return_value.pull_request = lambda number: Mock(
+            pull=AsyncMock(return_value=pulls[number]),
+            files=AsyncMock(
+                return_value=[
+                    {"status": "modified", "filename": "affected.py"},
+                    {"status": "modified", "filename": "older.py"},
+                    {"status": "added", "filename": "test_regression.py"},
+                ]
+            ),
+        )
+        repo = connection.__aenter__.return_value
+        repo.branch_sha.return_value = "b" * 40
+        latest = {"commit": {"committer": {"date": "2026-12-11T22:00:32Z"}}, "author": None}
+        older = {
+            "commit": {"committer": {"date": "2026-12-10T19:22:19Z"}},
+            "author": {"login": "author"},
+        }
+        repo.commits.side_effect = lambda *, path, **_: [
+            {"affected.py": latest, "older.py": older}[path]
+        ]
+        monkeypatch.setattr(QueueController, "open_repo", lambda *_: connection)
+        monkeypatch.setattr(
+            advisory.User,
+            "for_login",
+            AsyncMock(
+                side_effect=lambda _, login: Mock(
+                    slack_user_id={"author": "UAUTHOR", "editor": "UEDITOR"}[login]
+                )
+            ),
+        )
+        monkeypatch.setattr(advisory.SlackChannel, "has_member", AsyncMock(return_value=True))
+        if culprit is None:
+            with pytest.raises(ValueError, match="No verified latest editor"):
+                await case.notify(None, 43, "Fix")
+            assert slack.posts == 2
+            latest["author"] = {"login": "editor"}
+        with pytest.raises(TimeoutError):
+            await case.notify(culprit, 43, "Fix")
+        receipt = await case.notify(culprit, 43, "Fix")
+        _, _, reply = slack.messages
+        assert (reply["thread_ts"], reply["ts"]) == (root["ts"], receipt["message_ts"])
+        text = str(reply["text"])
+        if culprit is None:
+            assert "<@UEDITOR>" in text and "pre-existing issue" in text
+            assert "found a regression from" not in text
+            repo.commits.assert_any_await(path="affected.py", ref="b" * 40, limit=1)
+            assert repo.commits.await_count == 6
+        else:
+            assert "<@UAUTHOR>" in text and "found a regression from" in text
+
+        channel.payload["is_ext_shared"] = True
+        with pytest.raises(PermissionError, match="Recovery channel"):
+            await case.report("New diagnosis", "Open a fix.")
+        with pytest.raises(PermissionError, match="Recovery channel"):
+            await case.notify(culprit, 43, "Fix")
+        assert slack.posts == 3 and "No quarantine or fix PR." in str(root["text"])
 
     @pytest.mark.usefixtures("registry_db")
     @pytest.mark.parametrize("paused,queued", [(False, True), (True, True), (False, False)])
@@ -1179,3 +1307,85 @@ class TestRecoveryDelivery:
         async with service.leased() as claimed:
             assert claimed == lease
         service.queue.release.assert_awaited_once_with(lease)
+
+
+async def test_advisory_batch_is_optional_but_run_must_be_trusted(monkeypatch) -> None:
+    from openswe.github.queue import ValidationRun
+    from openswe.merge_queue.advisory import AdvisoryCaseRef, AdvisoryTriage
+    from openswe.merge_queue.store import QueueItemNotFound
+    from openswe.merge_queue.validation_contract import SERVICE_JOBS, ValidationRequest
+
+    repository, actor = "langchain-ai/langchainplus", 311158237
+    batch_id, attempt_id = uuid7(), uuid7()
+    base, candidate = "a" * 40, "b" * 40
+    run = ValidationRun(
+        id=48804083041,
+        actor_id=actor,
+        triggering_actor_id=actor,
+        repository=repository,
+        head_repository=repository,
+        head_branch="main",
+        head_sha=base,
+        path=".github/workflows/merge_queue_advisory.yml",
+        display_title=f"merge-queue advisory {batch_id} {attempt_id} {candidate}",
+        run_attempt=1,
+        status="completed",
+        conclusion="failure",
+        event="workflow_dispatch",
+    )
+    wake = AdvisoryCaseRef(routing_id=uuid7(), run_id=run.id, run_attempt=run.run_attempt)
+    request = ValidationRequest(
+        repository=repository,
+        version=2,
+        batch_id=batch_id,
+        attempt_id=attempt_id,
+        candidate_sha=candidate,
+        base_sha=base,
+        workflow_sha=base,
+        expected_jobs=SERVICE_JOBS,
+        dispatch_actor_id=actor,
+    )
+    member = RecoveryMember(entry_id="entry-1", number=123, head_sha="c" * 40)
+    history = Mock(
+        batch=Mock(id=batch_id, state="landed"),
+        attempts=[Mock(id=attempt_id, state="succeeded")],
+        evidence=[
+            Mock(attempt_id=attempt_id, key=key, reference=reference)
+            for key, reference in {
+                "native-request": request.model_dump(),
+                "native-members": {"members": [member.model_dump()]},
+            }.items()
+        ],
+    )
+    config = Mock(
+        routing_id=wake.routing_id,
+        repository=repository,
+        mode="native",
+        check_app_id=None,
+        recovery=RecoverySettings(channel_id="C123456", operator_id=uuid7()),
+        policy=Mock(validation=Mock(dispatch_actor_id=actor)),
+    )
+    lookup = AsyncMock(return_value=history)
+    service = QueueRecovery(config, Mock(history=lookup))
+    connection = AsyncMock()
+    validation_run = connection.__aenter__.return_value.validation_run
+    monkeypatch.setattr(QueueController, "open_repo", lambda *_: connection)
+    monkeypatch.setattr(QueueConfiguration, "load", AsyncMock(return_value=config))
+    monkeypatch.setattr(QueueRecovery, "current", AsyncMock(return_value=service))
+    validation_run.return_value = run
+    case = await AdvisoryTriage.load(wake)
+    assert case and case.work and case.work.members == (member,) and case.work.request == request
+    for mismatch in ({"head_sha": candidate}, {"display_title": run.display_title + " x"}):
+        assert await wake.work(service, run.model_copy(update=mismatch)) is None
+    lookup.side_effect = QueueItemNotFound()
+    case = await AdvisoryTriage.load(wake)
+    assert case and case.work is None
+    connection.__aenter__.return_value.validation_jobs.return_value = []
+    assert "candidate_sha" not in await case.status()
+    with pytest.raises(PermissionError, match="verified tested commit"):
+        await case.quarantine(Mock(), "failure", uuid7(), None)
+    with pytest.raises(PermissionError, match="verified batch evidence"):
+        await case.notify(123, 124, "fix")
+    for mismatch in ({"triggering_actor_id": actor + 1}, {"run_attempt": 2}):
+        validation_run.return_value = run.model_copy(update=mismatch)
+        assert await AdvisoryTriage.load(wake) is None
