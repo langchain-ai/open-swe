@@ -5,7 +5,7 @@ import logging
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import asdict, dataclass
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Self
 
 import httpx2
 from runtime_api import sandbox_setup
@@ -85,6 +85,18 @@ class CollaboratorIdentity:
     github_user_id: int | None = None
     display_name_source: DisplayNameSource | None = None
     analytics_display_name: str = ""
+
+    @classmethod
+    def of_sender(cls, login: str, display_name: str = "") -> Self:
+        """A ``user:<id>`` run login belongs to someone without GitHub: not a name or login."""
+        if login.startswith("user:"):
+            return cls(display_name=display_name, commit_name="", commit_email="")
+        return cls(
+            display_name=display_name or login,
+            commit_name=login,
+            commit_email="",
+            github_login=login,
+        )
 
     @property
     def login_noreply_email(self) -> str:

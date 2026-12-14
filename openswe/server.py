@@ -478,10 +478,20 @@ async def _thread_participant(
     elif slack_user_id:
         timezone = await get_slack_user_timezone(slack_user_id)
     if not login:
-        instructions = await _resolve_user_custom_instructions(f"user:{user.id}") if user else None
+        profile, instructions = (
+            await asyncio.gather(
+                load_profile(f"user:{user.id}"),
+                _resolve_user_custom_instructions(f"user:{user.id}"),
+            )
+            if user
+            else (None, None)
+        )
         return ThreadParticipant(
             identity=replace(
-                identity, display_name=user.display_name, commit_name="", commit_email=""
+                identity,
+                display_name=user.display_name or identity.display_name,
+                commit_name="",
+                commit_email="",
             )
             if user
             else identity,
@@ -491,6 +501,7 @@ async def _thread_participant(
             email=user.email if user else "",
             timezone=timezone,
             linked=user is not None,
+            draft_prs=profile_draft_prs(profile),
             slack_user_id=slack_user_id,
         )
     identity = replace(identity, github_login=login)
@@ -1784,14 +1795,9 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
         if subject_id is None:
             return []
         if self._profile_login and not bot_id:
-            triggering_user_identity: CollaboratorIdentity | None = CollaboratorIdentity(
-                display_name=(
-                    (cfg.slack_thread.triggering_user_name if cfg.slack_thread else "")
-                    or self._profile_login
-                ),
-                commit_name=self._profile_login,
-                commit_email="",
-                github_login=self._profile_login,
+            triggering_user_identity: CollaboratorIdentity | None = CollaboratorIdentity.of_sender(
+                self._profile_login,
+                cfg.slack_thread.triggering_user_name if cfg.slack_thread else "",
             )
         else:
             triggering_user_identity = await identity if identity is not None else None
@@ -1928,13 +1934,8 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
         # Only eligible when ``turn.profile_user_id`` is present on dashboard/web/slack, where
         # the message envelope carries ``sender_id="user:<id>"``.
         subject_id = f"user:{turn.profile_user_id}"
-        sender_identity = CollaboratorIdentity(
-            display_name=(
-                (cfg.slack_thread.triggering_user_name if cfg.slack_thread else "") or profile_login
-            ),
-            commit_name=profile_login,
-            commit_email="",
-            github_login=profile_login,
+        sender_identity = CollaboratorIdentity.of_sender(
+            profile_login, cfg.slack_thread.triggering_user_name if cfg.slack_thread else ""
         )
         # Queued runs wait behind an active run that may consume owed inbox items first;
         # leave ``inbox`` unset so MDA reads the inbox at execution time.

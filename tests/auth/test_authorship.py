@@ -67,6 +67,34 @@ async def test_participant_context_resolves_canonical_identity(
     assert "progress_updates: detailed" in content
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("stored_name", "shown_name"), [("Mason", "Mason"), ("", None)])
+async def test_sender_without_github_is_named_by_their_user(
+    monkeypatch: pytest.MonkeyPatch, stored_name: str, shown_name: str | None
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from openswe.server import _thread_participant
+
+    user = User(display_name=stored_name, identities=[])
+    monkeypatch.setattr(User, "get", AsyncMock(return_value=user))
+    monkeypatch.setattr(
+        "openswe.server._resolve_user_custom_instructions", AsyncMock(return_value="")
+    )
+    load_profile = AsyncMock(return_value={"draft_prs": False})
+    monkeypatch.setattr("openswe.server.load_profile", load_profile)
+    participant = await _thread_participant(
+        authorship.CollaboratorIdentity.of_sender(f"user:{user.id}"),
+        {},
+        person_id=f"user:{user.id}",
+    )
+    person = participant.as_person()
+    assert person.get("display_name") == shown_name
+    assert "github_login" not in person
+    assert "commit_name" not in person
+    assert person["new_prs"] == "ready for review"
+
+
 async def test_participant_identity_ignores_users_table_email(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
