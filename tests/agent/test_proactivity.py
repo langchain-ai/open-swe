@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from typing import cast
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4, uuid7
 from zoneinfo import ZoneInfo
 
@@ -146,6 +147,7 @@ class _CheckIns:
         monkeypatch.setattr(User, "merge_preferences", merge)
         monkeypatch.setattr(ProactiveHeartbeat, "_recent_threads", recent)
         monkeypatch.setattr(engine_module.AppNotification, "send", notify)
+        monkeypatch.setattr(engine_module.AppNotification, "resolve", AsyncMock())
         monkeypatch.setattr(engine_module, "dashboard_thread_url", lambda thread_id: thread_id)
         monkeypatch.setattr(CheckInSignals, "gather", classmethod(gather))
 

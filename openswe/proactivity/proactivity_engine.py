@@ -321,7 +321,6 @@ class ProactivityEngine:
             title=title,
             body=offer,
             url=url,
-            fallback_text=f"{title}: {offer} <{url}|Open>",
         )
 
     async def accepted(

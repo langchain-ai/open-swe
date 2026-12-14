@@ -50,12 +50,12 @@ class AppNotification(BaseModel):
         title: str,
         body: str,
         url: str,
-        fallback_text: str,
+        fallback_text: str = "",
         origin: DmOrigin | None = None,
         by: UUID | None = None,
         urgent: bool = False,
     ) -> None:
-        """Queue ``title`` for ``recipient``, once per ``key``; Slack gets it if the app doesn't.
+        """Queue an app notice once per ``key``, with Slack fallback only if text is supplied.
 
         A recent desktop user waits hours for the Slack copy, unless ``urgent``: the app
         can't show it, as when the notice is that they've been signed out.
@@ -80,6 +80,8 @@ class AppNotification(BaseModel):
                 )
             )
             await Topic.NOTIFICATIONS.invalidate(session, key=str(recipient.id))
+        if not fallback_text:
+            return
         await queue.schedule(
             JOB_KIND,
             {"recipient_id": str(recipient.id), "key": key},

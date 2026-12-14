@@ -23,6 +23,7 @@ from openswe.dispatch import dispatch_agent_run, follow_up_configurable
 from openswe.input_messages import InputMessageContext, SystemIdentity
 from openswe.jobs import queue
 from openswe.jobs.queue import Job
+from openswe.notifications.service import AppNotification
 from openswe.proactivity.proactivity_engine import ProactivityEngine, check_in_id
 from openswe.proactivity.signals import CheckInSignals
 from openswe.prompts import prompt
@@ -220,6 +221,7 @@ class ProactiveHeartbeat:
             "kind": "system",
         }
         checked_at = self.now.isoformat()
+        await AppNotification.resolve(self.engine.user.id, key_prefix="proactive-offer:")
         check_in_run = {"proactive_check_in": True}
         metadata = {"proactive_check_in_id": check_in_id(self.engine.user.id, checked_at)}
         if thread is not None:
