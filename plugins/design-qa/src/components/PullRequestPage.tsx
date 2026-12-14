@@ -3,6 +3,7 @@ import { Button } from "@langchain/macaw-components/Button"
 import { Card } from "@langchain/macaw-components/Card"
 import { Link } from "@langchain/macaw-components/Link"
 import { Select } from "@langchain/macaw-components/Select"
+import zIndices from "@langchain/macaw-components/utils/zIndices"
 import type { JsonObject, PullRequest } from "@openswe/plugin-sdk"
 import { usePluginHost } from "@openswe/plugin-sdk/react"
 import { ArrowLeftIcon } from "@phosphor-icons/react/dist/ssr/ArrowLeft"
@@ -59,6 +60,33 @@ export function PullRequestPage({
 }) {
   const host = usePluginHost()
   const { inbox, navigate } = useRouter()
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        !event.metaKey ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.key !== "["
+      )
+        return
+
+      const target = event.target
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          target.closest('input, textarea, select, [role="dialog"]'))
+      )
+        return
+
+      event.preventDefault()
+      navigate(inbox)
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [inbox, navigate])
   const label = pullRequestLabel(pr)
   useTitle(clip(label, MAX_LABEL))
   const runs = useRuns(pr)
@@ -114,17 +142,23 @@ export function PullRequestPage({
   return (
     <main className="mx-auto flex w-full max-w-[1500px] flex-col gap-space-5 p-space-5 max-sm:p-space-3">
       <UpdateBanner />
-      <header className="flex flex-col gap-space-3">
+      <nav
+        aria-label="Design QA navigation"
+        className="sticky top-0 border-b border-subtle bg-surface-level-1 py-space-1"
+        style={{ zIndex: zIndices.stickyHeader }}
+      >
         <Button
           size="sm"
           color="secondary"
           variant="plain"
-          className="self-start"
           leftDecorator={ArrowLeftIcon}
+          aria-keyshortcuts="Meta+["
           onClick={() => navigate(inbox)}
         >
           Design QA
         </Button>
+      </nav>
+      <header className="flex flex-col gap-space-3">
         <div className="flex flex-wrap items-end justify-between gap-space-3">
           <div className="min-w-0">
             <div className="flex min-w-0 flex-wrap items-center gap-x-space-2 gap-y-space-1 text-xs text-secondary">
