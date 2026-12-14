@@ -1251,8 +1251,8 @@ async def test_an_openai_model_caches_the_prompt_every_thread_shares(
     monkeypatch: pytest.MonkeyPatch, model: str, marked: list[str]
 ) -> None:
     """GPT-5.6 and later cache only up to a breakpoint, and the implicit one ends the
-    request, which no other thread's request starts with: the shared prompt and the
-    execution instructions each end in an explicit one. Earlier models reject the field."""
+    request. Without skills, the shared prefix and execution instructions each end in
+    an explicit breakpoint. Earlier models reject the field."""
     monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
     monkeypatch.setattr("rt.middleware.run_id", lambda: "run-1")
     named = _PayloadOpenAI(

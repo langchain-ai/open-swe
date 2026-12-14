@@ -785,14 +785,17 @@ class RunCodeInterpreter(CodeInterpreterMiddleware):
             previous is tool for previous, tool in zip(cached.tools, exposed, strict=True)
         ):
             return cached
+        # The original order is needed to strip the interpreter's inline reference. Only
+        # the separate message is alphabetical, after duplicates have been resolved.
         reference = render_ptc_prompt(exposed, tool_name=self._tool_name)
-        briefly = self._listed_briefly(exposed)
+        ordered = tuple(sorted(exposed, key=lambda tool: tool.name))
+        briefly = self._listed_briefly(ordered)
         listed = (
             render_ptc_prompt(
-                [tool for tool in exposed if tool.name not in briefly], tool_name=self._tool_name
+                [tool for tool in ordered if tool.name not in briefly], tool_name=self._tool_name
             )
-            + _brief_listing([tool for tool in exposed if tool.name in briefly])
-            if briefly
+            + _brief_listing([tool for tool in ordered if tool.name in briefly])
+            if briefly or ordered != exposed
             else reference
         )
         body = listed.strip().replace("]]>", "]]]]><![CDATA[>")

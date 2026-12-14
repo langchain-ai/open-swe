@@ -13,12 +13,12 @@ goes first:
 4. the run's skills, the same for the runs of people who see the same skills;
 5. what only the thread's prompt says (``ModelCall.thread_prompt``).
 
-The last two of the first three each end in a cache breakpoint, so a thread's first
-call reads them from a cache another thread wrote. For Anthropic the prompt cache
-middleware marks the end of the system prompt and of the conversation, and a request
-may have no more than those four. OpenAI's GPT-5.6 and later cache only up to a
-breakpoint too, and the one it places itself ends the request, which no other thread's
-request starts with; it writes that one and up to three explicit ones per request.
+Anthropic caches the shared and execution prompts; its prompt cache middleware
+also marks the end of the system prompt and conversation, up to four in total.
+OpenAI's GPT-5.6 and later write an implicit breakpoint at the end of the request
+and up to three explicit ones. Keep one at the shared prompt and use the next
+at the end of the skills so threads with the same skills can reuse more, while
+threads with different skills can still reuse the shared prefix.
 """
 
 import re
@@ -93,17 +93,27 @@ class RunPromptMiddleware(AgentMiddleware):
         planned = _planned(request)
         if planned is None or not planned.system_prompt:
             return await handler(request)
-        texts = [text for text in (planned.system_prompt, planned.execution_prompt) if text]
-        system = _appended(
-            request.system_message, texts, cached=2, marker=self._breakpoint(request.model)
-        )
+        execution = [planned.execution_prompt] if planned.execution_prompt else []
+        if isinstance(request.model, ChatAnthropic):
+            system = _appended(
+                request.system_message,
+                [planned.system_prompt, *execution],
+                cached=2,
+                marker={"cache_control": {"type": "ephemeral", "ttl": PROMPT_CACHE_TTL}},
+            )
+        else:
+            system = _appended(
+                request.system_message,
+                [planned.system_prompt],
+                cached=1,
+                marker=self.openai_breakpoint(request.model),
+            )
+            if execution:
+                system = _appended(system, execution, cached=0)
         return await handler(request.override(system_message=system))
 
     @staticmethod
-    def _breakpoint(model: object) -> dict | None:
-        """What ends a block in a cache breakpoint for ``model``; None for a model without them."""
-        if isinstance(model, ChatAnthropic):
-            return {"cache_control": {"type": "ephemeral", "ttl": PROMPT_CACHE_TTL}}
+    def openai_breakpoint(model: object) -> dict | None:
         version = _GPT_VERSION.match(model.model_name) if isinstance(model, ChatOpenAI) else None
         if version is not None and (
             (int(version[1]), int(version[2] or 0)) >= _OPENAI_BREAKPOINTS_SINCE
@@ -124,7 +134,13 @@ class ThreadPromptMiddleware(AgentMiddleware):
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelResponse:
         planned = _planned(request)
-        if planned is None or not planned.thread_prompt:
+        if planned is None:
             return await handler(request)
-        system = _appended(request.system_message, [planned.thread_prompt], cached=0)
+        system = request.system_message
+        if planned.system_prompt and (
+            marker := RunPromptMiddleware.openai_breakpoint(request.model)
+        ):
+            system = _appended(system, [], cached=1, marker=marker)
+        if planned.thread_prompt:
+            system = _appended(system, [planned.thread_prompt], cached=0)
         return await handler(request.override(system_message=system))

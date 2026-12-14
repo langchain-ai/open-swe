@@ -1431,9 +1431,7 @@ async def test_the_system_prompt_is_cached_up_to_what_only_the_thread_says(
     monkeypatch: pytest.MonkeyPatch,
     execution_key: str,
 ) -> None:
-    """The shared and execution prompts each end in an Anthropic cache
-    breakpoint ahead of the skills and the thread's own part, keeping a request within
-    four, the tools take none, and a fallback to OpenAI carries OpenAI's breakpoints."""
+    """Anthropic caches through execution and OpenAI through skills, both before thread text."""
     built: dict[str, BaseChatModel] = {"anthropic:opus": _ANTHROPIC, "openai:gpt": _OPENAI}
     monkeypatch.setattr("rt.middleware.build_model", lambda spec: built[spec.model_id])
     monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
@@ -1510,12 +1508,8 @@ async def test_the_system_prompt_is_cached_up_to_what_only_the_thread_says(
     assert cast(SystemMessage, first_fallback.system_message).content == [
         {"type": "text", "text": "The graph's own instructions"},
         {"type": "text", "text": "Every thread's prompt", "prompt_cache_breakpoint": explicit},
-        {
-            "type": "text",
-            "text": "Robin-wide execution instructions",
-            "prompt_cache_breakpoint": explicit,
-        },
-        {"type": "text", "text": "\n\nSkills"},
+        {"type": "text", "text": "Robin-wide execution instructions"},
+        {"type": "text", "text": "\n\nSkills", "prompt_cache_breakpoint": explicit},
         {"type": "text", "text": "First thread's part"},
     ]
     assert first_fallback.model_settings == {}

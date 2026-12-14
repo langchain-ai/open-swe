@@ -252,7 +252,7 @@ class RunSkillsMiddleware(SkillsMiddleware):
             return super().format_skills_list(skills)
         grouped: dict[str, list[str]] = {source: [] for source in self.sources}
         unplaced: list[str] = []
-        for skill in skills:
+        for skill in sorted(skills, key=lambda item: (item["name"], item["path"])):
             line = f"- **{skill['name']}**: {self._summary(skill)}"
             source = skill["path"].removesuffix(f"{skill['name']}/SKILL.md")
             if source in grouped:
