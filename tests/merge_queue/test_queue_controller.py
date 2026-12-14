@@ -190,7 +190,7 @@ async def test_native_draft_entry_is_scheduled_for_removal(monkeypatch, stacked)
         ((2,), "MERGEABLE", "a", "a", None),
         ((1, 2), "UNKNOWN", "a", "a", None),
         ((1, 2), "MERGEABLE", "b", "a", None),
-        ((), "UNKNOWN", "b", "b", None),
+        ((), "UNKNOWN", "b", "b", "queue"),
     ],
 )
 async def test_native_unmergeable_notice_uses_dequeue_snapshot(
@@ -232,13 +232,17 @@ async def test_native_unmergeable_notice_uses_dequeue_snapshot(
         queue_id=queue.id,
         routing_id=queue.bound_routing_id,
         conflict=request,
-        conflict_source="queue",
+        queue_predecessors=(3,),
     )
 
     await worker._reconcile(queue, repo, payload)
 
     notify.assert_awaited_once_with(
-        request, result, enqueue_event_id=None, conflict_source=expected
+        request,
+        result,
+        enqueue_event_id=None,
+        conflict_source=expected,
+        queue_predecessors=((1,) if numbers else (3,)) if expected == "queue" else (),
     )
 
 

@@ -740,6 +740,7 @@ class NativeQueueRuntime:
                 reason=reason,
                 candidate_sha=entry.head_sha if reason == "unproven_squash" else None,
             )
+            _, predecessors = self._conflict_context(snapshot, request)
             key = (
                 f"merge-queue-{reason}:{queue.id}:{entry.id}:{pull.head_sha}:{entry.head_sha}"
                 if reason == "unproven_squash"
@@ -755,6 +756,7 @@ class NativeQueueRuntime:
                         routing_id=queue.bound_routing_id,
                         conflict=request,
                         enqueue_event_id=pull.enqueue_event_id,
+                        queue_predecessors=predecessors,
                     ).model_dump(mode="json"),
                     due_at=now
                     if reason in {"conflict", "unmergeable"}
@@ -787,11 +789,11 @@ class NativeQueueRuntime:
             )
 
     @staticmethod
-    def _conflict_source(
+    def _conflict_context(
         snapshot: NativeQueueSnapshot, request: ConflictRemoval
-    ) -> ConflictSource | None:
+    ) -> tuple[ConflictSource | None, tuple[int, ...]]:
         if request.reason not in {"conflict", "unmergeable"} or snapshot.queue is None:
-            return None
+            return None, ()
         entries = snapshot.queue.entries.nodes
         for entry in entries:
             pull = entry.pull
@@ -806,19 +808,15 @@ class NativeQueueRuntime:
             ):
                 continue
             if pull.mergeable == "CONFLICTING":
-                return "main"
+                return "main", ()
+            earlier = tuple(prior for prior in entries if prior.position < entry.position)
             if (
                 entry.state == "UNMERGEABLE"
                 and pull.mergeable == "MERGEABLE"
-                and any(
-                    prior.position < entry.position
-                    and prior.head_sha
-                    and prior.state != "UNMERGEABLE"
-                    for prior in entries
-                )
+                and any(prior.head_sha and prior.state != "UNMERGEABLE" for prior in earlier)
             ):
-                return "queue"
-        return None
+                return "queue", tuple(prior.pull.number for prior in earlier)
+        return None, ()
 
     async def _reconcile(self, queue: MergeQueue, repo: RepoClient, payload: QueueJob) -> None:
         warmup = payload.conflict is None
@@ -830,6 +828,7 @@ class NativeQueueRuntime:
             return
         result: ConflictRemovalResult | None = None
         conflict_source: ConflictSource | None = None
+        predecessors: tuple[int, ...] = ()
         recovery = None
         try:
             if warmup:
@@ -854,7 +853,17 @@ class NativeQueueRuntime:
                         )
                         if snapshot.repository_id != self.repository_id:
                             raise ValueError("Native queue repository identity changed")
-                        conflict_source = self._conflict_source(snapshot, payload.conflict)
+                        conflict_source, predecessors = self._conflict_context(
+                            snapshot, payload.conflict
+                        )
+                        if payload.queue_predecessors and (
+                            snapshot.queue is None
+                            or not any(
+                                entry.id == payload.conflict.entry_id
+                                for entry in snapshot.queue.entries.nodes
+                            )
+                        ):
+                            conflict_source, predecessors = "queue", payload.queue_predecessors
                     request = payload.conflict.model_copy(
                         update={
                             "receipt_only": queue.paused
@@ -945,4 +954,5 @@ class NativeQueueRuntime:
                         result,
                         enqueue_event_id=payload.enqueue_event_id,
                         conflict_source=conflict_source,
+                        queue_predecessors=predecessors,
                     )

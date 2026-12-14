@@ -321,6 +321,7 @@ class TestRecoveryDelivery:
             ("confirmed", "unmergeable", "langchain-ai/langchainplus", None, True, "main"),
             ("confirmed", "conflict", "langchain-ai/langchainplus", None, True, "main"),
             ("confirmed", "unmergeable", "langchain-ai/langchainplus", None, True, "queue"),
+            ("confirmed", "unmergeable", "langchain-ai/langchainplus", False, False, "queue"),
         ],
     )
     async def test_conflict_notice_deduplicates_across_ticks(
@@ -343,9 +344,9 @@ class TestRecoveryDelivery:
                 assert due_at == work.deadline
             else:
                 assert (
-                    now + timedelta(seconds=15)
+                    now + timedelta(seconds=60 if work.queue_predecessors else 15)
                     <= due_at
-                    <= datetime.now(UTC) + timedelta(seconds=15)
+                    <= datetime.now(UTC) + timedelta(seconds=60 if work.queue_predecessors else 15)
                 )
             repair_jobs.setdefault(key, work)
 
@@ -364,7 +365,9 @@ class TestRecoveryDelivery:
         )
         monkeypatch.setattr(diagnosis.GitHubClient, "as_app", lambda *args, **kwargs: connection)
         monkeypatch.setattr(
-            diagnosis.User, "for_login", AsyncMock(return_value=Mock(slack_user_id="UAUTHOR"))
+            diagnosis.User,
+            "for_login",
+            AsyncMock(return_value=Mock(slack_user_id="UAUTHOR")),
         )
         now = datetime.now(UTC)
         request = ConflictRemoval(
@@ -388,19 +391,25 @@ class TestRecoveryDelivery:
             uncertain=outcome == "uncertain",
             forbidden=outcome == "forbidden",
         )
+        options = {
+            "enqueue_event_id": "added",
+            "conflict_source": conflict_source,
+            "queue_predecessors": (5, 6) if conflict_source == "queue" else (),
+        }
         with pytest.raises(TimeoutError):
-            await service.notify_conflict(
-                request, result, enqueue_event_id="added", conflict_source=conflict_source
-            )
+            await service.notify_conflict(request, result, **options)
         later = request.model_copy(update={"expires_at": request.expires_at + timedelta(minutes=1)})
-        await service.notify_conflict(
-            later, result, enqueue_event_id="added", conflict_source=conflict_source
-        )
+        await service.notify_conflict(later, result, **options)
         assert slack.posts == 1
         text = slack.messages[0]["text"]
         assert isinstance(text, str)
         assert "<@UAUTHOR>" in text
-        assert ("can tag Robin here" in text) == (conflict_source == "queue")
+        assert ("will watch for the conflict to clear" in text) == (
+            conflict_source == "queue" and repair_enabled
+        )
+        assert ("reply here asking Robin to stop recovery" in text) == (
+            conflict_source == "queue" and repair_enabled
+        )
         assert ("conflicts with an earlier queued PR" in text) == (conflict_source == "queue")
         assert ("due to a conflict with main" in text) == (
             conflict_source == "main" and reason == "unmergeable"
@@ -429,6 +438,8 @@ class TestRecoveryDelivery:
             assert repair.enqueue_event_id == "added"
             assert report.report_only and report.notice_ts == repair.notice_ts
             assert report.recipient_id == "UAUTHOR"
+            if conflict_source == "queue":
+                assert repair.queue_predecessors == (5, 6)
             if conflict_source is None:
                 assert "may investigate" in text
             pull = DequeuedPull.model_validate(
@@ -476,6 +487,31 @@ class TestRecoveryDelivery:
             connection.__aenter__.return_value = repo
             service.config.check_app_id = None
             service.config.mode = "native"
+            if conflict_source == "queue":
+                service.queue.paused = False
+                service.config.policy.validation.dispatch_actor_id = 314
+                service.operator.return_value.id = service.config.recovery.operator_id
+                thread = Mock(
+                    thread_id=repair.thread_id,
+                    metadata={
+                        "owner_user_id": str(service.config.recovery.operator_id),
+                        "repo": {},
+                    },
+                )
+                monkeypatch.setattr(QueueRecovery, "create_thread", AsyncMock(return_value=thread))
+                runtime = Mock(latest_run=AsyncMock(return_value=None))
+                monkeypatch.setattr(diagnosis.RUNTIMES, "runs_on", Mock(return_value=runtime))
+                dispatch = AsyncMock(return_value={"run_id": "recovery"})
+                monkeypatch.setattr(diagnosis, "dispatch_agent_run", dispatch)
+                initial = Mock(payload=repair.model_dump(mode="json"))
+                await service.run_conflict_repair(initial)
+                dispatch.assert_not_awaited()
+                repo.pull_request.return_value.dequeue_state.return_value = pull
+                await service.run_conflict_repair(initial)
+                dispatch.assert_awaited_once()
+                repo.pull_request.return_value.dequeue_state.return_value = pull.model_copy(
+                    update={"is_in_merge_queue": True}
+                )
             job = Mock(payload=report.model_dump(mode="json"))
             with pytest.raises(TimeoutError):
                 await service.run_conflict_repair(job)

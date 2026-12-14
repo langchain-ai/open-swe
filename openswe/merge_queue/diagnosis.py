@@ -85,6 +85,7 @@ class ConflictRepair(BaseModel):
     recipient_id: str
     notice_ts: str
     report_only: bool = False
+    queue_predecessors: tuple[int, ...] = ()
 
     @property
     def deadline(self) -> datetime:
@@ -334,6 +335,7 @@ class QueueRecovery:
         *,
         enqueue_event_id: str | None = None,
         conflict_source: ConflictSource | None = None,
+        queue_predecessors: tuple[int, ...] = (),
     ) -> None:
         if self.config.recovery is None:
             return
@@ -350,6 +352,9 @@ class QueueRecovery:
             and not result.uncertain
             and not result.forbidden
             and removed == expected
+            and bool(enqueue_event_id)
+            and self.config.policy.validation is not None
+            and (conflict_source != "queue" or bool(queue_predecessors))
         )
         operator = await self.operator()
         owner, repo = self.config.repository.split("/", 1)
@@ -420,7 +425,7 @@ class QueueRecovery:
                     )
                 else:
                     text += "Issue: GitHub reported a conflict with main.\n"
-                if repair and enqueue_event_id and self.config.policy.validation is not None:
+                if repair:
                     text += (
                         "Robin will attempt to update the PR from main and requeue it when "
                         "safe, and will send an update here."
@@ -431,9 +436,18 @@ class QueueRecovery:
                 text += (
                     "Issue: GitHub marked this PR unmergeable in the merge queue. "
                     "It conflicts with an earlier queued PR.\n"
-                    "You can tag Robin here and ask it to watch this PR, update it from main "
-                    "once the blocker merges, and requeue it when safe."
                 )
+                if repair:
+                    text += (
+                        "Robin will watch for the conflict to clear, update this PR from main "
+                        "if needed, and requeue it when safe. To opt out, reply here asking Robin "
+                        "to stop recovery. Robin checks replies before making changes."
+                    )
+                else:
+                    text += (
+                        "Automatic recovery is unavailable for this removal. You can ask Robin "
+                        "here to watch the PR and requeue it when safe."
+                    )
             else:
                 text += f"Issue: {issue}\nSuggested fix: {fix}, pass checks, and requeue the PR."
                 if repair:
@@ -462,6 +476,7 @@ class QueueRecovery:
                 channel_id=self.config.recovery.channel_id,
                 recipient_id=(user.slack_user_id if user else None) or operator.slack_user_id,
                 notice_ts=notice_ts,
+                queue_predecessors=queue_predecessors if conflict_source == "queue" else (),
             )
             for report in (True, False):
                 await jobs.schedule(
@@ -469,7 +484,10 @@ class QueueRecovery:
                     work.model_copy(update={"report_only": report}).model_dump(mode="json"),
                     key=f"{REPAIR_JOB}:{work.thread_id}"
                     + (f":{request.entry_id}:outcome" if report else ""),
-                    due_at=work.deadline if report else datetime.now(UTC) + timedelta(seconds=15),
+                    due_at=work.deadline
+                    if report
+                    else datetime.now(UTC)
+                    + timedelta(seconds=60 if work.queue_predecessors else 15),
                     replace=False,
                 )
 
@@ -909,9 +927,18 @@ class QueueRecovery:
                 "merge-queue/conflict-repair",
                 pr_url=f"https://github.com/{self.config.repository}/pull/{number}",
                 head_sha=work.request.head_sha,
+                observed_main_sha=work.request.main_sha,
                 reason=work.request.reason,
                 removal_id=removal_id,
                 deadline=work.deadline.isoformat(),
+                queue_wait_until=(work.deadline - timedelta(minutes=50))
+                .replace(second=0, microsecond=0)
+                .isoformat(),
+                queue_predecessors=work.queue_predecessors,
+                notice_channel=work.channel_id,
+                notice_ts=work.notice_ts,
+                recipient_slack_id=work.recipient_id,
+                operator_slack_id=operator.slack_user_id,
             ),
             {
                 "thread_id": thread.thread_id,

@@ -37,7 +37,7 @@ class QueueJob(BaseModel):
     retry_on_busy: bool = Field(default=False, exclude_if=lambda value: not value)
 
     enqueue_event_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    conflict_source: ConflictSource | None = Field(default=None, exclude=True)
+    queue_predecessors: tuple[int, ...] = Field(default=(), exclude_if=lambda value: not value)
 
     @property
     def validation_wakeup_key(self) -> str:
