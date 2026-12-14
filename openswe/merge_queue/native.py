@@ -539,7 +539,6 @@ class NativeQueueRuntime:
             policy = QueuePolicy.model_validate(history.batch.policy["policy"])
             if await self._timeout(repo, policy) != history.batch.policy.get("timeout_seconds"):
                 raise ValueError("Native queue deadline changed")
-            await decision.check_dependencies(repo, snapshot)
             attempt = next(
                 attempt
                 for attempt in history.attempts
@@ -569,7 +568,7 @@ class NativeQueueRuntime:
                 or current.repository != snapshot.repository
                 or current.branch != snapshot.branch
             ):
-                raise ValueError("Queue identity changed during dependency checks")
+                raise ValueError("Queue identity changed before deferral")
             if current.main_sha != snapshot.main_sha:
                 logger.info(
                     "Main advanced during deferral checks", extra={"queue_id": str(queue.id)}
@@ -577,26 +576,7 @@ class NativeQueueRuntime:
                 return True
             cutoff = snapshot.buildable[len(candidate.members) - 1].position
             if self._deferral_prefix(current, cutoff) != self._deferral_prefix(snapshot, cutoff):
-                raise ValueError(
-                    "Queue prefix changed during dependency checks; operator review required"
-                )
-            targets = {member.entry_id for member in await decision.proposal.targets()}
-            checked_heads = {
-                entry.pull.head_sha
-                for entry in snapshot.queue.entries.nodes
-                if entry.id not in targets
-            }
-            unchecked_heads = {
-                entry.pull.head_sha
-                for entry in current.queue.entries.nodes
-                if entry.id not in targets
-            } - checked_heads
-            if unchecked_heads:
-                logger.info(
-                    "New PR heads need deferral dependency checks",
-                    extra={"queue_id": str(queue.id), "unchecked_heads": len(unchecked_heads)},
-                )
-                return True
+                raise ValueError("Queue prefix changed before deferral; operator review required")
             await queue.renew(lease, timedelta(seconds=60))
             await queue.start_native_deferral(decision, current, lease)
             member = decision.proposal.member

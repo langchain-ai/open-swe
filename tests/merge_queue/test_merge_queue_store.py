@@ -3659,7 +3659,7 @@ class TestNativeRecovery:
             "review_threads_changed",
             "head_changed_during_checks",
             "tail_rebuilt_during_checks",
-            "tail_arrival_during_checks",
+            "tail_arrival_before_deferral",
             "lost_response",
             "publication_timeout",
             "rejected",
@@ -3730,13 +3730,14 @@ class TestNativeRecovery:
             tail = data["queue"]["entries"]["nodes"][-1]
             tail.update(state="QUEUED", base_sha=None, head_sha=None, parents=(), parent_count=0)
             current = NativeQueueSnapshot.model_validate(data)
-        elif outcome == "tail_arrival_during_checks":
+        elif outcome == "tail_arrival_before_deferral":
             data = snapshot.model_dump()
             arrival = native_snapshot((1, 2, 3, 4, 5, 6, 7)).model_dump()
             entries = data["queue"]["entries"]
             entries["nodes"] += (arrival["queue"]["entries"]["nodes"][-1],)
             entries["total_count"] += 1
             current = NativeQueueSnapshot.model_validate(data)
+            after = native_snapshot((1, 3, 4, 5, 6, 7), main=snapshot.main_sha)
         if outcome == "advanced_before":
             current = native_snapshot((1, 2, 3, 4, 5, 6), main="d" * 40)
         repo.native_queue = AsyncMock(
@@ -3830,7 +3831,7 @@ class TestNativeRecovery:
             return
 
         observed = snapshot
-        if outcome in {"advanced_before", "tail_arrival_during_checks"}:
+        if outcome == "advanced_before":
             assert await runner._recover(queue, repo, snapshot, lease)
             assert (await queue.history(work.batch.id)).decisions[0].plan["status"] == "pending"
             assert not (await queue.snapshot(limit=1))[0]

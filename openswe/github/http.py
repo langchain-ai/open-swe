@@ -1650,6 +1650,12 @@ class RepoClient:
         """Check every single-parent entry's squash; unproven entries end the candidates."""
         if snapshot.queue is None:
             return snapshot
+        repository = snapshot.repository.lower()
+        queued_branches = {
+            entry.pull.head_branch
+            for entry in snapshot.queue.entries.nodes
+            if (entry.pull.repository or "").lower() == repository
+        }
         prior_heads: set[tuple[str, str]] = set()
         squashes: list[tuple[NativeEntry, str | None]] = []
         for entry in snapshot.buildable[:prefix]:
@@ -1659,11 +1665,18 @@ class RepoClient:
             if entry.parent_count == 1 and len(entry.parents) == 1:
                 base = None
                 if pull.stack_base == snapshot.branch and pull.branch != snapshot.branch:
-                    base = pull.base_ref_sha
-                    if base is None or (pull.branch, base) not in prior_heads:
+                    if pull.base_ref_sha is None:
+                        continue
+                    if (pull.branch, pull.base_ref_sha) in prior_heads:
+                        base = pull.base_ref_sha
+                    elif (
+                        pull.branch in queued_branches
+                        or entry.base_sha != snapshot.main_sha
+                        or entry.parents != ({"oid": snapshot.main_sha},)
+                    ):
                         continue
                 squashes.append((entry, base))
-            if pull.head_branch and (pull.repository or "").lower() == snapshot.repository.lower():
+            if pull.head_branch and (pull.repository or "").lower() == repository:
                 prior_heads.add((pull.head_branch, pull.head_sha))
         if not squashes:
             return snapshot

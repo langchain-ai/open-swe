@@ -5,8 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from openswe.github.http import RepoClient
-from openswe.github.queue import NativeEntry, NativeQueueSnapshot
+from openswe.github.queue import NativeEntry
 from openswe.merge_queue.git import SHA
 
 _DEFAULT_CONFLICT_REPAIR_REPOSITORIES = frozenset({"langchain-ai/langchainplus"})
@@ -166,22 +165,3 @@ class RecoveryDecision(BaseModel):
     generation: str | None
     status: Literal["pending", "applying", "applied", "escalated", "superseded"]
     detail: str = ""
-
-    async def check_dependencies(self, repo: RepoClient, snapshot: NativeQueueSnapshot) -> None:
-        """Shared unmerged ancestry makes automatic removal unsafe, including later arrivals."""
-        members = await self.proposal.targets()
-        if snapshot.queue is None:
-            raise ValueError("Native queue disappeared")
-        removed = {member.entry_id for member in members}
-        ancestors = {snapshot.main_sha}
-        for member in members:
-            for entry in snapshot.queue.entries.nodes:
-                if entry.id in removed:
-                    continue
-                common = await repo.merge_base(member.head_sha, entry.pull.head_sha)
-                if common not in ancestors:
-                    if await repo.merge_base(common, snapshot.main_sha) != common:
-                        raise ValueError(
-                            "PRs share unmerged commits; operator must resolve dependencies"
-                        )
-                    ancestors.add(common)

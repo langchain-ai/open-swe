@@ -22,12 +22,12 @@ from openswe.merge_queue.admission import CheckSource, QueuePolicy
 from openswe.merge_queue.configuration import QueueConfiguration
 from openswe.merge_queue.controller import QueueController
 from openswe.merge_queue.diagnosis import QueueRecovery
-from openswe.merge_queue.dispatch import ConflictRemoval, ConflictRemovalResult
+from openswe.merge_queue.dispatch import ConflictRemoval, ConflictRemovalResult, DispatchEnvelope
 from openswe.merge_queue.native import NativeQueueRuntime
 from openswe.merge_queue.recovery import RecoveryDecision, RecoveryMember, RecoveryProposal
 from openswe.merge_queue.runtime import QueueJob
-from openswe.merge_queue.store import LeaseLost, MergeQueue
-from openswe.merge_queue.validation_contract import ValidationPolicy
+from openswe.merge_queue.store import LeaseLost, MergeQueue, NativeSelection
+from openswe.merge_queue.validation_contract import ValidationPolicy, ValidationRequest
 
 
 def native_response(
@@ -487,40 +487,83 @@ async def test_controller_rejects_changed_trusted_inputs(
             assert isinstance(repo, RepoClient) and repo.full_name == "acme/widgets"
 
 
-class TestNativeDeferral:
-    @pytest.mark.parametrize("shared_unmerged", [False, True])
-    @pytest.mark.parametrize("multiple", [False, True])
-    async def test_deferral_refuses_shared_unmerged_ancestry(self, shared_unmerged, multiple):
-        snapshot = NativeQueueSnapshot.model_validate(native_response())
-        assert snapshot.queue is not None
-        members = tuple(
-            RecoveryMember(entry_id=e.id, number=e.pull.number, head_sha=e.pull.head_sha)
-            for e in snapshot.queue.entries.nodes
-        )
-        decision = RecoveryDecision(
-            proposal=RecoveryProposal(
-                request_key=uuid7(),
-                batch_id=uuid7(),
-                attempt_id=uuid7(),
-                candidate_sha=list(snapshot.candidates)[-1],
-                action="defer",
-                member=members[1],
-                additional_members=(members[2],) if multiple else (),
-                reason="PR introduces the regression",
-            ),
-            members=members,
-            thread_id="thread",
-            generation=None,
-            status="pending",
-        )
-        repo = AsyncMock(spec=RepoClient)
-        repo.merge_base.side_effect = ["b" * 40, snapshot.main_sha] if shared_unmerged else None
-        repo.merge_base.return_value = snapshot.main_sha
-        if shared_unmerged:
-            with pytest.raises(ValueError, match="share unmerged"):
-                await decision.check_dependencies(repo, snapshot)
-        else:
-            await decision.check_dependencies(repo, snapshot)
+async def test_deferral_leaves_stacked_tail_for_validation():
+    response = native_response((1, 2))
+    response["mergeQueue"]["entries"]["nodes"][1]["pullRequest"].update(
+        baseRefName="pr-1", stack={"baseRefName": "main"}
+    )
+    snapshot = NativeQueueSnapshot.model_validate(response)
+    after = NativeQueueSnapshot.model_validate(native_response((2,)))
+    candidate = next(iter(snapshot.candidates.values()))
+    member = RecoveryMember(entry_id="entry-1", number=1, head_sha=f"{1:040x}")
+    contract = ValidationRequest(
+        repository="acme/widgets",
+        batch_id=uuid7(),
+        attempt_id=uuid7(),
+        candidate_sha=candidate.head_sha,
+        workflow_sha=snapshot.main_sha,
+        dispatch_actor_id=123,
+    )
+    proposal = RecoveryProposal(
+        request_key=uuid7(),
+        batch_id=contract.batch_id,
+        attempt_id=contract.attempt_id,
+        candidate_sha=contract.candidate_sha,
+        action="defer",
+        member=member,
+        reason="PR introduces the regression",
+    )
+    decision = RecoveryDecision(
+        proposal=proposal, members=(member,), thread_id="thread", generation=None, status="pending"
+    )
+    deadline = datetime.now(UTC) + timedelta(minutes=5)
+    queue = MagicMock(spec=MergeQueue, target_branch="main")
+    queue.pending_native_recovery.return_value = decision
+    queue.history.return_value = Mock(
+        batch=Mock(
+            base_sha=snapshot.main_sha,
+            state="active",
+            deadline=deadline,
+            policy={"trust": "trust", "policy": {"checks": {}}, "timeout_seconds": 30},
+            candidate=NativeSelection(entries=(snapshot.buildable[0],)).model_dump(),
+        ),
+        attempts=[Mock(id=contract.attempt_id, deadline=deadline)],
+        evidence=[
+            Mock(
+                attempt_id=contract.attempt_id,
+                key="native-request",
+                reference=contract.model_dump(),
+            )
+        ],
+    )
+    repo = Mock(spec=RepoClient)
+    repo.native_queue.side_effect = [snapshot, after]
+    repo.merge_base.return_value = member.head_sha
+    dispatch = Mock(defer=AsyncMock())
+    worker = NativeQueueRuntime(
+        uuid7(),
+        42,
+        Mock(),
+        config=Mock(native_trust="trust", allow_main_advance=False),
+        dispatcher=dispatch,
+    )
+    worker._timeout = AsyncMock(return_value=30)
+    lease = Mock()
+
+    assert await worker._recover(queue, repo, snapshot, lease)
+
+    repo.merge_base.assert_not_awaited()
+    dispatch.defer.assert_awaited_once_with(
+        DispatchEnvelope(contract=contract, expires_at=deadline),
+        proposal.request_key,
+        member,
+        additional_members=(),
+        expires_at=deadline,
+        acceptance=None,
+    )
+    queue.settle_native_deferral.assert_awaited_once_with(
+        decision, after, lease, main_advance_from=None
+    )
 
 
 def squash_response(numbers: tuple[int, ...] = (1, 2), main: str = "a" * 40) -> dict[str, object]:
@@ -733,6 +776,52 @@ async def test_native_stacked_squash_uses_the_queued_parent_pr_head(fault: str |
         [parent_squash] if fault else [parent_squash, child_squash]
     )
     assert snapshot.buildable[1].squash_disproven is (fault == "stale_candidate")
+
+
+@pytest.mark.parametrize("fault", [None, "missing_parent_changes", "old_candidate"])
+async def test_stacked_squash_after_parent_leaves_queue(fault: str | None) -> None:
+    response = squash_response((102, 103))
+    child, _ = response["mergeQueue"]["entries"]["nodes"]
+    child["pullRequest"].update(
+        baseRefName="parent", baseRefOid=f"{101:040x}", stack={"baseRefName": "main"}
+    )
+    main = "a" * 40
+    head = child["pullRequest"]["headRefOid"]
+    squash = child["headCommit"]["oid"]
+    if fault == "old_candidate":
+        child["baseCommit"]["oid"] = "c" * 40
+        child["headCommit"]["parents"]["nodes"] = [{"oid": "c" * 40}]
+    parent_change = {"parent.py": ("parent", 0o100644)}
+    child_change = {"child.py": ("child", 0o100644)}
+    main_change = {"main.py": ("main", 0o100644)}
+    trees = tree_repo(
+        {
+            "b" * 40: {"": {}},
+            main: {"": main_change},
+            head: {"": parent_change | child_change},
+            squash: {"": main_change | child_change | ({} if fault else parent_change)},
+        }
+    )
+    compares: list[str] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/graphql" and "mergeQueue" in json.loads(request.content)["query"]:
+            return httpx2.Response(200, json={"data": {"repository": response}})
+        if "/compare/" in request.url.path:
+            compares.append(request.url.path.rsplit("/", 1)[-1])
+        return trees.handler(request)
+
+    async with httpx2.AsyncClient(
+        transport=httpx2.MockTransport(respond), headers={"Authorization": f"Bearer orphan-{fault}"}
+    ) as http:
+        snapshot = (
+            await GitHubClient(http).repo("acme", "widgets").native_queue("main", proof_prefix=1)
+        )
+
+    assert compares == ([] if fault == "old_candidate" else [f"{main}...{head}"])
+    selection = NativeSelection(entries=snapshot.buildable[:1])
+    assert (selection.candidate(snapshot) is not None) is (fault is None)
+    assert snapshot.buildable[0].squash_disproven is (fault == "missing_parent_changes")
 
 
 @pytest.mark.parametrize("fault", [None, "lost_main", "stale_head", "deep"])
