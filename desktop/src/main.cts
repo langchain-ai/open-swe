@@ -1730,7 +1730,8 @@ async function handleNavigation(tab: Tab, event, url, inNewTab = false) {
     (await desktopLinks.appUrl(url, navigationBackend));
   if (contents.isDestroyed() || backendUrl !== navigationBackend) return;
   if (targetUrl) {
-    if (inNewTab) {
+    if (inNewTab && !desktopTabs.enabled) createWindow(targetUrl);
+    else if (inNewTab) {
       const owner = desktopWindows.tabsFor(contents)?.tabs;
       if (owner) openTab(targetUrl, owner, tab, { background: true });
     } else void contents.loadURL(targetUrl);
@@ -1806,7 +1807,7 @@ function showEditContextMenu(tab: Tab, params: Electron.ContextMenuParams) {
 }
 
 function openLinkInNewContext(tab: Tab, url: string) {
-  if (!desktopTabs.enabled) return openLinkInBrowser(tab, url);
+  if (!desktopTabs.enabled && isAppUrl(url)) return openLinkInBrowser(tab, url);
   const target =
     backendUrl && isAppUrl(url) && !isAppLoginUrl(url)
       ? backendRequestUrl(backendUrl, url) + new URL(url).hash
