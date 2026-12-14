@@ -146,6 +146,9 @@ _MDA_BLOB_READ_SECONDS: Final = 60.0
 _BLOB_DIGEST: Final = re.compile(r"[0-9a-f]{64}")
 
 _object = TypeAdapter(dict[str, JsonValue])
+# What a sandbox deployment refuses in a run-create body: a run there runs only on a
+# thread that exists, every run is kept, and no run posts a webhook.
+_SANDBOX_REFUSED_RUN_FIELDS: Final = ("if_not_exists", "on_completion", "webhook")
 
 
 def now_ms() -> int:
@@ -164,6 +167,16 @@ class _RunError(BaseModel):
 
 class _ErroredThread(BaseModel):
     error: _RunError | None = None
+
+
+class _ServerHost(BaseModel):
+    kind: str | None = None
+
+
+class _ServerInfo(BaseModel):
+    """What the backend reads of a deployment's ``/info``."""
+
+    host: _ServerHost | None = None
 
 
 type RunStatus = Literal["pending", "running", "success", "error", "timeout", "interrupted"]
@@ -392,7 +405,9 @@ class MdaRuntime:
         groups = await LangSmithLogin().user_group_ids(user, identities[0].external_id)
         return MdaRuntime.routed_project(groups)
 
-    def __init__(self, url: str) -> None:
+    def __init__(self, url: str, *, sandbox: bool | None = None) -> None:
+        """``sandbox`` says whether the deployment is a sandbox deployment; ``None`` reads
+        it from its ``/info`` (:meth:`on_sandbox`)."""
         self.url = url
         self._mda_threads: set[str] = set()
         # Each channel thread's conversation on MDA, (provider, key), with when it was read;
@@ -400,6 +415,7 @@ class MdaRuntime:
         self._channel_conversations: OrderedDict[str, tuple[str, str, float]] = OrderedDict()
         self._info_cache: tuple[int, bytes, dict[str, str], float] | None = None
         self._info_lock = asyncio.Lock()
+        self._sandbox = sandbox
 
     async def info(self) -> tuple[int, bytes, dict[str, str]]:
         """MDA's ``/info``, cached for 5 minutes once a ``200`` read succeeds."""
@@ -425,6 +441,55 @@ class MdaRuntime:
                     time.monotonic(),
                 )
             return response.status_code, response.content, headers
+
+    async def on_sandbox(self) -> bool:
+        """Whether the deployment is a sandbox deployment (poorwill), as its ``/info`` says.
+
+        A sandbox deployment refuses parts of the Agent Server API the backend otherwise
+        uses: some of a run-create body's fields (:meth:`fit_run`), ``select`` on thread
+        searches and state reads, and history filters. Read once; while ``/info`` can't be
+        read the deployment counts as an Agent Server.
+        """
+        if self._sandbox is None:
+            try:
+                status, content, _ = await self.info()
+            except httpx2.HTTPError:
+                logger.warning("Could not read MDA's /info", exc_info=True)
+                return False
+            if status != httpx2.codes.OK:
+                return False
+            try:
+                host = _ServerInfo.model_validate_json(content).host
+            except ValueError:
+                logger.warning("MDA's /info is not a server description")
+                return False
+            self._sandbox = host is not None and host.kind == "sandbox"
+        return self._sandbox
+
+    async def fit_run(
+        self,
+        thread_id: str,
+        run: dict[str, JsonValue],
+        *,
+        thread_metadata: Mapping[str, JsonValue],
+    ) -> dict[str, JsonValue]:
+        """``run``, a run-create body, as the deployment takes it.
+
+        A sandbox deployment refuses the fields in ``_SANDBOX_REFUSED_RUN_FIELDS`` and any
+        ``multitask_strategy`` but ``enqueue``: there the thread is made before the run, and
+        a run begun while another holds the thread waits behind it. Its runs settle in the
+        index by the status reconcile, not a webhook. An MDA channel made its own threads.
+        """
+        if not await self.on_sandbox():
+            return run
+        if dispatch.channel_of(thread_metadata) is None:
+            await self.ensure_remote_thread(thread_id)
+        fitted = {
+            key: value for key, value in run.items() if key not in _SANDBOX_REFUSED_RUN_FIELDS
+        }
+        if fitted.get("multitask_strategy", "enqueue") != "enqueue":
+            del fitted["multitask_strategy"]
+        return fitted
 
     def _client(
         self,
@@ -849,6 +914,15 @@ class MdaRuntime:
         except httpx2.HTTPError, ChannelThreadError:
             logger.warning("Could not interrupt an MDA run", extra=extra, exc_info=True)
             return False
+        if response.status_code == httpx2.codes.CONFLICT:
+            # A sandbox deployment answers 409 for a run that has already ended.
+            try:
+                ended = await self.run(thread_id, run_id)
+            except httpx2.HTTPError, ValueError:
+                logger.warning("Could not read an MDA run", extra=extra, exc_info=True)
+                ended = None
+            if ended is not None and not ended.active:
+                return True
         if response.is_error:
             logger.warning(
                 "Could not interrupt an MDA run",
@@ -867,6 +941,16 @@ class MdaRuntime:
 
     async def run_checkpoint(self, thread_id: str, run_id: str) -> dict[str, JsonValue]:
         """Read the newest root checkpoint written by this run."""
+        if await self.on_sandbox():
+            # A sandbox deployment keeps one state, its latest run's, and filters no history.
+            async with self.read_http as client:
+                response = await client.get(f"/threads/{thread_id}/state", timeout=10.0)
+            response.raise_for_status()
+            state = _object.validate_python(response.json())
+            written_by = state.get("metadata")
+            if isinstance(written_by, dict) and written_by.get("run_id") == run_id:
+                return state
+            return {}
         async with self.read_http as client:
             response = await client.post(
                 f"/threads/{thread_id}/history",
@@ -1246,7 +1330,8 @@ class MdaRuntime:
             "if_not_exists": "create",
             # A follow-up waits behind the live run. Any other run begun since the caller
             # found the thread idle is never stopped or queued behind here: the start is
-            # refused, and the caller sends it as a follow-up instead.
+            # refused, and the caller sends it as a follow-up instead. A sandbox deployment
+            # queues it (:meth:`fit_run`).
             "multitask_strategy": "enqueue" if start.follow_up is not None else "reject",
         }
         if start.command is not None:
@@ -1267,9 +1352,11 @@ class MdaRuntime:
         *,
         starting_ms: int,
         write: ChannelWrite,
+        thread_metadata: Mapping[str, JsonValue],
         trace_headers: Mapping[str, str] | None = None,
     ) -> str:
-        """Create ``run``, rewritten by :meth:`run_payload`, and return its id.
+        """Create ``run``, rewritten by :meth:`run_payload` and fitted to the deployment
+        (:meth:`fit_run`) with the thread's ``thread_metadata``, and return its id.
 
         ``write`` (:meth:`write_for`) starts the run in its channel conversation or tenant,
         as the person it names; with no headers the run is the backend key's own.
@@ -1277,10 +1364,11 @@ class MdaRuntime:
         ``trace_headers`` name the LangSmith trace the run nests in. A run MDA refuses
         raises :class:`RunRefused` with MDA's status.
         """
+        fitted = await self.fit_run(thread_id, dict(run), thread_metadata=thread_metadata)
         async with self.http as client:
             response = await client.post(
                 f"/threads/{thread_id}/runs",
-                json=dict(run),
+                json=fitted,
                 headers={**(trace_headers or {}), **write.headers},
             )
         if response.is_error:
@@ -1391,10 +1479,12 @@ class _MdaThreads(_SdkThreads):
         return response.content, response.headers.get("content-type", "application/octet-stream")
 
     async def indexed(self, thread_id: str) -> IndexedThread | None:
+        search: dict[str, JsonValue] = {"ids": [thread_id], "limit": 1}
+        if not await self.runtime.on_sandbox():
+            # A sandbox deployment selects nothing; its search sends a thread's first message.
+            search["select"] = list(INDEXED_FIELDS)
         async with self.runtime.read_http as client:
-            response = await client.post(
-                "/threads/search", json={"ids": [thread_id], "limit": 1, "select": INDEXED_FIELDS}
-            )
+            response = await client.post("/threads/search", json=search)
         response.raise_for_status()
         found = response.json()
         return next(
@@ -1439,10 +1529,13 @@ class _MdaThreads(_SdkThreads):
         """The thread's state on MDA: ``mda`` in ``timings`` is the read with its body, and
         ``parse`` this backend's parse and validation of it."""
         record = timings if timings is not None else {}
+        # A sandbox deployment selects nothing: its whole state is read, and selected here.
+        project = select if select and await self.runtime.on_sandbox() else None
         with phase(record, "mda"):
             async with self.runtime.read_http as client:
                 response = await client.get(
-                    f"/threads/{thread_id}/state", params={"select": select} if select else None
+                    f"/threads/{thread_id}/state",
+                    params={"select": select} if select and project is None else None,
                 )
         response.raise_for_status()
         with phase(record, "parse"):
@@ -1452,7 +1545,7 @@ class _MdaThreads(_SdkThreads):
                 raise ValueError(
                     f"Expected JSON object from thread state, got {type(parsed).__name__}"
                 )
-            return parsed
+            return _selected_state(parsed, project) if project else parsed
 
     async def has_active_run(self, thread_id: str) -> bool:
         for status in ("pending", "running"):
@@ -1464,6 +1557,17 @@ class _MdaThreads(_SdkThreads):
             if response.json():
                 return True
         return False
+
+
+def _selected_state(state: dict[str, JsonValue], select: list[str]) -> dict[str, JsonValue]:
+    """``state`` cut to ``select`` as the Agent Server's state read cuts it: top-level
+    fields by name, and ``values.<key>`` for one key of the values."""
+    selected = {key: value for key, value in state.items() if key in select}
+    values = state.get("values")
+    value_keys = [field.removeprefix("values.") for field in select if field.startswith("values.")]
+    if "values" not in select and value_keys and isinstance(values, dict):
+        selected["values"] = {key: values[key] for key in value_keys if key in values}
+    return selected
 
 
 class Runtimes:

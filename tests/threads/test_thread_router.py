@@ -157,7 +157,7 @@ class _Harness:
                 headers={"content-location": f"/threads/{THREAD}/runs/remote-run"},
             )
 
-        mda_runtime = runtimes.MdaRuntime("http://mda.test")
+        mda_runtime = runtimes.MdaRuntime("http://mda.test", sandbox=False)
         monkeypatch.setattr(
             runtimes.MdaRuntime,
             "http",

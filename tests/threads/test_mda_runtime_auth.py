@@ -1,6 +1,7 @@
 """The backend reads MDA as LangSmith Studio does, and writes only as itself."""
 
 import asyncio
+import json
 import time
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -25,7 +26,7 @@ from openswe.utils.http_pool import close_pool
 @pytest.fixture
 def mda(monkeypatch: pytest.MonkeyPatch) -> runtimes.MdaRuntime:
     monkeypatch.setenv("MDA_RUNTIME_API_KEY", "lsv2_test")
-    return runtimes.MdaRuntime("http://mda.test")
+    return runtimes.MdaRuntime("http://mda.test", sandbox=False)
 
 
 async def test_reads_say_studio_and_writes_do_not(mda: runtimes.MdaRuntime) -> None:
@@ -456,3 +457,161 @@ async def test_mda_state_forwards_select_and_rejects_non_object_json(
 
     with pytest.raises(ValueError, match="Expected JSON object"):
         await threads.state("t1")
+
+
+def _serve(monkeypatch: pytest.MonkeyPatch, handler: object) -> None:
+    """Answer every call to MDA, reads and writes, with ``handler``."""
+    monkeypatch.setattr(
+        runtimes, "pooled_transport", lambda *args, **kwargs: httpx2.MockTransport(handler)
+    )
+
+
+def _info(kind: str) -> httpx2.Response:
+    return httpx2.Response(200, json={"version": "0.1.0", "host": {"kind": kind}})
+
+
+async def test_a_deployment_is_a_sandbox_one_when_its_info_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answers = [httpx2.Response(503), _info("sandbox")]
+    _serve(monkeypatch, lambda request: answers.pop(0))
+    mda = runtimes.MdaRuntime("http://mda.test")
+    # Unreadable, it counts as an Agent Server, and is read again.
+    assert not await mda.on_sandbox()
+    assert await mda.on_sandbox()
+
+    _serve(monkeypatch, lambda request: _info("saas"))
+    assert not await runtimes.MdaRuntime("http://mda.test").on_sandbox()
+
+
+async def test_a_run_on_a_sandbox_deployment_has_its_thread_made_and_sends_only_what_it_takes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    made: list[str] = []
+
+    async def ensure_remote_thread(self: runtimes.MdaRuntime, thread_id: str) -> None:
+        made.append(thread_id)
+
+    monkeypatch.setattr(runtimes.MdaRuntime, "ensure_remote_thread", ensure_remote_thread)
+    run: dict[str, JsonValue] = {
+        "assistant_id": "agent",
+        "input": {"messages": []},
+        "on_completion": "keep",
+        "if_not_exists": "create",
+        "multitask_strategy": "reject",
+        "webhook": "https://backend.test/webhooks/run-complete",
+    }
+    sandbox = runtimes.MdaRuntime("http://mda.test", sandbox=True)
+
+    fitted = await sandbox.fit_run("t1", run, thread_metadata={})
+    assert fitted == {"assistant_id": "agent", "input": {"messages": []}}
+    assert made == ["t1"]
+
+    follow_up = await sandbox.fit_run(
+        "t2",
+        {**run, "multitask_strategy": "enqueue"},
+        thread_metadata={CHANNEL_METADATA_KEY: "slack"},
+    )
+    assert follow_up["multitask_strategy"] == "enqueue"
+    # An MDA channel made its own thread.
+    assert made == ["t1"]
+
+    agent_server = runtimes.MdaRuntime("http://mda.test", sandbox=False)
+    assert await agent_server.fit_run("t3", run, thread_metadata={}) == run
+    assert made == ["t1"]
+
+
+async def test_reads_on_a_sandbox_deployment_select_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[tuple[str, object]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/threads/search":
+            seen.append(("search", json.loads(request.content)))
+            return httpx2.Response(200, json=[])
+        seen.append(("state", request.url.params.get_list("select")))
+        return httpx2.Response(
+            200, json={"values": {"messages": [], "todos": []}, "metadata": {}, "next": []}
+        )
+
+    _serve(monkeypatch, handler)
+    threads = runtimes._MdaThreads(runtimes.MdaRuntime("http://mda.test", sandbox=True))
+
+    assert await threads.indexed("t1") is None
+    # The fields asked for, selected here.
+    assert await threads.state("t1", select=["values.messages"]) == {"values": {"messages": []}}
+    assert await threads.state("t1", select=["values", "next"]) == {
+        "values": {"messages": [], "todos": []},
+        "next": [],
+    }
+    assert seen == [("search", {"ids": ["t1"], "limit": 1}), ("state", []), ("state", [])]
+
+
+async def test_a_runs_checkpoint_on_a_sandbox_deployment_is_its_state_while_the_run_is_its_latest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = {"values": {"messages": [{"id": "m1"}]}, "metadata": {"run_id": "r2"}}
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        assert (request.method, request.url.path) == ("GET", "/threads/t1/state")
+        return httpx2.Response(200, json=state)
+
+    _serve(monkeypatch, handler)
+    mda = runtimes.MdaRuntime("http://mda.test", sandbox=True)
+    assert await mda.run_checkpoint("t1", "r2") == state
+    assert await mda.run_checkpoint("t1", "r1") == {}
+
+
+@pytest.mark.parametrize(
+    ("status", "cancelled"), [("success", True), ("running", False), ("unknown", False)]
+)
+async def test_cancelling_a_run_that_already_ended_succeeds(
+    mda: runtimes.MdaRuntime, monkeypatch: pytest.MonkeyPatch, status: str, cancelled: bool
+) -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path.endswith("/cancel"):
+            return httpx2.Response(
+                409, json={"detail": f"The run is not running (status {status})."}
+            )
+        return httpx2.Response(
+            200, json={"run_id": "r1", "status": status, "created_at": "2026-12-11T12:00:00Z"}
+        )
+
+    async def indexed_thread(thread_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(runtimes.index, "get", indexed_thread)
+    _serve(monkeypatch, handler)
+    assert await mda.cancel("t1", "r1") is cancelled
+
+
+async def test_a_run_started_on_a_sandbox_deployment_goes_to_a_thread_it_made(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    made: list[str] = []
+    sent: list[object] = []
+
+    async def ensure_remote_thread(self: runtimes.MdaRuntime, thread_id: str) -> None:
+        made.append(thread_id)
+
+    async def indexed_thread(thread_id: str) -> None:
+        return None
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        sent.append(json.loads(request.content))
+        return httpx2.Response(200, json={"run_id": "r1"})
+
+    monkeypatch.setattr(runtimes.MdaRuntime, "ensure_remote_thread", ensure_remote_thread)
+    monkeypatch.setattr(runtimes.index, "get", indexed_thread)
+    _serve(monkeypatch, handler)
+    run_id = await runtimes.MdaRuntime("http://mda.test", sandbox=True).create_run(
+        "t1",
+        {"assistant_id": "agent", "if_not_exists": "create", "multitask_strategy": "reject"},
+        starting_ms=0,
+        write=runtimes.ChannelWrite(),
+        thread_metadata={},
+    )
+    assert run_id == "r1"
+    assert made == ["t1"]
+    assert sent == [{"assistant_id": "agent"}]

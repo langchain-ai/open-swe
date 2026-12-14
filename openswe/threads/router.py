@@ -508,6 +508,11 @@ class ThreadRouter:
         except PermissionError as exc:
             await send_json(send, 403, {"detail": str(exc)})
             return
+        try:
+            rewritten = await mda.fit_run(thread_id, rewritten, thread_metadata=thread.metadata)
+        except NotFoundError:
+            await _not_found(send, thread_id)
+            return
         async with mda.http as client:
             await forward(
                 client, scope, recorder, json.dumps(rewritten).encode(), headers=write.headers

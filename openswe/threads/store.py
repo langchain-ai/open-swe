@@ -810,6 +810,7 @@ class ThreadStore:
             run,
             starting_ms=starting_ms,
             write=write,
+            thread_metadata=thread.metadata,
             trace_headers=trace_headers,
         )
         post_metadata = _POST_RUN_METADATA.get()
