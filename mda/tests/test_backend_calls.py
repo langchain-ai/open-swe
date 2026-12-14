@@ -139,9 +139,12 @@ from runtime_api.loop import (
 from runtime_api.operations import (
     OperationResult,
     PullRequestHead,
+    RunOperation,
     ShellVerdict,
 )
+from runtime_api.provenance import Provenance
 from runtime_api.reports import REPORTS, Reports, ReportsTaken
+from runtime_api.tool_messages import MessageView
 from runtime_api.workers import LAUNCH_WORKER
 
 
@@ -313,6 +316,54 @@ async def test_a_tool_call_the_backend_never_answered(
     assert result_message.status == ("success" if failures == 10 else "error")
     assert "secret-token" not in result_message.content
     assert client.post.await_count == attempts
+
+
+async def test_operation_sends_only_requested_state_and_leaves_the_conversation_intact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
+    monkeypatch.setattr("rt.tools.run_id", lambda: "run-1")
+    backend = _run_backend()
+    calls: list[RunOperation] = []
+
+    async def answer(_name: str, body: dict[str, JsonValue]) -> BaseModel:
+        calls.append(RunOperation.model_validate(body))
+        return OperationResult(content="done")
+
+    _answering(monkeypatch, backend, answer)
+    sender = Provenance(kind="human", sender="github:alice", surface="web", relayed_from="parent")
+    messages = [
+        HumanMessage(content="request", additional_kwargs=sender.stamp()),
+        HumanMessage(content="guidance", additional_kwargs=Provenance.harness("task").stamp()),
+        ToolMessage(content="large result", tool_call_id="a"),
+    ]
+    original = messages_to_dict(messages)
+    held = {"diff_text": "patch", "other": "unrelated"}
+    runtime = ToolRuntime(
+        state={"messages": messages, STATE_KEY: held},
+        context=None,
+        config={},
+        stream_writer=lambda event: None,
+        tool_call_id="call-1",
+        store=None,
+    )
+    spec = ToolSpec(name="get_thread", description="Read", parameters={"type": "object"})
+    for read in [
+        spec.model_copy(update={"reads": ["messages"], "message_view": MessageView.SENDER}),
+        spec.model_copy(update={"reads": ["diff_text"]}),
+        spec.model_copy(update={"reads_all": True}),
+    ]:
+        served = operation_tool(read, backend)
+        assert served.coroutine is not None
+        await served.coroutine(runtime=runtime)
+
+    thread, review, legacy = calls
+    assert thread.state == {} and thread.messages is not None
+    [asker] = messages_from_dict(thread.messages)
+    assert Provenance.of(asker) == sender and not asker.content
+    assert review.state == {"diff_text": "patch"} and review.messages is None
+    assert legacy.state == held and legacy.messages == original
+    assert messages_to_dict(messages) == original
 
 
 @pytest.mark.parametrize("code_mode", [False, True])

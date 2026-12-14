@@ -12,10 +12,11 @@ from xml.etree import ElementTree
 from fastapi import HTTPException
 from langchain_core.messages import BaseMessage
 from langgraph.config import get_config
-from langgraph.prebuilt import InjectedState
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from runtime_api.provenance import Provenance
+from runtime_api.tool_messages import MessageView
 
+from openswe.agent_api.tool_state import StateKeys
 from openswe.audit_logs.tools import audit_tool
 from openswe.dashboard.admin import is_admin
 from openswe.dashboard.oauth import enforce_github_login_gate
@@ -87,6 +88,7 @@ from openswe.utils.thread_participants import PARTICIPANT_LOGINS_KEY, participan
 
 logger = logging.getLogger(__name__)
 
+ThreadState = Annotated[dict[str, object] | None, StateKeys(messages=MessageView.SENDER)]
 ThreadScope = Literal["all", "interactive", "automation"]
 ThreadAction = Literal[
     "send_message",
@@ -346,7 +348,7 @@ async def list_threads(
     automation_id: str | None = None,
     admin_threads: bool | None = None,
     summary_only: bool | None = None,
-    state: Annotated[dict[str, Any] | None, InjectedState] = None,
+    state: ThreadState = None,
 ) -> dict[str, Any]:
     """Implement the `list_threads` tool."""
     actor = await _reader(state)
@@ -961,7 +963,7 @@ def _available_actions(
 @expose_mcp()
 async def get_thread(
     thread_id: str,
-    state: Annotated[dict[str, Any] | None, InjectedState] = None,
+    state: ThreadState = None,
 ) -> dict[str, Any]:
     """Inspect a thread, including last_assistant_message (text tail, truncated, timestamp) or None."""
     actor = await _reader(state)
@@ -1245,7 +1247,7 @@ async def reorder_sidebar_threads(
     project: str | None = None,
     repo: str | None = None,
     ownerless: bool = False,
-    state: Annotated[dict[str, object] | None, InjectedState] = None,
+    state: ThreadState = None,
 ) -> dict[str, object]:
     """Reorder the requester's threads within one personal sidebar folder."""
     actor = await _actor(state)
@@ -1265,7 +1267,7 @@ async def reorder_sidebar_threads(
 @audit_tool()
 async def reorder_thread_pins(
     thread_ids: list[str],
-    state: Annotated[dict[str, object] | None, InjectedState] = None,
+    state: ThreadState = None,
 ) -> dict[str, object]:
     """Reorder the verified requester's already pinned sidebar threads."""
     actor = await _actor(state)
@@ -1293,7 +1295,7 @@ async def manage_thread(
     effort: str | None = None,
     title: str | None = None,
     expect_result: bool = True,
-    state: Annotated[dict[str, Any] | None, InjectedState] = None,
+    state: ThreadState = None,
 ) -> dict[str, Any]:
     """Implement the `manage_thread` tool."""
     actor = await _actor(state)
@@ -1459,7 +1461,7 @@ async def start_thread(
     visibility: Literal["workspace", "private"] = "workspace",
     model_id: str | None = None,
     effort: str | None = None,
-    state: Annotated[dict[str, Any] | None, InjectedState] = None,
+    state: ThreadState = None,
 ) -> dict[str, Any]:
     """Implement the `start_thread` tool."""
     from openswe.tasks.service import model_choice

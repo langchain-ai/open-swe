@@ -40,7 +40,7 @@ class RunOperation(RunRequest):
     request_id: str
     # The run state keys the operation's spec says it reads.
     state: dict[str, JsonValue] = {}
-    # The conversation so far, for an operation whose spec says it reads it.
+    # The conversation or the parts of it the operation's spec asks for.
     messages: list[dict[str, JsonValue]] | None = None
     # The catalog's grant for this operation, which the backend checks against the run.
     grant: str | None = None

@@ -7,11 +7,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import HumanMessage, convert_to_messages
+from runtime_api.tool_messages import MessageView
 
 from openswe import run_config
 from openswe.dashboard.options import SUPPORTED_MODELS
-from openswe.input_messages import human_input, person_introduction
+from openswe.input_messages import human_input, input_message_timestamps, person_introduction
 from openswe.message_queue import QueuedMessage
 from openswe.slack import allowed_bots
 from openswe.threads.index import IndexedThread
@@ -111,6 +112,10 @@ async def test_actor_uses_latest_resolvable_github_sender(
     }
 
     actor = await threads_tool.resolve_thread_actor(state)
+    compact = MessageView.SENDER.select(
+        convert_to_messages(state["messages"]), input_timestamps=input_message_timestamps
+    )
+    assert await threads_tool.resolve_thread_actor({"messages": compact}) == actor
 
     if expected is None:
         assert actor is None

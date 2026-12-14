@@ -3,8 +3,7 @@
 import asyncio
 from typing import Annotated, Any
 
-from langgraph.prebuilt import InjectedState
-
+from openswe.agent_api.tool_state import StateKeys
 from openswe.github.thread_token import resolve_thread_github_token
 from openswe.review.diff import compute_diff_line_set, fetch_pr_diff, is_range_in_diff
 from openswe.review.findings import (
@@ -37,7 +36,7 @@ async def add_finding(
     end_line: int | None = None,
     suggestion: str | None = None,
     side: DiffSide = "RIGHT",
-    state: Annotated[dict[str, Any] | None, InjectedState] = None,
+    state: Annotated[dict[str, object] | None, StateKeys("diff_text", "diff_line_set")] = None,
 ) -> dict[str, Any]:
     """Implement the `add_finding` tool."""
     if start_line is not None and end_line is None:

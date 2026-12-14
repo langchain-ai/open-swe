@@ -330,6 +330,7 @@ class RunCatalog:
                 parameters=described.parameters,
                 reads=injections.reads,
                 reads_all=injections.reads_all,
+                message_view=injections.message_view,
                 code_name=code_name(described.name) if from_code and not is_client else None,
                 seconds=call_seconds(described.name),
                 connections=connections,

@@ -4,9 +4,51 @@ from unittest.mock import patch
 
 from langchain_core.tools import StructuredTool, tool
 from langgraph.prebuilt import InjectedState
+from runtime_api.tool_messages import MessageView
 
 from openswe.agent_api import operations
 from openswe.agent_api.operations import Injections
+from openswe.agent_api.run_catalog import RunCatalog
+from openswe.prompts import apply_tool_descriptions
+from openswe.reviewer import reviewer_tools
+from openswe.sandboxes.tool_models import ToolDescription
+from openswe.sandboxes.tool_runtime import tool_parameters
+from openswe.tools import get_thread, list_threads, slack_reply
+
+
+def test_backend_tools_request_only_the_state_they_use_without_exposing_it_to_the_model() -> None:
+    offered = [*reviewer_tools(), *apply_tool_descriptions([get_thread, list_threads, slack_reply])]
+    specs = RunCatalog.specs_for(
+        {t.name: t for t in offered},
+        [
+            ToolDescription(name=t.name, description=t.description, parameters=tool_parameters(t))
+            for t in offered
+        ],
+        {},
+        from_code=True,
+    )
+    by_name = {spec.name: spec for spec in specs}
+    for name in ("get_thread", "list_threads", "slack_reply", "add_finding", "publish_review"):
+        spec = by_name[name]
+        properties = spec.parameters["properties"]
+        assert isinstance(properties, dict) and "state" not in properties
+        assert not spec.reads_all
+    for name in ("get_thread", "list_threads"):
+        assert by_name[name].message_view == MessageView.SENDER
+        assert "messages" in by_name[name].reads
+    assert by_name["slack_reply"].message_view == MessageView.SLACK_REPLY
+    assert set(by_name["slack_reply"].reads) == {"messages", "selected_model_id", "selected_effort"}
+    for name in ("add_finding", "publish_review"):
+        assert "messages" not in by_name[name].reads
+        # The backend rebuilds the diff index from its text.
+        assert "diff_text" in by_name[name].reads
+    assert {
+        "review_approval_errors",
+        "review_approval_policy",
+        "review_config_errors",
+        "review_skills_unavailable",
+        "review_earlier_finding_ids",
+    } <= set(by_name["publish_review"].reads)
 
 
 def _reads_route(route: Annotated[str | None, InjectedState("model_route")], text: str) -> str:

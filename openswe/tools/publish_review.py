@@ -9,9 +9,9 @@ from uuid import uuid7
 
 import httpx2
 from langgraph.config import get_config
-from langgraph.prebuilt import InjectedState
 from pydantic import JsonValue, TypeAdapter
 
+from openswe.agent_api.tool_state import StateKeys
 from openswe.analytics.usage import record_reviewer_publication
 from openswe.audit_logs.tools import audit_tool
 from openswe.dashboard.settings import get_settings
@@ -214,7 +214,18 @@ async def _record_reviewer_usage(**kwargs: Any) -> None:
 @audit_tool()
 async def publish_review(
     ranking: list[str],
-    state: Annotated[dict[str, Any] | None, InjectedState] = None,
+    state: Annotated[
+        dict[str, object] | None,
+        StateKeys(
+            "diff_text",
+            "diff_line_set",
+            "review_earlier_finding_ids",
+            "review_approval_errors",
+            "review_config_errors",
+            "review_skills_unavailable",
+            "review_approval_policy",
+        ),
+    ] = None,
     assessment: ReviewAssessment | None = None,
 ) -> dict[str, Any]:
     """Implement the `publish_review` tool."""

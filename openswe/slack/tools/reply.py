@@ -7,12 +7,13 @@ from datetime import timedelta
 from typing import Annotated, Any, Literal
 
 import httpx2
-from langchain_core.messages import BaseMessage, ToolMessage
+from langchain_core.messages import BaseMessage
 from langchain_core.messages.content import create_text_block
 from langgraph.config import get_config
-from langgraph.prebuilt import InjectedState
+from runtime_api.tool_messages import MessageView
 
 from openswe import event_claims
+from openswe.agent_api.tool_state import StateKeys
 from openswe.dashboard.options import model_supports_images
 from openswe.input_messages import input_message_timestamps
 from openswe.prompts import prompt
@@ -89,7 +90,10 @@ async def slack_reply(
     response_type: Literal["progress", "final"],
     options: list[str] | None = None,
     blocks: list[dict[str, Any]] | None = None,
-    state: Annotated[dict[str, Any] | None, InjectedState] = None,
+    state: Annotated[
+        dict[str, object] | None,
+        StateKeys("selected_model_id", "selected_effort", messages=MessageView.SLACK_REPLY),
+    ] = None,
     *,
     option_user_id: str | None = None,
     option_responses: dict[str, str] | None = None,
@@ -112,7 +116,8 @@ async def slack_reply(
     if not image_urls:
         return result
     cfg = RunConfig.from_config(get_config())
-    model_id = (state or {}).get("selected_model_id") or cfg.resolved_agent_model_id
+    selected = (state or {}).get("selected_model_id")
+    model_id = selected if isinstance(selected, str) and selected else cfg.resolved_agent_model_id
     if model_id and not model_supports_images(model_id):
         result["images"] = vision_not_supported_warning(model_id, len(image_urls)).strip()
         return result
@@ -341,19 +346,12 @@ async def _stale_reply_guard(
     if not isinstance(messages, list):
         return None
     seen, conflicts = await SlackRun.reply_progress(channel_id, run_id)
-    for message in messages:
-        if not isinstance(message, BaseMessage):
-            continue
-        seen.update(input_message_timestamps(message.content))
-        if isinstance(message, ToolMessage):
-            try:
-                payload = json.loads(message.content) if isinstance(message.content, str) else None
-            except ValueError:
-                continue
-            if isinstance(payload, dict):
-                timestamps = payload.get("human_timestamps")
-                if isinstance(timestamps, list):
-                    seen.update(ts for ts in timestamps if isinstance(ts, str))
+    seen.update(
+        MessageView.slack_timestamps(
+            (message for message in messages if isinstance(message, BaseMessage)),
+            input_message_timestamps,
+        )
+    )
     if conflicts >= 2 or not seen:
         return None
     try:

@@ -6,13 +6,22 @@ from typing import Any, Literal
 from unittest.mock import AsyncMock
 
 import pytest
-from langchain_core.messages import AIMessage, message_to_dict
+from langchain_core.messages import (
+    AIMessage,
+    HumanMessage,
+    ToolMessage,
+    message_to_dict,
+    messages_from_dict,
+    messages_to_dict,
+)
 from runtime_api.loop import ReplyOnBehalf
 from runtime_api.model_errors import MODEL_FAILURE_REPLY_KEY
+from runtime_api.tool_messages import MessageView
 
 from openswe.agent_api import run_calls
 from openswe.agent_api.connections import SENDER_USER_KEY
 from openswe.dashboard.langsmith_oauth import LangSmithModelAccess
+from openswe.input_messages import input_message_timestamps
 from openswe.schedules import delivery
 from openswe.schedules import store as schedules
 from openswe.slack import orphan
@@ -20,6 +29,7 @@ from openswe.slack.client import SLACK_DETACHED_AT_KEY
 from openswe.slack.http import SlackRequestError
 from openswe.slack.records import SlackThread
 from openswe.users.models import User, UserIdentity
+from openswe.utils.run_usage import summarize_run_usage
 
 slack_reply_tool = importlib.import_module("openswe.slack.tools.reply")
 
@@ -300,12 +310,56 @@ async def test_slack_reply_holds_mutation_lock_while_posting(
     assert lock_held is False
 
 
+async def test_compact_reply_checks_all_seen_timestamps_and_counts_only_the_latest_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    messages = [
+        HumanMessage(
+            content=[
+                {
+                    "type": "text",
+                    "text": '<input-message timestamp="1.0">large input</input-message>',
+                },
+                {"type": "image", "base64": "large image"},
+            ]
+        ),
+        ToolMessage(
+            content=json.dumps({"human_timestamps": ["2.0"], "formatted": "large thread"}),
+            tool_call_id="a",
+        ),
+        AIMessage(content="earlier", response_metadata={"model": "old"}),
+        HumanMessage(content="guidance"),
+        AIMessage(
+            content="large output",
+            response_metadata={"model_id": "current"},
+            usage_metadata={"input_tokens": 20, "output_tokens": 2, "total_tokens": 22},
+        ),
+    ]
+    wire = messages_to_dict(
+        MessageView.SLACK_REPLY.select(messages, input_timestamps=input_message_timestamps)
+    )
+    assert "large" not in json.dumps(wire)
+    state = {"messages": messages_from_dict(wire)}
+    assert summarize_run_usage(state) == summarize_run_usage({"messages": messages})
+    seen: set[str] = set()
+    monkeypatch.setattr(
+        slack_reply_tool.SlackRun, "reply_progress", AsyncMock(return_value=(seen, 0))
+    )
+    monkeypatch.setattr(slack_reply_tool.SlackRun, "record_reply_conflict", AsyncMock())
+    latest = {
+        "human_timestamps": ["1.0", "2.0", "3.0"],
+        "image_urls": {"2.0": ["old.png"], "3.0": ["new.png"]},
+    }
+    monkeypatch.setattr(slack_reply_tool, "fetch_and_format_thread", AsyncMock(return_value=latest))
+    conflict = await slack_reply_tool._stale_reply_guard(state, "C1", "1.0", "run-1")
+    assert seen == {"1.0", "2.0"}
+    assert conflict is not None and conflict["image_urls"] == ["new.png"]
+
+
 @pytest.mark.usefixtures("registry_db")
 async def test_freshness_conflicts_survive_offloaded_results(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from langchain_core.messages import HumanMessage, ToolMessage
-
     latest = {
         "human_timestamps": ["1.0", "2.0"],
         "formatted": "new request",

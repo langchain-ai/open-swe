@@ -16,6 +16,7 @@ from runtime_api.connections import ConnectionRef
 from runtime_api.provenance import Provenance
 from runtime_api.sandbox_setup import GitIdentity
 from runtime_api.skills import RunSkills
+from runtime_api.tool_messages import MessageView
 
 # The runtime's own tool that finds the run's operations by what they do.
 SEARCH_TOOLS = "search_tools"
@@ -65,6 +66,8 @@ class ToolSpec(BaseModel):
     reads: list[str] = []
     # Whether it reads all of the run state, the conversation included.
     reads_all: bool = False
+    # When reading ``messages``, only the parts the operation uses. Absent on older specs.
+    message_view: MessageView | None = Field(default=None, exclude_if=lambda view: view is None)
     # What code mode calls it, as ``tools.<code_name>``; None when code cannot call it.
     code_name: str | None = None
     # The backend's grant of this operation to this run, sent with each call of it.

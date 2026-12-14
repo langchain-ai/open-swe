@@ -165,15 +165,22 @@ class BackendRefusedError(BackendCallError):
     """The backend answered that the run may not make this call."""
 
 
-def held_state(state: Mapping[str, object]) -> dict[str, JsonValue]:
-    """The graph state the backend's hooks keep, which goes back with every call."""
+def held_state(
+    state: Mapping[str, object], *, keys: Sequence[str] | None = None
+) -> dict[str, JsonValue]:
+    """The graph state the backend keeps, optionally limited to what an operation reads."""
+    if keys is not None and not keys:
+        return {}
     held = state.get(STATE_KEY)
     forwarded = {key: state[key] for key in _FORWARDED_STATE_KEYS if key in state}
     event = state.get(_SUMMARIZATION_EVENT)
     cutoff = event.get("cutoff_index") if isinstance(event, Mapping) else None
     if isinstance(cutoff, int):
         forwarded[VISIBLE_FROM] = cutoff
-    return _json_object.validate_python({**(held if isinstance(held, dict) else {}), **forwarded})
+    values = {**(held if isinstance(held, dict) else {}), **forwarded}
+    if keys is not None:
+        values = {key: values[key] for key in keys if key in values}
+    return _json_object.validate_python(values)
 
 
 def namespace() -> list[str]:

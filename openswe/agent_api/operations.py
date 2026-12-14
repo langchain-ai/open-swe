@@ -24,6 +24,7 @@ from langgraph.types import Command
 from pydantic import JsonValue, TypeAdapter
 from runtime_api.mcp_secrets import HELD_SESSIONS, Sessions
 from runtime_api.operations import OperationResult, RunOperation
+from runtime_api.tool_messages import MessageView
 
 from openswe.agent_api.connections import carrying
 from openswe.agent_api.failures import OperationFailure
@@ -31,6 +32,7 @@ from openswe.agent_api.git_metadata import collect_pr_targets
 from openswe.agent_api.run_state import json_state, jsonable
 from openswe.agent_api.runs import in_graph_context
 from openswe.agent_api.shell_guards import ShellGuards
+from openswe.agent_api.tool_state import StateKeys
 from openswe.bridge.local_access_policy import LocalReviews
 from openswe.middleware.client_tools import ClientToolsMiddleware
 from openswe.sandboxes.tool_runtime import tool_parameters
@@ -58,8 +60,8 @@ def _marker[T](annotation: object, kind: type[T]) -> T | type[T] | None:
 class Injections:
     """What a tool's own signature asks to be handed besides its arguments."""
 
-    # Argument name to the state key it reads, or None for the whole state.
-    state: Mapping[str, str | None]
+    # A string injects a single value. StateKeys and None inject a dict.
+    state: Mapping[str, str | StateKeys | None]
     # The argument that takes the tool runtime, if any.
     runtime: str | None = None
 
@@ -83,10 +85,13 @@ class Injections:
     @classmethod
     def _of(cls, function: Callable[..., object]) -> Injections:
         hints = get_type_hints(function, include_extras=True)
-        state: dict[str, str | None] = {}
+        state: dict[str, str | StateKeys | None] = {}
         runtime: str | None = None
         for name, hint in hints.items():
-            if (marker := _marker(hint, InjectedState)) is not None:
+            marker = _marker(hint, InjectedState)
+            if isinstance(marker, StateKeys):
+                state[name] = marker
+            elif marker is not None:
                 state[name] = marker.field if isinstance(marker, InjectedState) else None
             elif _marker(hint, ToolRuntime) is not None:
                 runtime = name
@@ -98,7 +103,24 @@ class Injections:
 
     @property
     def reads(self) -> list[str]:
-        return sorted({key for key in self.state.values() if key is not None})
+        keys: set[str] = set()
+        for read in self.state.values():
+            if isinstance(read, StateKeys):
+                keys.update(read.keys)
+            elif isinstance(read, str):
+                keys.add(read)
+        return sorted(keys)
+
+    @property
+    def message_view(self) -> MessageView | None:
+        if self.reads_all or "messages" in self.state.values():
+            return None
+        views = {
+            read.messages
+            for read in self.state.values()
+            if isinstance(read, StateKeys) and "messages" in read.keys
+        }
+        return views.pop() if len(views) == 1 else None
 
 
 # Each function's injections, dropped with the function: an integration's tools are
@@ -152,7 +174,7 @@ async def invoke(
     injections = Injections.of(tool)
     supplied: dict[str, object] = dict(arguments)
     for name, key in injections.state.items():
-        supplied[name] = dict(state) if key is None else state.get(key)
+        supplied[name] = state.get(key) if isinstance(key, str) else dict(state)
     if injections.runtime is not None:
         supplied[injections.runtime] = ToolRuntime(
             state=dict(state),

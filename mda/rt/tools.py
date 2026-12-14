@@ -54,6 +54,7 @@ from rt.backend import (
     reported_call,
 )
 from rt.git_evidence import turn_git
+from rt.input_messages import input_message_timestamps
 from rt.local_tools import LocalTool, run_locally, runs_locally
 from rt.sandbox_use import SandboxUse
 from rt.session_handoff import HeldSessions
@@ -120,19 +121,23 @@ def tool_report(
 
 def _reading(spec: ToolSpec, state: Mapping[str, object]) -> RunOperation:
     """A call of ``spec``'s operation, carrying the run state it says it reads."""
-    run_state = held_state(state)
-    keys = list(run_state) if spec.reads_all else [k for k in spec.reads if k != "messages"]
-    messages = state.get("messages")
-    conversation = (
-        [m for m in messages if isinstance(m, BaseMessage)] if isinstance(messages, list) else []
-    )
+    keys = None if spec.reads_all else [k for k in spec.reads if k != "messages"]
+    messages = None
+    if spec.reads_all or "messages" in spec.reads:
+        raw = state.get("messages")
+        conversation = (
+            [m for m in raw if isinstance(m, BaseMessage)] if isinstance(raw, list) else []
+        )
+        if not spec.reads_all and spec.message_view is not None:
+            conversation = spec.message_view.select(
+                conversation, input_timestamps=input_message_timestamps
+            )
+        messages = _json_list.validate_python(messages_to_dict(conversation))
     return RunOperation(
         name=spec.name,
         request_id="",
-        state={key: run_state[key] for key in keys if key in run_state},
-        messages=_json_list.validate_python(messages_to_dict(conversation))
-        if spec.reads_all or "messages" in spec.reads
-        else None,
+        state=held_state(state, keys=keys),
+        messages=messages,
     )
 
 
