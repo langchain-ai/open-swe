@@ -81,6 +81,19 @@ class Launch(Protocol):
             },
             id="opening-model-handoff",
         ),
+        pytest.param(
+            {
+                "model": MODEL,
+                "effort": "high",
+                "model_route": "performance",
+                "agent_settings": {
+                    "model_id": WORKSPACE_MODEL,
+                    "effort": "low",
+                    "model_routing_enabled": True,
+                },
+            },
+            id="routed",
+        ),
     ],
 )
 async def test_worker_inherits_coordinator_model_and_effort(

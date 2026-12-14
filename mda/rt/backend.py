@@ -47,7 +47,7 @@ from pydantic import (
     TypeAdapter,
     ValidationError,
 )
-from runtime_api.catalog import Catalog, SandboxSpec, ToolSpec
+from runtime_api.catalog import Catalog, ModelSpec, SandboxSpec, ToolSpec
 from runtime_api.endpoint import Delivery, call
 from runtime_api.loop import VISIBLE_FROM, RunCall, ToolCallReport
 from runtime_api.provenance import Provenance
@@ -368,6 +368,8 @@ class Run:
         # The route the run's model calls take, once the run starts; its subagents follow it.
         self.route: str | None = None
         self.requested: bool | None = None
+        # The model a person asked for, once a call planned it; its subagents follow it.
+        self.requested_model: ModelSpec | None = None
         # Jev's answers about the run's request, for its trace, once the classifier ran.
         self.classified: dict[str, JsonValue] = {}
         self.wakeup_calls: set[str] = set()

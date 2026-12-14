@@ -363,6 +363,10 @@ async def test_a_requested_model_is_chosen_here_as_the_backend_would(
     assert first.call is not None and first.call.model == requested
     assert second.call is not None and second.call.model == requested
     assert first.update == {"model_route": "default"}
+    # Its subagents follow it too.
+    monkeypatch.setattr("rt.run_tools.build_model", lambda spec, **_: spec)
+    tools = RunTools(Catalog(models=_MODELS), MagicMock(), MagicMock(), MagicMock())
+    assert tools.subagent_model_for(backend.run) == requested
     # The dashboard shows the model the person asked for next to the route.
     assert events[-1] == {
         "type": "model_routed",
@@ -660,11 +664,14 @@ def test_a_subagent_call_takes_the_runs_route(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr("rt.run_tools.build_model", lambda spec, **_: spec.model_id)
     tools = RunTools(Catalog(models=_MODELS), MagicMock(), MagicMock(), MagicMock())
 
-    assert tools.subagent_model_for("fast") == _FAST.model_id
-    assert tools.subagent_model_for("default") == _MAIN.model_id
-    assert tools.subagent_model_for(None) == _MAIN.model_id
+    def run(route: str | None) -> MagicMock:
+        return MagicMock(route=route, requested_model=None)
+
+    assert tools.subagent_model_for(run("fast")) == _FAST.model_id
+    assert tools.subagent_model_for(run("default")) == _MAIN.model_id
+    assert tools.subagent_model_for(run(None)) == _MAIN.model_id
     # A route the catalog has no model for keeps the run's subagent model.
-    assert tools.subagent_model_for("performance") == _MAIN.model_id
+    assert tools.subagent_model_for(run("performance")) == _MAIN.model_id
 
 
 @pytest.mark.parametrize(

@@ -1503,7 +1503,9 @@ class AsyncWorkerLaunchMiddleware(AgentMiddleware):
 
     def _launch_catalog(self, launch: Launch, reply: LaunchReply) -> Catalog:
         """The catalog the worker's graph is built from until it adopts its own: its
-        coordinator's, with the model picked for the worker, which deepagents summarizes with.
+        coordinator's, with the model the backend resolved for the worker, which deepagents
+        summarizes with. That differs from the coordinator's when picked, or when routing
+        moved the thread off the model the coordinator's run started on.
 
         It names no sandbox: the coordinator's catalog was planned as its run started, maybe
         before its thread had one, so only the worker's adopted catalog names the sandbox
@@ -1514,12 +1516,9 @@ class AsyncWorkerLaunchMiddleware(AgentMiddleware):
         picked = launch.model_id is not None or launch.effort is not None
         # The graph keeps its model for the whole run, past the backend's Fable switch,
         # so a Fable pick takes it only from its adopted catalog's own calls.
-        if (
-            models is None
-            or reply.model_id is None
-            or not picked
-            or reply.model_id in FABLE_MODEL_IDS
-        ):
+        if models is None or reply.model_id is None or reply.model_id in FABLE_MODEL_IDS:
+            return catalog
+        if not picked and reply.model_id == models.model.model_id:
             return catalog
         model = chosen_model(reply.model_id, reply.effort, fallbacks=FallbackModels.of(models))
         return catalog.model_copy(update={"models": models.model_copy(update={"model": model})})

@@ -378,6 +378,7 @@ class RunLoop:
             if self._models is None
             else model_for(self._models, {**current, "model_route": self._backend.run.route})
         )
+        self._backend.run.requested_model = model if self._backend.run.requested else None
         system_prompt, execution_prompt, thread_prompt = self._system_prompt(current)
         if self.rules.client_prompt:
             system_prompt = f"{system_prompt}\n\n{self.rules.client_prompt}"

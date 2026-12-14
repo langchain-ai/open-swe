@@ -52,12 +52,14 @@ _THREAD_SETTINGS_ADAPTER = TypeAdapter(ThreadSettings)
 
 
 def thread_model_choice(metadata: Mapping[str, object]) -> tuple[str | None, str | None]:
-    """Prefer the saved thread setting, then the requested `model`/`effort`, then the resolved values."""
+    """The saved thread setting (on a routed thread, the model its last run's route chose
+    first), then the requested `model`/`effort`, then the resolved values."""
     stored = metadata.get(THREAD_SETTINGS_KEY)
     settings = stored if isinstance(stored, Mapping) else {}
+    saved = (settings.get("model_id"), settings.get("effort"))
+    recorded = (metadata.get("model"), metadata.get("effort"))
     for model, effort in (
-        (settings.get("model_id"), settings.get("effort")),
-        (metadata.get("model"), metadata.get("effort")),
+        *((recorded, saved) if settings.get("model_routing_enabled") else (saved, recorded)),
         (metadata.get("resolved_model"), metadata.get("resolved_effort")),
     ):
         if isinstance(model, str) and model in SUPPORTED_MODEL_IDS:

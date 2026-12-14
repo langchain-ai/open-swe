@@ -205,16 +205,21 @@ class RunTools:
         self.subagent_model: BaseChatModel | None = (
             None if models is None else build_model(models.subagent_model)
         )
-        self._route_models: dict[str, BaseChatModel] = {}
+        self._chosen_models: dict[str, BaseChatModel] = {}
 
-    def subagent_model_for(self, route: str | None) -> BaseChatModel | None:
-        """The model a subagent call goes to: the run's route's, or else the run's subagent model."""
+    def subagent_model_for(self, run: Run) -> BaseChatModel | None:
+        """The model a subagent call goes to: the one a person asked for, the run's route's,
+        or else the run's subagent model."""
         models = self.catalog.models
-        if models is None or route is None or (spec := models.routes.get(route)) is None:
+        spec = run.requested_model or (
+            None if models is None or run.route is None else models.routes.get(run.route)
+        )
+        if spec is None:
             return self.subagent_model
-        if route not in self._route_models:
-            self._route_models[route] = build_model(spec)
-        return self._route_models[route]
+        key = spec.model_dump_json()
+        if key not in self._chosen_models:
+            self._chosen_models[key] = build_model(spec)
+        return self._chosen_models[key]
 
     def _offer(self, mcp: McpTools) -> None:
         """Offer the run's operations and ``mcp``'s tools: to each model call, or from code.
@@ -646,7 +651,7 @@ class RunSubagentMiddleware(AgentMiddleware):
                 subagent_prompt(self._name), spec.system_prompt
             )
             request = request.override(system_message=SystemMessage(content=text))
-        if (model := tools.subagent_model_for(current_run().route)) is not None:
+        if (model := tools.subagent_model_for(current_run())) is not None:
             request = request.override(model=model)
         return await RUN_GATEWAY.call(request, handler, run=current_run())
 

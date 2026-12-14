@@ -3439,11 +3439,13 @@ async def _launch_worker(
     launch_args: Mapping[str, str] | None = None,
     offered: list[object] | None = None,
     resolves_models: bool = True,
+    resolves_to: str = "coordinator-model",
     trace_project: str | None = None,
 ) -> tuple[list[ToolMessage], list[tuple[str, dict[str, object]]], Mapping[str, object]]:
     """Run a coordinator that launches a worker through deepagents' ``start_async_task``;
     registering it answers with ``task_context``. Unless the backend predates picks
-    (``resolves_models=False``), the launch answers with the model it resolved."""
+    (``resolves_models=False``), the launch answers with the model it resolved: the one
+    picked, else ``resolves_to``."""
     from deepagents.middleware import async_subagents
     from rt.middleware import AsyncWorkerLaunchMiddleware
 
@@ -3467,7 +3469,7 @@ async def _launch_worker(
                 "assignment": "Your assignment: Fix login",
             }
             if resolves_models:
-                reply.update(model_id=body["model_id"] or "coordinator-model", effort="high")
+                reply.update(model_id=body["model_id"] or resolves_to, effort="high")
             return reply
         return {
             "worker": {"worker_thread_id": body["worker_thread_id"], "task_id": "task-1"},
@@ -3646,8 +3648,9 @@ async def test_a_launched_worker_carries_a_grant_never_its_coordinators_run_toke
     client.runs.create.assert_awaited_once()
 
 
-async def test_a_coordinator_picks_the_model_its_worker_runs_on(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("picks", [True, False], ids=["picked", "inherited"])
+async def test_a_workers_graph_runs_on_the_model_the_backend_resolved(
+    monkeypatch: pytest.MonkeyPatch, picks: bool
 ) -> None:
     from langchain_core.tools import BaseTool
     from runtime_api.models import DEFAULT_ROUTING_PERFORMANCE_MODEL, SUPPORTED_MODELS
@@ -3669,12 +3672,15 @@ async def test_a_coordinator_picks_the_model_its_worker_runs_on(
         update={"models": RunModels(model=coordinator_model, subagent_model=coordinator_model)}
     )
 
+    # Unpicked, the worker inherits the thread's model, which routing may have moved off
+    # the one the coordinator's run started on.
     _, calls, _ = await _launch_worker(
         monkeypatch,
         client,
-        launch_args={"model_id": worker_model_id, "effort": "high"},
+        launch_args={"model_id": worker_model_id, "effort": "high"} if picks else {},
         offered=offered,
         backend=_run_backend("coordinator-token", catalog=catalog),
+        resolves_to=worker_model_id,
     )
 
     # The model is offered deepagents' launch with the worker's model to pick as well.
@@ -3686,8 +3692,9 @@ async def test_a_coordinator_picks_the_model_its_worker_runs_on(
         assert {"description", "subagent_type", "model_id", "effort"} <= set(schema["properties"])
         assert set(schema["required"]) == {"description", "subagent_type"}
     # The backend hears the pick on both calls, so whichever registers the worker records it.
-    picked = {"model_id": worker_model_id, "effort": "high"}
-    assert [{k: body[k] for k in picked} for _, body in calls] == [picked, picked]
+    resolved = {"model_id": worker_model_id, "effort": "high"}
+    asked = resolved if picks else {"model_id": None, "effort": None}
+    assert [{k: body[k] for k in resolved} for _, body in calls] == [asked, resolved]
     # The worker's graph is built with its own model, which deepagents summarizes with.
     assert client.runs.create.await_args is not None
     catalog = client.runs.create.await_args.kwargs["context"]["__catalog"]
