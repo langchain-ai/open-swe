@@ -22,7 +22,7 @@ from uuid import UUID
 
 from pydantic import AliasChoices, BaseModel, Field, JsonValue
 
-from runtime_api.catalog import InboxSpec, ModelSpec
+from runtime_api.catalog import InboxSpec, ModelExperiment, ModelSpec, RouteName
 from runtime_api.endpoint import LOOP_CALL_SECONDS, Endpoint
 from runtime_api.operations import RunRequest
 
@@ -251,10 +251,11 @@ class RunStarted(Report):
 
     # The human messages since the conversation's last reply; the latest asked for the turn.
     humans: list[dict[str, JsonValue]] = []
-    # The model, effort and route preparation chose.
+    # The model, effort and route preparation chose, and the model experiment's arm.
     model_id: str | None = None
     effort: str | None = None
-    model_route: str | None = None
+    model_route: RouteName | None = None
+    model_experiment: ModelExperiment | None = None
     # Whom the turn is attributed to, as preparing it found.
     sender: RunSender | None = None
 

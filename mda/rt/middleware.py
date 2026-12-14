@@ -73,7 +73,7 @@ from langgraph.types import Command
 from langgraph_sdk.errors import APIConnectionError, APIStatusError
 from langsmith import trace
 from pydantic import BaseModel, JsonValue, TypeAdapter
-from runtime_api.catalog import JOINED_TASK_CONTEXT, Catalog, InboxSpec
+from runtime_api.catalog import JOINED_TASK_CONTEXT, Catalog, InboxSpec, kept_route
 from runtime_api.endpoint import call
 from runtime_api.loop import (
     INBOX,
@@ -802,7 +802,8 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
             humans=human_messages(since_last_reply(state["messages"])),
             model_id=chosen("selected_model_id"),
             effort=chosen("selected_effort"),
-            model_route=chosen("model_route"),
+            model_route=kept_route(self._backend.run.route or held.get("model_route")),
+            model_experiment=self._backend.run.catalog.loop.model_experiment,
             invocation_id=self._backend.invocation_id,
             sender=prepared.sender,
         )

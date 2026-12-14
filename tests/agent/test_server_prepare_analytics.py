@@ -7,6 +7,7 @@ one turn to the next.
 """
 
 import json
+import logging
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
@@ -643,3 +644,24 @@ async def test_a_thread_rendered_with_a_repository_gets_no_appended_workflows(
         AnyContext("environment", "#### Repository Setup Steps"),
         AnyContext("source", ""),
     ]
+
+
+async def test_a_run_logs_the_route_and_arm_it_started_on(
+    prepare_harness: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    config = _slack_config()
+    started = RunStarted(
+        run_id="run-1",
+        model_id="anthropic:claude-opus-5-5",
+        model_route="performance",
+        model_experiment="router",
+    )
+    with caplog.at_level(logging.INFO, logger=server.logger.name):
+        await server.record_agent_run(cast(Any, config), _turn(config), started, carried=False)
+
+    record = next(r for r in caplog.records if r.getMessage() == "Agent run started")
+    assert (record.model_route, record.model_experiment, record.model_id) == (
+        "performance",
+        "router",
+        "anthropic:claude-opus-5-5",
+    )

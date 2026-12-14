@@ -425,7 +425,8 @@ async def test_a_new_threads_route_is_classified_while_the_run_prepares(
     rules = LoopRules(
         routing=RoutingRules(
             mode="auto", route_model_ids={"fast": _FAST.model_id}, route_efforts={"fast": "low"}
-        )
+        ),
+        model_experiment="router",
     )
     backend, calls = _backend(
         monkeypatch,
@@ -480,11 +481,12 @@ async def test_a_new_threads_route_is_classified_while_the_run_prepares(
     assert {"model_route": "fast"} in traced
     assert {"jev_task_type": "lookup", "jev_investigate": "no"} in traced
     started = next(body for name, body in calls if name == "run_started")
-    assert (started["model_route"], started["model_id"], started["effort"]) == (
-        "fast",
-        _FAST.model_id,
-        "low",
-    )
+    assert (
+        started["model_route"],
+        started["model_experiment"],
+        started["model_id"],
+        started["effort"],
+    ) == ("fast", "router", _FAST.model_id, "low")
     assert models[-1] == _FAST.model_id
     assert [name for name, _ in calls] == ["prepare", "run_started", "run_ended"]
 

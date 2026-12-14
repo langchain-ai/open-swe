@@ -2188,6 +2188,19 @@ async def record_agent_run(
                 exc_info=True,
             )
 
+    if not carried:
+        logger.info(
+            "Agent run started",
+            extra={
+                "agent_thread_id": thread_id,
+                "invocation_id": cfg.invocation_id,
+                "model_id": model_id,
+                "effort": effort,
+                "model_route": started.model_route,
+                "model_experiment": started.model_experiment,
+                "source": source,
+            },
+        )
     recording = [] if carried else [on_thread()]
     if sender is not None and model_id is not None and cfg.invocation_id:
         recording.append(in_usage(sender, model_id, cfg.invocation_id))
