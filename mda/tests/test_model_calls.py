@@ -535,6 +535,11 @@ _STREAMED: dict[str, AIMessageChunk] = {
     ),
     # What a Responses `in_progress` or empty `content_part.added` event becomes.
     "empty": AIMessageChunk(content=[]),
+    # What `response.completed` becomes; langchain-openai fails a stream that lacks it.
+    "completed": AIMessageChunk(
+        content=[],
+        response_metadata={"finish_reason": "completed", "normalized_finish_reason": "stop"},
+    ),
 }
 
 
@@ -554,6 +559,7 @@ def _streaming(
     ) -> AsyncIterator[ChatGenerationChunk]:
         async for kind in script(len(models)):
             yield ChatGenerationChunk(message=_STREAMED[kind].model_copy(deep=True))
+        yield ChatGenerationChunk(message=_STREAMED["completed"].model_copy(deep=True))
 
     monkeypatch.setattr(ChatOpenAI, "_astream", stream)
     monkeypatch.setattr("rt.model_retries.random.uniform", lambda *args: 0.0)
@@ -2379,21 +2385,28 @@ async def test_streamed_partial_output_is_superseded_on_retry_or_fallback(
     ) -> AsyncIterator[ChatGenerationChunk]:
         nonlocal attempts
         attempts += 1
+        recovered = attempts > (6 if outcome == "exhausted" else 1)
         chunk = ChatGenerationChunk(
             message=AIMessageChunk(
-                content="recovered"
-                if attempts > (6 if outcome == "exhausted" else 1)
-                else "incomplete",
+                content="recovered" if recovered else "incomplete",
                 id=f"attempt-{attempts}",
+                response_metadata={"finish_reason": "stop"} if recovered else {},
             )
         )
         if run_manager is not None:
             await run_manager.on_llm_new_token("incomplete", chunk=chunk)
         yield chunk
-        if attempts > (6 if outcome == "exhausted" else 1):
+        if recovered:
             return
         if outcome == "continues":
             await asyncio.sleep(0.12)
+            yield ChatGenerationChunk(
+                message=AIMessageChunk(
+                    content="",
+                    id=f"attempt-{attempts}",
+                    response_metadata={"finish_reason": "stop"},
+                )
+            )
             return
         if outcome == "stall":
             await asyncio.sleep(60)
