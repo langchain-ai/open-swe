@@ -1146,7 +1146,8 @@ async def resolve_reviewer_models(cfg: RunConfig) -> ReviewerModels:
 
 # A run for a newly deployed preview does only the apps' work (``reviewer_event``
 # ``"preview_ready"``): it can add and publish findings that work turns up, but gets nothing
-# that changes the review's existing findings or replies on the pull request.
+# that changes the review's existing findings or replies on the pull request. Every run still
+# offers these tools, disabled in a preview run, so the thread's prompt cache holds.
 PREVIEW_READY_EXCLUDED_TOOLS: Final = frozenset(
     {
         "update_finding",
@@ -1182,6 +1183,9 @@ async def reviewer_catalog(config: RunnableConfig, surface: ToolSurface) -> None
     models = await resolve_reviewer_models(cfg)
 
     surface.base_tools = reviewer_tools()
+    surface.always_offered = {
+        tool.name: tool for tool in surface.base_tools if tool.name in PREVIEW_READY_EXCLUDED_TOOLS
+    }
     if (offered := await ReviewAppTools.of_thread(cfg)) is not None:
         await offered.offer_always(surface)
     if (app_tools := await ReviewAppTools.of_run(cfg)) is not None:

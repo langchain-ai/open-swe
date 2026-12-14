@@ -1803,6 +1803,8 @@ async def test_a_run_for_a_deployed_preview_cannot_change_the_reviews_findings(
     # It can add what its apps' work turns up, but not change the review's findings.
     changes_findings = {"update_finding", "resolve_finding_thread", "reply_to_finding_thread"}
     assert changes_findings.isdisjoint(surface.tools) is (event == "preview_ready")
+    assert surface.disabled() == (changes_findings if event == "preview_ready" else frozenset())
+    assert changes_findings <= {tool.name for tool in surface.catalog()}
 
 
 @pytest.mark.usefixtures("registry_db")
