@@ -373,6 +373,35 @@ class ThreadStore:
             await self.copies.settled(thread_id)
         return rewritten
 
+    async def record_started_run(
+        self,
+        thread_id: str,
+        run_id: str,
+        *,
+        thread_metadata: Mapping[str, JsonValue],
+        update: Mapping[str, JsonValue],
+    ) -> None:
+        """Record a run another service started on MDA, as :meth:`start_run` records its own.
+
+        smith-go creates its threads on MDA directly, so the first run indexes the thread,
+        from the metadata smith-go read. The index row names no ``mda_tenant``: smith-go
+        writes those threads with Robin's key, and so do the metadata copies.
+        """
+        await index.create(
+            thread_id,
+            runtime="mda",
+            metadata={**thread_metadata, RUNTIME_METADATA_KEY: MDA_RUNTIME},
+            if_exists="do_nothing",
+        )
+        await self.update(thread_id, update)
+        # Its completion webhook and the reconcile job settle the status, as for a run
+        # the backend starts.
+        await index.set_status(
+            thread_id,
+            "busy",
+            metadata={"latest_run_id": run_id, "latest_run_status": "pending"},
+        )
+
     async def archive_task_workers(
         self,
         coordinator_thread_id: str,

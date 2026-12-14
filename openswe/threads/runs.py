@@ -1044,10 +1044,19 @@ async def _enrich_run_start_command(
     email: str | None = None,
     relayed_origin: RunOrigin | None = None,
     tenant_id: str | None = None,
+    deferred_update: dict[str, JsonValue] | None = None,
 ) -> dict[str, Any]:
+    """Build a dashboard run start for ``login``.
+
+    ``deferred_update`` is for a run another service authorized and submits to MDA (a run
+    smith-go starts): the thread's metadata update is put there for that service to save
+    once its run exists, rather than saved now, and the dashboard's own steps (its
+    promptable check, GitHub sign-in, held plugin results, pending attachments) are skipped.
+    """
     if command.get("method") != "run.start":
         return command
-    if not creating and ThreadIdentity(login).user_id is not None:
+    delegated = deferred_update is not None
+    if not delegated and not creating and ThreadIdentity(login).user_id is not None:
         if not thread_is_promptable(metadata, login):
             raise HTTPException(403, "This account cannot prompt this task")
 
@@ -1077,7 +1086,8 @@ async def _enrich_run_start_command(
     )
     profile_read = asyncio.ensure_future(get_profile(login))
     try:
-        await _ensure_dashboard_github_token(login)
+        if not delegated:
+            await _ensure_dashboard_github_token(login)
 
         requested_model = client_configurable.get("agent_model_id")
         requested_effort = client_configurable.get("agent_effort")
@@ -1120,7 +1130,7 @@ async def _enrich_run_start_command(
         )
         held_results = (
             await PluginChat.person_wrote(thread_id, plugin_user.id)
-            if plugin_user and plugin_chat and not offloading
+            if not delegated and plugin_user and plugin_chat and not offloading
             else []
         )
         context_messages = (
@@ -1310,6 +1320,8 @@ async def _enrich_run_start_command(
     if seeded_recent_ids is not None:
         metadata[ThreadHistory.RECENT_IDS_KEY] = seeded_recent_ids
     metadata = {**metadata, **metadata_update}
+    if deferred_update is not None:
+        deferred_update.update(metadata_update)
 
     overrides["model_selection"] = model_selection
     review_page_pr_url = client_configurable.get("review_chat_pr_url")
@@ -1326,9 +1338,11 @@ async def _enrich_run_start_command(
         client_configurable.get("model_selection_changed") is True
     )
     _, _, merged_configurable = await asyncio.gather(
-        THREADS.update(thread_id, metadata_update, previous=previous_metadata),
+        THREADS.update(thread_id, metadata_update, previous=previous_metadata)
+        if not delegated
+        else asyncio.sleep(0),
         PendingAttachment.store(thread_id, _pending_attachments(command_attachments, message_id))
-        if not offloading
+        if not delegated and not offloading
         else asyncio.sleep(0),
         _build_dashboard_configurable(
             thread_id,

@@ -23,6 +23,7 @@ from openswe.audit_logs.middleware import AuditLogMiddleware
 from openswe.config import ENV
 from openswe.dashboard import router as dashboard_router
 from openswe.dashboard.oauth import DESKTOP_APP_ORIGINS
+from openswe.langsmith.channel import langsmith_channel_router
 from openswe.mcp import server as agent_mcp_server
 from openswe.mda_channels.api import router as mda_channel_api_router
 from openswe.mda_channels.github_deliveries import router as mda_github_deliveries_router
@@ -226,6 +227,7 @@ def create_app() -> FastAPI:
     app.include_router(dashboard_router)
     app.include_router(plan_router)
     app.include_router(workflow_approval_router)
+    app.include_router(langsmith_channel_router)
     app.include_router(mda_channel_api_router)
     app.include_router(mda_resolve_user_router)
     app.include_router(mda_slack_channel_events_router)

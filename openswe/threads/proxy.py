@@ -12,12 +12,14 @@ import httpx2
 from fastapi import HTTPException
 from pydantic import JsonValue
 
+from openswe.agent_api.client import mda_graph_for
 from openswe.agent_api.connections import acting_user
 from openswe.config import ENV
 from openswe.dashboard.ttft import DashboardClient, DashboardRunTimeline, DashboardSendTrace
 from openswe.dispatch import channel_of, prepare_durable_run
 from openswe.plugins.records import PluginChat
 from openswe.sandboxes.errors import SandboxDeletedError
+from openswe.sandboxes.this_mac import MacSandbox
 from openswe.threads import index
 from openswe.threads.access import (
     _authorized_thread_metadata,
@@ -31,6 +33,7 @@ from openswe.threads.principals import Principal
 from openswe.threads.runs import (
     _ASSISTANT_ID,
     QUEUED_BY_KEY,
+    ThreadHistory,
     _build_dashboard_configurable,
     _command_message_content,
     _command_message_id,
@@ -40,14 +43,23 @@ from openswe.threads.runs import (
     _SlackWebHandoff,
     offload_requested,
 )
-from openswe.threads.runtimes import RUNTIMES
+from openswe.threads.runtimes import RUNTIMES, ChannelWrite
 from openswe.threads.start_request import RunRefused, SentRun, StartRequest
-from openswe.threads.store import POSTING_COMMANDS, SANDBOX_DELETED, THREADS, CommandReply
+from openswe.threads.store import (
+    MAC_THREAD,
+    POSTING_COMMANDS,
+    SANDBOX_DELETED,
+    THREADS,
+    CommandReply,
+)
 from openswe.threads.summary import (
     DASHBOARD_SOURCE,
+    SESSION_UPLOAD_PENDING_KEY,
     _assert_thread_postable,
+    _assert_thread_promptable,
     _now_ms,
     chats_beside_plugin,
+    thread_is_bot_triggered,
 )
 from openswe.trace_metadata import RunOrigin
 from openswe.users import User
@@ -241,6 +253,80 @@ class ThreadSend:
                 return await self._answer(self.request.command)
             return await self._start()
 
+    async def prepare_run_payload(
+        self,
+        thread_metadata: dict[str, JsonValue],
+        *,
+        tenant_id: uuid.UUID,
+        ls_user_id: uuid.UUID,
+    ) -> dict[str, JsonValue]:
+        """The run smith-go submits to MDA for ``ls_user_id``'s message, and the thread
+        metadata update to report back with its run id (``/v1/langsmith/runs-started``).
+
+        smith-go found the thread in ``tenant_id``; who may post on it is still Robin's
+        rule, with its owner the LangSmith user smith-go stamped (``owner_ls_user_id``).
+        Nothing is saved here.
+        """
+        if thread_metadata.get("tenant_id") != str(tenant_id):
+            raise HTTPException(404, "thread not found")
+        owned = thread_metadata.get("owner_ls_user_id") == str(ls_user_id)
+        _assert_thread_promptable(
+            {**thread_metadata, "owner_login": self.login if owned else None}, self.login
+        )
+        if (
+            thread_metadata.get("admin_thread")
+            or thread_metadata.get("curator")
+            or thread_is_bot_triggered(thread_metadata)
+        ):
+            raise HTTPException(403, "this thread cannot start a run through LangSmith")
+        if thread_metadata.get(SESSION_UPLOAD_PENDING_KEY) is True:
+            raise HTTPException(409, "this thread is waiting for its session upload")
+        if MacSandbox.names(thread_metadata.get("sandbox_id")):
+            raise HTTPException(410, MAC_THREAD)
+        if channel := channel_of(thread_metadata):
+            raise HTTPException(409, f"Continue the conversation in {channel.capitalize()}")
+
+        message = self.request.as_command()
+        params = message["params"]
+        assert isinstance(params, dict)
+        run_input = params.get("input")
+        messages = run_input.get("messages") if isinstance(run_input, dict) else None
+        content = _command_message_content(params)
+        if (
+            not isinstance(messages, list)
+            or not _command_prompt_text(content)
+            or offload_requested(params)
+            or (
+                isinstance(content, list)
+                and any(
+                    not isinstance(block, dict)
+                    or block.get("type") != "text"
+                    or not isinstance(block.get("text"), str)
+                    for block in content
+                )
+            )
+        ):
+            raise HTTPException(422, "provide a text message to start the run")
+        params["input"] = {"messages": [messages[-1]]}
+        update: dict[str, JsonValue] = {}
+        built = await self._build(
+            message, None, thread_metadata, creating=False, deferred_update=update
+        )
+        # As a dashboard send records its message once its run starts, so the next
+        # turn's deduplication knows it without reading the thread's state.
+        recent_ids = ThreadHistory.with_message_id({**thread_metadata, **update}, built.message_id)
+        if recent_ids is not None:
+            update[ThreadHistory.RECENT_IDS_KEY] = recent_ids
+        body = RUNTIMES.mda_runtime.run_body(self.thread_id, built, write=ChannelWrite())
+        body["if_not_exists"] = "reject"
+        run = await THREADS.run_payload(
+            self.thread_id,
+            body,
+            thread_metadata=thread_metadata,
+            graph_id=mda_graph_for(thread_metadata),
+        )
+        return {"run": run, "thread_metadata_update": update}
+
     async def _start(self) -> SentRun:
         # The dashboard mints the thread id client-side and submits straight away,
         # so the very first message may target a thread that doesn't exist yet. It
@@ -340,7 +426,6 @@ class ThreadSend:
             built = await self._build(message, send_trace, metadata, creating=creating)
             sender = await sender_task
             from openswe.agent_api.client import with_preclassify_future
-            from openswe.threads.runs import ThreadHistory
             from openswe.threads.store import with_post_run_metadata
 
             recent_ids = ThreadHistory.with_message_id(metadata, built.message_id)
@@ -493,7 +578,6 @@ class ThreadSend:
         built.follow_up = "steer" if takes else "wait"
         # Only its sender may withdraw it (``proxy_dashboard_thread_run_cancel``).
         built.metadata[QUEUED_BY_KEY] = self.login
-        from openswe.threads.runs import ThreadHistory
         from openswe.threads.store import with_post_run_metadata
 
         recent_ids = ThreadHistory.with_message_id(metadata, built.message_id)
@@ -524,6 +608,7 @@ class ThreadSend:
         metadata: dict[str, JsonValue],
         *,
         creating: bool,
+        deferred_update: dict[str, JsonValue] | None = None,
     ) -> StartRequest:
         """The run built for whoever sent the message, with what times the send."""
         try:
@@ -546,6 +631,7 @@ class ThreadSend:
                         email=self.email,
                         relayed_origin=self.relayed_origin,
                         tenant_id=self.principal.tenant_id,
+                        deferred_update=deferred_update,
                     )
         except BaseException as exc:
             if send_trace is not None:
