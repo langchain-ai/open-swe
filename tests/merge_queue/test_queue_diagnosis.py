@@ -569,7 +569,8 @@ class TestRecoveryDelivery:
             if conflict_source == "queue":
                 assert repair.queue_predecessors == (5, 6)
             if conflict_source is None:
-                assert "may investigate" in text
+                assert "Suggested fix:" not in text
+                assert "ask Robin to investigate the dequeue" in text
             pull = DequeuedPull.model_validate(
                 {
                     "state": "OPEN",

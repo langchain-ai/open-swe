@@ -459,10 +459,15 @@ class QueueRecovery:
                         "Automatic recovery is unavailable for this removal. You can ask Robin "
                         "here to watch the PR and requeue it when safe."
                     )
+            elif repair:
+                text += (
+                    f"Issue: {issue}\n"
+                    "The cause is not verified yet. Robin will check the recorded main commit "
+                    "and queue evidence before attempting recovery. For a diagnosis in this "
+                    "thread, ask Robin to investigate the dequeue."
+                )
             else:
                 text += f"Issue: {issue}\nSuggested fix: {fix}, pass checks, and requeue the PR."
-                if repair:
-                    text += " Robin may investigate whether it can safely repair the conflict."
         else:
             assert removed is not None
             text = (
