@@ -93,6 +93,11 @@ async def test_scout_run_context_preserves_history_and_system_prefix(
     client = MagicMock()
     client.__aenter__ = AsyncMock(return_value=pull)
     monkeypatch.setattr(graph.PullRequestClient, "as_app", lambda *args: client)
+
+    async def checkout_refs() -> tuple[str, str]:
+        return await pull.head_sha(), "main"
+
+    pull.checkout_refs = checkout_refs
     monkeypatch.setattr(PinnedCheckout, "pin", AsyncMock())
     monkeypatch.setattr(launch.queue, "cancel_key", AsyncMock())
     workspace = MagicMock(complete=False)

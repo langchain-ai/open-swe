@@ -82,9 +82,8 @@ class PinnedCheckout:
 
     @classmethod
     async def locate(cls, backend: SandboxBackendProtocol, repo: str) -> Self:
-        cls._check_name(repo)
-        work_dir = await resolve_sandbox_work_dir(backend)
-        return cls(backend, await resolve_checkout_dir(backend, work_dir, repo))
+        checkout, _ = await cls._locate(backend, repo, read_pins=False)
+        return checkout
 
     @classmethod
     async def locate_pinned(
@@ -96,30 +95,42 @@ class PinnedCheckout:
         command could not settle where the checkout is and ``pinned`` must ask again.
         Every sandbox command opens its own connection, which costs more than these checks.
         """
+        return await cls._locate(backend, repo, read_pins=True)
+
+    @classmethod
+    async def _locate(
+        cls, backend: SandboxBackendProtocol, repo: str, *, read_pins: bool
+    ) -> tuple[Self, ExecuteResponse | None]:
         cls._check_name(repo)
         work_dir = declared_work_dir(backend) or WORKSPACE_DIR
         search = CheckoutSearch(work_dir, repo)
         quoted_work_dir = shlex.quote(work_dir)
         # Fresh each call, so nothing a checkout or the sandbox prints can pass for it.
         located = f"open-swe-checkout-located-{secrets.token_hex(16)}"
-        result = await backend.aexecute(
+        command = (
             f"test -d {quoted_work_dir} && test -w {quoted_work_dir} || exit 0\n"
             f"found=$({search.command})\n"
             "found_status=$?\n"
             f'printf "%s:%s{located}" "$found_status" "$found"\n'
-            f'if [ "$found_status" -eq 0 ] && [ -n "$found" ]; then dir=$found; '
-            f"else dir={shlex.quote(search.repo_dir)}; fi\n" + cls._pinned_command('"$dir"'),
-            timeout=GIT_TIMEOUT_SECONDS,
         )
+        if read_pins:
+            command += (
+                f'if [ "$found_status" -eq 0 ] && [ -n "$found" ]; then dir=$found; '
+                f"else dir={shlex.quote(search.repo_dir)}; fi\n" + cls._pinned_command('"$dir"')
+            )
+        result = await backend.aexecute(command, timeout=GIT_TIMEOUT_SECONDS)
         found, marked, refs = result.output.partition(located)
         if not marked:
             # An unwritable work dir, or a command cut short: search as ``locate`` does.
-            return await cls.locate(backend, repo), None
+            work_dir = await resolve_sandbox_work_dir(backend)
+            return cls(backend, await resolve_checkout_dir(backend, work_dir, repo)), None
         remember_work_dir(backend, work_dir)
         status, _, shell_dir = found.partition(":")
         exit_code = int(status) if status.isdigit() else None
         repo_dir = search.found(shell_dir, exit_code)
         checkout = cls(backend, repo_dir)
+        if not read_pins:
+            return checkout, None
         # The refs were read in the directory the shell picked; trust them only if it is this one.
         if repo_dir != (shell_dir if exit_code == 0 and shell_dir else search.repo_dir):
             return checkout, None
@@ -175,7 +186,9 @@ class PinnedCheckout:
             return None
         return lines[0], lines[1]
 
-    async def pin(self, *, full_name: str, pr_number: int, head_sha: str) -> bool:
+    async def pin(
+        self, *, full_name: str, pr_number: int, head_sha: str, against: str | None = None
+    ) -> bool:
         """Fetch and pin the PR's head and its merge base, cloning the repository if it is missing.
 
         The merge base is GitHub's, against the base branch as it is now, so a
@@ -185,7 +198,7 @@ class PinnedCheckout:
         owner, _, repo = full_name.partition("/")
         try:
             async with PullRequestClient.as_app(owner, repo, pr_number) as pull:
-                merge_base_sha = await pull.merge_base(head_sha)
+                merge_base_sha = await pull.merge_base(head_sha, against=against)
         except httpx2.HTTPStatusError as exc:
             error = exc if isinstance(exc, GitHubError) else GitHubError(exc.response)
             if error.rate_limited:

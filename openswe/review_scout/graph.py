@@ -146,11 +146,14 @@ class PrepareReviewScoutRunMiddleware(BasePrepareRunMiddleware):
                     extra={"pr_number": cfg.pr_number, "prep_attempt": attempt + 1},
                     exc_info=True,
                 )
+            # Each retry needs a fresh snapshot, even if the previous head check succeeded.
+            against = None
             try:
                 async with PullRequestClient.as_app(
                     cfg.repo.owner, cfg.repo.name, cfg.pr_number
                 ) as pull:
-                    if await pull.head_sha() != cfg.head_sha:
+                    head, against = await pull.checkout_refs()
+                    if head != cfg.head_sha:
                         logger.info(
                             "Review scout head is stale; nothing to plan",
                             extra={"pr_number": cfg.pr_number, "scout_head_sha": cfg.head_sha},
@@ -174,6 +177,7 @@ class PrepareReviewScoutRunMiddleware(BasePrepareRunMiddleware):
                 full_name=cfg.repo.full_name,
                 pr_number=cfg.pr_number,
                 head_sha=cfg.head_sha,
+                against=against,
             )
         except CheckoutRateLimited as exc:
             # Robin's installation is out of GitHub quota; failing would only lose this head.

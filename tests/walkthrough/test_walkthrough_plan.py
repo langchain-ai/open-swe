@@ -566,10 +566,10 @@ async def test_locating_a_checkout_reads_its_pins_in_one_command(
     elif state == "missing":
         assert isinstance(found[1], str) and "Repository not found" in found[1]
     if state == "unwritable":
-        assert len(after.commands) > len(before.commands)
+        assert len(after.commands) > 1
     else:
-        # A fresh backend probes the work dir, finds the checkout, then reads its pins.
-        assert len(before.commands) == 3
+        # The scout locates the checkout in one command before it pins anything.
+        assert len(before.commands) == 2
         assert len(after.commands) == 1
 
 

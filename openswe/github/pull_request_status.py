@@ -1173,11 +1173,17 @@ class PullRequestClient:
         await self.repo.patch(f"pulls/{self.number}", {"body": body})
 
     async def head_sha(self) -> str:
-        head = (await self.pull()).get("head")
+        head_sha, _ = await self.checkout_refs()
+        return head_sha
+
+    async def checkout_refs(self) -> tuple[str, str | None]:
+        """Read the head and its comparison target from the same pull request."""
+        pull = await self.pull()
+        head = pull.get("head")
         sha = head.get("sha") if isinstance(head, dict) else None
         if not isinstance(sha, str) or not sha:
             raise ValueError("GitHub answered the pull request without a head commit")
-        return sha
+        return sha, self._comparison_base(pull)
 
     async def ci(self, *, fresh: bool = False) -> PullRequestCI:
         """The pull's state, branches and head commit CI, in one GraphQL query when they fit.
@@ -1239,18 +1245,23 @@ class PullRequestClient:
             queue_removal=removals[-1] if removals else None,
         )
 
-    async def merge_base(self, head_sha: str) -> str:
-        """Where ``head_sha`` meets the base branch: as it is now while the pull is open.
+    @staticmethod
+    def _comparison_base(pull: Mapping[str, object]) -> str | None:
+        """The branch to compare against while open, or the last base commit when closed.
 
         An open pull's ``base.sha`` can predate ``head_sha``: read right after a push
         that merged the base branch in, it still names the older base. A closed pull's
         base branch may already contain ``head_sha``, so its last ``base.sha`` is used.
         """
-        pull = await self.pull()
         base = pull.get("base")
         ref, sha = (base.get("ref"), base.get("sha")) if isinstance(base, dict) else (None, None)
         against = ref if pull.get("state") == "open" else sha
-        if not isinstance(against, str) or not against:
+        return against if isinstance(against, str) and against else None
+
+    async def merge_base(self, head_sha: str, *, against: str | None = None) -> str:
+        """Compare with the target from the head check, fetching it if missing."""
+        against = against or self._comparison_base(await self.pull())
+        if not against:
             raise ValueError("GitHub answered the pull request without its base")
         return await self.repo.merge_base(against, head_sha)
 

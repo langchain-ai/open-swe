@@ -49,8 +49,17 @@ async def test_scout_preparation_retries_and_checks_head_without_a_pinned_checko
         ]
     )
     monkeypatch.setattr(graph, "prepare_review_repo_or_raise", prepare)
-    pull = MagicMock()
-    pull.head_sha = AsyncMock(side_effect=heads)
+    repo = MagicMock(
+        get=AsyncMock(
+            side_effect=[
+                {"head": {"sha": head}, "base": {"ref": "main"}, "state": "open"}
+                if isinstance(head, str)
+                else head
+                for head in heads
+            ]
+        )
+    )
+    pull = graph.PullRequestClient(repo, 7)
     client = MagicMock()
     client.__aenter__ = AsyncMock(return_value=pull)
     client.__aexit__ = AsyncMock(return_value=False)
@@ -108,6 +117,7 @@ async def test_scout_preparation_retries_and_checks_head_without_a_pinned_checko
         if expected == "advanced":
             install.assert_not_awaited()
             assert stored.head_sha == "new"
+    assert repo.get.await_count == len(heads)
     assert prepare.await_count == (1 if expected == "advanced" else len(heads))
     assert sleep.await_args_list == (
         [] if len(heads) == 1 or expected == "advanced" else [((3,), {})]
@@ -182,10 +192,17 @@ async def test_rate_limited_merge_base_delays_the_scout_and_other_refusals_fail_
         json={"message": message},
         request=httpx2.Request("GET", "https://api.github.com/repos/acme/widgets/compare/a...b"),
     )
-    pull = MagicMock(
-        head_sha=AsyncMock(return_value="head"),
+    repo = MagicMock(
+        get=AsyncMock(
+            return_value={
+                "head": {"sha": "head"},
+                "state": "open",
+                "base": {"ref": "main", "sha": "old"},
+            }
+        ),
         merge_base=AsyncMock(side_effect=GitHubError(response)),
     )
+    pull = graph.PullRequestClient(repo, 7)
     client = MagicMock()
     client.__aenter__ = AsyncMock(return_value=pull)
     client.__aexit__ = AsyncMock(return_value=False)
@@ -228,6 +245,9 @@ async def test_rate_limited_merge_base_delays_the_scout_and_other_refusals_fail_
         assert kwargs["key"] == f"{kind}:acme/widgets#7@head"
         delay = kwargs["due_at"] - before
         assert timedelta(seconds=wait - 2) <= delay <= timedelta(seconds=wait + 2)
+    # The head check also supplies the branch to compare, even when the compare fails.
+    repo.get.assert_awaited_once_with("pulls/7")
+    repo.merge_base.assert_awaited_once_with("main", "head")
     workspace.assert_not_awaited()
 
 
@@ -268,7 +288,7 @@ async def test_a_scout_that_gets_past_the_limit_cancels_the_queued_retry(
     monkeypatch.setattr(graph, "_ensure_scout_sandbox", AsyncMock())
     monkeypatch.setattr(graph.PinnedCheckout, "locate", AsyncMock(return_value=checkout))
     monkeypatch.setattr(graph, "prepare_review_repo_or_raise", AsyncMock())
-    pull = MagicMock(head_sha=AsyncMock(return_value="head"))
+    pull = MagicMock(checkout_refs=AsyncMock(return_value=("head", "main")))
     client = MagicMock()
     client.__aenter__ = AsyncMock(return_value=pull)
     client.__aexit__ = AsyncMock(return_value=False)
