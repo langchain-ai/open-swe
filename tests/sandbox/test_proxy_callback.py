@@ -42,6 +42,7 @@ from openswe.sandboxes.proxy_callback import SandboxProxyCallback
 from openswe.sandboxes.proxy_callback_routes import ProxyCallbackAnswer, ProxyCallbackDenial, router
 from openswe.sandboxes.tool_access import PROXY_CALLBACK_PATH, SANDBOX_FEDERATED_RULES_KEY
 from openswe.threads import index
+from openswe.users.models import User, UserIdentity
 from tests.conftest import LangSmithUsers
 
 pytestmark = pytest.mark.usefixtures("registry_db")
@@ -50,6 +51,7 @@ _URL = "https://robin.invalid/dashboard/api/sandbox-proxy-callback"
 _ISSUER = "https://api.smith.langchain.com"
 _TENANT = str(uuid.uuid4())
 _BOX_ID = str(uuid.uuid4())
+_OTHER_BOX_ID = str(uuid.uuid4())
 _KID = "sandbox-callback-key"
 
 
@@ -79,9 +81,18 @@ class _Signer:
 
 
 def _body(
-    host: str = "github.com", *, tenant_id: str = _TENANT, path: str | None = None, port: int = 443
+    host: str = "github.com",
+    *,
+    tenant_id: str = _TENANT,
+    sandbox_id: str = _BOX_ID,
+    path: str | None = None,
+    port: int = 443,
 ) -> bytes:
-    identity = {"tenant_id": tenant_id, "sandbox_id": _BOX_ID, "organization_id": str(uuid.uuid4())}
+    identity = {
+        "tenant_id": tenant_id,
+        "sandbox_id": sandbox_id,
+        "organization_id": str(uuid.uuid4()),
+    }
     payload: dict[str, object] = {"host": host, "port": port, "identity": identity}
     if path is not None:
         payload["request"] = {
@@ -98,7 +109,7 @@ def _body(
 @pytest.fixture
 def signer(monkeypatch: pytest.MonkeyPatch) -> _Signer:
     """A deployment whose public origin LangSmith calls back, in workspace ``_TENANT``, whose
-    sandbox ``_BOX_ID`` is named ``box-1``."""
+    sandboxes ``_BOX_ID`` and ``_OTHER_BOX_ID`` are named ``box-1`` and ``box-2``."""
     signer = _Signer()
 
     def jwks(request: httpx2.Request) -> httpx2.Response:
@@ -122,7 +133,7 @@ def signer(monkeypatch: pytest.MonkeyPatch) -> _Signer:
     monkeypatch.setattr(
         SandboxProxyCallback,
         "sandbox_name",
-        AsyncMock(side_effect=lambda sandbox_id: "box-1" if sandbox_id == _BOX_ID else None),
+        AsyncMock(side_effect={_BOX_ID: "box-1", _OTHER_BOX_ID: "box-2"}.get),
     )
     return signer
 
@@ -326,14 +337,17 @@ async def test_a_personal_automation_keeps_robins_scoped_app_token(
     signer: _Signer,
     minted: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
-    langsmith_users: LangSmithUsers,
 ) -> None:
     """A personal automation is private to its creator but runs on what others write (an
     issue's author, a commenter), so its sandbox keeps Robin's app token, narrowed to the
     repository its trigger recorded, and never gets its creator's own."""
     own = AsyncMock(return_value="ghu_creator")
     monkeypatch.setattr(proxy_callback, "own_github_token", own)
-    creator = langsmith_users.add("octocat")
+    async with postgres.session() as session:
+        creator = User(
+            identities=[UserIdentity(provider="github", external_id="1", login="octocat")]
+        )
+        session.add(creator)
     await _thread(
         "box-1",
         owner_type="user",
@@ -553,6 +567,127 @@ async def test_a_call_metering_cannot_count_goes_through(
     monkeypatch.setattr(SandboxGitHubBudget, "admit", AsyncMock(side_effect=RuntimeError("down")))
 
     assert await _call(signer) == 200
+
+
+_APP_TOKEN = {"Authorization": "Bearer scoped-token"}
+
+
+async def _api(signer: _Signer, sandbox_id: str = _BOX_ID) -> dict[str, str]:
+    """What an API call from ``sandbox_id`` is answered with, asked about as the proxy asks
+    about every one while they are metered."""
+    body = _body("api.github.com", sandbox_id=sandbox_id, path="/repos/acme/api/pulls")
+    return (await SandboxProxyCallback.answer(body, signer.sign(body))).headers
+
+
+@pytest.mark.parametrize("change", ["moved", "unlinked"])
+async def test_the_next_metered_callback_sees_revocation(
+    signer: _Signer,
+    minted: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    _budget(monkeypatch, "observe")
+    async with postgres.session() as session:
+        owner = User(identities=[UserIdentity(provider="github", external_id="1", login="octocat")])
+        session.add(owner)
+    thread_id = await _thread(
+        "box-1",
+        owner_type="user",
+        owner_user_id=str(owner.id),
+        github_token_repositories=["acme/api"],
+    )
+    assert await _api(signer) == _APP_TOKEN
+
+    if change == "moved":
+        await index.update(thread_id, {"sandbox_id": "box-2"})
+        assert await _call(signer) == 403
+    else:
+        async with postgres.session() as session:
+            current = await User.get(owner.id, session=session)
+            assert current is not None
+            current.identities.clear()
+        assert await _api(signer) == {}
+    assert (await SandboxGitHubCalls.window(thread_id)).total == 1
+
+
+@pytest.mark.parametrize("refused", ["unbound", "no-github", "private"])
+async def test_the_next_metered_callback_sees_an_access_grant(
+    signer: _Signer,
+    minted: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    refused: str,
+) -> None:
+    _budget(monkeypatch, "observe")
+    monkeypatch.setattr(proxy_callback, "own_github_token", AsyncMock(return_value="ghu_own"))
+    owner = User()
+    if refused != "no-github":
+        owner.identities.append(UserIdentity(provider="github", external_id="1", login="octocat"))
+    async with postgres.session() as session:
+        session.add(owner)
+    metadata: dict[str, object] = {
+        "owner_type": "user",
+        "owner_user_id": str(owner.id),
+        "github_token_repositories": ["acme/api"],
+    }
+    if refused == "unbound":
+        assert await _call(signer) == 403
+        await _thread("box-1", **metadata)
+    elif refused == "no-github":
+        await _thread("box-1", **metadata)
+        assert await _api(signer) == {}
+        async with postgres.session() as session:
+            current = await User.get(owner.id, session=session)
+            assert current is not None
+            current.identities.append(
+                UserIdentity(provider="github", external_id="1", login="octocat")
+            )
+    else:
+        thread_id = await _thread("box-1", **{**metadata, "visibility": "private"})
+        assert await _api(signer) == {"Authorization": "Bearer ghu_own"}
+        await index.update(thread_id, {"visibility": "public"})
+
+    assert await _api(signer) == _APP_TOKEN
+
+
+async def test_metered_callbacks_use_only_their_bound_thread(
+    signer: _Signer,
+    minted: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _budget(monkeypatch, "observe")
+    alice = User(identities=[UserIdentity(provider="github", external_id="1", login="alice")])
+    bob = User(identities=[UserIdentity(provider="github", external_id="2", login="bob")])
+    async with postgres.session() as session:
+        session.add_all([alice, bob])
+    await _thread("box-1", task_id=str(uuid.uuid4()), github_token_repositories=["acme/worker"])
+    api = await _thread(
+        "box-1",
+        owner_type="user",
+        owner_user_id=str(alice.id),
+        github_token_repositories=["acme/api"],
+    )
+    web = await _thread(
+        "box-2",
+        owner_type="user",
+        owner_user_id=str(bob.id),
+        github_token_repositories=["acme/web"],
+    )
+
+    async def reached(sandbox_id: str) -> list[str]:
+        """The repositories the token an API call from ``sandbox_id`` gets is minted for."""
+        minted.reset_mock()
+        await _api(signer, sandbox_id)
+        return [repo for mint in minted.await_args_list for repo in mint.kwargs["repositories"]]
+
+    assert await reached(_BOX_ID) == ["acme/api"]
+    assert await reached(_OTHER_BOX_ID) == ["acme/web"]
+    assert (await SandboxGitHubCalls.window(api)).total == 1
+    assert (await SandboxGitHubCalls.window(web)).total == 1
+
+    elsewhere = _body("api.github.com", tenant_id=str(uuid.uuid4()), path="/repos/acme/api/pulls")
+    with pytest.raises(HTTPException) as refused:
+        await SandboxProxyCallback.answer(elsewhere, signer.sign(elsewhere))
+    assert refused.value.status_code == 403
 
 
 async def test_window_keeps_a_minute_until_its_last_call_is_an_hour_old() -> None:

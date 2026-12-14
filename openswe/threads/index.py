@@ -126,6 +126,41 @@ class IndexedThread(BaseModel):
     def from_row(cls, row: RowMapping) -> Self:
         return cls.model_validate(dict(row))
 
+    @classmethod
+    async def sandbox_caller(cls, sandbox_id: str, *, limit: int) -> tuple[Self, bool] | None:
+        """Read the first non-worker binding and its pinned owner's GitHub link together."""
+        async with reads() as conn:
+            row = (
+                (
+                    await conn.execute(
+                        text(f"""
+                        WITH bound AS (
+                            SELECT {_COLUMNS} FROM thread_index
+                            WHERE metadata @> CAST(:filter AS jsonb)
+                            ORDER BY created_at, thread_id
+                            LIMIT :limit
+                        )
+                        SELECT {_COLUMNS}, coalesce((
+                            SELECT login <> '' FROM user_identity
+                            WHERE user_id = CAST(bound.metadata->>'owner_user_id' AS uuid)
+                              AND provider = 'github'
+                            ORDER BY external_id
+                            LIMIT 1
+                        ), false) AS owner_has_github
+                        FROM bound
+                        WHERE metadata->>'task_id' IS NULL
+                          AND (SELECT count(*) FROM bound) < :limit
+                        ORDER BY created_at, thread_id
+                        LIMIT 1
+                    """),
+                        {"filter": json.dumps({"sandbox_id": sandbox_id}), "limit": limit},
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+        return (cls.from_row(row), bool(row["owner_has_github"])) if row else None
+
     @property
     def latest_run_live(self) -> bool:
         """Whether the latest run recorded in its metadata is still pending or running."""

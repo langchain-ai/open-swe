@@ -24,7 +24,7 @@ import logging
 import time
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
 from typing import ClassVar, Final, NoReturn, Self
 from urllib.parse import quote, urlsplit
@@ -47,7 +47,7 @@ from openswe.connections.tokens import ConnectionTokens
 from openswe.dashboard.langsmith_oauth import langsmith_issuer
 from openswe.github.sandbox_budget import METERED_HOST, ProxiedCall, SandboxGitHubBudget
 from openswe.sandboxes.cloud_identity import federated_cloud
-from openswe.sandboxes.lifecycle import SandboxCredentialPolicy
+from openswe.sandboxes.lifecycle import SandboxCredentialPolicy, SandboxGitHubScope
 from openswe.sandboxes.personal_access import (
     own_github_token,
     personal_thread,
@@ -65,7 +65,7 @@ from openswe.sandboxes.tool_access import (
     tools_base_url,
 )
 from openswe.tasks.schemas import ThreadMetadata
-from openswe.threads.index import ThreadSearch
+from openswe.threads.index import IndexedThread, ThreadSearch
 from openswe.threads.store import THREADS
 from openswe.utils.dashboard_links import sandbox_api_base_url
 from openswe.utils.langsmith import resolve_tenant_id
@@ -259,9 +259,12 @@ class SandboxProxyCallback:
         if url is None:
             raise HTTPException(404, "This backend has no proxy callback")
         callback = await cls._verified(body, signature, url)
-        sandbox = await CallingSandbox.of(callback.identity)
-        if callback.request is not None:
-            await sandbox.meter(callback.host, callback.request)
+        metered_request = (
+            callback.request if callback.host.lower().rstrip(".") == METERED_HOST else None
+        )
+        sandbox = await CallingSandbox.of(callback.identity, metered=metered_request is not None)
+        if metered_request is not None:
+            await sandbox.meter(metered_request)
         return await sandbox.headers_for(callback.host, port=callback.port)
 
     @staticmethod
@@ -347,9 +350,12 @@ class CallingSandbox:
     name: str
     thread_id: str
     metadata: Mapping[str, JsonValue]
+    # What Robin's app token may reach for the thread, where it is already worked out
+    # for a metered callback, so that counting a call and answering it share one lookup.
+    scope: SandboxGitHubScope | None = None
 
     @classmethod
-    async def of(cls, identity: SandboxCallbackIdentity) -> Self:
+    async def of(cls, identity: SandboxCallbackIdentity, *, metered: bool = False) -> Self:
         """The sandbox ``identity`` names; raises ``HTTPException`` (403) for one of another
         workspace, or one that no thread is bound to."""
         tenant_id = await resolve_tenant_id()
@@ -358,21 +364,34 @@ class CallingSandbox:
         name = await SandboxProxyCallback.sandbox_name(identity.sandbox_id)
         if name is None:
             cls._refuse("The backend cannot see the sandbox", identity)
-        bound = await THREADS.search(
-            ThreadSearch(
-                metadata={"sandbox_id": name},
-                sort_by="created_at",
-                sort_order="asc",
-                limit=_BOUND_SCAN,
+        owner_has_github = None
+        if metered:
+            binding = await IndexedThread.sandbox_caller(name, limit=_BOUND_SCAN)
+            if binding is None:
+                cls._refuse("No thread is bound to the sandbox", identity)
+            owner, owner_has_github = binding
+        else:
+            bound = await THREADS.search(
+                ThreadSearch(
+                    metadata={"sandbox_id": name},
+                    sort_by="created_at",
+                    sort_order="asc",
+                    limit=_BOUND_SCAN,
+                )
             )
-        )
-        owners = [thread for thread in bound if thread.metadata.get("task_id") is None]
-        if len(bound) >= _BOUND_SCAN or not owners:
-            cls._refuse("No thread is bound to the sandbox", identity)
-        owner = owners[0]
+            owners = [thread for thread in bound if thread.metadata.get("task_id") is None]
+            if len(bound) >= _BOUND_SCAN or not owners:
+                cls._refuse("No thread is bound to the sandbox", identity)
+            owner = owners[0]
         if owner.metadata.get("sandbox_owner") == "external":
             cls._refuse("An external sandbox keeps its own proxy config", identity)
-        return cls(name=name, thread_id=owner.thread_id, metadata=owner.metadata)
+        sandbox = cls(name=name, thread_id=owner.thread_id, metadata=owner.metadata)
+        if not metered or personal_thread(owner.metadata):
+            return sandbox
+        scope = await SandboxGitHubScope.of(
+            owner.thread_id, owner.metadata, owner_has_github=owner_has_github
+        )
+        return replace(sandbox, scope=scope)
 
     @staticmethod
     def _refuse(reason: str, identity: SandboxCallbackIdentity) -> NoReturn:
@@ -386,19 +405,24 @@ class CallingSandbox:
         )
         raise HTTPException(403, reason)
 
-    async def meter(self, host: str, request: SandboxCallbackRequest) -> None:
+    async def github_scope(self) -> SandboxGitHubScope:
+        """What Robin's app token may reach for the thread, worked out now unless it
+        already is."""
+        if self.scope is not None:
+            return self.scope
+        return await SandboxGitHubScope.of(self.thread_id, self.metadata)
+
+    async def meter(self, request: SandboxCallbackRequest) -> None:
         """Count a GitHub API call this sandbox's thread makes with its token; raises
         ``ProxyCallbackDenial`` (429, with ``Retry-After``) when the budget refuses it, which
         the proxy answers the sandbox's request with.
         It runs before the token is resolved, which can itself spend quota, so a refused call
         spends none. A call metering cannot count goes through. A private thread's calls
         spend its owner's own GitHub quota, not Robin's app's, so none of them is counted."""
-        if host.lower().rstrip(".") != METERED_HOST or personal_thread(self.metadata):
+        if personal_thread(self.metadata):
             return
         budget = await SandboxGitHubBudget.configured()
-        if budget.mode == "off" or not await SandboxCredentialPolicy.reaches_github(
-            self.thread_id, self.metadata
-        ):
+        if budget.mode == "off" or not await (await self.github_scope()).reaches():
             return
         try:
             refusal = await budget.admit(
@@ -443,7 +467,7 @@ class CallingSandbox:
             return await self.connection_headers(host)
         if personal_thread(self.metadata):
             return await self.personal_github(rule)
-        access = await SandboxCredentialPolicy.proxy_token(self.thread_id, self.metadata)
+        access = await (await self.github_scope()).token()
         if not access.token:
             return ProxyCallbackAnswer()
         return ProxyCallbackAnswer(
