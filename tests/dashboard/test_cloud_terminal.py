@@ -1,16 +1,20 @@
 import asyncio
+import importlib
+import shlex
 import threading
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from fastapi import FastAPI, HTTPException, Response, WebSocket
+from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.testclient import TestClient
 from langsmith.sandbox import AsyncSandbox, OutputChunk, SandboxOperationError
 
 from openswe.dashboard import oauth
+from openswe.sandboxes.providers import langsmith
 from openswe.threads import terminal
 
 
@@ -315,3 +319,105 @@ def test_cloud_terminal_keeps_the_shell_when_the_websocket_closes(monkeypatch) -
     assert not shell_handle.killed
     assert sandbox.runs[-1]["kill_on_disconnect"] is False
     client.aclose.assert_awaited_once()
+
+
+@pytest.mark.parametrize("command", [None, "printf '\\nquoted text\\n'"])
+def test_command_terminal_starts_only_after_a_command_frame(
+    monkeypatch, command: str | None
+) -> None:
+    monkeypatch.setenv("DASHBOARD_JWT_SECRET", "test-secret-with-at-least-32-bytes")
+    slots = asyncio.Semaphore(1)
+    monkeypatch.setattr(terminal, "_CLOUD_TERMINAL_SLOTS", slots)
+    ticket = oauth.issue_terminal_ticket(login="alice", email=None, thread_id="thread-1")
+    monkeypatch.setattr(
+        terminal, "get_dashboard_terminal_sandbox", AsyncMock(return_value=("sandbox-1", "repo"))
+    )
+
+    class Handle:
+        async def __aiter__(self):
+            yield OutputChunk(stream="stdout", data="output\r\n", offset=0)
+
+        @property
+        async def result(self):
+            return SimpleNamespace(exit_code=7)
+
+        async def kill(self):
+            pass
+
+    sandbox = SimpleNamespace(run=AsyncMock(side_effect=[SimpleNamespace(success=True), Handle()]))
+    client = SimpleNamespace(aclose=AsyncMock())
+    connect = AsyncMock(return_value=(client, sandbox))
+    monkeypatch.setattr(langsmith, "connect_async_langsmith_sandbox", connect)
+    app = FastAPI()
+    app.include_router(terminal.router, prefix="/dashboard/api")
+
+    with TestClient(app).websocket_connect(
+        "/dashboard/api/threads/thread-1/terminal?mode=command&session=ignored&offset=10",
+        subprotocols=["open-swe-terminal", ticket],
+    ) as websocket:
+        assert websocket.receive_json() == {"type": "ready"}
+        assert slots.locked()
+        connect.assert_not_called()
+        if command is None:
+            websocket.send_json({"type": "command", "command": "echo first\necho second"})
+            with pytest.raises(WebSocketDisconnect) as exc_info:
+                websocket.receive_json()
+            assert exc_info.value.code == 1008
+            connect.assert_not_called()
+        else:
+            websocket.send_json({"type": "command", "command": command})
+            assert websocket.receive_json() == {"type": "attached", "offset": 0}
+            assert websocket.receive_json() == {"type": "output", "data": "output\r\n", "offset": 8}
+            assert websocket.receive_json() == {"type": "exit", "exitCode": 7}
+            assert sandbox.run.await_count == 2
+            executed = sandbox.run.await_args
+            assert shlex.split(executed.args[0])[-3:] == ["/bin/bash", "-lc", command]
+            assert executed.kwargs["cwd"] == "/workspace/repo"
+            assert executed.kwargs["pty"] is True
+            assert executed.kwargs["kill_on_disconnect"] is True
+            assert executed.kwargs["command_id"] is None
+
+    assert not slots.locked()
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+async def test_slack_terminal_handoff_links_only_to_the_authorized_request(monkeypatch, allowed):
+    tool = importlib.import_module("openswe.tools.request_terminal_command")
+    monkeypatch.setattr(
+        tool.RunConfig,
+        "from_runtime",
+        lambda: SimpleNamespace(
+            thread_id="thread-1", source="slack", user_email=None, unattended=False
+        ),
+    )
+    monkeypatch.setattr(
+        tool.RunAuth,
+        "from_config",
+        lambda: SimpleNamespace(person=SimpleNamespace(subject="alice")),
+    )
+    monkeypatch.setattr(
+        tool, "dashboard_thread_url", lambda _: "https://robin.example/agents/thread-1"
+    )
+    get_sandbox = AsyncMock(return_value=("sandbox-1", None))
+    if not allowed:
+        get_sandbox.side_effect = HTTPException(404, "not found")
+    monkeypatch.setattr(tool, "get_dashboard_terminal_sandbox", get_sandbox)
+    send = AsyncMock(return_value={"success": True})
+    monkeypatch.setattr(tool, "send_slack_reply", send)
+
+    result = await tool.request_terminal_command(
+        "example-cli login", "Complete the interactive login", {"reply_surface": "slack"}, "call+1"
+    )
+
+    get_sandbox.assert_awaited_once_with("thread-1", "alice", email=None)
+    assert result["success"] is allowed
+    if not allowed:
+        send.assert_not_awaited()
+        return
+    assert result["request_id"] == "call+1"
+    message, response_type = send.call_args.args
+    url = urlsplit(message.split("(", 1)[1].split(")", 1)[0])
+    assert response_type == "final"
+    assert url.path == "/agents/thread-1"
+    assert parse_qs(url.query) == {"terminal": ["call+1"]}
+    assert "example-cli" not in message

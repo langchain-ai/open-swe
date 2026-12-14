@@ -1190,3 +1190,21 @@ async def test_a_run_with_anything_new_for_the_agent_goes_ahead(
 
     assert planned.jump_to is None
     assert planned.call is not None
+
+
+@pytest.mark.parametrize("success", [True, False])
+async def test_terminal_request_yields_until_a_followup(
+    monkeypatch: pytest.MonkeyPatch, success: bool
+) -> None:
+    tool = "request_terminal_command"
+    rules = LoopRules(reply=_REPLY.model_copy(update={"wait_for_followup": [tool]}))
+    backend, _ = _backend(monkeypatch, {}, rules)
+    loop = RunLoop(backend)
+    history = [
+        HumanMessage("Can you help with the interactive setup?"),
+        AIMessage("", tool_calls=[{"id": "command-1", "name": tool, "args": {}}]),
+        ToolMessage(json.dumps({"success": success}), tool_call_id="command-1"),
+    ]
+    assert ((await loop.before_model(_state(*history))).jump_to == "end") is success
+    followup = HumanMessage("The setup command exited with code 0.")
+    assert (await loop.before_model(_state(*history, followup))).jump_to != "end"

@@ -282,6 +282,8 @@ class ReplyRules(Nudging):
     surface: Literal["slack", "web"] = "web"
     # Other tools whose successful call answers the person.
     replies: list[str] = []
+    # Tools whose successful call hands control to the person until a new turn.
+    wait_for_followup: list[str] = []
     wakeups: dict[str, str | None] = {}
     # Whom ``nudges`` are sent as.
     nudge_sender: str = ""

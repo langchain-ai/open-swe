@@ -3,12 +3,12 @@
   "headroom_chars": 200,
   "scenarios": {
     "non_admin": {
-      "total": 90642,
+      "total": 91322,
       "groups": {
         "system": 53278,
         "context": 9044,
         "code_tools": 20407,
-        "native_tools": 7913
+        "native_tools": 8593
       },
       "sections": {
         "system": {
@@ -117,6 +117,7 @@
           "connect_managed_tools": 1285,
           "control_worker": 959,
           "message_task_thread": 1335,
+          "request_terminal_command": 680,
           "slack_no_reply_needed": 999,
           "slack_reply": 2297,
           "switch_to_performance_model": 1038
@@ -124,12 +125,12 @@
       }
     },
     "admin": {
-      "total": 99746,
+      "total": 100426,
       "groups": {
         "system": 56660,
         "context": 9044,
         "code_tools": 26129,
-        "native_tools": 7913
+        "native_tools": 8593
       },
       "sections": {
         "system": {
@@ -267,6 +268,7 @@
           "connect_managed_tools": 1285,
           "control_worker": 959,
           "message_task_thread": 1335,
+          "request_terminal_command": 680,
           "slack_no_reply_needed": 999,
           "slack_reply": 2297,
           "switch_to_performance_model": 1038

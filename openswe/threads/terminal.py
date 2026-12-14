@@ -7,11 +7,12 @@ import logging
 import posixpath
 import shlex
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, Literal, Self
 from urllib.parse import quote, urlsplit, urlunsplit
 
 from fastapi import APIRouter, HTTPException, Response, WebSocket, WebSocketDisconnect
 from langsmith.sandbox import AsyncCommandHandle, AsyncSandbox, SandboxOperationError
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from openswe.audit_logs.middleware import audit_endpoint
 from openswe.dashboard.deps import SESSION_DEP
@@ -25,6 +26,7 @@ router = APIRouter(tags=["threads"])
 
 _CLOUD_TERMINAL_SLOTS = asyncio.Semaphore(20)
 _CLOUD_TERMINAL_SUBPROTOCOL = "open-swe-terminal"
+TERMINAL_COMMAND_LIMIT = 4096
 # The browser renderer is xterm-compatible with 24-bit color, so the shell is told so
 # instead of inheriting the PTY's `linux` default. `force_color_prompt` is the switch
 # Debian's stock .bashrc reads before giving up on a color prompt for anything but
@@ -35,6 +37,35 @@ _CLOUD_TERMINAL_SHELL = (
     ' PROMPT_COMMAND="history -a; history -n${PROMPT_COMMAND:+; $PROMPT_COMMAND}";'
     " exec ${SHELL:-/bin/bash} -l"
 )
+
+
+class TerminalCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    type: Literal["command"]
+    command: str = Field(min_length=1, max_length=TERMINAL_COMMAND_LIMIT)
+
+    @field_validator("command")
+    @classmethod
+    def visible_single_line(cls, value: str) -> str:
+        if not value.strip() or not value.isprintable():
+            raise ValueError("Command must be a single printable line")
+        return value
+
+    @classmethod
+    async def receive(cls, websocket: WebSocket) -> Self:
+        async with asyncio.timeout(30):
+            message = await websocket.receive()
+        if message["type"] == "websocket.disconnect":
+            raise WebSocketDisconnect(message.get("code", 1000))
+        data = message.get("text")
+        if not isinstance(data, str) or len(data) > 8 * TERMINAL_COMMAND_LIMIT:
+            raise ValueError("Expected a bounded text command frame")
+        return cls.model_validate_json(data)
+
+    @property
+    def shell(self) -> str:
+        return f"TERM=xterm-256color COLORTERM=truecolor exec /bin/bash -lc {shlex.quote(self.command)}"
 
 
 def _cloud_terminal_websocket_url(thread_id: str) -> str:
@@ -104,10 +135,18 @@ class _TerminalShell:
     # past its output. The shell is then started, or replayed from its start.
     _RESTARTABLE = frozenset({"CommandNotFound", "SessionExpired", "InvalidOffset"})
 
-    def __init__(self, sandbox: AsyncSandbox, cwd: str, command_id: str | None) -> None:
+    def __init__(
+        self,
+        sandbox: AsyncSandbox,
+        cwd: str,
+        command_id: str | None,
+        *,
+        command: TerminalCommand | None = None,
+    ) -> None:
         self.sandbox = sandbox
         self.cwd = cwd
         self.command_id = command_id
+        self.command = command
         self.handle: AsyncCommandHandle | None = None
         # Set while `handle` is the shell's live stream; input and resizes wait for it.
         self.attached = asyncio.Event()
@@ -147,6 +186,8 @@ class _TerminalShell:
         return posixpath.join(self._PID_DIR, f"{self.command_id}.pid")
 
     def _command(self) -> str:
+        if self.command is not None:
+            return self.command.shell
         if self.command_id is None:
             return _CLOUD_TERMINAL_SHELL
         # A reattached handle has no pid, so the shell records its own for resizing.
@@ -286,21 +327,42 @@ async def _cloud_terminal(websocket: WebSocket, thread_id: str, session: dict[st
 
     await websocket.accept(subprotocol=_CLOUD_TERMINAL_SUBPROTOCOL)
     client = shell = None
+    # Pending command handshakes count toward the same limit as running terminals.
     try:
         await asyncio.wait_for(_CLOUD_TERMINAL_SLOTS.acquire(), timeout=0.01)
     except TimeoutError:
         await websocket.close(code=1013, reason="Cloud terminal capacity reached")
         return
     try:
+        command = None
+        command_mode = websocket.query_params.get("mode") == "command"
+        if command_mode:
+            # Do not start a sandbox process before receiving the command frame.
+            try:
+                await websocket.send_json({"type": "ready"})
+                command = await TerminalCommand.receive(websocket)
+            except WebSocketDisconnect:
+                logger.debug("Terminal closed before a command was submitted")
+                return
+            except (TimeoutError, ValueError) as exc:
+                logger.debug(
+                    "Terminal command not accepted", extra={"error_type": type(exc).__name__}
+                )
+                await websocket.close(code=1008, reason="Expected a single terminal command")
+                return
+
         from openswe.sandboxes.providers.langsmith import connect_async_langsmith_sandbox
 
-        session_key, offset = _TerminalShell.requested(websocket)
+        session_key, offset = (None, None) if command_mode else _TerminalShell.requested(websocket)
         client, sandbox = await connect_async_langsmith_sandbox(sandbox_id)
         cwd = posixpath.join("/workspace", repo_name) if repo_name else "/workspace"
         if not (await sandbox.run(f"test -d {shlex.quote(cwd)}")).success:
             cwd = "/workspace"
         shell = _TerminalShell(
-            sandbox, cwd, _TerminalShell.command_id_for(thread_id, session["sub"], session_key)
+            sandbox,
+            cwd,
+            _TerminalShell.command_id_for(thread_id, session["sub"], session_key),
+            command=command,
         )
 
         async def output() -> None:
@@ -334,14 +396,18 @@ async def _cloud_terminal(websocket: WebSocket, thread_id: str, session: dict[st
 
         output_task = asyncio.create_task(output())
         input_task = asyncio.create_task(input_())
-        done, pending = await asyncio.wait(
-            {output_task, input_task}, return_when=asyncio.FIRST_COMPLETED
-        )
-        for task in pending:
-            task.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
-        for task in done:
-            task.result()
+        tasks = {output_task, input_task}
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
+            if command_mode and output_task in done:
+                await websocket.close()
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
     except WebSocketDisconnect:
         pass
     except _TerminalHistoryLost:

@@ -58,6 +58,7 @@ _TOOL_MODULES = {
     "request_human_review": ".request_human_review",
     "request_pr_review": "openswe.slack.tools.request_pr_review",
     "request_rollout_check": ".request_rollout_check",
+    "request_terminal_command": ".request_terminal_command",
     "recheck_pr_approval": ".recheck_pr_approval",
     "reply_to_finding_thread": ".reply_to_finding_thread",
     "resolve_finding_thread": ".resolve_finding_thread",
@@ -156,6 +157,7 @@ __all__ = [
     "request_human_review",
     "request_pr_review",
     "request_rollout_check",
+    "request_terminal_command",
     "recheck_pr_approval",
     "reply_to_finding_thread",
     "resolve_finding_thread",
@@ -295,6 +297,7 @@ if TYPE_CHECKING:
         request_human_review,
     )
     from openswe.tools.request_rollout_check import request_rollout_check
+    from openswe.tools.request_terminal_command import request_terminal_command
     from openswe.tools.resolve_finding_thread import resolve_finding_thread
     from openswe.tools.review_apps import save_app_document
     from openswe.tools.save_user_instructions import save_user_instructions

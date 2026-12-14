@@ -249,6 +249,13 @@ class _Turn:
             for message in self.messages
         )
 
+    def waiting_for_followup(self, tools: Collection[str]) -> bool:
+        if not tools:
+            return False
+        return self.succeeded(
+            {str(call.get("id")) for call in self.calls() if call.get("name") in tools}
+        )
+
     def results(self) -> list[ToolMessage]:
         return [message for message in self.messages if isinstance(message, ToolMessage)]
 
@@ -297,7 +304,13 @@ class RunLoop:
         held = _held(state)
         if self._stops(held) or self._awaits_client(state):
             return BeforeModel(jump_to="end")
-        if seen := self._seen_notices(_messages(state)):
+        messages = _messages(state)
+        reply = self.rules.reply
+        if reply is not None and _Turn(messages, self._guards).waiting_for_followup(
+            reply.wait_for_followup
+        ):
+            return BeforeModel(jump_to="end")
+        if seen := self._seen_notices(messages):
             task_ids: list[JsonValue] = [notice.task_id for notice in seen]
             self._backend.run.trace.update(
                 {_END_REASON: "background_notices_seen", "seen_background_tasks": task_ids}
@@ -308,7 +321,6 @@ class RunLoop:
             )
             return BeforeModel(jump_to="end")
         update: dict[str, JsonValue] = {}
-        messages = _messages(state)
         visible = visible_messages(state)
         context = self._task_context(held, messages, latest_with_id(visible, _ROLE))
         guidance = self._guidance.get(self._backend.run)
