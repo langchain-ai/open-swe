@@ -522,15 +522,15 @@ async def test_a_thread_with_a_kept_route_is_not_classified_again(
     # The run's subagents follow the route it took.
     assert backend.run.route == "balanced"
 
-    after_plan = await loop.before_model(
+    after_tool = await loop.before_model(
         _state(
             followup,
-            ToolMessage(content="Plan saved", name="write_todos", tool_call_id="plan-next"),
+            ToolMessage(content="ok", name="execute", tool_call_id="call-next"),
             **held,
         )
     )
-    assert after_plan.call is not None and after_plan.call.model == _FALLBACK
-    assert after_plan.update == {"model_route": "balanced"}
+    assert after_tool.call is not None and after_tool.call.model == _FALLBACK
+    assert after_tool.update == {"model_route": "balanced"}
 
 
 async def test_a_thread_that_kept_default_before_routing_is_classified(
