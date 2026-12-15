@@ -24,12 +24,27 @@ class _LangSmithThreads:
 
 
 class _LangSmithRuns:
-    def __init__(self, roots: list[Any] | dict[str, list[Any]]) -> None:
+    def __init__(
+        self,
+        roots: list[Any] | dict[str, list[Any]],
+        nested: list[Any] | None = None,
+        trace_roots: list[SimpleNamespace] | None = None,
+    ) -> None:
         self._roots = roots
+        self._nested = nested or []
+        self._trace_roots = trace_roots or []
         self.calls: list[dict[str, Any]] = []
 
     async def query(self, **kwargs: Any):
         self.calls.append(kwargs)
+        if not kwargs.get("is_root"):
+            for run in self._nested:
+                yield run
+            return
+        if kwargs["filter"].startswith("eq(trace_id,"):
+            for root in self._trace_roots:
+                yield root
+            return
         field = "invocation_id" if '"invocation_id"' in kwargs["filter"] else "prepare_run_id"
         roots = self._roots.get(field, []) if isinstance(self._roots, dict) else self._roots
         for root in roots:
@@ -37,8 +52,14 @@ class _LangSmithRuns:
 
 
 class _LangSmithClient:
-    def __init__(self, roots: list[Any] | dict[str, list[Any]], stats: Any) -> None:
-        self.runs = _LangSmithRuns(roots)
+    def __init__(
+        self,
+        roots: list[Any] | dict[str, list[Any]],
+        stats: Any,
+        nested: list[Any] | None = None,
+        trace_roots: list[SimpleNamespace] | None = None,
+    ) -> None:
+        self.runs = _LangSmithRuns(roots, nested, trace_roots)
         self.threads = _LangSmithThreads(stats)
         self.project = SimpleNamespace(start_time=datetime(2025, 1, 1, tzinfo=UTC))
 
@@ -157,6 +178,63 @@ async def test_langsmith_cost_waits_for_thread_stats_freshness(
     )
 
     assert await ls_utils.get_langsmith_thread_cost("thread-1", "prepare-1") is None
+
+
+@pytest.mark.parametrize(
+    ("root_thread", "stats_cost", "expected_cost"),
+    [
+        pytest.param("coordinator-1", 0.42, 0.42, id="nested-worker"),
+        pytest.param("thread-1", 0.42, None, id="unfinished-own-root"),
+        pytest.param(None, 0.42, None, id="root-not-ingested"),
+        pytest.param("coordinator-1", None, None, id="nested-cost-not-available"),
+    ],
+)
+async def test_cost_lookup_without_a_completed_tagged_root(
+    monkeypatch: pytest.MonkeyPatch,
+    root_thread: str | None,
+    stats_cost: float | None,
+    expected_cost: float | None,
+) -> None:
+    run_end = datetime(2026, 8, 18, 22, 0, tzinfo=UTC)
+    client = _LangSmithClient(
+        [],
+        SimpleNamespace(total_cost=stats_cost, last_end_time=None),
+        nested=[
+            SimpleNamespace(trace_id="trace-1", end_time=run_end),
+            SimpleNamespace(trace_id="trace-1", end_time=run_end - timedelta(seconds=5)),
+        ],
+        trace_roots=[SimpleNamespace(id="trace-1", thread_id=root_thread)] if root_thread else [],
+    )
+    monkeypatch.setattr(ls_utils, "_build_langsmith_client", lambda: client)
+    monkeypatch.setattr(
+        ls_utils, "resolve_project_id_by_name", AsyncMock(return_value="project-id")
+    )
+
+    result = await ls_utils.get_langsmith_thread_cost("thread-1", "invocation-1", run_only=True)
+
+    if expected_cost is None:
+        assert result is None
+    else:
+        assert result == ls_utils.LangSmithThreadCost(expected_cost, run_end, run_end)
+        assert client.threads.calls[0]["thread_id"] == "thread-1"
+        assert client.threads.calls[0]["filter"] == 'eq(trace_id, "trace-1")'
+
+
+async def test_cost_lookup_records_zero_for_a_run_without_model_calls(monkeypatch):
+    root_end = datetime(2026, 8, 18, 22, 0, tzinfo=UTC)
+    client = _LangSmithClient(
+        [SimpleNamespace(id="trace-1", end_time=root_end)],
+        SimpleNamespace(total_cost=None, last_end_time=root_end),
+    )
+    monkeypatch.setattr(ls_utils, "_build_langsmith_client", lambda: client)
+    monkeypatch.setattr(
+        ls_utils, "resolve_project_id_by_name", AsyncMock(return_value="project-id")
+    )
+
+    result = await ls_utils.get_langsmith_thread_cost("thread-1", "invocation-1", run_only=True)
+
+    assert result is not None
+    assert result.total_cost == 0.0
 
 
 @pytest.mark.parametrize("status", [400, 401, 403, 408, 429, 500])
