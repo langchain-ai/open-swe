@@ -5,14 +5,17 @@ import httpx2
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from sqlalchemy import update
 
 from openswe.api.github_errors import add_github_error_handlers
 from openswe.dashboard import deps, repo_access
+from openswe.database import postgres
 from openswe.github import dashboard_routes, http, repo_cache, repos
 from openswe.github.http import GitHubClient
 from openswe.github.repo_names import RepoFullName
 from openswe.review.styles import ReviewStyle
 from openswe.users import User
+from openswe.users.records import UserRecord
 from tests.support.github_sdk import mock_github_sdk
 
 _read_cached_repos = repo_cache.read_cached_repos
@@ -482,6 +485,47 @@ async def test_schedule_repo_cache_refresh_runs_once_per_login() -> None:
 
     assert calls == 1
     assert "octocat" not in repo_cache._refreshing
+
+
+@pytest.mark.parametrize("caller", ["access", "list"])
+async def test_doesnt_cache_a_listing_when_the_cache_was_unreadable(
+    monkeypatch: pytest.MonkeyPatch, caller: str
+) -> None:
+    monkeypatch.setattr(repo_cache, "read_cached_repos", _read_cached_repos)
+    monkeypatch.setattr(dashboard_routes, "read_cached_repos", _read_cached_repos)
+    monkeypatch.setattr(repo_cache.REPO_LIST_CACHE, "get", AsyncMock(side_effect=TimeoutError))
+    monkeypatch.setattr(
+        repos,
+        "fetch_user_installations_and_repos",
+        AsyncMock(return_value=([], [{"full_name": "Acme/API"}])),
+    )
+
+    if caller == "access":
+        assert await repos.accessible_repo_full_names("ada") == {"acme/api"}
+    else:
+        listed = await dashboard_routes.list_repos(session={"sub": "ada"})
+        assert [repo["full_name"] for repo in listed["repositories"]] == ["Acme/API"]
+    repo_cache.write_cached_repos.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("real_repo_cache")
+async def test_repo_cache_write_gives_up_on_a_locked_listing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(repo_cache, "_WRITE_LOCK_TIMEOUT", "50ms")
+    await User.sign_in("github", "1", login="ada")
+    old = {"repositories": [{"full_name": "acme/old"}]}
+    await repo_cache.write_cached_repos("ada", old, read_at_ms=repo_cache._now_ms())
+
+    async with postgres.session() as holder:
+        await holder.execute(update(UserRecord).values(value=UserRecord.value))
+        new = {"repositories": [{"full_name": "acme/new"}]}
+        await asyncio.wait_for(
+            repo_cache.write_cached_repos("ada", new, read_at_ms=repo_cache._now_ms()), 5
+        )
+
+    cached = await repo_cache.read_cached_repos("ada")
+    assert cached is not None and cached[0] == old
 
 
 @pytest.mark.usefixtures("real_repo_cache")

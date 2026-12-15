@@ -19,6 +19,9 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from sqlalchemy import text
+
+from openswe.database import postgres
 from openswe.users.records import UserRecords
 
 logger = logging.getLogger(__name__)
@@ -35,6 +38,9 @@ _FORGOTTEN_AT_FOR = timedelta(hours=1)
 # Replicas' clocks disagree a little, so a listing begun this soon before a clear isn't
 # cached either.
 _CLOCK_SKEW_MS = 5_000
+# How long writing a listing waits on another writer's row lock before giving up: a
+# listing is only a cache, and a write queued behind a lock holds a pooled connection.
+_WRITE_LOCK_TIMEOUT = "1s"
 
 _refreshing: set[str] = set()
 _refresh_tasks: set[asyncio.Task[None]] = set()
@@ -48,18 +54,28 @@ def _cache_key(login: str) -> str:
     return login.strip().lower()
 
 
-async def read_cached_repos(login: str) -> tuple[dict[str, Any], int] | None:
+class RepoCacheUnreadable(Exception):
+    """The cache couldn't be read, so a listing built now isn't written to it either."""
+
+
+async def read_cached_repos(
+    login: str, *, strict: bool = False
+) -> tuple[dict[str, Any], int] | None:
     """Return ``(payload, age_ms)`` for a login, or ``None`` when unusable.
 
-    Fail-soft on purpose, both ways: this is a cache, so an unreachable database
-    is a miss the caller serves by rebuilding the payload.
+    Fail-soft on purpose: this is a cache, so an unreachable database is a miss
+    the caller serves by rebuilding the payload. With ``strict`` it raises
+    :class:`RepoCacheUnreadable` instead, for a caller that then rebuilds the
+    payload without writing it to the database it couldn't read.
     """
     if not login.strip():
         return None
     try:
         value = await REPO_LIST_CACHE.get(login)
-    except Exception:
+    except Exception as error:
         logger.warning("repo list cache lookup failed", exc_info=True)
+        if strict:
+            raise RepoCacheUnreadable from error
         return None
     if value is None:
         return None
@@ -88,7 +104,11 @@ async def write_cached_repos(login: str, payload: dict[str, Any], *, read_at_ms:
     if isinstance(forgotten_at_ms, int) and forgotten_at_ms + _CLOCK_SKEW_MS >= read_at_ms:
         return
     try:
-        await REPO_LIST_CACHE.put(login, {"payload": payload, "cached_at_ms": _now_ms()})
+        async with postgres.session() as session:
+            await session.execute(text(f"SET LOCAL lock_timeout = '{_WRITE_LOCK_TIMEOUT}'"))
+            await REPO_LIST_CACHE.put(
+                login, {"payload": payload, "cached_at_ms": _now_ms()}, session=session
+            )
     except Exception:
         logger.warning("repo list cache write failed", exc_info=True)
 

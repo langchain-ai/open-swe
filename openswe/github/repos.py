@@ -162,8 +162,9 @@ async def _fetch_with_token(
     return installations, repositories
 
 
-async def build_repo_payload(login: str) -> dict[str, Any]:
-    """List the person's installations and repos from GitHub now, and cache the listing."""
+async def build_repo_payload(login: str, *, cache: bool = True) -> dict[str, Any]:
+    """List the person's installations and repos from GitHub now, and cache the listing
+    unless ``cache`` is false."""
     read_at_ms = int(time.time() * 1000)
     installations, repositories = await fetch_user_installations_and_repos(login)
     payload = {
@@ -187,14 +188,19 @@ async def build_repo_payload(login: str) -> dict[str, Any]:
         ],
         "swept_at_ms": int(time.time() * 1000),
     }
-    await repo_cache.write_cached_repos(login, payload, read_at_ms=read_at_ms)
+    if cache:
+        await repo_cache.write_cached_repos(login, payload, read_at_ms=read_at_ms)
     return payload
 
 
 async def accessible_repo_full_names(login: str) -> frozenset[str]:
     """Lowercased ``owner/name`` of repos the user can access, bounded by the last full sweep."""
-    cached = await repo_cache.read_cached_repos(login)
     payload = None
+    try:
+        cached = await repo_cache.read_cached_repos(login, strict=True)
+    except repo_cache.RepoCacheUnreadable:
+        cached = None
+        payload = await build_repo_payload(login, cache=False)
     if cached is not None:
         listing, age_ms = cached
         swept_at_ms = listing.get("swept_at_ms")

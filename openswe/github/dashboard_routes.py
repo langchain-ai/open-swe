@@ -9,6 +9,7 @@ from openswe.dashboard.deps import SESSION_DEP
 from openswe.github.http import GitHubClient
 from openswe.github.repo_cache import (
     REPO_LIST_FRESH_MS,
+    RepoCacheUnreadable,
     read_cached_repos,
     schedule_repo_cache_refresh,
 )
@@ -31,7 +32,10 @@ async def list_repos(
     """
     login = session["sub"]
     if not refresh:
-        cached = await read_cached_repos(login)
+        try:
+            cached = await read_cached_repos(login, strict=True)
+        except RepoCacheUnreadable:
+            return await build_repo_payload(login, cache=False)
         if cached is not None:
             payload, age_ms = cached
             swept_at_ms = payload.get("swept_at_ms")
