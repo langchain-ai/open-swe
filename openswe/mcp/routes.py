@@ -9,7 +9,6 @@ from pydantic import BaseModel
 
 from openswe.audit_logs.middleware import audit_endpoint
 from openswe.dashboard.deps import ADMIN_DEP, SESSION_DEP
-from openswe.dashboard.oauth import frontend_base_url
 from openswe.mcp.cards import ConnectCard, connect_service
 from openswe.mcp.managed import (
     BotKitViewer,
@@ -20,7 +19,6 @@ from openswe.mcp.managed import (
     PersonalTools,
     managed_tools_configured,
 )
-from openswe.utils.dashboard_links import dashboard_thread_url
 
 logger = logging.getLogger(__name__)
 
@@ -177,28 +175,8 @@ async def api_remove_managed_server(server: str, session: dict[str, Any] = SESSI
 
 @router.get("/my-managed-tools/connect/{server}")
 async def connect_managed_tool_from_card(
-    server: str,
-    thread_id: str | None = None,
-    card: str | None = None,
-    session: dict[str, Any] = SESSION_DEP,
+    server: str, thread_id: str | None = None, card: str | None = None
 ) -> RedirectResponse:
-    """A Connect link, from a thread's card (on the web or in Slack) or from Settings: mint
-    the consent link here, for the signed-in person only, and send them on to it. A plain
-    link works in every browser, unlike a script steering a tab it opened."""
-    try:
-        if thread_id and card:
-            offered = await _card(thread_id, card, session["sub"])
-            link = await offered.connect(server)
-        else:
-            offered = None
-            link = await connect_service(session["sub"], server)
-    except ManagedToolsError as exc:
-        raise HTTPException(400, str(exc)) from None
-    # Built from stored state, so no request value chooses where this redirects.
-    if link is not None:
-        target = link.url
-    elif offered is not None:
-        target = dashboard_thread_url(offered.thread_id) or frontend_base_url()
-    else:
-        target = frontend_base_url() + "/my-settings/connections"
-    return RedirectResponse(target, status_code=302)
+    """Where Connect buttons already posted in Slack point: on to the Connections page,
+    which connects the service as whoever is signed in there."""
+    return RedirectResponse(ConnectCard.connections_url(server, thread_id, card), status_code=302)

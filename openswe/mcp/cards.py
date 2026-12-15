@@ -2,15 +2,15 @@
 
 The agent offers a card in a private thread for the LMT services the owner asked to use
 and has not connected, or for a personal MCP server it proposes adding, which Robin
-registers only once the owner confirms it on the card. Each connect button opens Robin, which mints LMT's single-use consent
-link only for the card's owner, waits for that consent to finish, and queues one
+registers only once the owner confirms it on the card. Each connect button opens Robin's
+Connections page, which mints LMT's single-use consent link only for the card's owner, waits for that consent to finish, and queues one
 follow-up run once the card's services work. The job queue does the waiting, one long
 poll per job, so a restarted or replaced backend only delays the follow-up run.
 """
 
 import logging
 from datetime import UTC, datetime, timedelta
-from urllib.parse import quote, urlencode
+from urllib.parse import urlencode
 from uuid import UUID
 
 from pydantic import BaseModel, Field, JsonValue
@@ -39,7 +39,7 @@ from openswe.slack.client import format_slack_web_link_footer, update_slack_mess
 from openswe.source_context import SourceContext
 from openswe.users.models import User
 from openswe.users.records import UnknownUser, user_id_for_login
-from openswe.utils.dashboard_links import dashboard_api_base_url, dashboard_thread_url
+from openswe.utils.dashboard_links import DashboardLinks, dashboard_thread_url
 from openswe.utils.json_types import thread_metadata
 from openswe.utils.thread_ops import langgraph_client
 
@@ -230,8 +230,7 @@ class ConnectCard(BaseModel):
             *status,
             section(
                 "Connect these services to use them with your own accounts. Each button opens "
-                "the service's consent or API key page for your account only; sign in to Robin "
-                f"in your browser first. {then}"
+                f"the service's consent or API key page for your account only. {then}"
             ),
             actions(
                 *(
@@ -274,10 +273,20 @@ class ConnectCard(BaseModel):
             )
 
     def button_url(self, server_id: str) -> str:
-        """Where a Slack button sends the person: Open SWE, never LMT's link itself."""
-        path = f"/dashboard/api/my-managed-tools/connect/{quote(server_id, safe='')}"
-        query = urlencode({"thread_id": self.thread_id, "card": self.card_id})
-        return f"{dashboard_api_base_url()}{path}?{query}"
+        """Where a Slack button sends the person: Robin, never LMT's link itself."""
+        return self.connections_url(server_id, self.thread_id, self.card_id)
+
+    @staticmethod
+    def connections_url(server_id: str, thread_id: str | None, card_id: str | None) -> str:
+        """Robin's Connections page, connecting ``server_id`` for whoever is signed in there.
+
+        The page asks the API with the browser's own sign-in, such as LangSmith's for Robin
+        mounted in LangSmith, which a link straight to the API can't carry.
+        """
+        query = {"connect": server_id}
+        if thread_id and card_id:
+            query |= {"thread_id": thread_id, "card": card_id}
+        return f"{DashboardLinks.base_url()}/my-settings/connections?{urlencode(query)}"
 
     async def connect(self, server_id: str) -> ConsentLink | None:
         """Mint a consent link for one of the card's services and resume the thread once

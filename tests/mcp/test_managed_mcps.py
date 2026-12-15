@@ -1222,24 +1222,20 @@ async def test_only_the_card_owner_can_mint_its_consent_links(monkeypatch, card_
     monkeypatch.setattr(cards.queue, "schedule", waits)
 
     with pytest.raises(HTTPException) as denied:
-        await routes.connect_managed_tool_from_card(
-            NOTION_ID, "t", "call-1", session={"sub": "bob"}
-        )
+        await routes.api_connect_managed_tool(NOTION_ID, "t", "call-1", session={"sub": "bob"})
     assert denied.value.status_code == 404
     with pytest.raises(HTTPException) as other:
-        await routes.connect_managed_tool_from_card(
-            LINEAR_ID, "t", "call-1", session={"sub": "alice"}
-        )
+        await routes.api_connect_managed_tool(LINEAR_ID, "t", "call-1", session={"sub": "alice"})
     assert other.value.status_code == 400
-    redirect = await routes.connect_managed_tool_from_card(
+    minted = await routes.api_connect_managed_tool(
         NOTION_ID, "t", "call-1", session={"sub": "Alice"}
     )
-    assert redirect.headers["location"] == link.url
+    assert minted.url == link.url
     connect.assert_awaited_once_with(NOTION_ID)
-    # Settings links the same route with no card, connecting outside any thread.
+    # Settings asks with no card, connecting outside any thread.
     connect.reset_mock()
-    outside = await routes.connect_managed_tool_from_card(NOTION_ID, session={"sub": "alice"})
-    assert outside.headers["location"] == link.url
+    outside = await routes.api_connect_managed_tool(NOTION_ID, session={"sub": "alice"})
+    assert outside.url == link.url
     connect.assert_awaited_once_with(NOTION_ID)
     # The job queue waits on the link, so a restarted backend still resumes the thread.
     queued = waits.await_args_list[0].args
@@ -1298,6 +1294,7 @@ async def test_slack_card_links_to_open_swe_not_the_consent_link(monkeypatch, ca
     tool = importlib.import_module("openswe.tools.connect_managed_tools")
 
     monkeypatch.setenv("DASHBOARD_API_BASE_URL", "https://api.example")
+    monkeypatch.setenv("DASHBOARD_LINK_BASE_URL", "https://smith.example/o/w/robin")
     monkeypatch.setattr(
         tool,
         "get_config",
@@ -1320,12 +1317,17 @@ async def test_slack_card_links_to_open_swe_not_the_consent_link(monkeypatch, ca
     assert isinstance(missing := result["missing"], list)
     assert [item["name"] for item in missing] == ["Notion"]
     [button] = post.await_args.kwargs["blocks"][1]["elements"]
+    # The Connections page in LangSmith asks with LangSmith's sign-in; the API has none.
     parsed = urlparse(button["url"])
-    assert (parsed.netloc, parsed.path) == (
-        "api.example",
-        f"/dashboard/api/my-managed-tools/connect/{NOTION_ID}",
-    )
-    assert parse_qs(parsed.query) == {"thread_id": ["t"], "card": ["call-1"]}
+    assert (parsed.netloc, parsed.path) == ("smith.example", "/o/w/robin/my-settings/connections")
+    assert parse_qs(parsed.query) == {
+        "connect": [NOTION_ID],
+        "thread_id": ["t"],
+        "card": ["call-1"],
+    }
+    # Buttons already posted link the API, which sends them on to the same page.
+    posted = await routes.connect_managed_tool_from_card(NOTION_ID, "t", "call-1")
+    assert posted.headers["location"] == button["url"]
     saved = await cards.ConnectCard.load("t", "call-1", "alice")
     assert saved.services == [NOTION_ID]
     assert (saved.slack_channel_id, saved.slack_message_ts) == ("D123", "123.456")

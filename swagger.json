@@ -14940,7 +14940,7 @@
     },
     "/dashboard/api/my-managed-tools/connect/{server}": {
       "get": {
-        "description": "A Connect link, from a thread's card (on the web or in Slack) or from Settings: mint\nthe consent link here, for the signed-in person only, and send them on to it. A plain\nlink works in every browser, unlike a script steering a tab it opened.",
+        "description": "Where Connect buttons already posted in Slack point: on to the Connections page,\nwhich connects the service as whoever is signed in there.",
         "operationId": "connect_managed_tool_from_card_dashboard_api_my_managed_tools_connect__server__get",
         "parameters": [
           {
@@ -15005,11 +15005,6 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "DashboardSession": []
-          }
-        ],
         "summary": "Connect Managed Tool From Card",
         "tags": [
           "dashboard"
