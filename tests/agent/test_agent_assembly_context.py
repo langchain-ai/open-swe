@@ -132,8 +132,14 @@ async def test_unknown_scope_omits_mcps():
     ],
 )
 async def test_tool_experiment_enrolls_only_new_human_threads(
-    source: str, human: bool, stored: dict[str, object], schedule: str | None, enrolled: bool
+    monkeypatch: pytest.MonkeyPatch,
+    source: str,
+    human: bool,
+    stored: dict[str, object],
+    schedule: str | None,
+    enrolled: bool,
 ) -> None:
+    monkeypatch.setenv("TOOL_MODE_EXPERIMENT", "true")
     config = _base_config()
     config["configurable"].update(source=source, schedule_id=schedule)
     config["metadata"] = {"human_input": human}
@@ -148,6 +154,16 @@ async def test_tool_experiment_enrolls_only_new_human_threads(
     if "tool_mode" in stored:
         assert surface.tool_mode == stored["tool_mode"]
     assert surface.code_mode == (surface.tool_mode != "traditional")
+
+
+async def test_new_human_threads_keep_the_default_tools_unless_the_experiment_is_on() -> None:
+    config = _base_config()
+    config["configurable"].update(source="slack")
+    config["metadata"] = {"human_input": True}
+    planned = await _agent_catalog(config)
+    surface = cast(ToolSurface, planned["surface"])
+    assert surface.tool_mode is None
+    assert surface.code_mode
 
 
 def _base_config() -> RunnableConfig:
