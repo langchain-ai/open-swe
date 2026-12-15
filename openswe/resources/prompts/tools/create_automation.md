@@ -1,8 +1,8 @@
 Create an automation: personal by default, or a system one for admins.
 
-A personal automation belongs to its creator, admin or not: it runs as them on Auto model routing and is billed to them, with no cap on how many they keep or how much each spends.
+A personal automation belongs to its creator, admin or not: it runs as them and is billed to them.
 Only its creator or an admin may edit, test, or delete it.
-A system automation belongs to the deployment rather than a person: only admins create or manage it, and it may pick its model.
+A system automation belongs to the deployment rather than a person: only admins create or manage it.
 Its spend is credited to no person.
 
 Args:
@@ -30,8 +30,10 @@ Args:
     Optional filters: ``labels`` (names; the issue must carry, or for "issue.labeled" gain, one of them), ``project`` (a project name), and ``max_runs_per_hour``.
     A GitHub trigger's ``repo`` must be one the configuring user can access.
 - name: Short display name.
-- model_id: Optional supported model ID; a personal automation always runs on Auto.
-- effort: Optional reasoning effort for the model.
+- model_id: Optional supported model ID.
+  With no model selected, personal automations use Auto and system automations use the workspace default.
+- effort: Reasoning effort supported by the selected model.
+  Supply it whenever you select a model.
 - system: Admins only.
   Make it a system automation.
 - admin_thread: Only for an automation an admin creates, personal or system.

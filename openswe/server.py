@@ -2299,8 +2299,7 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
     # split experiment is enabled. A model a person picks (in the composer, by a command,
     # or by asking for it in a message) is
     # always run, and system automations, API clients and Slack bots keep the model they
-    # would run without routing. A person's own automation runs on Auto, as their threads
-    # do: it runs as them and is billed to them.
+    # would run without routing.
     personal_automation = (
         bool(cfg.schedule_id)
         and (

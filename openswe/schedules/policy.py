@@ -8,6 +8,8 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from openswe.dashboard.admin import is_admin
+from openswe.dashboard.options import FABLE_MODEL_IDS
+from openswe.dashboard.settings import get_settings
 from openswe.users import User
 
 
@@ -15,10 +17,8 @@ from openswe.users import User
 class AutomationPolicy:
     """Who an automation belongs to, and so what it may do.
 
-    A system automation belongs to the deployment: only admins manage it, and its runs
-    run on the global default model. A personal one belongs to its creator, admin or
-    not: it runs as them and is billed to them, on Auto model routing, with no cap on how
-    many they keep or how much each spends. A viewer's policy is their own, personal.
+    System automations belong to the deployment and only admins manage them.
+    Personal automations run as their creators and count toward their quotas.
     """
 
     owner: User | None
@@ -100,8 +100,7 @@ class AutomationPolicy:
 
     @property
     def personal(self) -> bool:
-        """Whether the automation is its creator's own: run as them, on Auto, and never
-        as an admin thread."""
+        """Whether the automation runs as its creator."""
         return not self.system
 
     def owned_by(self, actor: AutomationPolicy) -> bool:
@@ -127,6 +126,14 @@ class AutomationPolicy:
         """Refuse to make or keep a system automation for anyone but an admin."""
         if self.system and not actor.admin:
             raise HTTPException(403, "Only admins can create system automations")
+
+    async def check_model_selection(self, model_id: str | None) -> None:
+        if (
+            self.personal
+            and model_id in FABLE_MODEL_IDS
+            and not (await get_settings()).fable_enabled
+        ):
+            raise HTTPException(422, "Fable is disabled for this deployment. Choose another model.")
 
     def check_listing(self, *, all_users: bool) -> None:
         """Refuse this viewer a list of every user's automations unless they are an admin."""

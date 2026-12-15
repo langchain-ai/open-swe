@@ -867,6 +867,8 @@ async def create_agent_schedule(
         await _authorize_creator(login)
         profile = await get_profile(login) or {}
         run_email = await resolve_run_email(login, profile) or email
+    chosen_model, chosen_effort = normalize_model_choice(body.model_id, body.effort)
+    await policy.check_model_selection(chosen_model)
     triggers = await _checked_triggers(
         body.triggers, login, use_system_credentials=use_system_credentials
     )
@@ -888,10 +890,6 @@ async def create_agent_schedule(
                 403, "Only personal automations without admin access can attach skills"
             )
         attachment = await body.attached_skill.snapshot(creator.owner.id)
-    chosen_model, chosen_effort = normalize_model_choice(body.model_id, body.effort)
-    if policy.personal:
-        # A personal automation runs on Auto, whatever model was asked for.
-        chosen_model, chosen_effort = None, None
     automation_id = str(uuid.uuid4())
     trigger_ids = [uuid.uuid4() for _ in triggers]
     cron_ids = await _create_crons(
@@ -976,9 +974,12 @@ async def update_agent_schedule(
         columns["name"] = body.name.strip() or _derive_name(
             str(columns.get("prompt", existing["prompt"]))
         )
-    if body.model_id is not None or body.effort is not None:
+    if body.model_id == "auto":
+        columns["model"], columns["effort"] = "Default", None
+    elif body.model_id is not None or body.effort is not None:
         model, effort = normalize_model_choice(body.model_id, body.effort)
         if model and effort:
+            await owner.check_model_selection(model)
             columns["model"] = model
             columns["effort"] = effort
     if body.enabled is not None:
@@ -990,8 +991,6 @@ async def update_agent_schedule(
         # Made personal, it runs as its creator, who may not be an admin.
         if owner.personal and not current.admin:
             columns["admin_thread"] = False
-    if owner.personal:
-        columns["model"], columns["effort"] = "Default", None
 
     current_triggers = _parsed_triggers(existing)
     triggers = current_triggers
@@ -1288,6 +1287,8 @@ async def _agent_run_config(
         )
         configurable["agent_model_id"] = model
         configurable["agent_effort"] = effort
+        if record.get("system") is not True:
+            configurable["model_selection"] = "explicit"
     return {"configurable": configurable, "metadata": agent_version_metadata()}
 
 
@@ -1325,9 +1326,6 @@ async def _launch_agent_schedule_record(
         return {"status": "disabled", "schedule_id": schedule_id}
 
     policy = await AutomationPolicy.for_record(record)
-    if policy.personal:
-        # Auto, even for a row saved while personal automations were pinned to Fast.
-        record = {**record, "model": None, "effort": None}
 
     if repo and policy.system:
         try:
