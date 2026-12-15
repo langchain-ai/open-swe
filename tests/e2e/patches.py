@@ -82,7 +82,7 @@ def apply() -> None:
     async def _dummy_install_token(**_kwargs: object) -> str:
         return "dummy-installation-token"
 
-    async def _dummy_install_id(owner: str, repo: str) -> int:  # noqa: ARG001
+    async def _dummy_install_id(owner: str, repo: str, *, strict: bool = False) -> int:  # noqa: ARG001
         return 42
 
     auth.get_github_app_installation_token_with_expiry = _dummy_install_token_with_expiry

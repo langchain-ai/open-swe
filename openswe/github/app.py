@@ -19,7 +19,7 @@ from githubkit_schemas.v2022_11_28.types import (
 from pydantic import TypeAdapter
 
 from openswe.config import ENV
-from openswe.github.http import GitHubAppUnavailable
+from openswe.github.http import GitHubAppNotInstalled, GitHubAppUnavailable
 from openswe.github.metering import MeteredTransport
 from openswe.github.sdk import GITHUB_API_VERSION, github_sdk
 from openswe.run_config import RunConfig
@@ -195,7 +195,7 @@ class AppInstallations:
     def __init__(self) -> None:
         self._keys: set[str] = set()
 
-    async def for_repo(self, owner: str, repo: str) -> int | None:
+    async def for_repo(self, owner: str, repo: str, *, strict: bool = False) -> int | None:
         owner, repo = owner.strip(), repo.strip()
         if not owner or not repo:
             return None
@@ -203,14 +203,18 @@ class AppInstallations:
             self.REPO_KEY.format(owner.lower(), repo.lower()),
             partial(self._ask_github_for_repo, owner, repo),
             {"owner": owner, "repo": repo},
+            strict=strict,
         )
 
-    async def for_org(self, org: str) -> int | None:
+    async def for_org(self, org: str, *, strict: bool = False) -> int | None:
         org = org.strip()
         if not org:
             return None
         return await self._lookup(
-            self.ORG_KEY.format(org.lower()), partial(self._ask_github_for_org, org), {"org": org}
+            self.ORG_KEY.format(org.lower()),
+            partial(self._ask_github_for_org, org),
+            {"org": org},
+            strict=strict,
         )
 
     async def forget(self, owner: str, repo: str | None = None) -> None:
@@ -228,18 +232,36 @@ class AppInstallations:
         self._keys.clear()
 
     async def _lookup(
-        self, key: str, ask: Callable[[], Awaitable[int]], extra: Mapping[str, str]
+        self,
+        key: str,
+        ask: Callable[[], Awaitable[int]],
+        extra: Mapping[str, str],
+        *,
+        strict: bool,
     ) -> int | None:
+        """The installation id, or ``None`` when it can't be had. With ``strict`` that
+        raises instead: :class:`GitHubAppNotInstalled` only when GitHub answers 404."""
         if not GITHUB_APP_ID or not GITHUB_APP_PRIVATE_KEY:
+            if strict:
+                raise GitHubAppUnavailable("GitHub App is not configured")
             return None
         self._keys.add(key)
         try:
             return await ttl_cache.cached(key, self.TTL_SECONDS, ask, serve_stale=False)
-        except Exception:
+        except Exception as exc:
             logger.warning(
                 "Failed to resolve GitHub App installation", extra=dict(extra), exc_info=True
             )
-            return None
+            if not strict:
+                return None
+            status = exc.response.status_code if isinstance(exc, RequestFailed) else None
+            if status == 404:
+                where = "/".join(extra.values())
+                raise GitHubAppNotInstalled(f"no GitHub App installation on {where}") from exc
+            retryable = isinstance(exc, RequestError) or status == 429 or (status or 0) >= 500
+            raise GitHubAppUnavailable(
+                "GitHub App installation lookup failed", retryable=retryable
+            ) from exc
 
     @classmethod
     async def _ask_github_for_repo(cls, owner: str, repo: str) -> int:
@@ -268,14 +290,16 @@ class AppInstallations:
 INSTALLATIONS = AppInstallations()
 
 
-async def get_github_app_installation_id_for_org(org: str) -> int | None:
+async def get_github_app_installation_id_for_org(org: str, *, strict: bool = False) -> int | None:
     """Resolve the GitHub App installation for an organization."""
-    return await INSTALLATIONS.for_org(org)
+    return await INSTALLATIONS.for_org(org, strict=strict)
 
 
-async def get_github_app_installation_id_for_repo(owner: str, repo: str) -> int | None:
+async def get_github_app_installation_id_for_repo(
+    owner: str, repo: str, *, strict: bool = False
+) -> int | None:
     """Resolve the GitHub App installation that can access a repository."""
-    return await INSTALLATIONS.for_repo(owner, repo)
+    return await INSTALLATIONS.for_repo(owner, repo, strict=strict)
 
 
 async def get_github_app_installation_token(

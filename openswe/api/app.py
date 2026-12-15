@@ -10,7 +10,8 @@ from typing import Final
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+from starlette.requests import ClientDisconnect
 from starlette.routing import Route
 
 from openswe.agent_api import server as agent_api_server
@@ -31,6 +32,7 @@ from openswe.mda_channels.resolve_user import router as mda_resolve_user_router
 from openswe.mda_channels.slack_channel_events import router as mda_slack_channel_events_router
 from openswe.merge_queue.control import router as queue_control_router
 from openswe.rollout_events import router as rollout_webhook_router
+from openswe.sandboxes.providers.registry import SandboxCommandUnconfirmed
 from openswe.sandboxes.proxy_callback_routes import router as sandbox_proxy_callback_router
 from openswe.sandboxes.tool_routes import router as sandbox_tool_router
 from openswe.short_links.routes import router as short_link_router
@@ -183,6 +185,15 @@ async def _conflict(_request: Request, exc: Exception) -> JSONResponse:
     return JSONResponse({"detail": str(exc)}, status_code=409)
 
 
+async def _client_disconnected(_request: Request, _exc: Exception) -> Response:
+    """The caller hung up before sending its whole request; nginx's 499 says so."""
+    return Response(status_code=499)
+
+
+async def _sandbox_unconfirmed(_request: Request, exc: Exception) -> JSONResponse:
+    return JSONResponse({"detail": str(exc)}, status_code=503)
+
+
 def create_app() -> FastAPI:
     configure_datadog_environment()
     app = FastAPI(title="Robin", lifespan=lifespan)
@@ -224,6 +235,8 @@ def create_app() -> FastAPI:
     add_github_error_handlers(app)
     app.add_exception_handler(UnknownUser, _conflict)
     app.add_exception_handler(AccountConflict, _conflict)
+    app.add_exception_handler(ClientDisconnect, _client_disconnected)
+    app.add_exception_handler(SandboxCommandUnconfirmed, _sandbox_unconfirmed)
     app.include_router(dashboard_router)
     app.include_router(plan_router)
     app.include_router(workflow_approval_router)

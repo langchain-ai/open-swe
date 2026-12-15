@@ -561,6 +561,10 @@ class GitHubAppUnavailable(Exception):
         self.gone = gone
 
 
+class GitHubAppNotInstalled(GitHubAppUnavailable):
+    """The GitHub App isn't installed on the owner or repository the request names."""
+
+
 class RepoFileUnreadableError(RuntimeError):
     """A repository file could not be read reliably."""
 
@@ -688,9 +692,9 @@ class GitHubClient:
         for retry in (False, True):
             if owner is not None and (installation_id is None or retry):
                 installation_id = await (
-                    get_github_app_installation_id_for_org(owner)
+                    get_github_app_installation_id_for_org(owner, strict=True)
                     if repo is None
-                    else get_github_app_installation_id_for_repo(owner, repo)
+                    else get_github_app_installation_id_for_repo(owner, repo, strict=True)
                 )
                 if installation_id is None:
                     where = owner if repo is None else f"{owner}/{repo}"

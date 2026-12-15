@@ -125,6 +125,41 @@ def test_runner_calls_back_on_completion_until_accepted(
     assert recorded == [f'url = "{url}"'] * calls
 
 
+def test_listing_reports_a_dead_runner_lost_when_its_state_cant_be_saved(tmp_path: Path) -> None:
+    script = _script(tmp_path)
+    task_dir = script.parent / "cmd-dead"
+    task_dir.mkdir()
+    state_path = task_dir / "state.json"
+    state_path.write_text(
+        json.dumps(
+            {
+                "task_id": "cmd-dead",
+                "status": "running",
+                "runner_pid": 2**22 + 1,
+                "started_at": time.time() - 60,
+                "output_path": str(task_dir / "output.log"),
+            }
+        )
+    )
+    os.utime(state_path, (time.time() - 60, time.time() - 60))
+    # A directory where the new state would be written fails the save, as a full disk does.
+    (task_dir / "state.json.tmp").mkdir()
+
+    request = base64.b64encode(json.dumps({"action": "list"}).encode()).decode()
+    # Merged as LangSmith returns it, with stderr after stdout.
+    result = subprocess.run(
+        ["python3", str(script), request],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=10,
+    )
+    (task,) = json.loads(result.stdout.strip().splitlines()[-1])["tasks"]
+
+    assert (task["task_id"], task["status"]) == ("cmd-dead", "lost")
+    assert "Is a directory" in task["save_error"]
+
+
 def test_background_launch_requires_callback_url(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

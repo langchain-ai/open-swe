@@ -10,6 +10,10 @@ if TYPE_CHECKING:
     from deepagents.backends.protocol import SandboxBackendProtocol
 
 
+class SandboxCommandUnconfirmed(RuntimeError):
+    """The sandbox didn't confirm a command, which may already have run: its outcome is unknown."""
+
+
 class SandboxGoneError(RuntimeError):
     """The sandbox a thread is bound to no longer exists.
 

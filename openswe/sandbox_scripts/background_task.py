@@ -134,7 +134,12 @@ class Task:
                         pass
                     state["status"] = "lost"
                     state["finished_at"] = time.time()
-                    write_json(self.state_path, state)
+                    try:
+                        write_json(self.state_path, state)
+                    except OSError as exc:
+                        # Still reported lost, in the answer: the backend parses only its
+                        # last line, so the error can't go to stderr after it.
+                        state["save_error"] = str(exc)
         state["duration_seconds"] = round(
             (state.get("finished_at") or time.time()) - state.get("started_at", time.time()), 2
         )

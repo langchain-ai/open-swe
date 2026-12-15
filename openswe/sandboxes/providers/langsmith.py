@@ -42,7 +42,7 @@ from openswe.sandboxes.cloud_identity import federated_cloud
 from openswe.sandboxes.configuration import ExecutionConfiguration, SandboxIdleTTL
 from openswe.sandboxes.paths import WORKSPACE_DIR, forget_work_dir, remember_work_dir
 from openswe.sandboxes.providers.langsmith_api import SandboxAPI
-from openswe.sandboxes.providers.registry import SandboxGoneError
+from openswe.sandboxes.providers.registry import SandboxCommandUnconfirmed, SandboxGoneError
 from openswe.sandboxes.ranges import FileTooLargeError
 from openswe.sandboxes.retry import retry_transient_sandbox_errors
 from openswe.utils.http_pool import pooled_transport
@@ -1000,7 +1000,7 @@ class TimeoutLangSmithSandbox(LangSmithSandbox):
                 "This is not a missing shell executable. No automatic retry was attempted. "
                 "Check the command's effects before deciding whether to run it again."
             )
-            raise RuntimeError(msg) from exc
+            raise SandboxCommandUnconfirmed(msg) from exc
         except (*self._WS_FALLBACK_ERRORS, *SANDBOX_NOT_READY_ERRORS) as exc:
             return await self._afallback_execute(command, timeout, exc)
         return self._result_to_response(result)
@@ -1022,7 +1022,7 @@ class TimeoutLangSmithSandbox(LangSmithSandbox):
                 "The command may already have run; its outcome is unknown. "
                 "Check its effects before running it again."
             )
-            raise RuntimeError(msg) from exc
+            raise SandboxCommandUnconfirmed(msg) from exc
 
     async def _astart_once(
         self,

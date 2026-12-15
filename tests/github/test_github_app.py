@@ -5,10 +5,14 @@ from datetime import UTC, datetime, timedelta
 
 import httpx2
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from langgraph.runtime import Runtime
 
 from openswe.agent_api.runs import in_graph_context
+from openswe.api.github_errors import add_github_error_handlers
 from openswe.github import app as github_app
+from openswe.github.http import GitHubClient
 from tests.support.github_sdk import mock_github_sdk
 
 
@@ -53,6 +57,24 @@ async def test_installation_lookup_fails_closed(
     )
     assert await github_app.get_github_app_installation_id_for_org("acme") is None
     assert await github_app.get_github_app_installation_id_for_repo("acme", "api") is None
+
+
+@pytest.mark.parametrize(("lookup", "status"), [(404, 404), (500, 503), (None, 503)])
+def test_routes_answer_404_only_when_github_says_the_app_isnt_installed(
+    monkeypatch: pytest.MonkeyPatch, lookup: int | None, status: int
+) -> None:
+    if lookup is None:
+        monkeypatch.setattr(github_app, "GITHUB_APP_ID", "")
+    mock_github_sdk(monkeypatch, lambda request: httpx2.Response(lookup or 200, json={}))
+    app = FastAPI()
+    add_github_error_handlers(app)
+
+    @app.get("/pull")
+    async def pull() -> None:
+        async with GitHubClient.as_app("acme", "uninstalled"):
+            pass
+
+    assert TestClient(app).get("/pull").status_code == status
 
 
 @pytest.mark.parametrize(

@@ -307,7 +307,7 @@ def _org_answers(
 
     minted: dict[str, Any] = {}
 
-    async def installation(_org: str) -> int:
+    async def installation(_org: str, *, strict: bool = False) -> int:
         return 1
 
     async def mint(**kwargs: Any) -> str | None:

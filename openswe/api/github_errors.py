@@ -6,6 +6,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from openswe.github.http import (
+    GitHubAppNotInstalled,
     GitHubAppUnavailable,
     GitHubError,
     GitHubSignInRequired,
@@ -22,7 +23,10 @@ async def _sign_in_required(_request: Request, exc: Exception) -> JSONResponse:
 
 
 async def _app_unavailable(_request: Request, exc: Exception) -> JSONResponse:
-    return JSONResponse({"detail": str(exc)}, status_code=503)
+    """A repository without the App is out of Robin's reach (404); a token GitHub
+    wouldn't mint now is an outage (503)."""
+    status = 404 if isinstance(exc, GitHubAppNotInstalled) else 503
+    return JSONResponse({"detail": str(exc)}, status_code=status)
 
 
 async def _github_refused(_request: Request, exc: Exception) -> JSONResponse:
