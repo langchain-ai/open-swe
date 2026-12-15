@@ -73,13 +73,14 @@ from langgraph.types import Command
 from langgraph_sdk.errors import APIConnectionError, APIStatusError
 from langsmith import trace
 from pydantic import BaseModel, JsonValue, TypeAdapter
-from runtime_api.catalog import JOINED_TASK_CONTEXT, Catalog, InboxSpec, kept_route
+from runtime_api.catalog import JOINED_TASK_CONTEXT, ROUTES, Catalog, InboxSpec, kept_route
 from runtime_api.endpoint import call
 from runtime_api.loop import (
     INBOX,
     MODEL_FAILED,
     MODEL_FALLBACK_KEY,
     MODEL_SELECTION_KEY,
+    MODEL_SWITCH_KEY,
     PREPARE,
     REPLY_MODEL_ID_KEY,
     RUN_ATTEMPT_KEY,
@@ -92,6 +93,8 @@ from runtime_api.loop import (
     ModelFailed,
     ModelFallback,
     ModelResult,
+    ModelSwitch,
+    ModelSwitchReason,
     PhaseResult,
     Prepare,
     Prepared,
@@ -1207,11 +1210,17 @@ class ReportRepliesMiddleware(AgentMiddleware):
         model_id = _REPLY_MODEL_ID.get() if not inside else None
         selection = held.get(MODEL_SELECTION_KEY) if not inside else None
         attempt = _run_attempt() if not inside else None
+        switch = (
+            self._switch(request, held, model_id, fell_back=fell_back is not None)
+            if model_id
+            else None
+        )
         for message in response.result:
             if isinstance(message, AIMessage):
                 message.response_metadata = {
                     **message.response_metadata,
                     **({MODEL_FALLBACK_KEY: dict(fell_back)} if fell_back else {}),
+                    **({MODEL_SWITCH_KEY: dict(switch)} if switch else {}),
                     **({REPLY_MODEL_ID_KEY: model_id} if model_id else {}),
                     **({MODEL_SELECTION_KEY: selection} if selection is not None else {}),
                     **({RUN_ATTEMPT_KEY: attempt} if attempt is not None else {}),
@@ -1249,6 +1258,43 @@ class ReportRepliesMiddleware(AgentMiddleware):
         )
         if not inside:
             answered.yet = True
+
+    def _switch(
+        self,
+        request: ModelRequest,
+        held: Mapping[str, object],
+        model_id: str,
+        *,
+        fell_back: bool,
+    ) -> ModelSwitch | None:
+        """How the reply's model differs from the one that wrote the conversation's previous
+        reply; None when it is the same model, or no earlier reply says which it was."""
+        previous = next(
+            (
+                message.response_metadata
+                for message in reversed(request.messages)
+                if isinstance(message, AIMessage)
+                and isinstance(message.response_metadata.get(REPLY_MODEL_ID_KEY), str)
+            ),
+            None,
+        )
+        if previous is None or previous[REPLY_MODEL_ID_KEY] == model_id:
+            return None
+        previous_model = cast(str, previous[REPLY_MODEL_ID_KEY])
+        planned = request.state.get("open_swe_call")
+        vision = ModelCall.model_validate(planned).vision if isinstance(planned, Mapping) else None
+        reason: ModelSwitchReason
+        if fell_back or previous.get(MODEL_FALLBACK_KEY):
+            reason = "provider_fallback"
+        elif vision is not None and vision.model_id in (model_id, previous_model):
+            reason = "image_input"
+        elif held.get("requested_model") == model_id:
+            reason = "requested"
+        elif self._backend.run.route in ROUTES:
+            reason = "routed"
+        else:
+            reason = "other"
+        return {"previous": previous_model, "reason": reason}
 
     @staticmethod
     def _first_in_thread(state: Mapping[str, object]) -> bool:

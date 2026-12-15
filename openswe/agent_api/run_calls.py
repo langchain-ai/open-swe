@@ -59,7 +59,9 @@ from runtime_api.loop import (
     INBOX_RECEIVED,
     MODEL_FAILED,
     MODEL_RESULT,
+    MODEL_SWITCH_KEY,
     PREPARE,
+    REPLY_MODEL_ID_KEY,
     REPLY_ON_BEHALF,
     RUN_ENDED,
     RUN_STARTED,
@@ -363,6 +365,7 @@ class TokenRun:
     async def model_result(self, request: ModelResult) -> Done:
         """Let usage see the response MDA's model gave."""
         response = messages_from_dict(request.response)
+        self._log_model_switches(response)
         observers = [m for m in self.kind.reporters if isinstance(m, _MODEL_OBSERVERS)]
 
         async def respond(_request: ModelRequest) -> ModelResponse:
@@ -399,6 +402,32 @@ class TokenRun:
             # Only the agent's own replies time a send; a subagent's come after them.
             await self._time_send(self._replied(response, first=not request.mid_turn))
         return Done()
+
+    def _log_model_switches(self, response: Sequence[BaseMessage]) -> None:
+        """Log each reply whose model differs from the conversation's previous reply's."""
+        for reply in response:
+            if not isinstance(reply, AIMessage):
+                continue
+            metadata = reply.response_metadata
+            switch = metadata.get(MODEL_SWITCH_KEY)
+            if not isinstance(switch, Mapping):
+                continue
+            usage = reply.usage_metadata or {}
+            details = usage.get("input_token_details") or {}
+            logger.info(
+                "Agent model changed",
+                extra={
+                    "agent_thread_id": self.run.thread_id,
+                    "invocation_id": metadata.get("open_swe_invocation_id"),
+                    "reply_id": reply.id,
+                    "previous_model": switch.get("previous"),
+                    "model_id": metadata.get(REPLY_MODEL_ID_KEY),
+                    "switch_reason": switch.get("reason"),
+                    "model_route": metadata.get("open_swe_model_route"),
+                    "input_tokens": usage.get("input_tokens", 0),
+                    "cache_read_tokens": details.get("cache_read") or 0,
+                },
+            )
 
     async def _replied(self, response: Sequence[BaseMessage], *, first: bool) -> None:
         """Record what the agent's reply reached of the send that started the run."""

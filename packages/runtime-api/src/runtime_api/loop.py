@@ -40,6 +40,22 @@ class ModelFallback(TypedDict):
     answered: str
 
 
+# Where an agent's reply says its model differs from the one that wrote the conversation's
+# previous reply, and why.
+MODEL_SWITCH_KEY: Final = "open_swe_model_switch"
+ModelSwitchReason = Literal["provider_fallback", "image_input", "requested", "routed", "other"]
+
+
+class ModelSwitch(TypedDict):
+    """The catalog id of the model the conversation's previous reply came from, and why this
+    reply's differs: a provider fallback on either reply, the vision model for an image, a
+    model the person asked for, the classifier's route, or anything else, such as changed
+    defaults."""
+
+    previous: str
+    reason: ModelSwitchReason
+
+
 # Where an agent's reply says when its model call first streamed, in epoch ms: its
 # opening (the first chunk, sent as the provider opens its message), and its first text.
 # A call that streamed nothing gave both as it returned. The run-complete webhook times a

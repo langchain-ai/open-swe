@@ -118,6 +118,7 @@ from runtime_api.loop import (
     MODEL_FALLBACK_KEY,
     MODEL_RESULT,
     MODEL_SELECTION_KEY,
+    MODEL_SWITCH_KEY,
     PREPARE,
     REPLY_MODEL_ID_KEY,
     RUN_ATTEMPT_KEY,
@@ -1516,9 +1517,13 @@ async def test_turn_model_tracks_the_selected_call_without_relabeling_llm_spans(
         if selection == "vision"
         else HumanMessage("hi")
     )
+    earlier = [
+        HumanMessage("earlier"),
+        AIMessage("earlier reply", response_metadata={REPLY_MODEL_ID_KEY: primary.model_id}),
+    ]
     with tracing_context(enabled=True):
         result = await graph.ainvoke(
-            {"messages": [message]},
+            {"messages": [*earlier, message]},
             {
                 "callbacks": [LangChainTracer(client=client, project_name="test")],
                 "metadata": {"invocation_id": "turn"},
@@ -1544,6 +1549,13 @@ async def test_turn_model_tracks_the_selected_call_without_relabeling_llm_spans(
     else:
         assert reply_fallback is None
         assert "model_fallback" not in root_metadata
+    # A reply from another model than the conversation's previous reply says why it changed.
+    reasons = {"route": "routed", "vision": "image_input", "fallback": "provider_fallback"}
+    assert result["messages"][-1].response_metadata.get(MODEL_SWITCH_KEY) == (
+        {"previous": primary.model_id, "reason": reasons[selection]}
+        if selection in reasons
+        else None
+    )
     llms = [run_id for run_id, run in created.items() if run["run_type"] == "llm"]
     assert len(llms) == (2 if selection == "fallback" else 1)
     expected_calls = (
