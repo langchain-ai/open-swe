@@ -154,7 +154,7 @@ class NativeSelection(BaseModel):
         """
         return len(snapshot.candidates) >= min(len(snapshot.buildable), len(self.entries))
 
-    def split(self, snapshot: NativeQueueSnapshot) -> Self | None:
+    def split(self, snapshot: NativeQueueSnapshot, cap: int) -> Self | None:
         """Select the front half of the surviving entries, which GitHub has already built."""
         if snapshot.queue is None:
             return None
@@ -163,8 +163,17 @@ class NativeSelection(BaseModel):
         survivors = [entry for entry in ordered if entry.id in selected]
         if len(survivors) < 2:
             return None
-        front = ordered[: len(survivors) // 2]
-        if any(entry.id not in selected for entry in front):
+        half = min(len(survivors) // 2, cap)
+        count = next(
+            (
+                count
+                for count in (*range(half, 0, -1), *range(half + 1, min(cap + 1, len(survivors))))
+                if not snapshot.stacked_beyond(ordered[:count])
+            ),
+            0,
+        )
+        front = ordered[:count]
+        if not front or any(entry.id not in selected for entry in front):
             return None
         half = type(self)(entries=tuple(front))
         return half if half.candidate(snapshot) is not None else None
@@ -655,6 +664,7 @@ class MergeQueue(Record):
                     or batch.policy.get("timeout_seconds") != timeout_seconds
                     or (not refreshing and not valid_main)
                     or not any(entry.id in current_ids for entry in selection.entries)
+                    or bool(snapshot.stacked_beyond(selection.entries))
                 ):
                     await self._invalidate(session, batch, now, None)
                     return None
@@ -677,12 +687,20 @@ class MergeQueue(Record):
             else:
                 if queue.paused or snapshot.queue is None:
                     return None
-                limit = min(policy.max_batch_size, len(snapshot.candidates))
                 selected: list[NativeEntry] = []
-                for entry in snapshot.buildable[:limit]:
-                    if entry.pull.draft or entry.pull.review_decision != "APPROVED":
+                for entry in snapshot.buildable[: len(snapshot.candidates)]:
+                    if (
+                        entry.pull.draft
+                        or entry.pull.review_decision != "APPROVED"
+                        or len(selected) >= policy.max_batch_size
+                        and snapshot.stack_boundary(selected) > 0
+                    ):
                         break
                     selected.append(entry)
+                # GitHub lands a queued stack only whole, so a batch never ends partway through
+                # one. A stack at the front grows the batch past the cap, as GitHub's merge groups
+                # do; otherwise the rest of the stack is waited for until it is built or removed.
+                selected = selected[: snapshot.stack_boundary(selected)]
                 if not selected:
                     return None
                 oldest = min(entry.enqueued_at for entry in selected)
@@ -735,7 +753,7 @@ class MergeQueue(Record):
                 - SPENT_BATCH_DEADLINE_MARGIN
             )
             half = (
-                selection.split(snapshot)
+                selection.split(snapshot, configured.max_batch_size)
                 if len(attempts) >= batch.max_attempts
                 and all(a.state in {"failed", "timed_out", "cancelled"} for a in attempts)
                 and all(a.finished_at is not None for a in attempts)

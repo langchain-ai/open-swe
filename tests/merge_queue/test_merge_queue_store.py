@@ -1522,10 +1522,18 @@ def native_snapshot(
     age: int = 90,
     built: int | None = None,
     stale: int | None = None,
+    stacks: tuple[tuple[int, ...], ...] = (),
 ) -> NativeQueueSnapshot:
     from tests.merge_queue.test_queue_controller import native_response
 
     response = native_response(numbers, main)
+    pulls = {
+        entry["pullRequest"]["number"]: entry["pullRequest"]
+        for entry in response["mergeQueue"]["entries"]["nodes"]
+    }
+    for stack in stacks:
+        for number in stack:
+            pulls[number]["stack"] = {"number": 1000 + stack[0], "baseRefName": "main"}
     for position, entry in enumerate(response["mergeQueue"]["entries"]["nodes"]):
         entry["enqueuedAt"] = (datetime.now(UTC) - timedelta(seconds=age)).isoformat()
         if built is not None and position >= built:
@@ -1892,6 +1900,75 @@ async def test_native_partial_batches_obey_collection_without_expiring_backlog(
         native_snapshot((1,), age=age), 600, lease, policy=policy, trust="trusted-policy"
     )
     assert (work is not None) == selected
+
+
+@pytest.mark.parametrize(
+    ("numbers", "stacks", "built", "age", "expected"),
+    [
+        ((1, 2, 3, 4), (), None, 90, [1, 2, 3]),
+        ((1, 2, 3, 4), ((2, 3),), None, 90, [1, 2, 3]),
+        ((1, 2, 3, 4), ((3, 4),), None, 90, [1, 2]),
+        ((1, 2, 3, 4), ((3, 4),), 3, 90, [1, 2]),
+        ((1, 2, 3, 4), ((1, 2, 3, 4),), None, 90, [1, 2, 3, 4]),
+        ((1, 2), ((1, 2),), None, 90, [1, 2]),
+        ((1, 2), ((1, 2),), 1, 200, None),
+        ((1, 2, 3, 4, 5), ((2, 3, 4, 5),), None, 90, [1]),
+        ((1, 2, 3, 4, 5), ((1, 2, 3, 4, 5),), 4, 200, None),
+    ],
+)
+async def test_native_batch_never_ends_partway_through_a_queued_stack(
+    queue, numbers, stacks, built, age, expected
+):
+    policy, lease, _ = await enable_native_validation(queue)
+    snapshot = native_snapshot(numbers, age=age, built=built, stacks=stacks)
+    work = await queue.prepare_native_validation(
+        snapshot, 600, lease, policy=policy, trust="trusted-policy"
+    )
+    if expected is None:
+        assert work is None
+        return
+    assert work is not None
+    selection = NativeSelection.model_validate(work.batch.candidate)
+    assert [entry.pull.number for entry in selection.entries] == expected
+    assert work.request.candidate_sha == list(snapshot.candidates)[len(expected) - 1]
+
+
+async def test_native_batch_is_replaced_once_a_stack_continues_behind_it(queue):
+    policy, lease, _ = await enable_native_validation(queue)
+    work = await queue.prepare_native_validation(
+        native_snapshot((1, 2, 3, 4)), 600, lease, policy=policy, trust="trusted-policy"
+    )
+    assert work is not None
+    stacked = native_snapshot((1, 2, 3, 4), stacks=((3, 4),))
+    for _ in range(2):
+        replaced = await queue.prepare_native_validation(
+            stacked, 600, lease, policy=policy, trust="trusted-policy"
+        )
+    assert (await queue.history(work.batch.id)).batch.state == "invalidated"
+    assert replaced is not None
+    selection = NativeSelection.model_validate(replaced.batch.candidate)
+    assert [entry.pull.number for entry in selection.entries] == [1, 2]
+    kept = await queue.prepare_native_validation(
+        stacked, 600, lease, policy=policy, trust="trusted-policy"
+    )
+    assert kept is not None and kept.batch.id == replaced.batch.id
+
+
+@pytest.mark.parametrize(
+    ("numbers", "stacks", "cap", "expected"),
+    [
+        ((1, 2, 3, 4), (), 3, [1, 2]),
+        ((1, 2, 3, 4), (), 1, [1]),
+        ((1, 2, 3, 4), ((2, 3),), 3, [1]),
+        ((1, 2, 3), ((1, 2),), 3, [1, 2]),
+        ((1, 2, 3), ((1, 2),), 1, None),
+        ((1, 2), ((1, 2),), 3, None),
+    ],
+)
+def test_native_split_never_ends_partway_through_a_queued_stack(numbers, stacks, cap, expected):
+    snapshot = native_snapshot(numbers, stacks=stacks)
+    half = NativeSelection(entries=snapshot.buildable).split(snapshot, cap)
+    assert (half and [entry.pull.number for entry in half.entries]) == expected
 
 
 @pytest.mark.parametrize(

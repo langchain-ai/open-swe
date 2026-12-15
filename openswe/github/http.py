@@ -1619,7 +1619,7 @@ class RepoClient:
                       pullRequest {
                         mergeable
                         number headRefOid headRefName state reviewDecision isDraft baseRefName baseRefOid
-                        stack { baseRefName }
+                        stack { number baseRefName }
                         reviewThreads(first:20) {
                           nodes { isResolved }
                           pageInfo { hasNextPage }

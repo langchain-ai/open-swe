@@ -274,7 +274,10 @@ async def test_native_review_probes_do_not_block_later_entries(
         entries[1]["squash_disproven"] = True
     entries[1]["pullRequest"]["mergeable"] = "UNKNOWN"
     if head == "stack":
-        entries[1]["pullRequest"].update(baseRefName="lower-pr", stack={"baseRefName": "main"})
+        entries[1]["pullRequest"].update(
+            baseRefName="lower-pr", stack={"number": 99, "baseRefName": "main"}
+        )
+        entries[1]["enqueuedAt"] = datetime.now(UTC).isoformat()
     elif head == "fork":
         entries[1]["pullRequest"]["headRepository"] = {"nameWithOwner": "contributor/widgets"}
     entries[-1]["pullRequest"]["mergeable"] = "CONFLICTING"
@@ -292,7 +295,10 @@ async def test_native_review_probes_do_not_block_later_entries(
         [(1, "unresolved_threads")] if unresolved or more else []
     ) + [(2, blocked), (3, "conflict")]
     for call, request in zip(schedule.await_args_list, requests, strict=True):
-        if request.reason == "unmergeable":
+        if request.reason == "unmergeable" and head == "stack":
+            assert request.enqueued_at + timedelta(minutes=3) == call.kwargs["due_at"]
+            assert call.kwargs["due_at"] < request.expires_at
+        elif request.reason == "unmergeable":
             assert call.kwargs["due_at"] <= datetime.now(UTC) < request.expires_at
         elif request.reason == "stale_head":
             assert datetime.now(UTC) < call.kwargs["due_at"] < request.expires_at

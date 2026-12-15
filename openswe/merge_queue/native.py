@@ -28,6 +28,7 @@ from openswe.merge_queue.dispatch import (
 from openswe.merge_queue.models import Batch, Lease
 from openswe.merge_queue.runtime import JOB_KIND, ConflictSource, QueueJob
 from openswe.merge_queue.store import (
+    NATIVE_BUILD_GRACE,
     LeaseLost,
     MergeQueue,
     NativeSelection,
@@ -709,6 +710,15 @@ class NativeQueueRuntime:
                 reason = "unresolved_threads"
             else:
                 continue
+            # GitHub can mark a just-queued stack PR unmergeable before it builds, and removing
+            # one ejects the PRs stacked above it, so its removal waits out the build grace.
+            due = (
+                max(now, entry.enqueued_at + NATIVE_BUILD_GRACE)
+                if reason == "unmergeable" and pull.stack_number is not None
+                else now
+                if reason in {"conflict", "unmergeable"}
+                else now + timedelta(minutes=1)
+            )
             request = ConflictRemoval(
                 repository_id=snapshot.repository_id,
                 entry_id=entry.id,
@@ -738,9 +748,7 @@ class NativeQueueRuntime:
                         enqueue_event_id=pull.enqueue_event_id,
                         queue_predecessors=predecessors,
                     ).model_dump(mode="json"),
-                    due_at=now
-                    if reason in {"conflict", "unmergeable"}
-                    else now + timedelta(minutes=1),
+                    due_at=due,
                     key=key,
                     replace=False,
                 )

@@ -1,5 +1,6 @@
 """Strict GitHub snapshots used by queue admission."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Self
@@ -144,6 +145,7 @@ class NativePull(Snapshot):
     branch: str = Field(validation_alias="baseRefName")
     repository: str | None = Field(validation_alias=AliasPath("headRepository", "nameWithOwner"))
     stack_base: str | None = Field(default=None, validation_alias=AliasPath("stack", "baseRefName"))
+    stack_number: int | None = Field(default=None, validation_alias=AliasPath("stack", "number"))
     head_branch: str | None = Field(default=None, validation_alias="headRefName")
     base_ref_sha: GitSHA | None = Field(default=None, validation_alias="baseRefOid")
 
@@ -234,6 +236,29 @@ class NativeQueueSnapshot(Snapshot):
         entries = self.queue.entries.nodes if self.queue else ()
         return tuple(
             sorted((entry for entry in entries if not entry.skipped), key=lambda e: e.position)
+        )
+
+    def stacked_beyond(self, entries: Sequence[NativeEntry]) -> tuple[NativeEntry, ...]:
+        """Queued entries outside `entries`, built or not, in the same GitHub stack as one of them."""
+        queued = self.queue.entries.nodes if self.queue else ()
+        current = {entry.id: entry.pull.stack_number for entry in queued}
+        stacks = {current.get(entry.id, entry.pull.stack_number) for entry in entries} - {None}
+        inside = {entry.id for entry in entries}
+        return tuple(
+            entry
+            for entry in queued
+            if entry.id not in inside and entry.pull.stack_number in stacks
+        )
+
+    def stack_boundary(self, entries: Sequence[NativeEntry]) -> int:
+        """Length of the longest prefix of `entries` that ends no queued stack partway."""
+        return next(
+            (
+                count
+                for count in range(len(entries), 0, -1)
+                if not self.stacked_beyond(entries[:count])
+            ),
+            0,
         )
 
     def building_after(self, count: int) -> bool:
