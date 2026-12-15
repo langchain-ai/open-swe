@@ -237,7 +237,7 @@ Go to **GitHub Settings → Developer settings → [GitHub Apps](https://github.
 - **Callback URL**: `<URL>/dashboard/api/auth/callback`.
   GitHub Apps take several, one per line; for [local development](DEVELOPMENT.md) add `http://localhost:2024/dashboard/api/auth/callback`.
 - **Request user authorization (OAuth) during installation**: off
-- **Webhook URL**: the MDA deployment's `<deployment-url>/channels/github/events`, which `mda deploy` sets ([mda/README.md](../mda/README.md#github)), **Webhook secret**: the output of `openssl rand -hex 32`, which `mda deploy` hands the deployment (`MDA_GITHUB_WEBHOOK_SECRET`)
+- **Webhook URL**: the MDA deployment's `<deployment-url>/channels/github/events`, which `langsmith mda deploy` sets ([mda/README.md](../mda/README.md#github)), **Webhook secret**: the output of `openssl rand -hex 32`, which `langsmith mda deploy` hands the deployment (`MDA_GITHUB_WEBHOOK_SECRET`)
 - **Repository permissions**:
   - Contents: Read & write
   - Pull requests: Read & write
@@ -437,13 +437,13 @@ CONFIGURED_ADMINS=""                  # GitHub logins or emails, comma-separated
 MDA_RUNTIME_URL=""                    # the Managed Deep Agents deployment of mda/; required
 MDA_RUNTIME_API_KEY=""                # LangSmith key to call it with; defaults to LANGSMITH_API_KEY
 MDA_WORKSPACE_ID=""                   # its LangSmith workspace; defaults to this backend's
-MDA_DEPLOYMENT_ID=""                  # its deployment id, once `mda deploy` registered the Slack app: the bot token is then read from Agent Auth, not SLACK_BOT_TOKEN
+MDA_DEPLOYMENT_ID=""                  # its deployment id, once `langsmith mda deploy` registered the Slack app: the bot token is then read from Agent Auth, not SLACK_BOT_TOKEN
 MDA_LANGSMITH_PROJECT=""              # its LangSmith project (the deployment name); defaults to LANGSMITH_PROJECT
 REMOTE_RUNTIME_TOKEN_SECRET=""        # openssl rand -hex 32     (signs the run tokens it calls back with); required
 ```
 
 Every Robin thread runs its model loop on a [Managed Deep Agents](https://docs.langchain.com/langsmith/python/managed-deep-agents-overview) deployment of the project in `mda/`, and the backend refuses to start without one.
-Deploy it with `mda deploy` as [mda/README.md](../mda/README.md#build-and-deploy) describes, with `OPEN_SWE_BACKEND_URL` set to this deployment's URL.
+Deploy it with `langsmith mda deploy` as [mda/README.md](../mda/README.md#build-and-deploy) describes, with `OPEN_SWE_BACKEND_URL` set to this deployment's URL.
 
 On LangGraph Platform, set them under the deployment's environment variables; saving rolls out a new revision.
 With Docker, put them in the file you pass as `--env-file`.
@@ -614,7 +614,7 @@ The dashboard shows these threads read-only: continue them in Linear.
 
 1. Pick a secret (`openssl rand -hex 32`) and set it as `MDA_SERVICE_SECRET` in both `mda/.env` and the backend's environment.
    The deployment signs each Linear event it hands the backend with it, as Standard Webhooks does, and the backend answers only calls whose signature it verifies.
-1. Run `mda deploy` in `mda/`.
+1. Run `langsmith mda deploy` in `mda/`.
    Deploy sets up the Linear app, which takes a Linear workspace admin: it opens Linear's new-app page filled in with the app's name, redirect URI, webhook URL and events, then asks for the app's client ID, client secret and webhook signing secret, and the admin approves the install.
    The deployment checks each delivery's signature with that secret; the backend needs no Linear secret.
 1. Set the global default repository under **Defaults**.
@@ -775,7 +775,7 @@ Before upgrading a deployment that predates those imports, run an earlier releas
 - The URL configured in GitHub, Slack, or Linear must be the deployment's URL; GitHub shows each delivery and its response under the App's **Advanced** tab.
   A new webhook or signing secret takes effect only after the deployment restarts with it; deliveries in between are rejected as `Invalid signature`, and Slack then needs **Retry** on its Request URL under **Event Subscriptions**.
 - Enable the right events: Issue comment and the pull request review events for GitHub, `app_mention` for Slack.
-  `mda deploy` subscribes the Linear app to the events its channel handles.
+  `langsmith mda deploy` subscribes the Linear app to the events its channel handles.
 - Webhook secrets are required: without `SLACK_SIGNING_SECRET`, every request to `/webhooks/slack` is rejected with 401.
   GitHub and Linear deliveries reach the backend only from the MDA deployment, which verifies them and signs its calls with `MDA_SERVICE_SECRET`, needed on both sides.
 

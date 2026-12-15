@@ -19,14 +19,20 @@ dev: $(if $(POSTGRES_URI),,postgres)
 		lsof -nP -iTCP:2024 -sTCP:LISTEN >&2; exit 1; fi
 	uv run --extra dev langgraph dev --no-browser --port 2024 --n-jobs-per-worker 10
 
+# `langsmith mda`, built from this checkout (../scripts/langsmith-mda): what every local
+# mda command here runs. The runtime it compiles is the SDK mda/ installs editable.
+# Relative to mda/, where the recipes run it, so a checkout path with spaces works.
+LANGSMITH_MDA := ../../scripts/langsmith-mda
+
 # The Managed Deep Agents runtime `make dev` sends every agent run to (mda/README.md).
 dev-mda: export MDA_LANGGRAPH_API_VERSION = $(shell cat mda/langgraph-api-version 2>/dev/null)
 dev-mda: export FF_TRANSCRIPT_API = true
 dev-mda: export MDA_EXPERIMENTAL_FEATURES = media_offload
-dev-mda: mda-cli
-	cd mda && uv run --locked mda dev --port 2025 --no-browser
+dev-mda:
+	cd mda && uv run --locked $(LANGSMITH_MDA) dev --port 2025 --no-browser
 
-# The `mda` CLI, built with cargo from this checkout's SDK (../sdks/managed-deepagents),
+# The Rust `mda` CLI, which CI still builds, tests and deploys with (ci_test_robin.yaml,
+# robin_deploy_mda.yml); nothing local needs it. Built with cargo from this checkout's SDK (../sdks/managed-deepagents),
 # the source mda/ installs editable, then copied to where its `mda` command runs it from
 # (managed_deepagents/_binaries/mda, which the SDK gitignores). cargo rebuilds only what
 # changed. The binary is replaced by renaming a fresh copy over it: overwriting it in

@@ -16,7 +16,7 @@ All agent code runs for real.
 | ---------------------------------------------------------------- | -------------------------------------------------------------------------- |
 | Slack webhook → `process_slack_mention` → run dispatch           | **real** (`openswe.webapp`)                                                  |
 | `get_agent`, deepagents loop, tools, middleware, prompt          | **real**                                                                   |
-| Managed Deep Agents runtime (`mda/`, compiled by `mda build`)    | **real**, served locally by `mda-dev.sh` on `E2E_MDA_PORT` (default 2025)   |
+| Managed Deep Agents runtime (`mda/`, compiled by `langsmith mda build`)    | **real**, served locally by `mda-dev.sh` on `E2E_MDA_PORT` (default 2025)   |
 | `open_pull_request`, `slack_reply` tools                  | **real**                                                                   |
 | Sandbox — LangSmith's sandbox service                           | **fake** (`sandbox_service.py`): MDA creates each sandbox, the backend reconnects by id; a sandbox is a shell rooted in a throwaway temp dir. `E2E_REAL_SANDBOX=1` keeps LangSmith |
 | Git remote ("GitHub")                                            | **real git**, a local bare repo the agent clones/pushes                    |
@@ -49,7 +49,7 @@ It does not verify deployed identity resolution, Slack DM authorization, or isol
 - `patches.py` — monkeypatches the boundaries (LLM, GitHub/Slack URLs, token mint).
 - `agent_entrypoint.py` — langgraph `agent` graph: applies patches in the backend worker, re-exports the read-only `traced_agent`.
   Every Open SWE thread runs on Managed Deep Agents, whose hooks the backend answers from `agent_catalog`.
-- `mda-dev.sh` + `mda_entrypoint.py` — the Managed Deep Agents server: `mda build` output served by `langgraph dev` as `mda dev` serves it, with the fake model and loopback completion webhooks.
+- `mda-dev.sh` + `mda_entrypoint.py` — the Managed Deep Agents server: `langsmith mda build` output served by `langgraph dev` as `langsmith mda dev` serves it, with the fake model and loopback completion webhooks.
 - `harness.py` — langgraph `http.app`: the real `openswe.webapp` plus the fake GitHub/Slack APIs, the mock UIs, and the control/compose endpoints.
 - `fakes.py` — in-memory PR/Slack stores + git seeding of the bare remote.
   PR files carry a real per-file `patch`, so eligibility checks that read the diff see what GitHub would return.

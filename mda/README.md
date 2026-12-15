@@ -166,7 +166,7 @@ The backend refuses to start without `MDA_RUNTIME_URL`, and its thread router (`
 
 ## Configure
 
-The deployment's `.env`, forwarded as deployment secrets by `mda deploy`:
+The deployment's `.env`, forwarded as deployment secrets by `langsmith mda deploy`:
 
 | Variable | Purpose |
 |---|---|
@@ -185,7 +185,7 @@ The backend:
 | `MDA_RUNTIME_API_KEY` | LangSmith service key the backend calls this deployment with |
 | `MDA_WORKSPACE_ID` | This deployment's LangSmith workspace, if not the backend's; dashboard follow-ups on a channel's thread run as the person's principal there |
 | `ROBIN_SKILLS_HUB_PREFIX` | Optional skill repository prefix; defaults to `robin-skills` in production and `robin-skills-<OPENSWE_ENV>` elsewhere |
-| `MDA_DEPLOYMENT_ID` | This deployment's id (its `LANGSMITH_HOST_PROJECT_ID`; [CONNECTIONS.md](CONNECTIONS.md) shows how to look it up): the backend reads the Slack app's bot token from Agent Auth, where this deployment's Slack channel keeps it (`mda/slack-bot-token`), so a reinstalled app's token is set in one place, `mda deploy`'s. Unset: the backend's own `SLACK_BOT_TOKEN` |
+| `MDA_DEPLOYMENT_ID` | This deployment's id (its `LANGSMITH_HOST_PROJECT_ID`; [CONNECTIONS.md](CONNECTIONS.md) shows how to look it up): the backend reads the Slack app's bot token from Agent Auth, where this deployment's Slack channel keeps it (`mda/slack-bot-token`), so a reinstalled app's token is set in one place, `langsmith mda deploy`'s. Unset: the backend's own `SLACK_BOT_TOKEN` |
 | `MDA_LANGSMITH_PROJECT` | This deployment's LangSmith project (its `LANGSMITH_PROJECT`, the deployment name), where its runs are traced; the backend's trace links, costs, feedback and reviewer evals read runs there. Unset: the backend's `LANGSMITH_PROJECT` |
 | `REMOTE_RUNTIME_TOKEN_SECRET` | Signs run tokens; comma-separated for rotation |
 | `MDA_SERVICE_SECRET` | The same value as this deployment's; `/mda/channel-api/*` and `/github/channel/*` answer only calls signed with it |
@@ -250,7 +250,8 @@ Deleting a skill removes only its current `SKILL.md`, not old commits.
 
 1. In the repository root `.env`, add `REMOTE_RUNTIME_TOKEN_SECRET` (any random string) and `MDA_RUNTIME_URL=http://localhost:2025`, then start the backend with `make dev`.
 1. In `mda/.env`, set `OPEN_SWE_BACKEND_URL=http://localhost:2024`, `LANGSMITH_API_KEY`, and the model keys from the table above.
-   Then run `make dev-mda` from the repository root.
+   Then run `make dev-mda` from the repository root: `langsmith mda dev`, with the `langsmith` CLI built from this checkout (`../scripts/langsmith-mda`, which needs Go).
+   The key has to be an API key in `mda/.env` or the shell: a profile signed in with `langsmith auth login` (OAuth) cannot run `dev` until the runtime can sign in from a profile.
    Unset `ANTHROPIC_BASE_URL` in that shell if a tool such as Claude Code set it.
 1. Use Robin as usual: your dashboard, Slack and GitHub threads run here.
    `uv run python -m evals.reviewer.run_eval --limit 3` runs reviews here without publishing to GitHub.
@@ -259,7 +260,7 @@ The browser E2E suite runs this project the same way, with a scripted model: `te
 
 ## Build and deploy
 
-Each Robin backend calls its own MDA deployment, created with `mda deploy`:
+Each Robin backend calls its own MDA deployment, created with `langsmith mda deploy`:
 
 | Deployment | Backend it calls |
 |---|---|
@@ -267,7 +268,7 @@ Each Robin backend calls its own MDA deployment, created with `mda deploy`:
 | `open-swe-mda-preview` | `open-swe-preview` |
 | `open-swe-mda-prod` | `open-swe-v3` |
 
-Each deployment's configuration is `OPEN_SWE_BACKEND_URL`, `LANGSMITH_GATEWAY_API_KEY` and `MDA_SERVICE_SECRET`, in the project `.env` that `mda deploy` forwards as secrets, replacing any set before.
+Each deployment's configuration is `OPEN_SWE_BACKEND_URL`, `LANGSMITH_GATEWAY_API_KEY` and `MDA_SERVICE_SECRET`, in the project `.env` that `langsmith mda deploy` forwards as secrets, replacing any set before.
 LangChain's deploy workflow, in its internal monorepo, takes each value from that environment's backend.
 The gateway key is its backend's, so model calls count against that key's gateway spend cap; without it they fall back to the deployment's own LangSmith key and the workspace's cap.
 Deploys fail if their gateway key is missing.
@@ -275,32 +276,34 @@ The backends' `MDA_RUNTIME_URL` and `REMOTE_RUNTIME_TOKEN_SECRET` live in their 
 To deploy one by hand from the repository root, with `mda/.env` holding that deployment's backend URL, gateway key and `MDA_SERVICE_SECRET`:
 
 ```bash
-make mda-cli
 cd mda
-MDA_LANGGRAPH_API_VERSION="$(cat langgraph-api-version.staging 2>/dev/null || cat langgraph-api-version)" uv run --locked mda deploy --name open-swe-mda-staging --deployment-type prod
+MDA_LANGGRAPH_API_VERSION="$(cat langgraph-api-version.staging 2>/dev/null || cat langgraph-api-version)" uv run --locked ../../scripts/langsmith-mda deploy --name open-swe-mda-staging --deployment-type prod
 ```
+
+`../../scripts/langsmith-mda <command>` is `langsmith mda <command>`, with the `langsmith` CLI built from this checkout (`sdks/go/cmd/langsmith`; it needs Go).
+It signs in with `LANGSMITH_API_KEY` from the shell or `mda/.env`, else with your `langsmith` profile.
 
 The deploy workflow writes the deployed commit (`git rev-parse HEAD`) into `mda/.env` as `LANGSMITH_REVISION_ID`; a manual deploy sets it there too.
 Each turn's root trace carries that commit as `revision_id`, an `environment` derived from the CLI-injected `MDA_DEPLOYMENT_NAME` (`open-swe-mda-prod` reports `production`), and the backend's current `LANGCHAIN_REVISION_ID` as `LANGSMITH_AGENT_VERSION` from the run's catalog, overriding whatever metadata queued work saved.
 
-CI and manual deploys run the CLI from this project's locked environment.
+CI deploys run the Rust `mda` CLI from this project's locked environment; manual deploys and local commands run `langsmith mda` against the same environment.
 `managed-deepagents` is langchainplus's own `sdks/managed-deepagents`, installed editable from the same checkout (`[tool.uv.sources]` in `pyproject.toml`); the backend installs the same tree ([`vendor/README.md`](../vendor/README.md)).
 Robin therefore runs MDA as it is on the commit it deploys from, and a change to the SDK deploys Robin's MDA runtime and backend like a change to Robin.
-`make mda-cli` builds the `mda` CLI with cargo from that tree and copies it into the runtime this project installs, where the `mda` command runs it.
-Run it before `mda build`, `mda dev` or `mda deploy`, and again after the SDK's Rust changes: until it has, the runtime has no CLI; `mda build` and `mda deploy` bundle the installed runtime, so what deploys is exactly that tree.
+`langsmith mda build`, `dev` and `deploy` bundle the installed runtime, so what deploys is exactly that tree.
+`make mda-cli` builds the Rust `mda` CLI with cargo from that tree and copies it into the runtime this project installs, where the `mda` command runs it; only CI still needs it.
 A change to the SDK's own dependencies needs both projects relocked (`uv lock` here and in the parent directory); `--locked` rejects an out-of-date lockfile.
 `langchain-quickjs`, the code mode, is vendored in [`vendor/langchain-quickjs`](../vendor/README.md) and managed with `uv run scripts/vendor.py`.
 Keep `deepagents` exactly pinned and refresh `mda/uv.lock` when bumping it; `--locked` rejects an out-of-date lockfile.
 
 Nothing here is generated from the backend: operations, subagents and models come from each run's `catalog`, typed by `runtime_api`.
 
-Locally, each fresh `mda dev` start rebuilds `.mda/build` and starts with empty checkpoints.
+Locally, each fresh `langsmith mda dev` start rebuilds `.mda/build` and starts with empty checkpoints.
 MDA's dev server also refuses loopback webhooks, so the completion webhook (`COMPLETION_WEBHOOK_URL`) needs the backend at a non-loopback URL.
 
 ### Agent Server version
 
 `mda/langgraph-api-version` sets the Agent Server version Robin's MDA runs, so Robin can try a release before MDA's default moves to it.
-The deploys, `make dev-mda` and `tests/e2e/mda-dev.sh` pass it to the `mda` CLI as `MDA_LANGGRAPH_API_VERSION`; an empty file means MDA's default.
+The deploys, `make dev-mda` and `tests/e2e/mda-dev.sh` pass it to the CLI as `MDA_LANGGRAPH_API_VERSION`; an empty file means MDA's default.
 A non-empty `mda/langgraph-api-version.<environment>` overrides it for that environment's deploy only, where `<environment>` is the deploy workflow's matrix name: `robin-staging` is the MDA behind beta Robin, `staging` is `open-swe-mda-staging`.
 
 ## Who a channel's run is for
@@ -356,7 +359,7 @@ Copies and crons of these threads are refused.
 Each run carries the backend's run-complete webhook, so `/webhooks/run-complete` completes it as it does the backend's own runs.
 The channel reports failures in the session itself.
 
-`mda deploy` sets up the Linear app, which takes a Linear workspace admin; see [Linear](../docs/INSTALLATION.md#linear).
+`langsmith mda deploy` sets up the Linear app, which takes a Linear workspace admin; see [Linear](../docs/INSTALLATION.md#linear).
 
 ## GitHub
 
@@ -381,8 +384,8 @@ The channel takes the App's own issues and pull requests too (`include_own_event
 Its threads are the channel's, as Linear sessions' are: the dashboard continues them through MDA's trusted-backend ingress, and they're completed through `/webhooks/run-complete`, which also posts Robin's failure reply on the issue, as before.
 A handler's backend call that fails starts nothing, and MDA logs why.
 
-The channel uses Robin's own GitHub App: `mda deploy` brings it (App ID, private key, installation ID and webhook secret) and points its webhook at `<deployment>/channels/github/events`.
-A deployment whose deploy kept the App's webhook at the backend (`MDA_GITHUB_WEBHOOK_ELSEWHERE`) keeps it there until it moves: change it once in the App's settings, or run `mda deploy` in a terminal and confirm the move.
+The channel uses Robin's own GitHub App: `langsmith mda deploy` brings it (App ID, private key, installation ID and webhook secret) and points its webhook at `<deployment>/channels/github/events`.
+A deployment whose deploy kept the App's webhook at the backend (`MDA_GITHUB_WEBHOOK_ELSEWHERE`) keeps it there until it moves: change it once in the App's settings, or run `langsmith mda deploy` in a terminal and confirm the move.
 Move it right after deploying this change, since the backend no longer serves `/webhooks/github`.
 
 Without a terminal, deploy brings the App from `MDA_GITHUB_APP_ID`, `MDA_GITHUB_APP_PRIVATE_KEY_FILE`, `MDA_GITHUB_APP_INSTALLATION_ID` and `MDA_GITHUB_WEBHOOK_SECRET`, all or none, and hands them to Agent Auth only.
@@ -391,7 +394,7 @@ A deployment that already has its App keeps it.
 Without them, the deploy of a deployment with no App fails before uploading anything.
 
 The channel asks for the App's repository permissions (`app.permissions`), and deploy renews the token it keeps at `mda/github-token` with them only where the App's installation grants them and the App is installed once; its report names the token's permissions.
-Under `mda dev` the token comes from `MDA_DEV_MDA__GITHUB_TOKEN`.
+Under `langsmith mda dev` the token comes from `MDA_DEV_MDA__GITHUB_TOKEN`.
 
 ## Slack
 
@@ -459,11 +462,11 @@ Which conversations go where (`_decide` in `mda/rt/slack.py`):
 | Every later message in those conversations, and Slack's Stop | Reactions (`:x:` stop, feedback), edits and `thread_broadcast` replies: Trigger Server doesn't take them. In MDA's conversations these do nothing yet; Slack's Stop works |
 | Every click: the agent's options, workflow push approvals and Retry in those conversations start their run in MDA; the backend acts on every other one (`act_on_slack_click`) | Modals the backend opened itself, before their cards opened them through Trigger Server |
 
-`mda deploy` registers each environment's own Slack app with Trigger Server from `MDA_SLACK_BOT_TOKEN_<ENV>` and `MDA_SLACK_SIGNING_SECRET_<ENV>` (repository secrets; an app can be registered to one deployment only).
+`langsmith mda deploy` registers each environment's own Slack app with Trigger Server from `MDA_SLACK_BOT_TOKEN_<ENV>` and `MDA_SLACK_SIGNING_SECRET_<ENV>` (repository secrets; an app can be registered to one deployment only).
 Trigger Server keeps an app once registered, so later deploys need neither.
 Preview deploys run labeled PRs' code and never get them: register the preview's app once from a trusted checkout, with `mda/.env` as above plus the preview app's `MDA_SLACK_BOT_TOKEN` and `MDA_SLACK_SIGNING_SECRET`, by running the hand deploy for `open-swe-mda-preview`.
 
-An environment's Slack conversations go to MDA once `mda deploy` has registered its Slack app (without a terminal it prints no Slack URLs).
+An environment's Slack conversations go to MDA once `langsmith mda deploy` has registered its Slack app (without a terminal it prints no Slack URLs).
 To keep an environment on the backend, leave its `MDA_SLACK_*_<ENV>` secrets out of its deploy and point its Slack app's URLs at the backend's `/webhooks/slack` and `/webhooks/slack/interactivity`.
 
 ## Observability

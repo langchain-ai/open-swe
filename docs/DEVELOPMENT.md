@@ -8,7 +8,7 @@ Deploying it for a team is the [installation guide](INSTALLATION.md).
 - **Python 3.14+** and [uv](https://docs.astral.sh/uv/)
 - [LangGraph CLI](https://docs.langchain.com/langsmith/cli) (installed by `uv sync --extra dev`)
 - Node 26+ and [pnpm](https://pnpm.io/) for the dashboard
-- Rust (`cargo`, e.g. via [rustup](https://rustup.rs/)): `make dev-mda` builds the `mda` CLI from the Managed Deep Agents SDK in `../sdks/managed-deepagents` ([vendor/README.md](../vendor/README.md))
+- Go (the version `../sdks/go/go.mod` names; `mise install` at the repository root gets it): `make dev-mda` builds the `langsmith` CLI from `../sdks/go` and runs `langsmith mda dev` with it (`../scripts/langsmith-mda`), on the Managed Deep Agents SDK in `../sdks/managed-deepagents` ([vendor/README.md](../vendor/README.md))
 - A free [ngrok](https://ngrok.com/) account, so GitHub and Slack can reach your local backend (step 3)
 - A Slack workspace where you may create apps, and a GitHub account or organization where you may create a GitHub App
 
@@ -28,7 +28,7 @@ Follow [Create a GitHub App](INSTALLATION.md#3-create-a-github-app) in the insta
 
 - **Callback URL**: `http://localhost:2024/dashboard/api/auth/callback`.
   This is where GitHub sends the browser after "Sign in with GitHub" on your local dashboard.
-- **Webhook URL**: your MDA deployment's `<deployment-url>/channels/github/events`, which `mda deploy` sets, or leave the webhook off (untick **Active**) if you only start runs from the dashboard.
+- **Webhook URL**: your MDA deployment's `<deployment-url>/channels/github/events`, which `langsmith mda deploy` sets, or leave the webhook off (untick **Active**) if you only start runs from the dashboard.
   The deployment's GitHub channel routes each delivery and calls your backend through the tunnel from step 3 (`OPEN_SWE_BACKEND_URL`); GitHub cannot deliver to `localhost`.
 
 Use a name of your own (GitHub App names are unique), and give it a distinct mention handle (`OPEN_SWE_MENTION_TAGS`) if a shared deployment already answers to `@robin-agent` (or a legacy alias) in the same repositories.
@@ -113,11 +113,11 @@ POSTGRES_URI=""                 # local dev defaults to localhost:5433; set this
 MDA_RUNTIME_URL="http://localhost:2025"   # `make dev-mda`; the backend refuses to start without it
 REMOTE_RUNTIME_TOKEN_SECRET=""  # openssl rand -hex 32     (signs the run tokens Managed Deep Agents calls back with)
 RUN_COMPLETE_WEBHOOK_SECRET=""  # openssl rand -hex 32     (authenticates MDA's run-complete webhook)
-COMPLETION_WEBHOOK_URL="http://localhost:2024/webhooks/run-complete"  # `mda dev` calls it as each run ends
+COMPLETION_WEBHOOK_URL="http://localhost:2024/webhooks/run-complete"  # `langsmith mda dev` calls it as each run ends
 ```
 
 Without the webhook pair, a thread reads as running until the backend's reconcile job finds it, up to two minutes after its run ends.
-A localhost `COMPLETION_WEBHOOK_URL` is used only while `MDA_RUNTIME_URL` is localhost too: `mda dev` allows loopback webhooks, and a deployed MDA refuses them.
+A localhost `COMPLETION_WEBHOOK_URL` is used only while `MDA_RUNTIME_URL` is localhost too: `langsmith mda dev` allows loopback webhooks, and a deployed MDA refuses them.
 
 Every Robin thread runs its model loop on Managed Deep Agents, from the project in `mda/`.
 Locally that is `make dev-mda` on port 2025, which reads its own `mda/.env`: set `OPEN_SWE_BACKEND_URL=http://localhost:2024` there, plus `LANGSMITH_API_KEY` and the same model key as above ([mda/README.md](../mda/README.md#run-locally)).
@@ -370,8 +370,8 @@ Ask users to attach that file to a report.
 | Target | What it does |
 |---|---|
 | `make dev` | `langgraph dev` on port 2024: graphs, webhooks, dashboard API, and the bundled dashboard when a build exists |
-| `make dev-mda` | `mda dev` on port 2025: the Managed Deep Agents runtime every Robin thread runs on |
-| `make mda-cli` | Build the `mda` CLI from `../sdks/managed-deepagents` (`make dev-mda` does it first) |
+| `make dev-mda` | `langsmith mda dev` on port 2025: the Managed Deep Agents runtime every Robin thread runs on |
+| `make mda-cli` | Build the Rust `mda` CLI from `../sdks/managed-deepagents`, which CI still uses; `make dev-mda` no longer needs it |
 | `make dev-ui` | Vite, the backend, and MDA together; the UI hot-reloads on port 2024 |
 | `make web` | The Vite dev server alone on port 3000 |
 | `make build-dashboard` | Installs the dashboard's dependencies and builds it into `ui/.output/public` |
