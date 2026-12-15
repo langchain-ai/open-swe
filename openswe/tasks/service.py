@@ -28,7 +28,14 @@ from openswe.source_context import SourceContext
 from openswe.tasks import presentation, store
 from openswe.tasks.messages import TaskMessage
 from openswe.tasks.presentation import TaskEventMetadata
-from openswe.tasks.schemas import LaunchedThread, Run, Thread, ThreadMetadata, user_for_login
+from openswe.tasks.schemas import (
+    USER_REQUESTED_WORKER_KEY,
+    LaunchedThread,
+    Run,
+    Thread,
+    ThreadMetadata,
+    user_for_login,
+)
 from openswe.threads.access import resolve_run_email
 from openswe.threads.creation import create_thread
 from openswe.threads.identity import ThreadIdentity
@@ -578,6 +585,7 @@ async def register_async_worker(
     *,
     model: str | None = None,
     effort: str | None = None,
+    user_requested: bool = False,
 ) -> dict[str, object]:
     """Make the async subagent a coordinator's tool call launched a task worker.
 
@@ -615,7 +623,10 @@ async def register_async_worker(
         task,
         reserved,
         delegation.metadata,
-        {MDA_GRAPH_METADATA_KEY: MDA_WORKER_GRAPH_ID},
+        {
+            MDA_GRAPH_METADATA_KEY: MDA_WORKER_GRAPH_ID,
+            **({USER_REQUESTED_WORKER_KEY: True} if user_requested else {}),
+        },
         tenant=MdaRuntime.scoped_tenant(child),
     )
     # MDA started its run, not the thread router, which marks the threads it runs busy.

@@ -20,6 +20,7 @@ class Launch(BaseModel):
     # The model and effort the coordinator picked for the worker; None inherits its own.
     model_id: str | None = None
     effort: str | None = None
+    user_requested: bool = False
 
 
 class LaunchReply(BaseModel):

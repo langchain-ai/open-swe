@@ -149,8 +149,15 @@ _TRACKED_BY_OPEN_SWE: Final = frozenset(
 WORKER_GRANT_KEY: Final = "__worker_grant"
 # The catalog a run's graph is built from, planned by the backend as the run starts.
 CATALOG_KEY: Final = "__catalog"
-# What ``start_async_task`` takes besides deepagents' own arguments: the worker's model.
-_WORKER_MODEL_PROPERTIES: Final[Mapping[str, JsonValue]] = {
+# The launch arguments Robin consumes before calling deepagents.
+_WORKER_PROPERTIES: Final[Mapping[str, JsonValue]] = {
+    "user_requested": {
+        "type": "boolean",
+        "description": (
+            "True only if a person explicitly asked Robin to delegate this work to a subagent. "
+            "It shows the worker in the sidebar. Omit it for delegation Robin chose on its own."
+        ),
+    },
     "model_id": {
         "type": "string",
         "description": (
@@ -1441,7 +1448,7 @@ class AsyncWorkerLaunchMiddleware(AgentMiddleware):
     ) -> ModelResponse:
         # deepagents' launch, with the worker's model to pick as well.
         tools = [
-            self._tools.extended(tool, _WORKER_MODEL_PROPERTIES)
+            self._tools.extended(tool, _WORKER_PROPERTIES)
             if isinstance(tool, BaseTool) and tool.name == LAUNCH_WORKER_TOOL
             else tool
             for tool in request.tools
@@ -1466,23 +1473,23 @@ class AsyncWorkerLaunchMiddleware(AgentMiddleware):
             return await handler(request)
         args = tool_call["args"]
         description = args.get("description")
-        picked = {name: args.get(name) for name in _WORKER_MODEL_PROPERTIES}
-        if any(value is not None and not isinstance(value, str) for value in picked.values()):
+        picked = (args.get("model_id"), args.get("effort"))
+        if any(value is not None and not isinstance(value, str) for value in picked):
             return _refused(tool_call["name"], tool_call_id, "model_id and effort must be strings.")
         model_id, effort = (
-            value.strip() if isinstance(value, str) and value.strip() else None
-            for value in picked.values()
+            value.strip() if isinstance(value, str) and value.strip() else None for value in picked
         )
         launch = Launch(
             tool_call_id=tool_call_id,
             instructions=description if isinstance(description, str) else "",
             model_id=model_id,
             effort=effort,
+            user_requested=args.get("user_requested") is True,
         )
         request = request.override(
             tool_call={
                 **tool_call,
-                "args": {k: v for k, v in args.items() if k not in _WORKER_MODEL_PROPERTIES},
+                "args": {k: v for k, v in args.items() if k not in _WORKER_PROPERTIES},
             }
         )
         try:

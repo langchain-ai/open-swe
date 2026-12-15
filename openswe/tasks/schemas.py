@@ -17,6 +17,7 @@ from openswe.utils.background_task_state import RUNNING_MONITORS_KEY, RunningWor
 logger = logging.getLogger(__name__)
 
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
+USER_REQUESTED_WORKER_KEY = "user_requested_worker"
 
 
 async def user_for_login(login: str) -> User | None:

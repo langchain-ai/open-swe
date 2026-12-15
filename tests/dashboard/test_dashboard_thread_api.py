@@ -2529,6 +2529,35 @@ async def test_pin_dashboard_thread_rejects_unreadable_thread(monkeypatch) -> No
     assert exc_info.value.status_code == 404
 
 
+@pytest.mark.parametrize("user_requested", [False, True])
+async def test_pin_dashboard_thread_only_accepts_requested_workers(
+    monkeypatch: pytest.MonkeyPatch, user_requested: bool
+) -> None:
+    [worker] = _make_threads(1, resolved_before=0)
+    metadata = cast(dict[str, object], worker["metadata"])
+    metadata["trigger_kind"] = "task_delegation"
+    if user_requested:
+        metadata["user_requested_worker"] = True
+    client = SimpleNamespace(threads=SimpleNamespace(get=AsyncMock(return_value=worker)))
+    pin = AsyncMock()
+    unpin = AsyncMock()
+    monkeypatch.setattr(thread_listing, "langgraph_client", lambda: client)
+    monkeypatch.setattr(thread_listing, "pin_thread", pin)
+    monkeypatch.setattr(thread_listing, "unpin_thread", unpin)
+
+    if user_requested:
+        await thread_listing.pin_dashboard_thread("t0", "octocat")
+        pin.assert_awaited_once_with("octocat", "t0")
+    else:
+        with pytest.raises(HTTPException) as exc_info:
+            await thread_listing.pin_dashboard_thread("t0", "octocat")
+        assert exc_info.value.status_code == 409
+        pin.assert_not_awaited()
+        unpin.assert_not_awaited()
+        await thread_listing.unpin_dashboard_thread("t0", "octocat")
+        unpin.assert_awaited_once_with("octocat", "t0")
+
+
 async def test_status_filter_refreshes_threads_missing_run_status(monkeypatch) -> None:
     threads = _make_threads(2, resolved_before=0)
     for thread in threads:

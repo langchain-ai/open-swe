@@ -21,6 +21,7 @@ from openswe.slack.client import parse_github_pr_url, parse_slack_thread_url
 from openswe.slack.records import lookup_slack_link_thread_id
 from openswe.slack.routed_work import RoutedWork
 from openswe.source_context import SourceContext
+from openswe.tasks.schemas import USER_REQUESTED_WORKER_KEY
 from openswe.tasks.store import SidebarTaskMembership, sidebar_memberships
 from openswe.threads import index
 from openswe.threads.identity import ThreadIdentity
@@ -1313,7 +1314,13 @@ async def pin_dashboard_thread(thread_id: str, login: str) -> None:
         raise HTTPException(404, "thread not found") from exc
     if not isinstance(thread, Mapping):
         raise HTTPException(404, "thread not found")
-    assert_thread_readable(_thread_metadata(thread), login)
+    metadata = _thread_metadata(thread)
+    assert_thread_readable(metadata, login)
+    if (
+        metadata.get("trigger_kind") == "task_delegation"
+        and metadata.get(USER_REQUESTED_WORKER_KEY) is not True
+    ):
+        raise HTTPException(409, "Automatically delegated workers cannot be pinned")
     await pin_thread(login, thread_id)
 
 

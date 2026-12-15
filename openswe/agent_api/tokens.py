@@ -283,6 +283,7 @@ class WorkerGrant(BaseModel):
     # The model and effort the coordinator picked for the worker; None inherits its own.
     model_id: str | None = None
     effort: str | None = None
+    user_requested: bool = False
 
 
 def sign_worker_grant(grant: WorkerGrant, *, now: int | None = None) -> str:
@@ -291,6 +292,8 @@ def sign_worker_grant(grant: WorkerGrant, *, now: int | None = None) -> str:
         claims["mid"] = grant.model_id
     if grant.effort is not None:
         claims["eff"] = grant.effort
+    if grant.user_requested:
+        claims["ur"] = True
     return _sign(_GRANT_AUDIENCE, grant.coordinator, claims, now)
 
 
@@ -302,6 +305,7 @@ def verify_worker_grant(token: str) -> WorkerGrant:
             request_id=_text.validate_python(claims.get("rid")),
             model_id=_optional_text.validate_python(claims.get("mid")),
             effort=_optional_text.validate_python(claims.get("eff")),
+            user_requested=claims.get("ur") is True,
         )
     except ValidationError as exc:
         raise RuntimeTokenError("malformed claims") from exc

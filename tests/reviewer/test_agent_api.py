@@ -2108,7 +2108,12 @@ async def test_a_launch_grants_the_worker_the_model_its_coordinator_picked(
 
     reply = await async_workers.launch(
         coordinator,
-        Launch(tool_call_id="call-1", instructions="Review", model_id="openai:gpt-6.2-sol"),
+        Launch(
+            tool_call_id="call-1",
+            instructions="Review",
+            model_id="openai:gpt-6.2-sol",
+            user_requested=True,
+        ),
     )
 
     authorize.assert_awaited_once_with(
@@ -2119,6 +2124,7 @@ async def test_a_launch_grants_the_worker_the_model_its_coordinator_picked(
     assert reply.grant is not None
     grant = verify_worker_grant(reply.grant)
     assert (grant.model_id, grant.effort) == ("openai:gpt-6.2-sol", "high")
+    assert grant.user_requested is True
 
 
 async def test_an_adopted_worker_acts_as_its_own_thread_never_its_coordinator(
@@ -2144,6 +2150,7 @@ async def test_an_adopted_worker_acts_as_its_own_thread_never_its_coordinator(
         request_id="call-1",
         model_id="google_genai:gemini-4-carbon",
         effort="high",
+        user_requested=True,
     )
     register = AsyncMock(return_value={"success": True})
     monkeypatch.setattr(async_workers.service, "register_async_worker", register)
@@ -2178,7 +2185,13 @@ async def test_an_adopted_worker_acts_as_its_own_thread_never_its_coordinator(
     assert adopted.settings == RunSettings(draft_prs=True)
     # Registered on the model its coordinator picked, whichever side registers it first.
     register.assert_awaited_once_with(
-        "actor", "call-1", "worker", "Fix it", model="google_genai:gemini-4-carbon", effort="high"
+        "actor",
+        "call-1",
+        "worker",
+        "Fix it",
+        model="google_genai:gemini-4-carbon",
+        effort="high",
+        user_requested=True,
     )
 
     # Re-adopting after a drain preserves invocation_id and allows empty instructions.

@@ -24,6 +24,7 @@ from openswe.sandboxes.browsers import ThreadBrowser
 from openswe.slack.client import parse_github_pr_url
 from openswe.slack.oauth import SLACK_TEAM_ID
 from openswe.source_context import SourceContext
+from openswe.tasks.schemas import USER_REQUESTED_WORKER_KEY
 from openswe.threads.final_message import KEY as FINAL_MESSAGE_KEY
 from openswe.threads.identity import ThreadIdentity
 from openswe.threads.index import Runtime
@@ -807,6 +808,8 @@ async def _thread_summary(
         # What the thread's Browser panel offers: its browser to watch, or to open.
         "browser": None if browser is None else browser.state,
     }
+    if metadata.get(USER_REQUESTED_WORKER_KEY) is True:
+        summary["userRequestedWorker"] = True
     pull_requests = ThreadSummary.pull_requests_of(metadata, title)
     if pull_requests:
         latest_pr = pull_requests[-1]
