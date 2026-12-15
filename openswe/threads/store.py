@@ -556,18 +556,37 @@ class ThreadStore:
         its type; ``None`` when there is none. Only MDA threads offload images."""
         if thread.runtime != "mda":
             return None
+        if await RUNTIMES.mda_runtime.on_sandbox():
+            return (await self.sandbox_blobs(thread, [digest])).get(digest)
         return await RUNTIMES.mda.blob(thread.thread_id, digest)
+
+    async def sandbox_blobs(
+        self, thread: IndexedThread, digests: list[str]
+    ) -> dict[str, tuple[bytes, str]]:
+        """The images MDA offloaded from ``thread``'s state on a sandbox deployment, which
+        serves no blobs, read from the sandbox Robin bound the thread to when its run opened
+        it (``bind_sandbox``); none for a thread with no sandbox, or one on its owner's Mac."""
+        sandbox_id = thread.metadata.get("sandbox_id")
+        if not isinstance(sandbox_id, str) or not sandbox_id or thread.on_a_mac:
+            return {}
+        try:
+            return await RUNTIMES.mda.sandbox_blobs(sandbox_id, digests)
+        except httpx2.TimeoutException:
+            raise
+        except Exception:  # noqa: BLE001 -- an image the sandbox can't give is one it lacks
+            logger.warning(
+                "Could not read offloaded images from the thread's sandbox",
+                extra={"thread_id": thread.thread_id},
+                exc_info=True,
+            )
+            return {}
 
     async def inline_blobs(
         self, thread: IndexedThread, messages: Sequence[MutableMapping[str, object]]
     ) -> None:
         """Put the bytes of each image MDA offloaded back into ``messages``, which come from
         ``thread``'s state, so a copy of them on another thread doesn't need ``thread``'s
-        sandbox. An image MDA can't serve keeps its digest.
-
-        The digests are read concurrently, as many at once as the blob pool has connections.
-        Once a read times out the sandbox isn't answering, so reads not yet started are skipped
-        rather than each waiting out the timeout."""
+        sandbox. An image MDA can't serve keeps its digest."""
         offloaded: list[tuple[list[object], int, dict[str, object], str]] = []
         for message in messages:
             content = message.get("content")
@@ -577,21 +596,11 @@ class ThreadStore:
             for position, block in enumerate(blocks):
                 if isinstance(block, dict) and (digest := self._blob_digest(block)) is not None:
                     offloaded.append((blocks, position, block, digest))
-        digests = list(dict.fromkeys(digest for *_, digest in offloaded))
-        slots = asyncio.Semaphore(MDA_BLOB_CONNECTIONS)
-        unanswered = asyncio.Event()
-
-        async def read(digest: str) -> tuple[bytes, str] | None:
-            async with slots:
-                return (
-                    None
-                    if unanswered.is_set()
-                    else await self._blob_to_copy(thread, digest, unanswered)
-                )
-
-        blobs = dict(zip(digests, await asyncio.gather(*map(read, digests)), strict=True))
+        blobs = await self._blobs_to_copy(
+            thread, list(dict.fromkeys(digest for *_, digest in offloaded))
+        )
         for blocks, position, block, digest in offloaded:
-            if (blob := blobs[digest]) is None:
+            if (blob := blobs.get(digest)) is None:
                 continue
             blocks[position] = {
                 **self._without_blob_ref(block),
@@ -619,6 +628,42 @@ class ThreadStore:
         elif extras is not None:
             inlined["extras"] = extras
         return inlined
+
+    async def _blobs_to_copy(
+        self, thread: IndexedThread, digests: list[str]
+    ) -> Mapping[str, tuple[bytes, str] | None]:
+        """The images ``digests`` name in ``thread``'s state, for a copy; one MDA can't serve
+        is missing or ``None``.
+
+        On a sandbox deployment they are all read from the thread's sandbox at once
+        (:meth:`sandbox_blobs`). Otherwise each is read on its own, concurrently, as many at
+        once as the blob pool has connections. Once a read times out
+        the sandbox isn't answering, so reads not yet started are skipped rather than each
+        waiting out the timeout."""
+        if not digests:
+            return {}
+        if thread.runtime == "mda" and await RUNTIMES.mda_runtime.on_sandbox():
+            try:
+                return await self.sandbox_blobs(thread, digests)
+            except httpx2.TimeoutException:  # the copy keeps the digests of the images it lacks
+                logger.warning(
+                    "Could not read offloaded images to copy",
+                    extra={"thread_id": thread.thread_id},
+                    exc_info=True,
+                )
+                return {}
+        slots = asyncio.Semaphore(MDA_BLOB_CONNECTIONS)
+        unanswered = asyncio.Event()
+
+        async def read(digest: str) -> tuple[bytes, str] | None:
+            async with slots:
+                return (
+                    None
+                    if unanswered.is_set()
+                    else await self._blob_to_copy(thread, digest, unanswered)
+                )
+
+        return dict(zip(digests, await asyncio.gather(*map(read, digests)), strict=True))
 
     async def _blob_to_copy(
         self, thread: IndexedThread, digest: str, unanswered: asyncio.Event

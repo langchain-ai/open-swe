@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import contextlib
+import hashlib
 import json
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -13,6 +14,7 @@ from uuid import UUID, uuid7
 import httpx
 import httpx2
 import pytest
+from deepagents.backends.protocol import FileDownloadResponse
 from fastapi import FastAPI, HTTPException
 from langgraph_sdk import get_client
 from langgraph_sdk.errors import APIStatusError
@@ -31,6 +33,7 @@ from openswe.dashboard.settings import (
 from openswe.database import postgres
 from openswe.github.pull_requests import PullRequest
 from openswe.input_messages import dynamic_context_hash, person_introduction
+from openswe.sandboxes import connect as sandbox_connect
 from openswe.sandboxes.errors import SandboxDeletedError
 from openswe.slack import routed_work
 from openswe.tasks.store import SidebarTaskMembership
@@ -2888,6 +2891,7 @@ async def _read_thread_blob(
     reader: Principal | None = None,
     digest: str = _BLOB_DIGEST,
     headers: dict[str, str] | None = None,
+    metadata: Mapping[str, JsonValue] | None = None,
 ) -> httpx.Response:
     """Read an offloaded image of ``owner``'s private thread through the dashboard, from a
     faked MDA."""
@@ -2906,7 +2910,7 @@ async def _read_thread_blob(
     await thread_index.create(
         thread_id,
         runtime=runtime,
-        metadata={"source": "dashboard", "github_login": "owner"},
+        metadata={"source": "dashboard", "github_login": "owner", **(metadata or {})},
     )
     await thread_index.update(thread_id, {"visibility": "private", "owner_login": "owner"})
     app = FastAPI()
@@ -2976,6 +2980,59 @@ async def test_thread_blob_not_found(monkeypatch, runtime: Runtime, mda_status: 
     response = await _read_thread_blob(monkeypatch, mda, runtime=runtime)
 
     assert response.status_code == 404
+
+
+@pytest.mark.parametrize("held", [b"\x89PNG\r\n\x1a\n image", b"other bytes"])
+async def test_thread_blob_on_a_sandbox_deployment_comes_from_the_threads_sandbox(
+    monkeypatch, held: bytes
+) -> None:
+    image = b"\x89PNG\r\n\x1a\n image"
+    digest = hashlib.sha256(image).hexdigest()
+    connects: list[str] = []
+
+    async def connect(sandbox_id: str) -> SimpleNamespace:
+        connects.append(sandbox_id)
+
+        # A sandbox is agent-writable: this one holds the same bytes at every path.
+        async def adownload_files(paths: list[str]) -> list[FileDownloadResponse]:
+            return [FileDownloadResponse(path=path, content=held) for path in paths]
+
+        return SimpleNamespace(adownload_files=adownload_files)
+
+    async def on_sandbox(_self: runtimes.MdaRuntime) -> bool:
+        return True
+
+    monkeypatch.setattr(runtimes.MdaRuntime, "on_sandbox", on_sandbox)
+    monkeypatch.setattr(sandbox_connect, "connect_sandbox", connect)
+
+    def mda(request: httpx2.Request) -> httpx2.Response:
+        raise AssertionError(f"asked the deployment for {request.url.path}")
+
+    # The sandbox the thread's run reported (``bind_sandbox``), as Robin records it.
+    response = await _read_thread_blob(
+        monkeypatch, mda, digest=digest, metadata={"sandbox_id": "box"}
+    )
+
+    # Bytes that don't hash to the digest are another file, whatever the sandbox holds.
+    if held == image:
+        assert (response.status_code, response.content) == (200, image)
+        assert response.headers["content-type"] == "image/png"
+    else:
+        assert response.status_code == 404
+    assert connects == ["box"]
+
+    # A copy reads every image it carries at once, so a stopped sandbox starts once.
+    connects.clear()
+    thread = await thread_index.get("00000000-0000-4000-8000-0000000000b1")
+    assert thread is not None
+    other = hashlib.sha256(b"other bytes").hexdigest()
+    found = await thread_store.THREADS.sandbox_blobs(thread, [digest, other, "0" * 64])
+    assert found == (
+        {digest: (image, "image/png")}
+        if held == image
+        else {other: (b"other bytes", "application/octet-stream")}
+    )
+    assert connects == ["box"]
 
 
 async def test_thread_blob_reaches_mda_only_for_a_digest(monkeypatch) -> None:

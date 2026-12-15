@@ -14,6 +14,7 @@ and the person a run acts as; the backend's other threads are written with its k
 """
 
 import asyncio
+import hashlib
 import logging
 import re
 import time
@@ -1468,7 +1469,10 @@ class _MdaThreads(_SdkThreads):
 
     async def blob(self, thread_id: str, digest: str) -> tuple[bytes, str] | None:
         """An image MDA offloaded from the thread's state, with its type; ``None`` when MDA
-        has no such blob. The thread's messages name it by ``deepagents_blob``."""
+        has no such blob. The thread's messages name it by ``deepagents_blob``.
+
+        Only an Agent Server serves blobs; on a sandbox deployment read the thread's sandbox
+        (:meth:`sandbox_blobs`)."""
         if not _BLOB_DIGEST.fullmatch(digest):
             return None
         async with self.runtime.blob_http as client:
@@ -1477,6 +1481,43 @@ class _MdaThreads(_SdkThreads):
             return None
         response.raise_for_status()
         return response.content, response.headers.get("content-type", "application/octet-stream")
+
+    async def sandbox_blobs(
+        self, sandbox_id: str, digests: Iterable[str]
+    ) -> dict[str, tuple[bytes, str]]:
+        """The images MDA offloaded to ``/blobs/<digest>`` in the sandbox ``sandbox_id``, for
+        each of ``digests`` it holds, with their types, read as MDA's own blob route reads
+        them on a deployment that serves them.
+
+        All of them are read together, the sandbox connected and asked once, so a copy with
+        many images starts a stopped sandbox once, not per image. Bytes count only when they
+        hash to their digest, since a sandbox is agent-writable. Past
+        ``_MDA_BLOB_READ_SECONDS`` it raises ``httpx2.ReadTimeout``, as the blob pool would."""
+        # These import deepagents, which the web app doesn't load.
+        from managed_deepagents._sandbox_blob_route import (  # noqa: PLC0415, PLC2701
+            _media_type as blob_media_type,
+        )
+        from managed_deepagents._sandbox_blobs import BLOBS_PREFIX  # noqa: PLC0415, PLC2701
+
+        from openswe.sandboxes.connect import connect_sandbox  # noqa: PLC0415 -- deepagents
+
+        wanted = [digest for digest in dict.fromkeys(digests) if _BLOB_DIGEST.fullmatch(digest)]
+        if not wanted:
+            return {}
+        try:
+            async with asyncio.timeout(_MDA_BLOB_READ_SECONDS):
+                sandbox = await connect_sandbox(sandbox_id)
+                downloads = await sandbox.adownload_files(
+                    [f"{BLOBS_PREFIX}/{digest}" for digest in wanted]
+                )
+        except TimeoutError as exc:
+            raise httpx2.ReadTimeout("the thread's sandbox did not answer in time") from exc
+        found: dict[str, tuple[bytes, str]] = {}
+        for digest, download in zip(wanted, downloads, strict=True):
+            data = download.content
+            if data is not None and hashlib.sha256(data).hexdigest() == digest:
+                found[digest] = (data, blob_media_type(data))
+        return found
 
     async def indexed(self, thread_id: str) -> IndexedThread | None:
         search: dict[str, JsonValue] = {"ids": [thread_id], "limit": 1}
