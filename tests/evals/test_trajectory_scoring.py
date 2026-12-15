@@ -1,19 +1,20 @@
 """``evals/trajectories/scoring.py`` reads the failure modes of RBN-211 off a run's trace."""
 
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 from uuid import uuid4
 
-from langsmith.schemas import Run
+from langsmith.types.run import Run
 
 from evals.trajectories.scoring import Trajectory
 
 _START = datetime(2026, 11, 18, 12, tzinfo=UTC)
-_TRACE = uuid4()
+_TRACE = str(uuid4())
 
 
 def _run(
     name: str,
-    kind: str,
+    kind: Literal["LLM", "TOOL"],
     at: float,
     seconds: float,
     *,
@@ -24,7 +25,7 @@ def _run(
     source: str | None = None,
 ) -> Run:
     return Run(
-        id=uuid4(),
+        id=str(uuid4()),
         trace_id=_TRACE,
         name=name,
         run_type=kind,
@@ -33,7 +34,7 @@ def _run(
         inputs=inputs or {},
         outputs=outputs or {},
         error=error,
-        extra={"metadata": {"ls_agent_type": agent_type, "lc_source": source}},
+        metadata={"ls_agent_type": agent_type, "lc_source": source},
     )
 
 
@@ -45,7 +46,7 @@ def _model(at: float, *, text: str = "", calls: int = 0, agent_type: str | None 
     }
     return _run(
         "ChatAnthropic",
-        "llm",
+        "LLM",
         at,
         2,
         outputs={"generations": [[{"message": message}]]},
@@ -56,8 +57,8 @@ def _model(at: float, *, text: str = "", calls: int = 0, agent_type: str | None 
 def test_a_run_that_blocks_on_a_long_sleep_and_stalls_in_code_mode_scores_both() -> None:
     runs = [
         _model(0, calls=1),
-        _run("execute", "tool", 2, 1500, inputs={"command": "sleep 1500; tail -5 build.log"}),
-        _run("eval", "tool", 1502, 300, inputs={"code": "Object.keys(r)"}),
+        _run("execute", "TOOL", 2, 1500, inputs={"command": "sleep 1500; tail -5 build.log"}),
+        _run("eval", "TOOL", 1502, 300, inputs={"code": "Object.keys(r)"}),
         _model(1802, text="Done: the build passed."),
     ]
 
@@ -76,10 +77,10 @@ def test_retrying_the_same_failing_call_and_never_answering_is_scored() -> None:
     runs = [
         _model(0, calls=1),
         *(
-            _run("list_threads", "tool", 2 + i * 120, 120, inputs=search, error="TimeoutError")
+            _run("list_threads", "TOOL", 2 + i * 120, 120, inputs=search, error="TimeoutError")
             for i in range(3)
         ),
-        _run("background_execute", "tool", 400, 1, inputs={"command": "make test"}),
+        _run("background_execute", "TOOL", 400, 1, inputs={"command": "make test"}),
     ]
 
     scores = Trajectory.of(runs).scores()
@@ -94,7 +95,7 @@ def test_returned_tool_failures_count_as_retries() -> None:
     runs = [
         _run(
             "execute",
-            "tool",
+            "TOOL",
             2 * i,
             1,
             inputs={"command": "false"},
@@ -118,12 +119,12 @@ def test_only_a_delivered_slack_reply_or_root_model_answer_counts() -> None:
     runs = [
         _model(0, calls=1, agent_type="root"),
         _model(2, text="Internal report", agent_type="subagent"),
-        _run("slack_reply", "tool", 4, 1, error="TimeoutError"),
-        _run("slack_reply", "tool", 6, 1, outputs={"output": {"success": False}}),
+        _run("slack_reply", "TOOL", 4, 1, error="TimeoutError"),
+        _run("slack_reply", "TOOL", 6, 1, outputs={"output": {"success": False}}),
     ]
 
     assert Trajectory.of(runs).scores()["replied"] is False
-    retry = _run("slack_reply", "tool", 8, 1, outputs={"output": {"success": True}})
+    retry = _run("slack_reply", "TOOL", 8, 1, outputs={"output": {"success": True}})
     assert Trajectory.of([*runs, retry]).scores()["first_reply_seconds"] == 8
     root_answer = _model(10, text="Done", agent_type="root")
     assert Trajectory.of([*runs, root_answer]).scores()["first_reply_seconds"] == 10
@@ -134,10 +135,10 @@ def test_model_calls_count_the_main_agents_round_trips_and_how_many_tools_each_a
         _model(0, calls=3),
         _model(5, calls=1),
         _model(10, calls=1, agent_type="subagent"),
-        _run("ChatAnthropic", "llm", 15, 2, outputs={"text": "## SESSION INTENT ..."}),
+        _run("ChatAnthropic", "LLM", 15, 2, outputs={"text": "## SESSION INTENT ..."}),
         _run(
             "ChatAnthropic",
-            "llm",
+            "LLM",
             17,
             2,
             outputs={"text": "Summary so far"},

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Final, Self
 
-from langsmith.schemas import Run
+from langsmith.types.run import Run
 
 # A step the agent waits on in the foreground for longer than this blocked the turn.
 BLOCKING_SECONDS: Final = 60.0
@@ -40,13 +40,16 @@ class Step:
 
     @classmethod
     def of(cls, run: Run) -> Self | None:
-        if run.run_type not in ("llm", "tool") or run.end_time is None:
+        # The v2 API names run types in upper case ("LLM"); scoring keeps LangSmith's lower case.
+        kind = (run.run_type or "").lower()
+        if kind not in ("llm", "tool") or run.start_time is None or run.end_time is None:
             return None
-        agent_type = run.metadata.get("ls_agent_type")
-        source = run.metadata.get("lc_source")
+        metadata = run.metadata or {}
+        agent_type = metadata.get("ls_agent_type")
+        source = metadata.get("lc_source")
         return cls(
-            name=run.name,
-            kind=run.run_type,
+            name=run.name or "",
+            kind=kind,
             started=run.start_time,
             seconds=(run.end_time - run.start_time).total_seconds(),
             inputs=run.inputs or {},

@@ -16,15 +16,17 @@ As in Harbor's error count, a trial that errored counts as errored even when it 
 """
 
 import argparse
+import asyncio
 import json
 import os
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Self
 
-from langsmith import Client
+from langsmith import AsyncClient
 
 from evals.trajectories.score import RobinTraces
 
@@ -49,6 +51,7 @@ class Trial:
 
     task: str
     reward: float | None
+    started: datetime | None
     thread_url: str | None
     thread_id: str | None
     error: str | None = None
@@ -72,6 +75,9 @@ class Trial:
         return cls(
             task=result["task_name"],
             reward=rewards.get("reward"),
+            started=datetime.fromisoformat(started)
+            if (started := result.get("started_at"))
+            else None,
             thread_url=found.group(1) if found else None,
             thread_id=found.group(2) if found else None,
             error=_error(result),
@@ -141,7 +147,7 @@ def pass_rates(trials: list[Trial], attempts: int) -> str:
     return "\n".join(lines)
 
 
-def main() -> None:
+async def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("job", type=Path, help="the Harbor job directory")
     parser.add_argument("--project", required=True, help="where the deployment traces runs")
@@ -151,7 +157,9 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    traces = RobinTraces(Client(), args.project) if os.environ.get("LANGSMITH_API_KEY") else None
+    traces = (
+        RobinTraces(AsyncClient(), args.project) if os.environ.get("LANGSMITH_API_KEY") else None
+    )
     header = ["task", "reward", "error", "thread", "wall_seconds", *_COLUMNS]
     lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
     trials = Trial.in_job(args.job)
@@ -163,7 +171,7 @@ def main() -> None:
         scores: dict[str, float | int | bool] = {}
         if traces is not None and trial.thread_id is not None:
             try:
-                scores = traces.score(*traces.of_thread(trial.thread_id))
+                scores = await traces.score(*await traces.of_thread(trial.thread_id, trial.started))
             except (
                 Exception
             ) as exc:  # The scores add to the grade; one missing trace loses only its row's.
@@ -188,4 +196,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())
