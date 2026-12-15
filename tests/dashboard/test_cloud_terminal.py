@@ -1,7 +1,12 @@
 import asyncio
 import importlib
+import os
+import pty
+import select
 import shlex
+import subprocess
 import threading
+import time
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import cast
@@ -321,9 +326,82 @@ def test_cloud_terminal_keeps_the_shell_when_the_websocket_closes(monkeypatch) -
     client.aclose.assert_awaited_once()
 
 
-@pytest.mark.parametrize("command", [None, "printf '\\nquoted text\\n'"])
+@pytest.mark.parametrize("array_hook", [False, True])
+def test_play_prompt_hooks_in_nested_bash(tmp_path, monkeypatch, array_hook: bool) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("TERM", "dumb")
+    monkeypatch.delenv("PROMPT_COMMAND", raising=False)
+    assignment = "(update_prompt :)" if array_hook else "update_prompt"
+    (tmp_path / ".bashrc").write_text(
+        "PS1='play$ '\n"
+        'update_prompt() { printf "existing:%s\\n" "${PIPESTATUS[*]}"; }\n'
+        f"PROMPT_COMMAND={assignment}\n"
+    )
+    script = tmp_path / "check.sh"
+    script.write_text("printf 'script ran\\n'\nexit 7\n")
+    command = f"bash {shlex.quote(str(script))}"
+    shell = terminal.TerminalCommand(type="command", command=command).interactive_shell("test")
+    prompt = b"\x1etestprompt\x1f"
+    busy = b"\x1etestbusy\x1f"
+    master, slave = pty.openpty()
+    pending = b""
+
+    def read_through(token: bytes) -> bytes:
+        nonlocal pending
+        deadline = time.monotonic() + 5
+        while token not in pending:
+            remaining = deadline - time.monotonic()
+            assert remaining > 0 and select.select([master], [], [], remaining)[0], pending
+            pending += os.read(master, 4096)
+        before, _, pending = pending.partition(token)
+        return before
+
+    with subprocess.Popen(
+        ["setsid", "--ctty", "/bin/bash", "-c", shell], stdin=slave, stdout=slave, stderr=slave
+    ) as process:
+        os.close(slave)
+        try:
+            assert read_through(b"\x1etest007\x1f").count(b"script ran") == 1
+            os.write(master, b"\x1etest\x1f")
+            assert b"existing:0" in read_through(prompt)
+            os.write(master, b"bash\n")
+            read_through(busy)
+            assert b"existing:0" in read_through(prompt)
+            os.write(master, b"sleep 0.3; false | true\n")
+            read_through(busy)
+            assert b"existing:1 0" in read_through(prompt)
+            os.write(master, b"bash --norc\n")
+            read_through(busy)
+            output = read_through(prompt)
+            assert b"update_prompt" not in output and b"existing:" not in output
+            os.write(master, b"true\n")
+            read_through(busy)
+            output = read_through(prompt)
+            assert b"update_prompt" not in output and b"existing:" not in output
+            for _ in range(2):
+                os.write(master, b"exit\n")
+                read_through(busy)
+                assert b"existing:0" in read_through(prompt)
+            os.write(master, b"exit 0\n")
+            assert process.wait(timeout=5) == 0
+        finally:
+            os.close(master)
+            if process.poll() is None:
+                process.kill()
+
+
+@pytest.mark.parametrize(
+    ("command", "keep_shell", "follow_up"),
+    [
+        (None, True, None),
+        ("printf '\\nquoted text\\n'", False, None),
+        ("exit 7", True, "echo continued\r"),
+        ("exit 7", True, None),
+        ("exit 7", True, "quiet-job\r"),
+    ],
+)
 def test_command_terminal_starts_only_after_a_command_frame(
-    monkeypatch, command: str | None
+    monkeypatch, command: str | None, keep_shell: bool, follow_up: str | None
 ) -> None:
     monkeypatch.setenv("DASHBOARD_JWT_SECRET", "test-secret-with-at-least-32-bytes")
     slots = asyncio.Semaphore(1)
@@ -333,18 +411,57 @@ def test_command_terminal_starts_only_after_a_command_frame(
         terminal, "get_dashboard_terminal_sandbox", AsyncMock(return_value=("sandbox-1", "repo"))
     )
 
+    marker = "12345678901234567890123456789012"
+    monkeypatch.setattr(terminal.secrets, "token_hex", lambda _: marker)
+    idle_timeout = 0.25
+    if follow_up != "echo continued\r":
+        monkeypatch.setattr(terminal, "_PLAY_SHELL_IDLE_TIMEOUT", idle_timeout)
+
     class Handle:
+        def __init__(self) -> None:
+            self.inputs: list[str] = []
+            self.killed = threading.Event()
+            self.handoff = asyncio.Event()
+            self.shell_input = asyncio.Event()
+
         async def __aiter__(self):
-            yield OutputChunk(stream="stdout", data="output\r\n", offset=0)
+            if not keep_shell:
+                yield OutputChunk(stream="stdout", data="output\r\n", offset=0)
+                return
+            first = f"output\r\n\x1e{marker[:7]}"
+            yield OutputChunk(stream="stdout", data=first, offset=0)
+            yield OutputChunk(stream="stdout", data=f"{marker[7:]}007\x1f", offset=len(first))
+            await self.handoff.wait()
+            yield OutputChunk(
+                stream="stdout", data=f"\x1e{marker}ready\x1f\x1e{marker}pro", offset=0
+            )
+            yield OutputChunk(stream="stdout", data="mpt\x1f$ ", offset=0)
+            await self.shell_input.wait()
+            if follow_up == "quiet-job\r":
+                yield OutputChunk(stream="stdout", data=f"\x1e{marker}busy\x1f", offset=0)
+                await asyncio.sleep(idle_timeout * 2)
+                yield OutputChunk(stream="stdout", data=f"\x1e{marker}prompt\x1f$ ", offset=0)
+                await asyncio.Future()
+            else:
+                yield OutputChunk(stream="stdout", data="continued\r\n", offset=0)
+
+        async def send_input(self, data: str) -> None:
+            if data == f"\x1e{marker}\x1f":
+                self.handoff.set()
+                return
+            self.inputs.append(data)
+            if data == follow_up:
+                self.shell_input.set()
 
         @property
         async def result(self):
-            return SimpleNamespace(exit_code=7)
+            return SimpleNamespace(exit_code=0 if keep_shell else 7)
 
         async def kill(self):
-            pass
+            self.killed.set()
 
-    sandbox = SimpleNamespace(run=AsyncMock(side_effect=[SimpleNamespace(success=True), Handle()]))
+    handle = Handle()
+    sandbox = SimpleNamespace(run=AsyncMock(side_effect=[SimpleNamespace(success=True), handle]))
     client = SimpleNamespace(aclose=AsyncMock())
     connect = AsyncMock(return_value=(client, sandbox))
     monkeypatch.setattr(langsmith, "connect_async_langsmith_sandbox", connect)
@@ -352,10 +469,13 @@ def test_command_terminal_starts_only_after_a_command_frame(
     app.include_router(terminal.router, prefix="/dashboard/api")
 
     with TestClient(app).websocket_connect(
-        "/dashboard/api/threads/thread-1/terminal?mode=command&session=ignored&offset=10",
+        f"/dashboard/api/threads/thread-1/terminal?mode=command&session=ignored&offset=10"
+        f"&keepShell={int(keep_shell)}",
         subprotocols=["open-swe-terminal", ticket],
     ) as websocket:
-        assert websocket.receive_json() == {"type": "ready"}
+        assert websocket.receive_json() == (
+            {"type": "ready", "keepShell": True} if keep_shell else {"type": "ready"}
+        )
         assert slots.locked()
         connect.assert_not_called()
         if command is None:
@@ -367,11 +487,39 @@ def test_command_terminal_starts_only_after_a_command_frame(
         else:
             websocket.send_json({"type": "command", "command": command})
             assert websocket.receive_json() == {"type": "attached", "offset": 0}
-            assert websocket.receive_json() == {"type": "output", "data": "output\r\n", "offset": 8}
-            assert websocket.receive_json() == {"type": "exit", "exitCode": 7}
+            if keep_shell:
+                assert websocket.receive_json() == {"type": "output", "data": "output\r\n"}
+                assert websocket.receive_json() == {"type": "command_exit", "exitCode": 7}
+                assert websocket.receive_json() == {"type": "shell_ready"}
+                assert websocket.receive_json() == {"type": "output", "data": "$ "}
+                if follow_up is not None:
+                    websocket.send_json({"type": "input", "data": "leftover"})
+                    websocket.send_json({"type": "shell_input", "data": follow_up})
+                if follow_up == "echo continued\r":
+                    assert websocket.receive_json() == {"type": "output", "data": "continued\r\n"}
+                    assert websocket.receive_json() == {"type": "exit", "exitCode": 0}
+                else:
+                    if follow_up is not None:
+                        assert websocket.receive_json() == {"type": "output", "data": "$ "}
+                    with pytest.raises(WebSocketDisconnect) as exc_info:
+                        websocket.receive_json()
+                    assert exc_info.value.reason == "Cloud terminal closed after inactivity"
+                    assert handle.killed.wait(timeout=5)
+                assert handle.inputs == ([follow_up] if follow_up is not None else [])
+            else:
+                assert websocket.receive_json() == {
+                    "type": "output",
+                    "data": "output\r\n",
+                    "offset": 8,
+                }
+                assert websocket.receive_json() == {"type": "exit", "exitCode": 7}
+                assert shlex.split(sandbox.run.await_args.args[0])[-3:] == [
+                    "/bin/bash",
+                    "-lc",
+                    command,
+                ]
             assert sandbox.run.await_count == 2
             executed = sandbox.run.await_args
-            assert shlex.split(executed.args[0])[-3:] == ["/bin/bash", "-lc", command]
             assert executed.kwargs["cwd"] == "/workspace/repo"
             assert executed.kwargs["pty"] is True
             assert executed.kwargs["kill_on_disconnect"] is True

@@ -22,7 +22,7 @@ async def request_terminal_command(
     state: Annotated[dict[str, object] | None, InjectedState] = None,
     tool_call_id: Annotated[str, InjectedToolCallId] = "",
 ) -> dict[str, object]:
-    """Ask the person to run an interactive command in the cloud terminal."""
+    """Ask the person to start a shell command in the cloud terminal."""
     cfg = RunConfig.from_runtime()
     auth = RunAuth.from_config()
     login = auth.person.subject

@@ -5,6 +5,8 @@ import hashlib
 import json
 import logging
 import posixpath
+import re
+import secrets
 import shlex
 from collections.abc import AsyncIterator
 from typing import Any, Literal, Self
@@ -27,6 +29,7 @@ router = APIRouter(tags=["threads"])
 _CLOUD_TERMINAL_SLOTS = asyncio.Semaphore(20)
 _CLOUD_TERMINAL_SUBPROTOCOL = "open-swe-terminal"
 TERMINAL_COMMAND_LIMIT = 4096
+_PLAY_SHELL_IDLE_TIMEOUT = 30 * 60
 # The browser renderer is xterm-compatible with 24-bit color, so the shell is told so
 # instead of inheriting the PTY's `linux` default. `force_color_prompt` is the switch
 # Debian's stock .bashrc reads before giving up on a color prompt for anything but
@@ -66,6 +69,68 @@ class TerminalCommand(BaseModel):
     @property
     def shell(self) -> str:
         return f"TERM=xterm-256color COLORTERM=truecolor exec /bin/bash -lc {shlex.quote(self.command)}"
+
+    def interactive_shell(self, marker: str) -> str:
+        """Run the command in a child so even `exit` or `exec` leaves the PTY's shell alive."""
+        startup = (
+            "if [ -r ~/.bashrc ]; then . ~/.bashrc; fi\n"
+            "trap ':' INT\n"
+            f"if /bin/bash -lc {shlex.quote(self.command)}; "
+            "then __robin_status=0; else __robin_status=$?; fi\n"
+            "__robin_drain=0\n"
+            "{ __robin_tty=$(stty -g) && stty raw -echo; } || __robin_drain=$?\n"
+            f"printf '\\036{marker}%03d\\037' \"$__robin_status\"\n"
+            'if [ "$__robin_drain" != 0 ]; then exit 1; fi\n'
+            "while :; do\n"
+            "  IFS= read -r -t 10 -d $'\\037' __robin_input || exit 1\n"
+            f"  [[ $__robin_input == *$'\\036'{marker} ]] && break\n"
+            "done\n"
+            'stty "$__robin_tty" || exit 1\n'
+            f"printf '\\036{marker}ready\\037'\n"
+            "trap - INT\n"
+            "unset __robin_status __robin_tty __robin_input __robin_drain\n"
+            "__robin_prompt() {\n"
+            "  local stat state parent group session tty foreground rest\n"
+            f"  [[ ${{PS0-}} == *$'\\036{marker}busy\\037' ]] || return 0\n"
+            '  [[ -t 0 && -t 1 ]] && IFS= read -r stat < "/proc/$BASHPID/stat" || return 0\n'
+            '  read -r state parent group session tty foreground rest <<< "${stat##*) }"\n'
+            f"  if [[ $group == \"$foreground\" ]]; then printf '\\036{marker}prompt\\037'; fi\n"
+            "}\n"
+            "__robin_install_prompt() {\n"
+            f"  PS0+=$'\\036{marker}busy\\037'\n"
+            "  if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then\n"
+            "    PROMPT_COMMAND+=(__robin_prompt)\n"
+            "  else\n"
+            "    PROMPT_COMMAND=\"${PROMPT_COMMAND:+$PROMPT_COMMAND$'\\n'}__robin_prompt\"\n"
+            "  fi\n"
+            "  export -n PROMPT_COMMAND PS0\n"
+            "}\n"
+            "__robin_install_bash() {\n"
+            "  declare -F bash >/dev/null && return 0\n"
+            "  function bash {\n"
+            "    if [[ -t 0 && -t 2 ]]; then\n"
+            '      case "$#:${1-}:${2-}" in\n'
+            "        0::|1:-i:)\n"
+            "          (unset PROMPT_COMMAND PS0; exec bash --rcfile <(printf '%s\\n' "
+            "'[ ! -r ~/.bashrc ] || . ~/.bashrc' '__robin_install_prompt' '__robin_install_bash') -i); return ;;\n"
+            "        1:--norc:|2:--norc:-i)\n"
+            "          PROMPT_COMMAND='unset PROMPT_COMMAND; __robin_install_prompt; "
+            "__robin_install_bash; __robin_prompt' "
+            'command bash "$@"; return ;;\n'
+            "      esac\n"
+            "    fi\n"
+            '    command bash "$@"\n'
+            "  }\n"
+            "}\n"
+            "export -f __robin_prompt __robin_install_prompt __robin_install_bash\n"
+            "__robin_install_prompt\n"
+            "__robin_install_bash\n"
+        )
+        launch = f"exec /bin/bash --rcfile <(printf %s {shlex.quote(startup)}) -i"
+        return (
+            "TERM=xterm-256color COLORTERM=truecolor force_color_prompt=yes "
+            f"exec /bin/bash -c {shlex.quote(launch)}"
+        )
 
 
 def _cloud_terminal_websocket_url(thread_id: str) -> str:
@@ -142,11 +207,16 @@ class _TerminalShell:
         command_id: str | None,
         *,
         command: TerminalCommand | None = None,
+        keep_shell: bool = False,
     ) -> None:
         self.sandbox = sandbox
         self.cwd = cwd
         self.command_id = command_id
         self.command = command
+        self.command_marker = secrets.token_hex(16) if command and keep_shell else None
+        self.command_exited = False
+        self.prompt_ready = False
+        self.input_lock = asyncio.Lock()
         self.handle: AsyncCommandHandle | None = None
         # Set while `handle` is the shell's live stream; input and resizes wait for it.
         self.attached = asyncio.Event()
@@ -187,6 +257,8 @@ class _TerminalShell:
 
     def _command(self) -> str:
         if self.command is not None:
+            if self.command_marker is not None:
+                return self.command.interactive_shell(self.command_marker)
             return self.command.shell
         if self.command_id is None:
             return _CLOUD_TERMINAL_SHELL
@@ -258,24 +330,68 @@ class _TerminalShell:
     async def _output(self) -> AsyncIterator[dict[str, object]]:
         handle = self.handle
         assert handle is not None
-        async for chunk in handle:
-            end = chunk.offset + len(chunk.data.encode())
-            yield {"type": "output", "data": chunk.data, "offset": end}
+        if self.command_marker is not None:
+            async for message in self._command_output(handle, self.command_marker):
+                yield message
+        else:
+            async for chunk in handle:
+                end = chunk.offset + len(chunk.data.encode())
+                yield {"type": "output", "data": chunk.data, "offset": end}
         result = await handle.result
         yield {"type": "exit", "exitCode": result.exit_code}
 
-    async def send_input(self, data: str) -> None:
+    async def _command_output(
+        self, handle: AsyncCommandHandle, marker: str
+    ) -> AsyncIterator[dict[str, object]]:
+        """Strip terminal state markers from PTY output, even across chunks."""
+        prefix = f"\x1e{marker}"
+        state = re.compile(re.escape(prefix) + r"([0-9]{3}|ready|prompt|busy)\x1f")
+        pending = ""
+        async for chunk in handle:
+            data = pending + chunk.data
+            start = 0
+            for match in state.finditer(data):
+                if start < match.start():
+                    yield {"type": "output", "data": data[start : match.start()]}
+                start = match.end()
+                value = match[1]
+                if not self.command_exited and value.isdigit():
+                    self.command_exited = True
+                    yield {"type": "command_exit", "exitCode": int(value)}
+                    async with self.input_lock:
+                        await handle.send_input(f"{prefix}\x1f")
+                elif self.command_exited and not self.prompt_ready and value == "ready":
+                    self.prompt_ready = True
+                    yield {"type": "shell_ready"}
+                elif self.prompt_ready and value in ("prompt", "busy"):
+                    yield {"type": "shell_prompt", "waiting": value == "prompt"}
+            data = data[start:]
+            pending = ""
+            start = data.rfind("\x1e", max(0, len(data) - len(prefix) - len("prompt")))
+            if start != -1:
+                tail = data[start:]
+                if prefix.startswith(tail) or tail.startswith(prefix):
+                    pending, data = tail, data[:start]
+            if data:
+                yield {"type": "output", "data": data}
+        if pending:
+            yield {"type": "output", "data": pending}
+
+    async def send_input(self, data: str, *, shell_input: bool = False) -> None:
         await self.attached.wait()
-        handle = self.handle
-        assert handle is not None
-        try:
-            await handle.send_input(data)
-        except Exception:
-            # A resumed stream can turn out to be dead and be replaced; keystrokes sent
-            # to it are lost, but the terminal carries on with the new stream.
-            if handle is self.handle:
-                raise
-            logger.debug("Cloud terminal dropped input for a replaced stream", exc_info=True)
+        async with self.input_lock:
+            if (shell_input and not self.prompt_ready) or (not shell_input and self.command_exited):
+                return
+            handle = self.handle
+            assert handle is not None
+            try:
+                await handle.send_input(data)
+            except Exception:
+                # A resumed stream can turn out to be dead and be replaced; keystrokes sent
+                # to it are lost, but the terminal carries on with the new stream.
+                if handle is self.handle:
+                    raise
+                logger.debug("Cloud terminal dropped input for a replaced stream", exc_info=True)
 
     async def resize(self, cols: int, rows: int) -> None:
         await self.attached.wait()
@@ -336,10 +452,14 @@ async def _cloud_terminal(websocket: WebSocket, thread_id: str, session: dict[st
     try:
         command = None
         command_mode = websocket.query_params.get("mode") == "command"
+        keep_shell = command_mode and websocket.query_params.get("keepShell") == "1"
         if command_mode:
             # Do not start a sandbox process before receiving the command frame.
             try:
-                await websocket.send_json({"type": "ready"})
+                ready: dict[str, object] = {"type": "ready"}
+                if keep_shell:
+                    ready["keepShell"] = True
+                await websocket.send_json(ready)
                 command = await TerminalCommand.receive(websocket)
             except WebSocketDisconnect:
                 logger.debug("Terminal closed before a command was submitted")
@@ -363,11 +483,22 @@ async def _cloud_terminal(websocket: WebSocket, thread_id: str, session: dict[st
             cwd,
             _TerminalShell.command_id_for(thread_id, session["sub"], session_key),
             command=command,
+            keep_shell=keep_shell,
         )
+
+        idle = asyncio.timeout(None)
+        loop = asyncio.get_running_loop()
 
         async def output() -> None:
             assert shell is not None
             async for message in shell.messages(offset):
+                if message["type"] == "shell_prompt":
+                    idle.reschedule(
+                        loop.time() + _PLAY_SHELL_IDLE_TIMEOUT if message["waiting"] else None
+                    )
+                    continue
+                if idle.when() is not None and message["type"] == "output":
+                    idle.reschedule(loop.time() + _PLAY_SHELL_IDLE_TIMEOUT)
                 await websocket.send_text(json.dumps(message))
 
         async def input_() -> None:
@@ -376,10 +507,15 @@ async def _cloud_terminal(websocket: WebSocket, thread_id: str, session: dict[st
                 message = await websocket.receive_json()
                 if not isinstance(message, dict):
                     continue
-                if message.get("type") == "input" and isinstance(message.get("data"), str):
+                if message.get("type") in ("input", "shell_input") and isinstance(
+                    message.get("data"), str
+                ):
                     data = message["data"]
                     if len(data.encode()) <= 64 * 1024:
-                        await shell.send_input(data)
+                        shell_input = message["type"] == "shell_input"
+                        if shell_input and shell.prompt_ready and idle.when() is not None:
+                            idle.reschedule(loop.time() + _PLAY_SHELL_IDLE_TIMEOUT)
+                        await shell.send_input(data, shell_input=shell_input)
                 elif message.get("type") == "kill":
                     await shell.kill()
                 elif message.get("type") == "resize":
@@ -394,20 +530,26 @@ async def _cloud_terminal(websocket: WebSocket, thread_id: str, session: dict[st
                     ):
                         await shell.resize(cols, rows)
 
-        output_task = asyncio.create_task(output())
-        input_task = asyncio.create_task(input_())
-        tasks = {output_task, input_task}
         try:
-            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            for task in done:
-                task.result()
-            if command_mode and output_task in done:
-                await websocket.close()
-        finally:
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            async with idle:
+                output_task = asyncio.create_task(output())
+                input_task = asyncio.create_task(input_())
+                tasks = {output_task, input_task}
+                try:
+                    done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                    for task in done:
+                        task.result()
+                    if command_mode and output_task in done:
+                        await websocket.close()
+                finally:
+                    for task in tasks:
+                        if not task.done():
+                            task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+        except TimeoutError:
+            if not idle.expired():
+                raise
+            await websocket.close(code=1000, reason="Cloud terminal closed after inactivity")
     except WebSocketDisconnect:
         pass
     except _TerminalHistoryLost:
