@@ -1433,11 +1433,11 @@ async def test_mcp_runs_offer_search_without_any_integration_listed() -> None:
     assert not catalog.mcp_pending
 
 
-@pytest.mark.parametrize("tool_mode", [None, "code", "traditional"])
+@pytest.mark.parametrize("tool_mode", [None, "code", "default", "traditional"])
 async def test_mda_catalog_leaves_integrations_and_code_mode_to_mda(
     monkeypatch: pytest.MonkeyPatch,
     registry_db: None,
-    tool_mode: Literal["code", "traditional"] | None,
+    tool_mode: Literal["code", "default", "traditional"] | None,
 ) -> None:
     """Seldom-needed tools go to MDA's code mode, not the model's schemas; the graph's own stays here.
 
@@ -1537,9 +1537,11 @@ async def test_mda_catalog_leaves_integrations_and_code_mode_to_mda(
         *([f"tool_mode:{tool_mode}"] if tool_mode else []),
     ]
     if tool_mode:
-        assert (metadata["tool_mode_experiment"], metadata["tool_mode"]) == ("v2", tool_mode)
+        assert (metadata["tool_mode_experiment"], metadata["tool_mode"]) == ("v3", tool_mode)
     else:
         assert "tool_mode_experiment" not in metadata
+    # MDA runs the default arm exactly as it runs a thread that was never split.
+    assert catalog["tool_mode"] == (None if tool_mode == "default" else tool_mode)
     assert (metadata["model_routing"], metadata["model_experiment"]) == ("inactive", "performance")
     operations = catalog["operations"]
     assert isinstance(operations, list)
@@ -1585,7 +1587,11 @@ async def test_mda_catalog_leaves_integrations_and_code_mode_to_mda(
     # but never one the graph excludes.
     # The code arm reads files directly too, so an image read reaches the model.
     assert catalog["also_from_code"] == (
-        direct_tools if tool_mode is None else ["read_file"] if tool_mode == "code" else []
+        direct_tools
+        if tool_mode in (None, "default")
+        else ["read_file"]
+        if tool_mode == "code"
+        else []
     )
     assert catalog["search_tools"] is True
     # MDA's search_tools reads as the backend describes it, with how to call what it finds.

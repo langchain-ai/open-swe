@@ -45,7 +45,7 @@ class ThreadSettings(TypedDict, total=False):
     requested_model: str | None
     routing_models: dict[str, ThreadModel]
     repo_instructions: str | None
-    tool_mode: Literal["code", "traditional"] | None
+    tool_mode: Literal["code", "default", "traditional"] | None
 
 
 _THREAD_SETTINGS_ADAPTER = TypeAdapter(ThreadSettings)

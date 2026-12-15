@@ -405,7 +405,7 @@ class RunCatalog:
         elif surface.tool_mode == "traditional":
             from_code_only = set()
         return Catalog(
-            tool_mode=surface.tool_mode,
+            tool_mode=None if surface.tool_mode == "default" else surface.tool_mode,
             operations=[spec for spec in self._specs if spec.name not in withheld],
             mcp_servers=list(surface.mcp_servers),
             subagents=[
@@ -555,7 +555,7 @@ class RunCatalog:
                     ).value,
                     **agent_version_metadata(),
                     **(
-                        {"tool_mode_experiment": "v2", "tool_mode": self.surface.tool_mode}
+                        {"tool_mode_experiment": "v3", "tool_mode": self.surface.tool_mode}
                         if self.surface.tool_mode
                         else {}
                     ),

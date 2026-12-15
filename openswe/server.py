@@ -2465,7 +2465,7 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
         indexed_settings is None
         and new_thread
         and ENV.TOOL_MODE_EXPERIMENT.get_bool()
-        and (config.get("metadata") or {}).get("human_input") is True
+        and ((config.get("metadata") or {}).get("human_input") is True or person_started)
         and cfg.source
         in {"dashboard", "web", "slack", "github", "github_issue", "linear", "claude_code"}
         and not RoutingArm.automated(cfg)

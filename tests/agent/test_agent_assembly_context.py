@@ -129,6 +129,7 @@ async def test_unknown_scope_omits_mcps():
         ("slack", True, {"model_id": "openai:gpt-6.2-sol"}, None, False),
         ("slack", False, {"tool_mode": "traditional"}, None, True),
         ("slack", False, {"tool_mode": "code"}, None, True),
+        ("slack", False, {"tool_mode": "default"}, None, True),
     ],
 )
 async def test_tool_experiment_enrolls_only_new_human_threads(
@@ -153,10 +154,31 @@ async def test_tool_experiment_enrolls_only_new_human_threads(
     assert (surface.tool_mode is not None) == enrolled
     if "tool_mode" in stored:
         assert surface.tool_mode == stored["tool_mode"]
+    elif enrolled:
+        assert surface.tool_mode in {"default", "traditional"}
     assert surface.code_mode == (surface.tool_mode != "traditional")
 
 
-async def test_new_human_threads_keep_the_default_tools_unless_the_experiment_is_on() -> None:
+async def test_a_slack_thread_a_person_started_is_split_before_its_message_is_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TOOL_MODE_EXPERIMENT", "true")
+    config = _base_config()
+    config["configurable"].update(source="slack", origin="slack")
+    config["metadata"] = {SENDER_USER_KEY: "U0PERSON"}
+    planned = await _agent_catalog(config)
+    surface = cast(ToolSurface, planned["surface"])
+    assert surface.tool_mode in {"default", "traditional"}
+
+
+@pytest.mark.parametrize("setting", [None, "false"])
+async def test_new_human_threads_keep_the_default_tools_when_the_experiment_is_off(
+    monkeypatch: pytest.MonkeyPatch, setting: str | None
+) -> None:
+    if setting is None:
+        monkeypatch.delenv("TOOL_MODE_EXPERIMENT", raising=False)
+    else:
+        monkeypatch.setenv("TOOL_MODE_EXPERIMENT", setting)
     config = _base_config()
     config["configurable"].update(source="slack")
     config["metadata"] = {"human_input": True}
