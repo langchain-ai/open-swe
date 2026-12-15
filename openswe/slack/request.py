@@ -24,6 +24,8 @@ class SlackRequest(BaseModel):
     user_name: str = ""
     text: str = ""
     attachments: list[JsonObject] = Field(default_factory=list)
+    blocks: list[JsonObject] = Field(default_factory=list)
+    files: list[JsonObject] = Field(default_factory=list)
     # Slack's search grant, sent only with a message that @mentions Open SWE or is a DM.
     action_token: str = ""
     bot_user_id: str = ""

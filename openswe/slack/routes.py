@@ -529,6 +529,12 @@ class SlackEventsDelivery:
         thread_ts = reply_thread_ts or original_message_ts
         user_id = updated_message.user if isinstance(updated_message.user, str) else ""
         attachments = updated_message.attachments
+        if (
+            text is None
+            and not updated_message.is_from_bot
+            and (updated_message.blocks or attachments or updated_message.files)
+        ):
+            text = ""
         if rejected_bot:
             return ignored("Event from a bot")
         if not (
@@ -552,7 +558,7 @@ class SlackEventsDelivery:
                 return ignored("Updated message identity changed")
             # Link unfurls arrive as edits that only add `attachments`, so comparing
             # them starts a run for text the agent has already been given.
-            if text == previous_message.text:
+            if text == previous_message.text and updated_message.blocks == previous_message.blocks:
                 return ignored("No user-visible message changes")
 
         in_dm_channel = event.channel_type == "im" or is_dm_channel(channel_context)
@@ -734,6 +740,8 @@ class SlackEventsDelivery:
                     user_id=user_id,
                     text=text,
                     attachments=attachments,
+                    blocks=updated_message.blocks,
+                    files=updated_message.files,
                     bot_user_id=bot_user_id,
                     message_update=True,
                     concierge_mode=in_concierge_mode,
@@ -812,6 +820,8 @@ class SlackEventsDelivery:
                     user_id=user_id,
                     text=text,
                     attachments=attachments,
+                    blocks=updated_message.blocks,
+                    files=updated_message.files,
                     action_token=event.search_grant,
                     bot_user_id=bot_user_id,
                     thread_id=thread_id,

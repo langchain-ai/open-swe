@@ -12,6 +12,7 @@ from openswe import completion
 from openswe.slack import client as slack_utils
 from openswe.slack import review_links
 from openswe.slack.blocks import actions, block_payload, button, code_blocks, markdown, section
+from openswe.slack.channels import SlackChannel
 from openswe.threads.runs import _SlackWebHandoff
 from openswe.utils import url_safety
 from tests.support.slack_api import SlackAPI
@@ -542,3 +543,37 @@ async def test_review_links_fall_back_to_github_without_a_dashboard(
     url = "https://github.com/acme/app/pull/7"
     await slack_utils.post_slack_top_level_message_with_ts("C1", url)
     assert slack_api.calls[-1][1]["text"] == url
+
+
+class TestSlackLinkContext:
+    @pytest.mark.parametrize("private", [True, False])
+    async def test_cross_channel_blocks(
+        self, monkeypatch: pytest.MonkeyPatch, private: bool
+    ) -> None:
+        channel = SlackChannel.from_payload(
+            {
+                "id": "C12345678",
+                "is_channel": True,
+                "is_private": private,
+                "is_ext_shared": False,
+                "is_pending_ext_shared": False,
+            }
+        )
+        monkeypatch.setattr(SlackChannel, "load", AsyncMock(return_value=channel))
+        fetch = AsyncMock(
+            return_value={
+                "text": "Summary",
+                "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": "Details"}}],
+            }
+        )
+        monkeypatch.setattr(slack_utils, "fetch_slack_message_by_ts", fetch)
+        section, _ = await slack_utils.resolve_slack_links_in_context(
+            [{"text": "https://example.slack.com/archives/C12345678/p1776281321762829"}],
+            {},
+            channel_id="COTHER",
+        )
+        if private:
+            fetch.assert_not_awaited()
+            assert "Summary" not in section and "Details" not in section
+        else:
+            assert "Summary\nDetails" in section

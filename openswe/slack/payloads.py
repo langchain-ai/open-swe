@@ -70,6 +70,8 @@ class SlackPost(SlackPayload):
     bot_id: str = ""
     app_id: str = ""
     attachments: list[JsonObject] = Field(default_factory=list)
+    blocks: list[JsonObject] = Field(default_factory=list)
+    files: list[JsonObject] = Field(default_factory=list)
 
     @property
     def is_from_bot(self) -> bool:
@@ -85,7 +87,7 @@ class SlackPost(SlackPayload):
             not include_bot_card and (not user_id or mention in (self.text or ""))
         ):
             return self.text
-        card = self.card_text_of({**(self.model_extra or {}), "attachments": self.attachments})
+        card = self.card_text_of({"blocks": self.blocks, "attachments": self.attachments})
         if not include_bot_card and mention not in card:
             return self.text
         return "\n".join(part for part in ((self.text or "").strip(), card) if part)

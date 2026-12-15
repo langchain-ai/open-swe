@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 import httpx2
 from pydantic import BaseModel, ConfigDict, ValidationError
 from runtime_api.slack import SlackNotice
+from runtime_api.slack_content import SlackContent
 from slack_sdk.web.async_slack_response import AsyncSlackResponse
 
 from openswe import event_claims
@@ -347,10 +348,7 @@ def format_forwarded_slack_attachments(attachments: Any) -> str:
             if SlackPost.is_forwarded(attachment):
                 author = attachment.get("author_name")
                 author = author.strip() if isinstance(author, str) else ""
-                content = attachment.get("text")
-                if not isinstance(content, str) or not content.strip():
-                    content = attachment.get("fallback")
-                content = content.strip() if isinstance(content, str) else ""
+                content = SlackContent.attachment(attachment).strip()
                 if len(content) > SLACK_FORWARDED_ATTACHMENT_TEXT_MAX_CHARS:
                     content = (
                         content[:SLACK_FORWARDED_ATTACHMENT_TEXT_MAX_CHARS].rstrip()
@@ -419,7 +417,7 @@ def format_slack_messages_for_prompt(
         forwarded = format_forwarded_slack_attachments(message.get("attachments"))
         text = label_slack_user_mentions(
             replace_bot_mention_with_username(
-                str(message.get("text", "")),
+                SlackContent.message(message),
                 bot_user_id=bot_user_id,
                 bot_username=bot_username,
             ),
@@ -1729,7 +1727,7 @@ async def get_slack_permalink(channel_id: str, message_ts: str) -> str | None:
         return None
 
 
-async def resolve_slack_message_url(url: str) -> dict[str, Any] | None:
+async def resolve_slack_message_url(url: str, *, current_channel_id: str) -> dict[str, Any] | None:
     """Resolve a Slack message URL to its message content.
 
     Returns a dict with keys: text, user, ts, channel_id, files, thread_ts (if threaded).
@@ -1739,6 +1737,12 @@ async def resolve_slack_message_url(url: str) -> dict[str, Any] | None:
         return None
 
     channel_id, message_ts = parsed
+    if channel_id != current_channel_id:
+        from openswe.slack.channels import SlackChannel
+
+        channel = await SlackChannel.load(channel_id, use_cache=False)
+        if channel is None or not channel.public:
+            return None
     message = await fetch_slack_message_by_ts(channel_id, message_ts)
     if not message:
         return None
@@ -1746,7 +1750,7 @@ async def resolve_slack_message_url(url: str) -> dict[str, Any] | None:
     result: dict[str, Any] = {
         "channel_id": channel_id,
         "ts": message.get("ts", message_ts),
-        "text": message.get("text", ""),
+        "text": SlackContent.message(message),
         "user": message.get("user", ""),
         "files": message.get("files", []),
     }
@@ -1758,6 +1762,8 @@ async def resolve_slack_message_url(url: str) -> dict[str, Any] | None:
 async def resolve_slack_links_in_context(
     context_messages: list[dict[str, Any]],
     user_names_by_id: dict[str, str],
+    *,
+    channel_id: str,
 ) -> tuple[str, list[str]]:
     """Resolve cross-posted Slack message links found in context messages.
 
@@ -1779,7 +1785,7 @@ async def resolve_slack_links_in_context(
             continue
         seen_urls.add(link_url)
         try:
-            resolved = await resolve_slack_message_url(link_url)
+            resolved = await resolve_slack_message_url(link_url, current_channel_id=channel_id)
             if resolved:
                 author_id = resolved.get("user", "")
                 author = user_names_by_id.get(author_id, author_id)

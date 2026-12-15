@@ -19,6 +19,7 @@ from langchain_core.messages.content import create_text_block
 from pydantic import JsonValue
 from runtime_api.loop import VISIBLE_FROM
 from runtime_api.slack import SlackMessageOrigin, SlackNotice, SlackTurnPrompt
+from runtime_api.slack_content import SlackContent
 
 from openswe.dashboard.langsmith_login import LangSmithLogin
 from openswe.dashboard.settings_cache import cached_settings
@@ -1110,6 +1111,8 @@ async def _process_slack_mention_impl(
                 "text": text,
                 "user": user_id,
                 "attachments": attachments,
+                "files": request.files,
+                "blocks": request.blocks,
                 **(
                     {"bot_id": allowed_bot.bot_id, "bot_profile": {"name": allowed_bot.name}}
                     if allowed_bot is not None
@@ -1119,6 +1122,9 @@ async def _process_slack_mention_impl(
         )
     elif current_message is not None and attachments and not current_message.get("attachments"):
         current_message["attachments"] = attachments
+
+    if current_message is not None and request.files and not current_message.get("files"):
+        current_message["files"] = request.files
 
     context_messages = (
         sorted(thread_messages, key=lambda message: common.parse_slack_ts(message.get("ts")))
@@ -1135,7 +1141,16 @@ async def _process_slack_mention_impl(
         )[0]
     )
     source_messages = (
-        [{"ts": event_ts, "text": text, "user": user_id, "attachments": attachments}]
+        [
+            {
+                "ts": event_ts,
+                "text": text,
+                "user": user_id,
+                "attachments": attachments,
+                "files": request.files,
+                "blocks": request.blocks,
+            }
+        ]
         if message_update
         else context_messages
     )
@@ -1233,10 +1248,23 @@ async def _process_slack_mention_impl(
         and allowed_bot is None
         and not concierge_mode
     )
+    prompt_text = parsed.without(performance_model=performance_command)
+    if request.blocks or attachments:
+        blocks = request.blocks
+        if performance_command or request.context_thread_ts:
+            blocks = [block for block in blocks if block.get("type") != "rich_text"]
+        prompt_text = SlackContent.message(
+            {
+                "text": prompt_text,
+                "blocks": blocks,
+                "attachments": attachments,
+                "bot_id": request.triggering_bot_id,
+            }
+        )
     is_first_mention = not thread_record.started
     clean_text = (
         slack_utils.replace_bot_mention_with_username(
-            parsed.without(performance_model=performance_command),
+            prompt_text,
             bot_user_id,
             common.SLACK_BOT_USERNAME,
         ).strip()
@@ -1246,7 +1274,9 @@ async def _process_slack_mention_impl(
     resolved_links_section, image_urls_from_links = (
         ("", [])
         if read is not None
-        else await common.resolve_slack_links_in_context(source_messages, user_names_by_id)
+        else await common.resolve_slack_links_in_context(
+            source_messages, user_names_by_id, channel_id=channel_id
+        )
     )
 
     clean_text = _label_slack_mentions(clean_text, user_names_by_id, channel_names_by_id)

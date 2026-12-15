@@ -421,7 +421,7 @@ def _setup_slack_mention_fakes(
         return {"U123": "Mason", "U456": "Teammate"}
 
     async def fake_resolve_slack_links_in_context(
-        context_messages: list[dict], user_names_by_id: dict[str, str]
+        context_messages: list[dict], user_names_by_id: dict[str, str], *, channel_id: str
     ) -> tuple[str, list[str]]:
         captured["context_messages"] = context_messages
         captured["user_names_by_id"] = user_names_by_id
@@ -2110,3 +2110,23 @@ async def test_performance_directive_switches_unless_quoted(
     # Without a pick the thread stays on Auto, so the web picker keeps it there.
     if not switches:
         assert pin == {"model_selection": "auto"}
+
+
+class TestStructuredSlackContext:
+    def test_bot_summary_and_details(self) -> None:
+        message = {
+            "bot_id": "B1",
+            "text": "Incident summary",
+            "blocks": [
+                {
+                    "type": "rich_text",
+                    "elements": [
+                        {
+                            "type": "rich_text_section",
+                            "elements": [{"type": "text", "text": "Details"}],
+                        }
+                    ],
+                }
+            ],
+        }
+        assert "Incident summary\nDetails" in format_slack_messages_for_prompt([message])

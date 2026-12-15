@@ -85,6 +85,20 @@ def test_replay_shows_a_command_with_the_notice_that_answered_it() -> None:
                 "bot_id": "B1",
                 "blocks": [notice],
             },
+            {
+                "ts": "1.15",
+                "user": "UBOT",
+                "bot_id": "B1",
+                "text": "Two checks failed",
+                "blocks": [
+                    {"type": "section", "text": {"type": "mrkdwn", "text": "Lint and unit tests"}},
+                    {
+                        "type": "context",
+                        "block_id": "open_swe_notice.automation.abc",
+                        "elements": [{"type": "mrkdwn", "text": "Automation reply."}],
+                    },
+                ],
+            },
             {"ts": "1.2", "text": "on it", "user": "UBOT", "bot_id": "B1"},
         ],
         bot_username="Robin",
@@ -97,6 +111,7 @@ def test_replay_shows_a_command_with_the_notice_that_answered_it() -> None:
     assert [(m.get("sender"), (m.text or "").strip()) for m in replayed] == [
         ("slack:U123", "@Robin /breakout replace baby-sit"),
         ("system:slack-notice", "Continued in <https://slack/p2|the breakout thread>."),
+        ("system:slack-notice", "Two checks failed\nLint and unit tests"),
     ]
 
 
@@ -597,3 +612,120 @@ async def test_slack_files_are_fetched_with_the_bot_token_and_others_without(
         ("https://img.example/b.png", ""),
     ]
     assert [block["type"] for block in blocks] == ["image"]
+
+
+class TestSlackContent:
+    def test_pasted_table(self) -> None:
+        header = {
+            "type": "rich_text",
+            "elements": [
+                {
+                    "type": "rich_text_section",
+                    "elements": [{"type": "text", "text": "Team", "style": {"bold": True}}],
+                }
+            ],
+        }
+        message = {
+            "text": "Compare",
+            "blocks": [
+                {
+                    "type": "table",
+                    "rows": [
+                        [header, {"type": "raw_text", "text": "Count"}],
+                        [
+                            {"type": "raw_text", "text": "<@UBOT> a|b"},
+                            {"type": "raw_number", "value": 0},
+                        ],
+                        [None, {"type": "raw_number", "value": 2}],
+                    ],
+                }
+            ],
+        }
+        assert (
+            slack_prompt.message_text(message, "", {}, {})
+            == "Compare\n| **Team** | Count |\n| --- | --- |\n| &lt;@UBOT&gt; a\\|b | 0 |\n|  | 2 |"
+        )
+
+    def test_forwarded_rich_text(self) -> None:
+        message = {
+            "text": "Review",
+            "attachments": [
+                {
+                    "is_share": True,
+                    "author_name": "Sam",
+                    "text": "summary",
+                    "blocks": [
+                        {
+                            "type": "rich_text",
+                            "elements": [
+                                {
+                                    "type": "rich_text_list",
+                                    "style": "bullet",
+                                    "elements": [
+                                        {
+                                            "type": "rich_text_section",
+                                            "elements": [
+                                                {"type": "text", "text": "See "},
+                                                {"type": "link", "url": "https://example.org"},
+                                            ],
+                                        }
+                                    ],
+                                },
+                                {
+                                    "type": "rich_text_quote",
+                                    "elements": [{"type": "text", "text": "details"}],
+                                },
+                                {
+                                    "type": "rich_text_preformatted",
+                                    "elements": [{"type": "text", "text": "x = 1"}],
+                                },
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+        assert (
+            slack_prompt.message_text(message, "", {}, {})
+            == "Review\n[Forwarded Slack message from Sam]\n- See https://example.org\n> details\n"
+            + "```"
+            + "\nx = 1\n"
+            + "```"
+        )
+
+    def test_reply_footer_does_not_repeat_fallback(self) -> None:
+        message = {
+            "text": "Fixed. <https://example.org|Thread>",
+            "blocks": [
+                {"type": "section", "text": {"type": "mrkdwn", "text": "Fixed."}},
+                {
+                    "type": "context",
+                    "elements": [{"type": "mrkdwn", "text": "<https://example.org|Thread>"}],
+                },
+            ],
+        }
+        assert (
+            slack_prompt.message_text(message, "", {}, {}) == "Fixed.\n<https://example.org|Thread>"
+        )
+
+    def test_literal_mentions_and_link_delimiters(self) -> None:
+        message = {
+            "blocks": [
+                {
+                    "type": "rich_text",
+                    "elements": [
+                        {
+                            "type": "rich_text_section",
+                            "elements": [
+                                {"type": "text", "text": "<@U123> & "},
+                                {"type": "link", "url": "https://example.org", "text": "x|y>z"},
+                            ],
+                        }
+                    ],
+                }
+            ]
+        }
+        assert (
+            slack_prompt.message_text(message, "", {"U123": "Sam"}, {})
+            == "&lt;@U123&gt; &amp; <https://example.org|x&#124;y&gt;z>"
+        )

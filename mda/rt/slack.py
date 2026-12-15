@@ -55,6 +55,7 @@ from runtime_api.slack import (
     SlackTurnStart,
     StartSlackTurn,
 )
+from runtime_api.slack_content import SlackContent
 from runtime_api.stream import SERVER_STREAM_MODES
 
 from rt import slack_prompt
@@ -574,6 +575,13 @@ async def _start_turn(
             context, names, channel_id=message.channel_id
         )
         image_urls = slack_prompt.image_urls(context, link_images)
+    source = dict(current or {})
+    source.update({key: event.payload[key] for key in ("blocks", "text") if key in event.payload})
+    source.setdefault("text", event.text)
+    source.setdefault("bot_id", message.bot_id)
+    source.setdefault("attachments", message.attachments)
+    if source.get("blocks") or source.get("attachments"):
+        parsed = ParsedSlackMessage.parse(SlackContent.message(source), bot_user_id, bot_username)
     performance = turn.performance_command
     turn.clean_text = _clean_text(parsed, bot, names, channel_names, performance=performance)
     turn.context_user_ids = context_user_ids
@@ -698,12 +706,12 @@ async def start_edit(
     if not (isinstance(edited, Mapping) and isinstance(previous, Mapping)):
         return None
     author = _text(edited.get("user"))
-    text = _text(edited.get("text"))
+    text = SlackContent.message(edited)
     if (
         not author
         or author != _text(previous.get("user"))
         or edited.get("bot_id")
-        or text == _text(previous.get("text"))
+        or SlackContent.body(edited) == SlackContent.body(previous)
     ):
         return None
     _, held = slack_prompt.dispatched_context(await thread.get_state())
