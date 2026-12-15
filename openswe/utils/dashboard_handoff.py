@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
 from openswe.input_messages import FieldValue, FieldValues, InputMessageContext
 
@@ -18,9 +18,12 @@ RELAYED_FROM_KEY = "relayed_from_thread_id"
 # Where a dashboard message carries its replies: beside the content, so they
 # survive both the transcript and the SDK stream paths.
 REPLIES_KEY = "replies"
+# Where a dashboard message carries local speech-to-IPA dictation metadata.
+DICTATION_KEY = "dictation"
 
 _CONTEXT_LIMIT = 4_000
 _SELECTION_LIMIT = 20_000
+_MAX_PEAKS = 128
 
 
 class PassageReply(BaseModel):
@@ -55,6 +58,43 @@ class PassageReply(BaseModel):
         }
 
 
+class DictationMetadata(BaseModel):
+    """Metadata for a message dictated locally into phonetic IPA."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    format: Literal["ipa"] = "ipa"
+    duration_ms: int = Field(ge=0, le=3_600_000)
+    peaks: str = Field(default="", max_length=1_000)
+    ipa: str = Field(default="", max_length=_SELECTION_LIMIT)
+
+    @field_validator("peaks")
+    @classmethod
+    def _validate_peaks(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            return ""
+        parts = trimmed.split(",")
+        if len(parts) > _MAX_PEAKS:
+            raise ValueError(f"peaks must contain at most {_MAX_PEAKS} values")
+        normalized: list[str] = []
+        for part in parts:
+            bar = int(part.strip())
+            if bar < 0 or bar > 100:
+                raise ValueError("each peak must be between 0 and 100")
+            normalized.append(str(bar))
+        return ",".join(normalized)
+
+    def fields(self) -> FieldValues:
+        """The dictation metadata as embedded inside ``<input-message>``."""
+        return {
+            "format": self.format,
+            "duration_ms": self.duration_ms,
+            **({"peaks": self.peaks} if self.peaks else {}),
+            **({"ipa": self.ipa} if self.ipa else {}),
+        }
+
+
 _PASSAGE_REPLIES = TypeAdapter(list[PassageReply])
 
 
@@ -63,11 +103,17 @@ def passage_replies(raw: object) -> list[PassageReply]:
     return [] if raw is None else _PASSAGE_REPLIES.validate_python(raw)
 
 
+def dictation_metadata(raw: object) -> DictationMetadata | None:
+    """The dictation metadata a dashboard message carries; raises ``ValidationError`` on a bad one."""
+    return None if raw is None else DictationMetadata.model_validate(raw)
+
+
 def dashboard_input_context(
     sender_id: str,
     relayed_from: str | None,
     replies: Sequence[PassageReply] = (),
     attached_paths: Sequence[str] = (),
+    dictation: DictationMetadata | None = None,
 ) -> InputMessageContext:
     """The envelope of a dashboard send: typed on Web, or relayed by another agent thread."""
     data: dict[str, FieldValue | FieldValues | list[FieldValues]] = {}
@@ -75,6 +121,8 @@ def dashboard_input_context(
         data["reply"] = [reply.fields() for reply in replies]
     if attached_paths:
         data["attached_file"] = [{"sandbox_path": path} for path in attached_paths]
+    if dictation is not None:
+        data["dictation"] = dictation.fields()
     context: InputMessageContext = {"sender_id": sender_id, "surface": "web", "kind": "human"}
     if relayed_from is not None:
         context["surface"] = "automation"

@@ -219,6 +219,7 @@ _LOCAL_TOOLS: Final[Mapping[str, LocalTool]] = {
     # A response too large to return is written to the sandbox.
     "http_request": _with_call(http_request, uses_sandbox=True),
     "slack_no_reply_needed": LocalTool(_no_reply_needed),
+    "record_dictation_transcript": _plain(results.record_dictation_transcript),
     "record_human_input": LocalTool(_record_human_input),
     "propose_review_comment": _plain(results.propose_review_comment),
     "propose_pr_review": _plain(results.propose_pr_review),

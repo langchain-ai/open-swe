@@ -22,6 +22,7 @@ from openswe.prompts import prompt
 from openswe.slack.tools.no_reply_needed import slack_no_reply_needed
 from openswe.tools.propose_pr_review import propose_pr_review
 from openswe.tools.propose_review_comment import propose_review_comment
+from openswe.tools.record_dictation_transcript import record_dictation_transcript
 from openswe.tools.record_human_input import record_human_input
 from openswe.tools.sandbox_output import chunk_output_as_jsonl
 
@@ -72,6 +73,17 @@ def _mdas(answer: object) -> str:
         (propose_pr_review, _MDA.propose_pr_review, {"event": "COMMENT", "body": "  Looks good  "}),
         (propose_pr_review, _MDA.propose_pr_review, {"event": "REQUEST_CHANGES", "body": " "}),
         (propose_pr_review, _MDA.propose_pr_review, {"event": "COMMENT", "body": "x" * 10_001}),
+        (
+            record_dictation_transcript,
+            _MDA.record_dictation_transcript,
+            {"transcript": "  Run the tests for SmithDB  "},
+        ),
+        (record_dictation_transcript, _MDA.record_dictation_transcript, {"transcript": "   "}),
+        (
+            record_dictation_transcript,
+            _MDA.record_dictation_transcript,
+            {"transcript": "x" * 10_001},
+        ),
     ],
 )
 async def test_a_tool_mda_runs_answers_as_the_backends(

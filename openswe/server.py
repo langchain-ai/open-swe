@@ -295,6 +295,7 @@ from openswe.tools.merge_queue import (
 from openswe.tools.page_commands import PageTools
 from openswe.tools.propose_pr_review import propose_pr_review
 from openswe.tools.propose_review_comment import propose_review_comment
+from openswe.tools.record_dictation_transcript import record_dictation_transcript
 from openswe.tools.slack_bots import allow_slack_bot, list_slack_bots, remove_slack_bot
 from openswe.tools.snapshotctl import (
     publish_execution_image,
@@ -666,6 +667,7 @@ def _is_subagent_excluded_tool(name: str) -> bool:
         "submit_review_assessment_feedback",
         # The review page reads it from the parent's transcript.
         "add_review_comment",
+        "record_dictation_transcript",
         "get_thread",
         "list_threads",
         "listen_events",
@@ -838,6 +840,7 @@ AGENT_TOOLS: Final = (
     propose_review_comment,
     propose_pr_review,
     add_review_comment,
+    record_dictation_transcript,
     *ADMIN_TOOLS,
     local_ls,
     local_read_file,
@@ -869,6 +872,7 @@ ALWAYS_OFFERED_TOOLS: Final = (
     control_worker,
     message_task_thread,
     monitor,
+    record_dictation_transcript,
     slack_no_reply_needed,
     slack_reply,
     switch_to_performance_model,
@@ -1060,6 +1064,7 @@ _NOT_FROM_CODE = frozenset({"task"}) | frozenset(
         "add_managed_tools_server",
         "connect_managed_tools",
         "switch_to_performance_model",
+        "record_dictation_transcript",
         "record_human_input",
         "request_terminal_command",
         "control_worker",
@@ -1128,6 +1133,7 @@ _RUNTIME_TOOLS = frozenset(
         "fetch_url",
         "http_request",
         "slack_no_reply_needed",
+        "record_dictation_transcript",
         "record_human_input",
         "propose_review_comment",
         "propose_pr_review",

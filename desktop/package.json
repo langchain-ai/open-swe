@@ -64,6 +64,7 @@
       "gatekeeperAssess": false,
       "entitlements": "entitlements.mac.plist",
       "extendInfo": {
+        "NSMicrophoneUsageDescription": "Robin uses the microphone for local voice dictation.",
         "NSUserActivityTypes": [
           "NSUserActivityTypeBrowsingWeb"
         ]

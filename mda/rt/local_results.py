@@ -49,6 +49,18 @@ def record_human_input(summary: str) -> tuple[str, str]:
     return ("Recorded." if trimmed else "summary is empty; nothing recorded"), trimmed
 
 
+def record_dictation_transcript(transcript: str) -> dict[str, object]:
+    text = transcript.strip()
+    if not text:
+        return {"recorded": False, "error": "transcript must not be empty"}
+    if len(text) > MAX_BODY_CHARS:
+        return {
+            "recorded": False,
+            "error": f"transcript must be at most {MAX_BODY_CHARS} characters",
+        }
+    return {"recorded": True, "transcript": text}
+
+
 def _range(file: str, line: int, start_line: int | None, side: DiffSide) -> dict[str, object]:
     path = file.strip().lstrip("/")
     if not path:

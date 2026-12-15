@@ -22,9 +22,11 @@ from openswe.database.orm import NOW, Base
 from openswe.input_messages import RunMessage, human_input, system_input
 from openswe.ui_invalidations.topics import Topic
 from openswe.utils.dashboard_handoff import (
+    DICTATION_KEY,
     RELAYED_FROM_KEY,
     REPLIES_KEY,
     dashboard_input_context,
+    dictation_metadata,
     passage_replies,
 )
 from openswe.utils.json_types import JsonObject
@@ -165,9 +167,18 @@ class QueuedMessage(Base):
             replies = passage_replies(raw.get(REPLIES_KEY))
         except ValidationError:
             replies = []
+        try:
+            dictation = dictation_metadata(raw.get(DICTATION_KEY))
+        except ValidationError:
+            dictation = None
         message = human_input(
             blocks,
-            dashboard_input_context(sender, relayed if isinstance(relayed, str) else None, replies),
+            dashboard_input_context(
+                sender,
+                relayed if isinstance(relayed, str) else None,
+                replies,
+                dictation=dictation,
+            ),
         )
         # Under the id it was sent with, so the client's copy and the run's match.
         if isinstance(queue_id := raw.get("queue_id"), str) and queue_id:

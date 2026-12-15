@@ -97,10 +97,13 @@ from openswe.users import User
 from openswe.users.repository_defaults import RepositoryDefaults
 from openswe.utils.dashboard_handoff import (
     DASHBOARD_HANDOFF_BODY,
+    DICTATION_KEY,
     RELAYED_FROM_KEY,
     REPLIES_KEY,
+    DictationMetadata,
     PassageReply,
     dashboard_input_context,
+    dictation_metadata,
     passage_replies,
 )
 from openswe.utils.dashboard_links import dashboard_thread_url
@@ -741,6 +744,19 @@ def _command_message_replies(params: dict[str, Any]) -> list[PassageReply]:
         raise HTTPException(422, f"invalid replies: {exc.errors()[0]['msg']}") from exc
 
 
+def _command_message_dictation(params: dict[str, Any]) -> DictationMetadata | None:
+    """The dictation metadata a ``run.start`` command's newest user message carries."""
+    run_input = params.get("input")
+    messages = run_input.get("messages") if isinstance(run_input, dict) else None
+    last = messages[-1] if isinstance(messages, list) and messages else None
+    kwargs = last.get("additional_kwargs") if isinstance(last, dict) else None
+    raw = kwargs.get(DICTATION_KEY) if isinstance(kwargs, dict) else None
+    try:
+        return dictation_metadata(raw)
+    except ValidationError as exc:
+        raise HTTPException(422, f"invalid dictation: {exc.errors()[0]['msg']}") from exc
+
+
 def _relayed_from(params: dict[str, Any]) -> str | None:
     """Take the relaying thread's id off a ``run.start`` command's params."""
     relayed_from = params.pop(RELAYED_FROM_KEY, None)
@@ -952,6 +968,7 @@ async def _attributed_run_messages(
     relayed_from: str | None = None,
     replies: Sequence[PassageReply] = (),
     attached_paths: Sequence[str] = (),
+    dictation: DictationMetadata | None = None,
 ) -> tuple[list[RunMessage], set[str]]:
     """The human message a dashboard command carries, attributed to its sender.
 
@@ -987,7 +1004,9 @@ async def _attributed_run_messages(
         )
     structured = build_input_messages(
         content,
-        dashboard_input_context(sender_id, relayed_from, replies, attached_paths),
+        dashboard_input_context(
+            sender_id, relayed_from, replies, attached_paths, dictation=dictation
+        ),
         systems=[system for system, _ in notices] or None,
         injected_dynamic_context_hashes=injected,
     )
@@ -1115,6 +1134,7 @@ async def _enrich_run_start_command(
         )
         content = _command_message_content(params)
         replies = _command_message_replies(params)
+        dictation = _command_message_dictation(params)
         relayed_from = _relayed_from(params)
         if offloading and creating:
             raise HTTPException(400, "offloading requires an existing conversation")
@@ -1189,8 +1209,11 @@ async def _enrich_run_start_command(
                     or client_configurable.get("repo_explicitly_none") is True
                     or (external_sandbox is not None and not repo_config),
                     visibility=visibility,
-                    prompt=_command_prompt_text(content)
-                    or ", ".join(f.file_name or "file" for f in command_files),
+                    prompt=(
+                        _command_prompt_text(content)
+                        or ("Voice message" if dictation is not None else "")
+                        or ", ".join(f.file_name or "file" for f in command_files)
+                    ),
                     images=command_images,
                     model_id=requested_model,
                     effort=requested_effort,
@@ -1264,6 +1287,7 @@ async def _enrich_run_start_command(
         relayed_from=relayed_from,
         replies=replies,
         attached_paths=attached_paths,
+        dictation=dictation,
     )
     # Attachments are kept under the id the graph will carry, so the id is minted here
     # when the client did not send a usable one.
@@ -1275,6 +1299,14 @@ async def _enrich_run_start_command(
         else str(uuid.uuid7())
     )
     structured[-1]["id"] = message_id
+    if dictation is not None:
+        structured.append(
+            build_input_messages(
+                prompt("runs/dictation-reminder"),
+                {"sender_id": "system:reminder", "surface": "automation", "kind": "system"},
+                injected_dynamic_context_hashes={"system:reminder"},
+            )[0]
+        )
     run_input = params.get("input")
     if isinstance(run_input, dict):
         run_input["messages"] = [*held_results, *context_messages, *structured]

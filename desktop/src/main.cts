@@ -16,6 +16,7 @@ const {
   powerMonitor,
   session,
   shell,
+  systemPreferences,
   webContents,
   WebContentsView,
 } = require("electron");
@@ -2199,17 +2200,24 @@ function configureFraming() {
 function configurePermissions() {
   session.defaultSession.setPermissionRequestHandler(
     (requester, permission, callback, details) => {
-      callback(
-        isTrustedPermissionRequest(
-          permission,
-          details.requestingUrl || requester.getURL(),
-        ),
+      const trusted = isTrustedPermissionRequest(
+        permission,
+        details.requestingUrl || requester.getURL(),
+        details,
       );
+      // macOS hands a page silent audio until the app itself asks for the microphone.
+      if (!trusted || permission !== "media" || process.platform !== "darwin") {
+        callback(trusted);
+        return;
+      }
+      systemPreferences
+        .askForMediaAccess("microphone")
+        .then(callback, () => callback(false));
     },
   );
   session.defaultSession.setPermissionCheckHandler(
-    (_webContents, permission, requestingOrigin) =>
-      isTrustedPermissionRequest(permission, requestingOrigin),
+    (_webContents, permission, requestingOrigin, details) =>
+      isTrustedPermissionRequest(permission, requestingOrigin, details),
   );
 }
 

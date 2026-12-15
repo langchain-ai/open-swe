@@ -1487,3 +1487,27 @@ async def test_the_backend_still_starts_pr_feedback_on_a_pr_thread_it_owns(
         f"/threads/{pr_thread}/runs"
     ]
     react.assert_awaited_once()
+
+
+def test_start_request_message_id_skips_trailing_system_reminder() -> None:
+    from openswe.input_messages import build_input_messages
+    from openswe.utils.dashboard_handoff import DictationMetadata, dashboard_input_context
+
+    messages = build_input_messages(
+        "Use staging",
+        dashboard_input_context(
+            "user:u1",
+            None,
+            dictation=DictationMetadata(duration_ms=2_100, peaks="10,40,80", ipa="/tɛst/"),
+        ),
+    )
+    messages[-1]["id"] = "human-msg-1"
+    messages.append(
+        build_input_messages(
+            "Call record_dictation_transcript first.",
+            {"sender_id": "system:reminder", "surface": "automation", "kind": "system"},
+            injected_dynamic_context_hashes={"system:reminder"},
+        )[0]
+    )
+    request = StartRequest(input={"messages": messages})
+    assert request.message_id == "human-msg-1"

@@ -483,7 +483,12 @@ def _text(content: Any) -> str:
 
 
 _REPLY_GUARD_SENDER_ID = "system:reply-guard"
-_FRAMING_SENDER_IDS = ("system:slack-context", "system:dashboard-handoff", _REPLY_GUARD_SENDER_ID)
+_FRAMING_SENDER_IDS = (
+    "system:slack-context",
+    "system:dashboard-handoff",
+    "system:reminder",
+    _REPLY_GUARD_SENDER_ID,
+)
 
 
 def _is_reply_nudge(message: BaseMessage) -> bool:
@@ -1780,6 +1785,15 @@ SCRIPT_LIBRARY: dict[str, tuple[StepSpec, ...]] = {
         _dynamic_step(_plan_complete_step),
         StepSpec(content="The requested plan is published as an HTML artifact."),
     ),
+    "dictation": (
+        _tool_step(
+            "",
+            "record_dictation_transcript",
+            {"transcript": "Run the unit tests for SmithDB"},
+            "call-dictation-transcript",
+        ),
+        _dynamic_step(lambda _messages: AIMessage(content="Running the SmithDB unit tests now.")),
+    ),
     "followup": (_dynamic_step(_followup_step),),
 }
 
@@ -1873,6 +1887,7 @@ SCRIPT_RULES: tuple[ScriptRule, ...] = (
         "human_review_assign",
         lambda ctx: _UNCLAIMED_MARKER in ctx.last_text or _DECLINED_MARKER in ctx.pending_text,
     ),
+    ScriptRule("dictation", lambda ctx: "<dictation>" in ctx.last_text),
     ScriptRule("hello", lambda ctx: "E2E_HELLO" in ctx.last_text),
     ScriptRule("followup", lambda ctx: "E2E_FOLLOWUP" in ctx.last_text),
     ScriptRule("human_review_dismiss", lambda ctx: HUMAN_REVIEW_DISMISS_MARKER in ctx.last_text),

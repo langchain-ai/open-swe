@@ -8,6 +8,7 @@ from typing import Literal, get_args
 
 from fastapi import HTTPException
 from pydantic import BaseModel, JsonValue
+from runtime_api.provenance import Provenance
 
 from openswe.dispatch import SERVER_STREAM, TURN_ATTRIBUTION_FIELDS, RunFormat
 from openswe.invocation import INVOCATION_ID_KEY, LEGACY_INVOCATION_ID_KEY
@@ -185,9 +186,20 @@ class StartRequest:
 
     @property
     def message_id(self) -> str | None:
-        """The id of the message the run sends: the last of its input's."""
+        """The id of the message the run sends: the latest human input, or the last input."""
         messages = self.input.get("messages") if isinstance(self.input, dict) else None
-        last = messages[-1] if isinstance(messages, list) and messages else None
+        if not isinstance(messages, list) or not messages:
+            return None
+        for candidate in reversed(messages):
+            if not isinstance(candidate, dict):
+                continue
+            provenance = Provenance.of(candidate)
+            if provenance is not None and provenance.kind != "human":
+                continue
+            message_id = candidate.get("id")
+            if isinstance(message_id, str) and message_id:
+                return message_id
+        last = messages[-1]
         message_id = last.get("id") if isinstance(last, dict) else None
         return message_id if isinstance(message_id, str) else None
 

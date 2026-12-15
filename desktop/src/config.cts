@@ -156,8 +156,21 @@ function parseDesktopEnvironments(payload) {
   });
 }
 
-function isTrustedPermissionRequest(permission, requestingUrl) {
-  return isAppUrl(requestingUrl) && ALLOWED_PERMISSIONS.has(permission);
+function isTrustedPermissionRequest(
+  permission: string,
+  requestingUrl: string,
+  details?: { mediaTypes?: ReadonlyArray<string>; mediaType?: string },
+) {
+  if (!isAppUrl(requestingUrl)) return false;
+  if (ALLOWED_PERMISSIONS.has(permission)) return true;
+  if (permission !== "media" || !details) return false;
+  if (Array.isArray(details.mediaTypes)) {
+    return (
+      details.mediaTypes.length > 0 &&
+      details.mediaTypes.every((type) => type === "audio")
+    );
+  }
+  return details.mediaType === "audio";
 }
 
 /** At least one tab shows the app, and none shows a foreign page. */
