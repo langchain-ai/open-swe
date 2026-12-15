@@ -53,6 +53,10 @@ class ValidationRequest(BaseModel):
     def title(self) -> str:
         return f"merge-queue {self.batch_id} {self.attempt_id} {self.candidate_sha}"
 
+    @property
+    def advisory_title(self) -> str:
+        return f"merge-queue advisory {self.batch_id} {self.attempt_id} {self.candidate_sha}"
+
 
 class ValidationDispatch(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")

@@ -156,8 +156,25 @@ class Job(BaseModel):
             is not None
         )
 
+    async def reschedule(self, payload: Mapping[str, JsonValue], *, due_at: datetime) -> None:
+        """Schedule another pass without overwriting a replacement job's payload."""
+        async with transaction() as conn:
+            await conn.execute(
+                text(
+                    "UPDATE job SET due_at = :due_at, payload = CAST(:payload AS jsonb), "
+                    f"{_SYSTEM_WRITE} WHERE id = :id AND claim_token = :token "
+                    "AND locked_until > clock_timestamp()"
+                ),
+                {
+                    "id": self.id,
+                    "token": self.claim_token,
+                    "due_at": due_at,
+                    "payload": json.dumps(dict(payload)),
+                },
+            )
+
     async def finish(self) -> None:
-        """Delete a one-shot job, or move a cron job to its next fire time."""
+        """Finish a live one-shot claim, or move a cron job to its next fire time."""
         async with transaction() as conn:
             # A job queued again while this ran holds no claim of this run's, and stays.
             if self.cron is None:
@@ -167,14 +184,17 @@ class Job(BaseModel):
                         text(
                             "UPDATE job SET attempts = 0, locked_until = NULL, claim_token = NULL, "
                             f"{_SYSTEM_WRITE} WHERE id = :id AND claim_token = :token "
-                            "AND due_at > :due_at RETURNING 1"
+                            "AND locked_until > clock_timestamp() AND due_at > :due_at RETURNING 1"
                         ),
                         {"id": self.id, "token": self.claim_token, "due_at": self.due_at},
                     )
                 ).first()
                 if rerun is None:
                     await conn.execute(
-                        text("DELETE FROM job WHERE id = :id AND claim_token = :token"),
+                        text(
+                            "DELETE FROM job WHERE id = :id AND claim_token = :token "
+                            "AND locked_until > clock_timestamp()"
+                        ),
                         {"id": self.id, "token": self.claim_token},
                     )
                 return

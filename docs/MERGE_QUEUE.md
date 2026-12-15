@@ -167,7 +167,9 @@ It checks the current failed candidate and both retry budgets before writing.
 Set the workflow quarantine endpoint to production Homebase and verify in a controlled queue run that a retry picks up only the intended new identity.
 
 Advisory triage runs for the LangChainPlus native queue with recovery and validation configured.
-The GitHub App needs `workflow_run` events and Actions read access; the recovery operator needs permission to open fixes.
+Robin polls GitHub only for advisory runs tied to new native validation dispatches.
+The GitHub App needs Actions read access, not `workflow_run` subscriptions.
+The recovery operator needs permission to open fixes.
 Each verified failure gets one internal alert and a private investigation; without verified batch evidence, Robin diagnoses and reports only.
 
 For an approved retry whose candidate, base and queue members are unchanged, the controller reopens the failed attempt once and asks the gateway to rerun the failed suite in the same GitHub run.

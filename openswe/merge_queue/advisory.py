@@ -1,13 +1,12 @@
 """Wake a scoped agent for failed advisory runs, without touching queue decisions."""
 
 import logging
-from collections.abc import Mapping
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Final, Self
 from uuid import UUID, uuid5, uuid7
 
-from pydantic import BaseModel, Field, JsonValue
+from pydantic import AwareDatetime, BaseModel, Field, JsonValue
 
 from openswe.dispatch import dispatch_agent_run
 from openswe.github.changed_files import FileList
@@ -24,6 +23,7 @@ from openswe.merge_queue.recovery import (
     RecoveryQuarantine,
 )
 from openswe.merge_queue.store import NativeWork, QueueItemNotFound
+from openswe.merge_queue.validation_contract import ValidationRequest
 from openswe.prompts import prompt
 from openswe.run_config import RunConfig
 from openswe.slack.blocks import escape
@@ -35,8 +35,13 @@ from openswe.trace_metadata import RunOrigin
 from openswe.users.models import User
 
 JOB: Final = "merge_queue_advisory"
+WATCH_JOB: Final = "merge_queue_advisory_watch"
 REPOSITORY: Final = "langchain-ai/langchainplus"
-PATH: Final = ".github/workflows/merge_queue_advisory.yml"
+WORKFLOW: Final = "merge_queue_advisory.yml"
+PATH: Final = f".github/workflows/{WORKFLOW}"
+_POLL_INTERVAL = timedelta(minutes=2)
+_DISCOVERY_WINDOW = timedelta(minutes=10)
+_COMPLETION_WINDOW = timedelta(hours=2)
 
 logger = logging.getLogger(__name__)
 
@@ -45,29 +50,6 @@ class AdvisoryCaseRef(BaseModel):
     routing_id: UUID
     run_id: int = Field(gt=0, strict=True)
     run_attempt: int = Field(gt=0, strict=True)
-
-    @classmethod
-    async def schedule(cls, payload: Mapping[str, object]) -> None:
-        run, repo = payload.get("workflow_run"), payload.get("repository")
-        if not (
-            payload.get("action") == "completed"
-            and isinstance(repo, Mapping)
-            and repo.get("full_name") == REPOSITORY
-            and isinstance(run, Mapping)
-            and run.get("conclusion") == "failure"
-            and run.get("event") == "workflow_dispatch"
-            and run.get("path") == PATH
-            and run.get("head_branch") == "main"
-        ):
-            return
-        config = await QueueConfiguration.load()
-        if config is None or not cls.enabled(config) or repo.get("id") != config.repository_id:
-            return
-        run_id, run_attempt = run.get("id"), run.get("run_attempt")
-        if type(run_id) is not int or type(run_attempt) is not int or min(run_id, run_attempt) < 1:
-            return
-        wake = cls(routing_id=config.routing_id, run_id=run_id, run_attempt=run_attempt)
-        await jobs.schedule(JOB, wake.model_dump(mode="json"), key=wake.key, replace=False)
 
     @staticmethod
     def enabled(config: QueueConfiguration) -> bool:
@@ -90,17 +72,23 @@ class AdvisoryCaseRef(BaseModel):
     def run_url(self) -> str:
         return f"https://github.com/{REPOSITORY}/actions/runs/{self.run_id}/attempts/{self.run_attempt}"
 
+    @staticmethod
+    def matches(run: ValidationRun, actor_id: int) -> bool:
+        return (
+            run.repository == run.head_repository == REPOSITORY
+            and run.path.split("@", 1)[0] == PATH
+            and run.event == "workflow_dispatch"
+            and run.head_branch == "main"
+            and run.actor_id == run.triggering_actor_id == actor_id
+        )
+
     def verifies(self, run: ValidationRun, actor_id: int) -> bool:
         return (
             run.id == self.run_id
             and run.run_attempt == self.run_attempt
-            and run.repository == run.head_repository == REPOSITORY
-            and run.path == PATH
-            and run.event == "workflow_dispatch"
-            and run.head_branch == "main"
             and run.status == "completed"
             and run.conclusion == "failure"
-            and run.actor_id == run.triggering_actor_id == actor_id
+            and self.matches(run, actor_id)
         )
 
     async def work(self, recovery: QueueRecovery, run: ValidationRun) -> NativeWork | None:
@@ -122,12 +110,86 @@ class AdvisoryCaseRef(BaseModel):
             or (request.batch_id, request.attempt_id) != (batch_id, attempt_id)
             or request.workflow_sha != run.head_sha
             or request.dispatch_actor_id != run.actor_id
-            or run.display_title
-            != f"merge-queue advisory {batch_id} {attempt_id} {request.candidate_sha}"
+            or run.display_title != request.advisory_title
             or not work.members
         ):
             return None
         return work
+
+
+class AdvisoryWatch(BaseModel):
+    routing_id: UUID
+    request: ValidationRequest
+    started_at: AwareDatetime
+    run_id: int | None = None
+
+    @property
+    def key(self) -> str:
+        return f"{WATCH_JOB}:{self.routing_id}:{self.request.attempt_id}"
+
+    @classmethod
+    async def schedule(
+        cls, config: QueueConfiguration, request: ValidationRequest, *, dispatch_deferred: bool
+    ) -> None:
+        if not AdvisoryCaseRef.enabled(config) or request.version != 2:
+            return
+        watch = cls(routing_id=config.routing_id, request=request, started_at=datetime.now(UTC))
+        await jobs.schedule(
+            WATCH_JOB,
+            watch.model_dump(mode="json"),
+            key=watch.key,
+            due_at=watch.started_at + _POLL_INTERVAL,
+            replace=dispatch_deferred,
+        )
+
+    @classmethod
+    async def run(cls, job: Job) -> None:
+        watch = cls.model_validate(job.payload)
+        config = await QueueConfiguration.load(watch.routing_id)
+        if config is None or not AdvisoryCaseRef.enabled(config):
+            return
+        validation = config.policy.validation
+        assert validation is not None
+        if watch.request.dispatch_actor_id != validation.dispatch_actor_id:
+            return
+        now = datetime.now(UTC)
+        if now >= watch.started_at + _COMPLETION_WINDOW:
+            logger.warning("Advisory workflow watch expired", extra={"advisory_watch": watch.key})
+            return
+        recovery = await QueueRecovery.current(config)
+        async with QueueController(config).open_repo(recovery.queue) as repo:
+            run = await watch.find_run(repo)
+        if run is not None and run.status == "completed":
+            wake = AdvisoryCaseRef(routing_id=watch.routing_id, run_id=run.id, run_attempt=1)
+            if wake.verifies(run, validation.dispatch_actor_id):
+                await jobs.schedule(JOB, wake.model_dump(mode="json"), key=wake.key, replace=False)
+            return
+        if run is None and now >= watch.started_at + _DISCOVERY_WINDOW:
+            return
+        if run is not None:
+            watch.run_id = run.id
+        await job.reschedule(watch.model_dump(mode="json"), due_at=now + _POLL_INTERVAL)
+
+    async def find_run(self, repo: RepoClient) -> ValidationRun | None:
+        runs = (
+            (await repo.validation_run(self.run_id),)
+            if self.run_id is not None
+            else await repo.validation_runs(WORKFLOW, self.started_at - timedelta(minutes=1))
+        )
+        matches = [
+            run
+            for run in runs
+            if (self.run_id is None or run.id == self.run_id)
+            and run.display_title == self.request.advisory_title
+            and AdvisoryCaseRef.matches(run, self.request.dispatch_actor_id)
+        ]
+        if len(matches) > 1 or (self.run_id is not None and not matches):
+            logger.warning(
+                "Advisory workflow identity is ambiguous or changed",
+                extra={"advisory_watch": self.key},
+            )
+            return None
+        return matches[0] if matches else None
 
 
 class AdvisoryTriage:

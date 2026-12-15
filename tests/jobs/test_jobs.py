@@ -380,6 +380,33 @@ async def test_an_expired_lease_cannot_be_renewed_before_takeover() -> None:
 
 
 @pytest.mark.usefixtures("registry_db")
+@pytest.mark.parametrize("reschedule_before_expiry", [False, True])
+async def test_expired_one_shot_claim_cannot_finish(reschedule_before_expiry: bool) -> None:
+    await queue.schedule("probe", {"poll": 1}, due_at=_PAST)
+    [first] = await queue.claim_due(1)
+    next_poll = _PAST + timedelta(minutes=2)
+    if reschedule_before_expiry:
+        await first.reschedule({"poll": 2}, due_at=next_poll)
+    async with transaction() as conn:
+        await conn.execute(
+            text("UPDATE job SET locked_until = :at WHERE id = :id"),
+            {"at": _PAST, "id": first.id},
+        )
+    if not reschedule_before_expiry:
+        await first.reschedule({"poll": 2}, due_at=next_poll)
+    await first.finish()
+
+    [second] = await queue.claim_due(1)
+    assert second.id == first.id
+    assert second.claim_token != first.claim_token
+    assert second.lapsed_lease == _PAST
+    assert second.due_at == (next_poll if reschedule_before_expiry else _PAST)
+    assert second.payload == {"poll": 2 if reschedule_before_expiry else 1}
+    await second.finish()
+    assert await queue.find({}) == []
+
+
+@pytest.mark.usefixtures("registry_db")
 @pytest.mark.parametrize("finish_during_drain", [True, False])
 async def test_shutdown_hands_off_only_after_the_handler_stops(
     monkeypatch: pytest.MonkeyPatch, finish_during_drain: bool

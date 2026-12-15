@@ -4143,6 +4143,8 @@ class TestNativeRecovery:
             assert status == "applied"
             runner.config = Mock(
                 spec=QueueConfiguration,
+                repository=work.request.repository,
+                mode="native",
                 native_trust="trusted-policy",
                 policy=policy,
                 sync_workflow_policy=False,

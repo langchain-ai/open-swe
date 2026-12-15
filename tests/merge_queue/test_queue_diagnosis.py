@@ -1320,6 +1320,102 @@ class TestRecoveryDelivery:
         service.queue.release.assert_awaited_once_with(lease)
 
 
+@pytest.mark.parametrize("conclusion", ["success", "failure"])
+async def test_advisory_watch_follows_only_its_dispatch(registry_db, monkeypatch, conclusion):
+    from openswe.github.queue import ValidationRun
+    from openswe.jobs import queue as jobs
+    from openswe.merge_queue import advisory
+    from openswe.merge_queue.advisory import JOB, WATCH_JOB, AdvisoryWatch
+    from openswe.merge_queue.validation_contract import SERVICE_JOBS, ValidationRequest
+
+    repository, actor = "langchain-ai/langchainplus", 311158237
+    base = "a" * 40
+    request = ValidationRequest(
+        repository=repository,
+        version=2,
+        batch_id=uuid7(),
+        attempt_id=uuid7(),
+        candidate_sha="b" * 40,
+        base_sha=base,
+        workflow_sha=base,
+        expected_jobs=SERVICE_JOBS,
+        dispatch_actor_id=actor,
+    )
+    config = Mock(
+        routing_id=uuid7(),
+        repository=repository,
+        mode="native",
+        check_app_id=None,
+        policy=Mock(validation=Mock(dispatch_actor_id=actor)),
+    )
+    run = ValidationRun(
+        id=49407284014,
+        actor_id=actor,
+        triggering_actor_id=actor,
+        repository=repository,
+        head_repository=repository,
+        head_branch="main",
+        head_sha=base,
+        path=".github/workflows/merge_queue_advisory.yml@refs/heads/main",
+        display_title=request.advisory_title,
+        run_attempt=1,
+        status="in_progress",
+        conclusion=None,
+        event="workflow_dispatch",
+    )
+    unrelated = run.model_copy(
+        update={
+            "id": run.id + 1,
+            "display_title": "another batch",
+            "status": "completed",
+            "conclusion": "failure",
+        }
+    )
+    wrong_actor = run.model_copy(update={"id": run.id + 2, "triggering_actor_id": actor + 1})
+    repo = AsyncMock()
+    repo.validation_run.return_value = run.model_copy(
+        update={"status": "completed", "conclusion": conclusion}
+    )
+    connection = AsyncMock()
+    connection.__aenter__.return_value = repo
+    monkeypatch.setattr(QueueController, "open_repo", lambda *_: connection)
+    monkeypatch.setattr(QueueConfiguration, "load", AsyncMock(return_value=config))
+    monkeypatch.setattr(QueueRecovery, "current", AsyncMock(return_value=Mock(queue=Mock())))
+    start = datetime.now(UTC)
+    clock = Mock(wraps=datetime)
+    clock.now.return_value = start
+    monkeypatch.setattr(advisory, "datetime", clock)
+    await AdvisoryWatch.schedule(config, request, dispatch_deferred=False)
+    watch_key = f"{WATCH_JOB}:{config.routing_id}:{request.attempt_id}"
+    await jobs.run_now(watch_key)
+    (stale_watch,) = await jobs.claim_due(2, kinds=[WATCH_JOB])
+
+    retry = start + timedelta(minutes=9)
+
+    async def retry_during_poll(*_):
+        clock.now.return_value = retry
+        await AdvisoryWatch.schedule(config, request, dispatch_deferred=True)
+        return ()
+
+    repo.validation_runs.side_effect = retry_during_poll
+    clock.now.return_value = retry - timedelta(minutes=1)
+    await AdvisoryWatch.run(stale_watch)
+    await stale_watch.finish()
+    repo.validation_runs.side_effect = [(unrelated, wrong_actor), (unrelated, wrong_actor, run)]
+    for minutes in (2, 4, 6):
+        clock.now.return_value = retry + timedelta(minutes=minutes)
+        await jobs.run_now(watch_key)
+        (watch,) = await jobs.claim_due(1, kinds=[WATCH_JOB])
+        await AdvisoryWatch.run(watch)
+        await watch.finish()
+
+    expected = [(JOB, {"routing_id": str(config.routing_id), "run_id": run.id, "run_attempt": 1})]
+    assert [(job.kind, job.payload) for job in await jobs.find({})] == (
+        expected if conclusion == "failure" else []
+    )
+    repo.validation_run.assert_awaited_once_with(run.id)
+
+
 async def test_advisory_batch_is_optional_but_run_must_be_trusted(monkeypatch) -> None:
     from openswe.github.queue import ValidationRun
     from openswe.merge_queue.advisory import AdvisoryCaseRef, AdvisoryTriage
@@ -1383,7 +1479,7 @@ async def test_advisory_batch_is_optional_but_run_must_be_trusted(monkeypatch) -
     monkeypatch.setattr(QueueController, "open_repo", lambda *_: connection)
     monkeypatch.setattr(QueueConfiguration, "load", AsyncMock(return_value=config))
     monkeypatch.setattr(QueueRecovery, "current", AsyncMock(return_value=service))
-    validation_run.return_value = run
+    validation_run.return_value = run.model_copy(update={"path": f"{run.path}@refs/heads/main"})
     case = await AdvisoryTriage.load(wake)
     assert case and case.work and case.work.members == (member,) and case.work.request == request
     for mismatch in ({"head_sha": candidate}, {"display_title": run.display_title + " x"}):
