@@ -4547,7 +4547,7 @@ async def test_operator_controls_preserve_active_batch_and_reject_stale_changes(
         "stale_head",
     ],
 )
-async def test_conflict_job_retries_contention_and_respects_pause(queue, state):
+async def test_conflict_job_retries_contention_and_respects_pause(queue, state, monkeypatch):
     from openswe.jobs import queue as jobs
     from tests.merge_queue.test_queue_controller import native_response
 
@@ -4609,21 +4609,24 @@ async def test_conflict_job_retries_contention_and_respects_pause(queue, state):
     await worker._schedule_conflict(queue, snapshot, lease)
     assert (await jobs.get(key)).payload == job.payload
     assert (await jobs.get(key)).due_at == job.due_at
-    with pytest.raises(LeaseLost):
-        await worker.reconcile(payload)
+    monkeypatch.setattr("openswe.merge_queue.native._LEASE_POLL_SECONDS", 0.01)
+    if reason == "conflict":
+        gateway.remove_conflict.side_effect = [TimeoutError, ConflictRemovalResult(removed=None)]
+    waiting = asyncio.create_task(worker.reconcile(payload))
+    await asyncio.sleep(0.2)
+    assert not waiting.done()
     gateway.remove_conflict.assert_not_called()
     await queue.release(lease)
     if reason == "conflict":
-        gateway.remove_conflict.side_effect = [TimeoutError, ConflictRemovalResult(removed=None)]
         with pytest.raises(TimeoutError):
-            await worker.reconcile(payload)
+            await waiting
         await queue.set_paused(True, actor=operator.id)
         retry = QueueJob.model_validate((await jobs.get(key)).payload)
         assert retry.enqueue_event_id == "exact-enqueue"
         await worker.reconcile(retry)
         assert gateway.remove_conflict.call_args.args[0].receipt_only
         return
-    await worker.reconcile(payload)
+    await waiting
     gateway.remove_conflict.assert_awaited_once_with(payload.conflict)
     await queue.set_paused(True, actor=operator.id)
     await worker.reconcile(payload)

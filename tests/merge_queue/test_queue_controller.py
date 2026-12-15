@@ -113,7 +113,7 @@ async def test_native_squash_proves_head_without_waiting_for_tail(monkeypatch, p
     assert (tail in attempted) is (prefix is None)
 
 
-@pytest.mark.parametrize("state", ["ready", "paused", "expired", "applying", "unrelated"])
+@pytest.mark.parametrize("state", ["ready", "busy", "paused", "expired", "applying", "unrelated"])
 async def test_native_operator_removal_forwards_without_inspecting_candidate(monkeypatch, state):
     queue = MagicMock(
         spec=MergeQueue,
@@ -123,6 +123,9 @@ async def test_native_operator_removal_forwards_without_inspecting_candidate(mon
         mode="native",
     )
     monkeypatch.setattr(MergeQueue, "load", AsyncMock(return_value=queue))
+    if state == "busy":
+        monkeypatch.setattr("openswe.merge_queue.native._LEASE_POLL_SECONDS", 0)
+        queue.claim.side_effect = [None, None, Mock()]
     repo = Mock(spec=RepoClient)
     dispatch = Mock(remove_conflict=AsyncMock(return_value=None))
     worker = NativeQueueRuntime(queue.id, 42, Mock(), dispatcher=dispatch)

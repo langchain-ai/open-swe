@@ -45,6 +45,7 @@ from openswe.merge_queue.validation_contract import WORKFLOW
 logger = logging.getLogger(__name__)
 _SQUASH_WARMUP_SECONDS = 60
 _RECONCILE_LEASE = timedelta(seconds=60)
+_LEASE_POLL_SECONDS = 1.0
 
 
 class NativeRules(BaseModel):
@@ -810,6 +811,15 @@ class NativeQueueRuntime:
         warmup = payload.conflict is None
         ttl = timedelta(seconds=_SQUASH_WARMUP_SECONDS + 15) if warmup else _RECONCILE_LEASE
         lease = await queue.claim(uuid7(), ttl, config=self.config)
+        # Reconcile passes hold the lease almost continuously, so a removal waits for a gap
+        # instead of spending its few backoff attempts before it expires.
+        while (
+            lease is None
+            and payload.conflict is not None
+            and datetime.now(UTC) < payload.conflict.expires_at
+        ):
+            await asyncio.sleep(_LEASE_POLL_SECONDS)
+            lease = await queue.claim(uuid7(), ttl, config=self.config)
         if lease is None:
             if payload.conflict is not None or payload.retry_on_busy:
                 raise LeaseLost("Queue work is waiting for the queue lease")
