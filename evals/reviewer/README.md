@@ -54,6 +54,19 @@ Smoke-test with 3 PRs first:
 uv run python -m evals.reviewer.run_eval --limit 3
 ```
 
+Harbor schedules one trial per pinned PR and spaces reviewer launches three seconds apart without reducing the active review limit.
+Run the backend and driver together on the selected commit to benchmark it without deploying Robin.
+Robin prepares each review's pinned checkout and sandbox; Harbor does not create a second sandbox or run a shell verifier.
+Harbor saves per-trial logs and timings to a temporary directory by default; use `--harbor-jobs-dir` to choose where to keep them.
+The first run provisions Harbor's locked Python 3.13 environment from `evals/terminal_bench`.
+The manual GitHub workflow also runs Harbor and uploads the artifacts.
+
+After all trials finish, the LangSmith judge scores the outputs on the original dataset and example IDs, with the existing aggregate metrics and cost reporting.
+In surfaced mode, a review that ran but did not publish is scored as a miss.
+In all-findings mode, raw findings require a final publication snapshot.
+Trial errors are recorded without scoring them; the benchmark publishes a partial experiment before exiting nonzero.
+Missing or inconsistent trial records fail before scoring.
+
 ### Tracing project
 
 Eval traces are routed to the **`open-swe-evals`** LangSmith project (set via `langsmith_project` in `config.toml`, default `open-swe-evals`) so they stay out of the deployment's production tracing project.

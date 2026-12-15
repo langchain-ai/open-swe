@@ -11,20 +11,16 @@ import os
 import tomllib
 from collections.abc import Iterable, Mapping
 from pathlib import Path
+from tempfile import mkdtemp
 from typing import Any, Literal, TypedDict
 
 from dotenv import load_dotenv
 from langgraph_sdk import get_client
 from langsmith import Client, aevaluate
-from langsmith.schemas import Example
 
 from evals.reviewer.costs import print_summary, record_experiment_costs
 from evals.reviewer.judge import aggregate_pr, judge_match
-from evals.reviewer.target import (
-    drain_thread_ids,
-    get_langgraph_url,
-    review_pr,
-)
+from evals.reviewer.target import get_langgraph_url
 
 logger = logging.getLogger(__name__)
 
@@ -188,7 +184,7 @@ def _apply_langsmith_project(project: str | None) -> None:
     os.environ.setdefault("LANGSMITH_TRACING", "true")
 
 
-async def _cleanup_threads(thread_ids: Iterable[str]) -> None:
+async def cleanup_threads(thread_ids: Iterable[str]) -> None:
     """Delete LangGraph threads created during the eval.
 
     Underlying sandboxes are reclaimed by the provider's TTL — this only
@@ -227,6 +223,11 @@ async def main() -> None:
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=None, help="Run only the first N examples.")
+    ap.add_argument(
+        "--harbor-jobs-dir",
+        type=Path,
+        help="Save Harbor trial artifacts here (default: a temporary directory).",
+    )
     ap.add_argument("--dataset-name", dest="dataset_name")
     ap.add_argument("--experiment-prefix", dest="experiment_prefix")
     ap.add_argument("--max-concurrency", dest="max_concurrency", type=int)
@@ -275,30 +276,37 @@ async def main() -> None:
         args.limit,
     )
 
-    data: str | list[Example]
-    if args.limit:
-        client = Client()
-        data = list(client.list_examples(dataset_name=dataset_name, limit=args.limit))
-    else:
-        data = dataset_name
+    from evals.reviewer.harbor_batch import HarborBatch
 
-    try:
-        results = await aevaluate(
-            review_pr,
-            data=data,
-            evaluators=[judge_match],
-            summary_evaluators=[aggregate_pr],
-            experiment_prefix=experiment_prefix,
-            max_concurrency=max_concurrency,
-            num_repetitions=1,
+    data = list(Client().list_examples(dataset_name=dataset_name, limit=args.limit or None))
+    batch = HarborBatch(
+        args.harbor_jobs_dir or Path(mkdtemp(prefix="robin-reviewer-eval-")),
+        concurrency=max_concurrency,
+        cleanup=not args.no_cleanup,
+    )
+    await batch.run(data)
+    metadata = {
+        "reviewer_selected_prs": len(data),
+        "reviewer_errored_prs": len(batch.errors),
+        "reviewer_unpublished_prs": sum(
+            not output["publish_completed"] for output in batch.outputs.values()
+        ),
+    }
+    results = await aevaluate(
+        batch.replay,
+        data=data,
+        evaluators=[judge_match],
+        summary_evaluators=[aggregate_pr],
+        experiment_prefix=experiment_prefix,
+        metadata=metadata,
+        max_concurrency=max_concurrency,
+        num_repetitions=1,
+    )
+    await _record_costs(results.experiment_name, reviewer_project)
+    if batch.errors:
+        raise RuntimeError(
+            f"{len(batch.errors)} reviewer trials errored; partial experiment: {results.experiment_name}"
         )
-        await _record_costs(results.experiment_name, reviewer_project)
-    finally:
-        if not args.no_cleanup:
-            thread_ids = drain_thread_ids()
-            if thread_ids:
-                logger.info("Cleaning up %d LangGraph threads", len(thread_ids))
-                await _cleanup_threads(thread_ids)
 
 
 if __name__ == "__main__":

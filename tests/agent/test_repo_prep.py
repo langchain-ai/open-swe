@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from deepagents.backends.protocol import ExecuteResponse, SandboxBackendProtocol
 
-from openswe.review.diff import materialize_review_diff
+from openswe.review.diff import compute_diff_in_sandbox, materialize_review_diff
 from openswe.sandboxes.repo_prep import (
     ReviewRepoPreparationError,
     TrustedSkillFiles,
@@ -304,6 +304,42 @@ async def test_reused_checkout_fetches_only_the_pull_requests_commits(tmp_path: 
         f"{{ git cat-file -e {other} 2>/dev/null && echo fetched-other || echo skipped-other; }}"
     )
     assert result.output.split() == [head, "skipped-other"]
+
+
+async def test_public_checkout_produces_diff_from_pinned_pull_ref(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shell = _ShellBackend()
+    source, work_dir = tmp_path / "source", tmp_path / "work"
+    commit = "git -c user.name=Test -c user.email=test@example.com commit -q -m"
+    setup = await shell.aexecute(
+        f"git init -q -b main {shlex.quote(str(source))} && cd {shlex.quote(str(source))} && "
+        f"echo base > file.txt && git add file.txt && {commit} base && git rev-parse HEAD && "
+        f"git checkout -q --detach && echo head > file.txt && {commit} head -a && "
+        "git update-ref refs/pull/7/head HEAD && git rev-parse HEAD"
+    )
+    assert setup.exit_code == 0, setup.output
+    base, head = setup.output.split()
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{source.as_uri()}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://github.com/acme/widget.git")
+
+    backend = cast(SandboxBackendProtocol, shell)
+    await prepare_review_repo_or_raise(
+        backend,
+        work_dir=str(work_dir),
+        repo_owner="acme",
+        repo_name="widget",
+        head_sha=head,
+        pr_number=7,
+        base_sha=base,
+        public_https=True,
+    )
+    assert (work_dir / "widget" / "file.txt").read_text() == "head\n"
+    diff = await compute_diff_in_sandbox(
+        backend, str(work_dir / "widget"), base, head, merge_base=True
+    )
+    assert "-base\n+head\n" in diff
 
 
 async def test_unfetchable_head_fails_with_the_fetch_error(tmp_path: Path) -> None:

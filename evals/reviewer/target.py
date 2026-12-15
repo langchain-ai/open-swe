@@ -154,10 +154,10 @@ async def review_pr(inputs: dict[str, Any]) -> dict[str, Any]:
             config={"configurable": configurable},
         )
         score_mode = get_score_mode()
-        publish_completed = True
-        if score_mode == "surfaced_findings":
-            comments, publish_completed = await _extract_surfaced_comments(client, thread_id)
-        else:
+        comments, publish_completed = await _extract_surfaced_comments(client, thread_id)
+        if score_mode == "all_findings":
+            if not publish_completed:
+                raise RuntimeError("Reviewer did not publish a final snapshot")
             comments = _extract_comments(result)
         logger.info(
             "Finished reviewer eval example: repo=%s pr=%s comments=%d thread_id=%s",

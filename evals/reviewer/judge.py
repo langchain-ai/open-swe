@@ -295,6 +295,8 @@ def _is_medium_plus(comment: ReviewComment) -> bool:
 
 def judge_match(run: Run, example: Example) -> dict[str, Any]:
     """Judge every pair, then choose the strongest maximum-cardinality matching."""
+    if run.error:
+        return {"results": []}
     raw_candidates = _coerce_comments((run.outputs or {}).get("comments"))
     candidates, duplicate_count = _dedupe_candidates(raw_candidates)
     goldens = _coerce_comments((example.outputs or {}).get("golden_comments"))

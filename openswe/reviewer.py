@@ -663,6 +663,10 @@ async def prepare_reviewer_run(
     pr_number = cfg.pr_number
 
     github_token = await ensure_reviewer_github_token(thread_id, cfg)
+    reviewer_eval = cfg.is_eval
+    public_eval = reviewer_eval and github_token is None
+    if public_eval:
+        review_diff_range(base_sha=base_sha, head_sha=head_sha)
 
     async def _check_out() -> _ReviewCheckout:
         async with aphase(thread_id, "prepare.checkout"):
@@ -687,7 +691,10 @@ async def prepare_reviewer_run(
                 head_sha=head_sha,
                 pr_number=pr_number,
                 base_sha=base_sha,
+                public_https=public_eval,
             )
+            if public_eval and not repo_ready:
+                raise RuntimeError("Could not check out the pinned reviewer eval repository")
             skills_prompt = None
             skills_unavailable = False
             if repo_ready and repo_name:
@@ -707,7 +714,6 @@ async def prepare_reviewer_run(
     is_re_review = bool(cfg.re_review)
     full_review = False
     reviewer_event = cfg.reviewer_event or ""
-    reviewer_eval = cfg.is_eval
     if reviewer_eval:
         start_run_scoped_findings(thread_id)
     can_fetch_pr = (
@@ -716,11 +722,11 @@ async def prepare_reviewer_run(
 
     async def _fetch_diff_context() -> tuple[str, str, dict[str, dict[str, set[int]]] | None]:
         nonlocal full_review
-        if not can_fetch_pr or github_token is None or not isinstance(pr_number, int):
+        if not public_eval and not can_fetch_pr:
             return "", "", None
         incremental_re_review = bool(is_re_review and last_reviewed_sha)
         fetched_diff: str | None = None
-        if not incremental_re_review:
+        if not incremental_re_review and github_token is not None and isinstance(pr_number, int):
             fetched_diff = await fetch_pr_diff(
                 owner=repo_owner,
                 repo=repo_name,
@@ -769,6 +775,8 @@ async def prepare_reviewer_run(
                         exc_info=True,
                     )
         except RuntimeError, ValueError:
+            if public_eval or github_token is None or not isinstance(pr_number, int):
+                raise
             logger.exception("Failed to materialize review diff")
             if fetched_diff is None:
                 fetched_diff = await fetch_pr_diff(

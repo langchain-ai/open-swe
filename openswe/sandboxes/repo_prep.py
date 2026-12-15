@@ -16,6 +16,7 @@ import hashlib
 import json
 import logging
 import posixpath
+import re
 import shlex
 from collections.abc import Sequence
 from datetime import timedelta
@@ -67,6 +68,7 @@ def _prep_command(
     head_sha: str,
     pr_number: int | None,
     base_sha: str,
+    public_https: bool,
 ) -> str:
     repo_dir = posixpath.join(work_dir, repo_name)
     q_work_dir = shlex.quote(work_dir)
@@ -75,9 +77,14 @@ def _prep_command(
     q_repo_name = shlex.quote(repo_name)
     q_head = shlex.quote(head_sha) if head_sha else ""
     clone_args = f"{BLOBLESS_CLONE_ARGS} --no-checkout" if q_head else BLOBLESS_CLONE_ARGS
+    clone = f"gh repo clone {q_full_name} -- {clone_args}"
+    if public_https:
+        clone_url = shlex.quote(f"https://github.com/{repo_owner}/{repo_name}.git")
+        clone = f"git clone {clone_args} -- {clone_url} {q_repo_name}"
 
     lines = [
         "set -e",
+        *(["export GIT_TERMINAL_PROMPT=0"] if public_https else []),
         f"mkdir -p {q_work_dir}",
         f"exec 9>{shlex.quote(repo_dir + '.review-prep.lock')}",
         f'flock -w {PREP_LOCK_TIMEOUT_SECONDS} 9 || {{ echo "Timed out waiting for review repository preparation lock" >&2; exit 1; }}',
@@ -90,7 +97,7 @@ def _prep_command(
         "  fi",
         "else",
         # The head checkout below replaces the default branch's, so skip fetching its blobs.
-        f"  cd {q_work_dir} && gh repo clone {q_full_name} -- {clone_args} && cd {q_repo_name}",
+        f"  cd {q_work_dir} && {clone} && cd {q_repo_name}",
         "fi",
     ]
     shas = [sha for sha in (base_sha, head_sha) if sha]
@@ -135,6 +142,7 @@ async def prepare_review_repo(
     head_sha: str,
     pr_number: int | None = None,
     base_sha: str = "",
+    public_https: bool = False,
 ) -> bool:
     """Best-effort preparation; return whether the repo is at the requested head."""
     try:
@@ -146,6 +154,7 @@ async def prepare_review_repo(
             head_sha=head_sha,
             pr_number=pr_number,
             base_sha=base_sha,
+            public_https=public_https,
         )
     except ReviewRepoPreparationError:
         logger.warning(
@@ -166,11 +175,20 @@ async def prepare_review_repo_or_raise(
     head_sha: str,
     pr_number: int | None = None,
     base_sha: str = "",
+    public_https: bool = False,
 ) -> None:
     """Prepare the repository or raise with the available failure output."""
     if not repo_owner or not repo_name:
         raise ReviewRepoPreparationError("Missing repository owner or name")
-    command = _prep_command(work_dir, repo_owner, repo_name, head_sha, pr_number, base_sha)
+    if public_https and not (
+        re.fullmatch(r"[A-Za-z0-9-]+", repo_owner)
+        and re.fullmatch(r"[A-Za-z0-9_.-]+", repo_name)
+        and repo_name not in {".", ".."}
+    ):
+        raise ReviewRepoPreparationError("Invalid public GitHub repository name")
+    command = _prep_command(
+        work_dir, repo_owner, repo_name, head_sha, pr_number, base_sha, public_https
+    )
     try:
         result = await sandbox_backend.aexecute(
             command, timeout=CLONE_TIMEOUT_SECONDS + PREP_LOCK_TIMEOUT_SECONDS
