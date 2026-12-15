@@ -156,6 +156,8 @@ _object = TypeAdapter(dict[str, JsonValue])
 # What a sandbox deployment refuses in a run-create body: a run there runs only on a
 # thread that exists, every run is kept, and no run posts a webhook.
 _SANDBOX_REFUSED_RUN_FIELDS: Final = ("if_not_exists", "on_completion", "webhook")
+# A sandbox deployment runs one program, which answers only to the assistant "agent".
+_SANDBOX_ASSISTANT_ID: Final = "agent"
 
 
 def now_ms() -> int:
@@ -519,6 +521,10 @@ class MdaRuntime:
         }
         if fitted.get("multitask_strategy", "enqueue") != "enqueue":
             del fitted["multitask_strategy"]
+        # The Open SWE graph is the deployment's one program there. Any other graph is
+        # left as named, and the deployment refuses it.
+        if fitted.get("assistant_id") == MDA_GRAPH_ID:
+            fitted["assistant_id"] = _SANDBOX_ASSISTANT_ID
         return fitted
 
     def _client(

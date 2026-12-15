@@ -494,7 +494,7 @@ async def test_a_run_on_a_sandbox_deployment_has_its_thread_made_and_sends_only_
 
     monkeypatch.setattr(runtimes.MdaRuntime, "ensure_remote_thread", ensure_remote_thread)
     run: dict[str, JsonValue] = {
-        "assistant_id": "agent",
+        "assistant_id": "open-swe",
         "input": {"messages": []},
         "on_completion": "keep",
         "if_not_exists": "create",
@@ -515,6 +515,14 @@ async def test_a_run_on_a_sandbox_deployment_has_its_thread_made_and_sends_only_
     assert follow_up["multitask_strategy"] == "enqueue"
     # An MDA channel made its own thread.
     assert made == ["t1"]
+
+    # A graph the deployment doesn't run goes as named, for it to refuse.
+    worker = await sandbox.fit_run(
+        "t1",
+        {**run, "assistant_id": "open-swe--general-purpose"},
+        thread_metadata={CHANNEL_METADATA_KEY: "slack"},
+    )
+    assert worker["assistant_id"] == "open-swe--general-purpose"
 
     agent_server = runtimes.MdaRuntime("http://mda.test", sandbox=False)
     assert await agent_server.fit_run("t3", run, thread_metadata={}) == run
