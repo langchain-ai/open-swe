@@ -72,6 +72,8 @@ from langgraph.runtime import Runtime
 from langgraph.types import Command
 from langgraph_sdk.errors import APIConnectionError, APIStatusError
 from langsmith import trace
+from managed_deepagents import ManagedRuntime
+from memory import INTERNAL_CHANNEL_PROVIDER
 from pydantic import BaseModel, JsonValue, TypeAdapter
 from runtime_api.catalog import JOINED_TASK_CONTEXT, ROUTES, Catalog, InboxSpec, kept_route
 from runtime_api.endpoint import call
@@ -685,11 +687,13 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
             opened = OpenedSandbox() if binds_later else await self._proxied(runtime, await opening)
             pre = self._backend.run.catalog.prepared
             receipts = self._backend.outbox.receiving()
+            memory_guidance = self._memory_guidance(runtime)
             pre_prepared = (
                 self._from_pre_prepared(
                     Prepared.model_validate(pre),
                     state,
                     has_unsent_receipts=bool(receipts.queued or receipts.events),
+                    memory_guidance=memory_guidance,
                 )
                 if binds_later and pre is not None
                 else None
@@ -714,6 +718,7 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
                         if self._inbox is not None
                         else None,
                         bind_later=binds_later,
+                        memory_guidance=memory_guidance,
                     ),
                 )
             await loading
@@ -760,12 +765,30 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
             update["open_swe_thread"] = thread_id
         return update, opened.error is None
 
+    def _memory_guidance(self, runtime: Runtime) -> bool:
+        """Whether MDA mounts memory on this run, by ``memory.memory_is_internal``'s rule: a
+        run a channel started mounts it only from Slack, any other only where its scope is
+        internal."""
+        scope = self._backend.run.catalog.memory
+        if scope is None or not scope.internal:
+            return False
+        auth_user: object = get_config().get("configurable", {}).get("langgraph_auth_user")
+        channel_fields = (
+            auth_user.get(key) if isinstance(auth_user, Mapping) else getattr(auth_user, key, None)
+            for key in ("mda_source_provider", "mda_source_thread_id")
+        )
+        if not all(isinstance(field, str) and field.strip() for field in channel_fields):
+            return True
+        origin = runtime.thread.origin if isinstance(runtime, ManagedRuntime) else None
+        return origin is not None and origin.channel.provider == INTERNAL_CHANNEL_PROVIDER
+
     @staticmethod
     def _from_pre_prepared(
         prepared: Prepared,
         state: RunState,
         *,
         has_unsent_receipts: bool = False,
+        memory_guidance: bool,
     ) -> Prepared | None:
         """Validate and filter pre-prepared context against checkpointed ``state``.
 
@@ -774,6 +797,10 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
         """
         held_before = state.get(STATE_KEY, {})
         if not isinstance(held_before.get("rendered_system_prompt"), str):
+            return None
+        # Prepared ahead for a run with memory, it lacks the note that the prompt's memory
+        # guidance does not apply.
+        if not memory_guidance:
             return None
         if (
             prepared.execution_prompt is not None

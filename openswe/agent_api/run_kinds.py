@@ -54,6 +54,7 @@ class RunKind:
         *,
         sandbox_id: str | None,  # noqa: ARG002
         sandbox_pending: bool = False,  # noqa: ARG002
+        memory_guidance: bool = True,  # noqa: ARG002
     ) -> Sequence[AgentMiddleware]:
         """What readies a turn of the run, which MDA opened ``sandbox_id`` for, or is still
         opening a sandbox for (``sandbox_pending``)."""

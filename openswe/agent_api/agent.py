@@ -54,6 +54,7 @@ class AgentKind(RunKind):
         *,
         sandbox_id: str | None,
         sandbox_pending: bool = False,
+        memory_guidance: bool = True,
     ) -> list[AgentMiddleware]:
         turn = settings.agent
         if turn is None:
@@ -69,6 +70,7 @@ class AgentKind(RunKind):
             repo_instructions=repo_instructions if isinstance(repo_instructions, str) else None,
             sandbox_id=sandbox_id,
             sandbox_pending=sandbox_pending and not turn.reaches_sandbox,
+            memory_guidance=memory_guidance,
         )
         return [prepare]
 

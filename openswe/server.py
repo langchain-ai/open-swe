@@ -1226,6 +1226,7 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
         repo_instructions: str | None,
         sandbox_id: str | None = None,
         sandbox_pending: bool = False,
+        memory_guidance: bool = True,
     ) -> None:
         cfg = RunConfig.from_config(config)
         if cfg.thread_id is None:
@@ -1235,6 +1236,7 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
         self._thread_id = cfg.thread_id
         self._sandbox_id = sandbox_id
         self._sandbox_pending = sandbox_pending
+        self._memory_guidance = memory_guidance
         self._saved_requested_model = turn.saved_requested_model
         self._requested_models = (
             available_requested_models(fable_enabled=turn.fable_enabled)
@@ -1328,6 +1330,7 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
             "source": self._source,
             "repo": cfg.repo.model_dump() if cfg.repo else None,
             "draft_prs": self._draft_prs,
+            "memory_guidance": self._memory_guidance,
             "model": self._model_id,
             "effort": self._effort,
         }
@@ -1715,7 +1718,8 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
         prompt_repo_guidance = system_prompt_now is None or system_prompt_now.repo_guidance
         # A thread's system prompt never changes once rendered, so everything after it stays
         # cached. One rendered without a repository that later works in one gets the repository
-        # workflows as an appended context block instead, and keeps them from then on.
+        # workflows as an appended context block instead, and keeps them from then on. A run
+        # MDA mounts no memory on gets a note that the prompt's memory guidance does not apply.
         appended_repo_guidance = not prompt_repo_guidance and (
             state.get("repo_guidance_appended") is True or cfg.repo is not None or external_sandbox
         )
@@ -1741,6 +1745,7 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
             recent_threads=await recent_threads,
             repo_guidance=prompt_repo_guidance or appended_repo_guidance,
             repo_guidance_context=appended_repo_guidance,
+            memory_unavailable=not self._memory_guidance,
         )
         added = [*sender_messages, *turn.messages(visible_dynamic_context_hashes(state))]
         system_prompt = SystemPrompt.execution_update(

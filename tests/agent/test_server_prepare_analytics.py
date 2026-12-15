@@ -380,6 +380,45 @@ async def test_prepare_probes_only_when_mda_did_not_open_the_bound_sandbox(
             attach.assert_not_awaited()
 
 
+async def test_a_run_without_memory_keeps_the_prompt_and_gets_a_note(
+    prepare_harness: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(server, "construct_system_prompt", construct_system_prompt)
+    config = {"configurable": {"thread_id": "thread-1", "source": "github"}}
+    kept = cast(
+        PrepareRunState,
+        {
+            **construct_system_prompt(repo_guidance=False).state(),
+            "messages": [HumanMessage("Check the change")],
+        },
+    )
+
+    def prepare(memory_guidance: bool) -> server.PrepareAgentRunMiddleware:
+        return server.PrepareAgentRunMiddleware(
+            cast(RunnableConfig, config),
+            _turn(config),
+            repo_instructions=None,
+            memory_guidance=memory_guidance,
+        )
+
+    without = await prepare(False)._prepare(kept, Runtime())
+
+    assert "rendered_system_prompt" not in without
+    told = [message["content"] for message in cast(list[dict[str, str]], without["messages"])]
+    assert AnyContext("environment", "Memory is not available") in told
+    back = cast(
+        PrepareRunState,
+        {**kept, "messages": [*kept["messages"], *(HumanMessage(text) for text in told)]},
+    )
+    with_memory = await prepare(True)._prepare(back, Runtime())
+    environment = [
+        message["content"]
+        for message in cast(list[dict[str, str]], with_memory["messages"])
+        if message["content"] == AnyContext("environment", "")
+    ]
+    assert environment and "Memory is not available" not in environment[0]
+
+
 async def test_a_thread_keeps_its_system_prompt_while_each_turn_says_where_it_came_from(
     prepare_harness: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

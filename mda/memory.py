@@ -2,9 +2,14 @@
 people in the company can see the conversation. MDA mounts a person's layer only for that
 person. What each run may read and save is ``rt.memory_policy``'s."""
 
+from typing import Final
+
 from managed_deepagents import ManagedChannelContext, MemoryLayer, define_memory
 from rt.backend import RunContext
 from runtime_api.catalog import MemoryScope
+
+# Any other channel, like GitHub's, may be public.
+INTERNAL_CHANNEL_PROVIDER: Final = "slack"
 
 
 def memory_is_internal(context: RunContext | ManagedChannelContext) -> bool:
@@ -13,7 +18,7 @@ def memory_is_internal(context: RunContext | ManagedChannelContext) -> bool:
     ``rt.memory_policy`` checks every call against the scope; any other channel, like
     GitHub's, may be public, so it never mounts."""
     if isinstance(context, ManagedChannelContext):
-        return context.channel["provider"] == "slack"
+        return context.channel["provider"] == INTERNAL_CHANNEL_PROVIDER
     scope = (context.catalog or {}).get("memory")
     return scope is not None and MemoryScope.model_validate(scope).internal
 

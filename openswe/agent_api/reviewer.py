@@ -52,8 +52,9 @@ class ReviewerKind(RunKind):
         *,
         sandbox_id: str | None,
         sandbox_pending: bool = False,
+        memory_guidance: bool = True,
     ) -> list[AgentMiddleware]:
-        del settings, sandbox_id, sandbox_pending
+        del settings, sandbox_id, sandbox_pending, memory_guidance
         cfg = RunConfig.from_config(config)
         if cfg.thread_id is None:
             raise ValueError("A review run needs a thread")

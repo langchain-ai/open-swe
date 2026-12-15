@@ -481,6 +481,7 @@ class TokenRun:
             self.run.settings,
             sandbox_id=request.sandbox_id,
             sandbox_pending=bind_later,
+            memory_guidance=request.memory_guidance,
         )
         if request.in_sandbox and not bind_later:
             # MDA opened the sandbox before preparing; the thread is bound to it from here on.

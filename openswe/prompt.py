@@ -226,6 +226,8 @@ class TurnContext:
     # The thread's system prompt was rendered without the repository workflows and the
     # thread works in a repository now, so they reach the model as a context block instead.
     repo_guidance_context: bool = False
+    # MDA mounts no memory on this run, so the system prompt's memory guidance does not apply.
+    memory_unavailable: bool = False
 
     def environment(self) -> str:
         environment = prompt(
@@ -243,6 +245,8 @@ class TurnContext:
             environment += "\n\n" + prompt("system/sandbox-replaced")
         if self.implementation_walkthrough_enabled:
             environment += "\n\n" + prompt("system/implementation-walkthrough")
+        if self.memory_unavailable:
+            environment += "\n\n" + prompt("system/memory-unavailable")
         environment += "\n\n" + prompt("system/sandbox-file-downloads")
         if note := self.tool_catalog_note.strip():
             environment += "\n\n" + note

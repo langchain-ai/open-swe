@@ -123,6 +123,7 @@ class Prepare(RunCall):
     # The runtime is still opening the sandbox, and reports it once it is open
     # (``BIND_SANDBOX``): preparing binds the thread to none and reaches none.
     bind_later: bool = False
+    memory_guidance: bool = True
 
 
 class PhaseResult(BaseModel):

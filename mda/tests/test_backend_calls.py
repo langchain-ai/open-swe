@@ -48,6 +48,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.errors import GraphInterrupt
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt.tool_node import ToolCallRequest
+from langgraph.runtime import Runtime
 from langgraph.types import Command
 from langgraph_sdk.errors import (
     APIStatusError,
@@ -62,6 +63,10 @@ from managed_deepagents import (
     ConnectionNotFoundError,
     CredentialAuthorizationRequiredError,
     CredentialStoreError,
+    ManagedRuntime,
+    ManagedThread,
+    RuntimeChannel,
+    ThreadOrigin,
 )
 from managed_deepagents._memory.layers import MemoryLayers
 from managed_deepagents._memory_instructions import create_memory_instructions_middleware
@@ -588,6 +593,67 @@ async def test_an_unreachable_backend_fails_the_run(
 
     with pytest.raises(BackendUnavailableError):
         await graph.ainvoke({"messages": [("user", "hello")]})
+
+
+@pytest.mark.parametrize(
+    ("provider", "scope", "guidance"),
+    [
+        ("github", "other", False),
+        ("slack", "other", True),
+        ("schedule", "other", True),
+        ("github", "external", False),
+    ],
+    ids=["private-github-channel", "slack-channel", "personal-schedule", "public-github-channel"],
+)
+async def test_preparation_receives_memory_guidance_for_the_runs_mount(
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    scope: Literal["other", "external"],
+    guidance: bool,
+) -> None:
+    monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
+    monkeypatch.setattr("rt.middleware.run_id", lambda: "run-1")
+    user = (
+        {
+            "identity": "automation-owner",
+            "mda_user_id": "automation-owner",
+            "mda_scheduled_run": True,
+        }
+        if provider == "schedule"
+        else {"mda_source_provider": provider, "mda_source_thread_id": "conversation"}
+    )
+    monkeypatch.setattr(
+        "rt.middleware.get_config",
+        lambda: {"configurable": {"thread_id": "t", "langgraph_auth_user": user}},
+    )
+    catalog = Catalog(sandbox=_IN_SANDBOX, memory=MemoryScope(thread=scope))
+    context = RunContext(run_token="token", catalog=catalog.model_dump(mode="json"))
+    backend = context.run().backend
+    runtime = ManagedRuntime(
+        context=context,
+        thread=ManagedThread(
+            id="t",
+            origin=None
+            if provider == "schedule"
+            else ThreadOrigin(
+                channel=RuntimeChannel(name=provider, provider=provider, event=None), sender=None
+            ),
+        ),
+    )
+    received: list[Prepare] = []
+
+    async def answer(name: str, body: dict[str, JsonValue]) -> BaseModel:
+        if name == PREPARE.name:
+            received.append(Prepare.model_validate(body))
+        return Prepared()
+
+    _answering(monkeypatch, backend, answer)
+    await BackendRunMiddleware(backend).abefore_agent(
+        {"messages": [HumanMessage("Run the task")]}, cast(Runtime, runtime)
+    )
+
+    [request] = received
+    assert request.memory_guidance is guidance
 
 
 @pytest.mark.parametrize("prepared_reads", [False, True])

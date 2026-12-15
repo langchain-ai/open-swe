@@ -45,8 +45,9 @@ class ReviewScoutKind(RunKind):
         *,
         sandbox_id: str | None,
         sandbox_pending: bool = False,
+        memory_guidance: bool = True,
     ) -> list[AgentMiddleware]:
-        del settings, sandbox_id, sandbox_pending
+        del settings, sandbox_id, sandbox_pending, memory_guidance
         return [PrepareReviewScoutRunMiddleware(thread_id=_thread_id(config), config=config)]
 
     async def tool(self, config: RunnableConfig, name: str) -> BaseTool | None:  # noqa: ARG002
