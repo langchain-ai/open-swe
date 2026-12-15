@@ -93,7 +93,7 @@ class _CheckIns:
         self.configurables: list[dict[str, object]] = []
         self.unread: list[str] = []
 
-        async def get(thread_id: str) -> IndexedThread | None:
+        async def get(thread_id: str, **_: object) -> IndexedThread | None:
             return threads.get(thread_id)
 
         async def start(_login: str, _email: str | None, **kwargs: object) -> str:
@@ -194,7 +194,7 @@ async def test_beats_happen_in_one_hidden_thread_when_something_changed(
 async def test_offers_go_to_the_thread_about_the_pull_request(
     monkeypatch: pytest.MonkeyPatch, registry_db: None
 ) -> None:
-    own = _thread(NOW - timedelta(hours=1))
+    own = _thread(NOW - timedelta(hours=1), resolved=True)
     own.metadata["admin_thread"] = True
     teammates = _thread(NOW - timedelta(hours=1), owner="bob")
     shared = _thread(NOW - timedelta(hours=1))
@@ -249,6 +249,7 @@ async def test_offers_go_to_the_thread_about_the_pull_request(
     assert sent == {"ok": True, "thread_id": own.thread_id}
     assert check_ins.dispatched == [(own.thread_id, "enqueue")]
     assert own.thread_id in check_ins.surfaced and own.thread_id in check_ins.unread
+    assert own.metadata["resolved"] is False
     assert check_ins.notified == [f"proactive-offer:{beat}:{own.thread_id}: {conflicts}"]
 
     new = await offer("https://github.com/acme/widgets/pull/8", "CI is red; want me to fix it?")

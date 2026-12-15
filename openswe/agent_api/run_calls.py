@@ -924,8 +924,12 @@ class TokenRun:
     async def _mark_unread(self, run_id: str | None, replies: Sequence[BaseMessage]) -> None:
         """Leave the run's last reply unread for the person who asked for it from the dashboard."""
         reply_id = replies[-1].id if replies else None
-        if run_id and reply_id:
-            await THREAD_READ_STATES.record_reply(self.run.thread_id, run_id, reply_id)
+        if (
+            run_id
+            and reply_id
+            and await THREAD_READ_STATES.record_reply(self.run.thread_id, run_id, reply_id)
+        ):
+            await THREADS.unarchive(self.run.thread_id)
 
     def _automation_delivery(self) -> AutomationRunDelivery | None:
         return AutomationRunDelivery.of(RunConfig.from_config(self.config), self.run_id)

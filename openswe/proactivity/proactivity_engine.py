@@ -311,6 +311,7 @@ class ProactivityEngine:
         await THREAD_READ_STATES.set(
             self.login, thread_id, viewed=False, run_id=None, viewed_at_ms=now_ms
         )
+        await THREADS.unarchive(thread_id)
         url = dashboard_thread_url(thread_id)
         if url is None:
             return

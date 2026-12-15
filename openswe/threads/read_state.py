@@ -54,13 +54,14 @@ class ThreadReadStates(UserRecords):
                 )
             )
 
-    async def record_reply(self, thread_id: str, run_id: str, reply_id: str) -> None:
+    async def record_reply(self, thread_id: str, run_id: str, reply_id: str) -> bool:
         """Mark ``reply_id``, the newest reply of ``run_id``, unread for whoever asked for the
-        run from the dashboard; a run no person asked for there marks nothing."""
+        run from the dashboard, and whether anyone did; a run no person asked for there marks
+        nothing."""
         value: JsonObject = {"latest_response_id": f"message:{reply_id}"}
         async with postgres.transaction() as conn:
             await self._lock(conn, thread_id)
-            await conn.execute(
+            result = await conn.execute(
                 update(UserRecord)
                 .where(
                     UserRecord.kind == self.kind,
@@ -72,6 +73,7 @@ class ThreadReadStates(UserRecords):
                     updated_at=text("clock_timestamp()"),
                 )
             )
+        return result.rowcount > 0
 
     @staticmethod
     async def _lock(conn: AsyncConnection, thread_id: str) -> None:

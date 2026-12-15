@@ -381,6 +381,16 @@ class TestThreadReadState:
         )
         assert summaries[0]["viewed"] is True
 
+    async def test_a_reply_is_unread_only_for_whoever_asked_for_its_run(self) -> None:
+        owner = await User.for_login("github", "octocat")
+        assert owner is not None
+        states = routes.THREAD_READ_STATES
+        assert not await states.record_reply("tid", "run-1", "reply-1")
+        await states.asked("tid", owner.id, "run-1")
+        assert not await states.record_reply("tid", "run-2", "reply-2")
+        assert await states.record_reply("tid", "run-1", "reply-1")
+        assert (await thread_api.get_dashboard_thread("tid", "octocat"))["viewed"] is False
+
     @pytest.mark.parametrize("observed", [None, "message:1"])
     async def test_stale_acknowledgement_preserves_new_response(self, observed) -> None:
         await routes.THREAD_READ_STATES.put("octocat", {"latest_response_id": "message:2"}, "tid")

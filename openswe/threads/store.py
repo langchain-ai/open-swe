@@ -430,6 +430,13 @@ class ThreadStore:
                     extra={"thread_id": worker_id, "coordinator_thread_id": coordinator_thread_id},
                 )
 
+    async def unarchive(self, thread_id: str) -> None:
+        """Bring back an archived thread, since something in it is now unread."""
+        async with agent_thread_pr_state_lock(thread_id):
+            thread = await self.get(thread_id, fresh=True)
+            if thread is not None and thread.metadata.get("resolved") is True:
+                await self.update(thread_id, {"resolved": False, "resolved_at_ms": None})
+
     async def retitle(self, thread_id: str, title: str) -> None:
         """Give the thread a title of the system's choosing, unless a person renamed it."""
         metadata: dict[str, JsonValue] = {"title": title, "title_seed": None}
