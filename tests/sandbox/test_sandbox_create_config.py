@@ -1,5 +1,6 @@
 """Pinned execution images and private sandbox authority."""
 
+import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -85,6 +86,100 @@ async def test_mda_recreation_tracks_the_image_without_changing_bound_authority(
         connected = await SandboxCreateConfig.for_thread(metadata, thread_id="thread-1")
         assert connected.langsmith_options() == original
         assert connected.proxy_config == original.extra_fields.get("proxy_config")
+
+
+@pytest.mark.asyncio
+async def test_a_review_threads_profile_creates_a_sandbox_that_keeps_no_memory(
+    execution_defaults: ExecutionDefaults,
+) -> None:
+    """MDA is told not to keep the memory, rather than left to the snapshot's own setting."""
+    execution_defaults.snapshot_id = "snapshot-1"
+    profile = await ExecutionProfile.resolve()
+    review = profile.for_review_thread()
+    assert review.create.extra_fields["preserve_memory_on_stop"] is False
+    assert profile.create.extra_fields["preserve_memory_on_stop"] is True
+    assert review.create.snapshot_id == "snapshot-1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("review", "memory"),
+    [(True, "discarded"), (False, "preserved")],
+)
+async def test_a_sandbox_keeps_the_memory_setting_its_thread_created_it_with(
+    monkeypatch: pytest.MonkeyPatch,
+    registry_db: None,
+    caplog: pytest.LogCaptureFixture,
+    review: bool,
+    memory: str,
+) -> None:
+    """A review thread has MDA create its sandbox keeping no memory across a stop, and a
+    coding thread keeps it. The binding and each run's trace record what the sandbox was
+    created with."""
+    from langchain_core.runnables import RunnableConfig
+    from runtime_api.sandbox_setup import GitIdentity
+
+    from openswe.agent_api.run_catalog import RunCatalog, RunStart
+    from openswe.agent_api.run_kinds import RunKind
+    from openswe.agent_api.run_sandbox import RunSandbox
+    from openswe.agent_api.tokens import RemoteRun
+    from openswe.sandboxes.lifecycle import bind_mda_sandbox
+    from openswe.sandboxes.providers.langsmith import LiveSandboxProxy
+    from openswe.sandboxes.tool_runtime import ModelChoice, SurfaceModels, ToolSurface
+
+    class Kind(RunKind):
+        assistant_id = "reviewer" if review else "agent"
+        reviews = review
+
+        async def catalog(self, config: RunnableConfig, surface: ToolSurface) -> None:
+            choice = ModelChoice("openai:gpt-6.1-sol", {})
+            surface.models = SurfaceModels(main=choice, subagent=choice)
+
+    thread: dict[str, object] = {}
+
+    async def read_metadata(thread_id: str) -> dict[str, object]:
+        return dict(thread)
+
+    async def write_metadata(*, thread_id: str, metadata: dict[str, object]) -> None:
+        thread.update(metadata)
+
+    for module in ("managed", "lifecycle"):
+        monkeypatch.setattr(f"openswe.sandboxes.{module}.get_sandbox_metadata", read_metadata)
+    monkeypatch.setattr("openswe.threads.store.THREADS.update", write_metadata)
+    monkeypatch.setattr("openswe.threads.store.THREADS.get", AsyncMock(return_value=None))
+    monkeypatch.setattr("openswe.execution_images.EXECUTION_IMAGES.maybe_start_update", AsyncMock())
+    monkeypatch.setattr(RunSandbox, "git_identity", AsyncMock(return_value=GitIdentity()))
+    monkeypatch.setattr(LiveSandboxProxy, "adopt", AsyncMock(return_value=None))
+    run = RemoteRun(thread_id="thread-1", assistant_id=Kind.assistant_id, configurable={})
+
+    async def start() -> RunStart:
+        return await (await RunCatalog.of(Kind(), run)).start()
+
+    first = await start()
+    planned = first.catalog.sandbox
+    assert planned is not None and planned.sandbox_id is None
+    assert planned.create.extra_fields["preserve_memory_on_stop"] is (memory == "preserved")
+    # The run's calls answer under the profile its token names, as its binding does here.
+    assert first.settings.execution is not None
+    with (
+        ExecutionProfile.bind(await ExecutionProfile.kept(first.settings.execution)),
+        caplog.at_level(logging.INFO, logger="openswe.sandboxes.lifecycle"),
+    ):
+        await bind_mda_sandbox("thread-1", "sandbox-1")
+    bound = next(r for r in caplog.records if r.message == "Bound a thread to a new sandbox")
+    assert (
+        bound.__dict__["thread_id"],
+        bound.__dict__["sandbox_id"],
+        bound.__dict__["preserve_memory_on_stop"],
+    ) == ("thread-1", "sandbox-1", memory == "preserved")
+
+    # A later run wakes the same sandbox, as it was created.
+    later = await start()
+    existing = later.catalog.sandbox
+    assert existing is not None and existing.sandbox_id == "sandbox-1"
+    assert existing.create.extra_fields["preserve_memory_on_stop"] is (memory == "preserved")
+    for started in (first, later):
+        assert started.catalog.trace_metadata["sandbox_memory_on_stop"] == memory
 
 
 _HOST = "coordinator-1"

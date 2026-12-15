@@ -178,6 +178,8 @@ class RunCatalog:
                 defaults = (
                     current_defaults if current_defaults is not None else await cached_settings()
                 )
+            if kind.reviews:
+                execution = execution.for_review_thread()
             config["configurable"] = {
                 **(config.get("configurable") or {}),
                 "execution": await execution.keep(),
@@ -543,6 +545,7 @@ class RunCatalog:
         if not spec.bind_after_prepare or spec.external:
             pre_prepared = None
         metadata = self.config.get("metadata") or {}
+        keeps_memory = spec.create.extra_fields.get("preserve_memory_on_stop")
         return catalog.model_copy(
             update={
                 "trace_metadata": {
@@ -566,6 +569,13 @@ class RunCatalog:
                     **(
                         {"model_experiment": catalog.loop.model_experiment}
                         if catalog.loop.model_experiment
+                        else {}
+                    ),
+                    # What the thread's sandbox was created to do with its memory at a stop,
+                    # so runs that wake it group by it.
+                    **(
+                        {"sandbox_memory_on_stop": "preserved" if keeps_memory else "discarded"}
+                        if isinstance(keeps_memory, bool)
                         else {}
                     ),
                 },

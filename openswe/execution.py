@@ -68,6 +68,20 @@ class ExecutionProfile(BaseModel):
             refresh_enabled=bool(defaults.update_script),
         )
 
+    def for_review_thread(self) -> Self:
+        """The profile a review thread's runs are pinned to.
+
+        A review thread's new sandbox keeps no memory across a stop, so a later review boots
+        it afresh instead of restoring that memory lazily: reviews prepare their checkout on
+        disk on every run and keep no process alive between runs. It applies as a sandbox is
+        created: one a thread is bound to keeps the options recorded for it.
+        """
+        # Sent as false, never left out: a sandbox created without it takes its snapshot's.
+        extra_fields = {**self.create.extra_fields, "preserve_memory_on_stop": False}
+        return self.model_copy(
+            update={"create": self.create.model_copy(update={"extra_fields": extra_fields})}
+        )
+
     def stale(self, *, interval_seconds: int = 8 * 60 * 60) -> bool:
         if not self.refresh_enabled or not self.create.snapshot_id:
             return False

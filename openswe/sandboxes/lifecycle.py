@@ -765,6 +765,17 @@ async def _bind_mda_sandbox(
     if metadata.sandbox_id is not None:
         SANDBOX_CONNECTIONS.pop(metadata.sandbox_id, None)
     config.record_boot(thread_id)
+    logger.info(
+        "Bound a thread to a new sandbox",
+        extra={
+            "thread_id": thread_id,
+            "sandbox_id": sandbox_id,
+            "thread_kind": raw.get("kind"),
+            "preserve_memory_on_stop": config.langsmith_options().extra_fields.get(
+                "preserve_memory_on_stop"
+            ),
+        },
+    )
 
 
 @dataclass(frozen=True, slots=True)

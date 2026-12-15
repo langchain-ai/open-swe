@@ -584,7 +584,7 @@ async def test_each_run_on_the_shared_graph_works_in_its_own_threads_sandbox(
     catalog.sandbox.sandbox_id = "recorded-box"
     tag = "00000000-0000-0000-0000-000000000001"
     catalog.sandbox.create.extra_fields = {
-        "preserve_memory_on_stop": True,
+        "preserve_memory_on_stop": False,
         "tag_value_ids": [tag],
         "proxy_config": {"rules": []},
         "run_config": {"user": "agent", "env_vars": {"LANG": "C.UTF-8"}},
@@ -607,7 +607,8 @@ async def test_each_run_on_the_shared_graph_works_in_its_own_threads_sandbox(
     create = mda_runtime._sandbox_create_kwargs(resolved["thread-2"])
     assert not [key for key in create if key.startswith("_openswe_") or key == "existing_sandbox"]
     # The create fields go as create_sandbox arguments; the catalog's proxy config wins.
-    assert create["preserve_memory_on_stop"] is True
+    # One turned off goes as off: left out, the sandbox would take its snapshot's setting.
+    assert create["preserve_memory_on_stop"] is False
     assert create["tag_value_ids"] == [tag]
     assert create["proxy_config"] == _PROXY_CONFIG
     assert create["run_config"] == {
