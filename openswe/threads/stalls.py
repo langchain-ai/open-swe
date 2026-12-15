@@ -55,7 +55,8 @@ class StalledRun:
         A run already failed that ignored its cancel is passed over, so a resend
         queued behind it is timed on its own instead of waiting unseen.
         """
-        for run in await RUNTIMES.mda_runtime.active_runs(thread.thread_id):
+        mda = RUNTIMES.mda_runtime_for(thread.metadata)
+        for run in await mda.active_runs(thread.thread_id):
             if not await event_claims.held(_CLAIM_SCOPE, _claim_key(thread.thread_id, run.run_id)):
                 return await cls._if_quiet(thread, run, now)
         return None
@@ -84,7 +85,7 @@ class StalledRun:
         key = _claim_key(self.thread_id, self.run_id)
         if not await event_claims.claim(_CLAIM_SCOPE, key, ttl=_CLAIM_TTL):
             return False
-        mda = RUNTIMES.mda_runtime
+        mda = RUNTIMES.mda_runtime_for(self.thread.metadata)
         current = await mda.run(self.thread_id, self.run_id)
         if current is not None and not current.active:
             logger.info(

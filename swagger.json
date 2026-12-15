@@ -11298,6 +11298,17 @@
               }
             ],
             "title": "Follow Up Behavior"
+          },
+          "poorwill_runtime": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Poorwill Runtime"
           }
         },
         "required": [

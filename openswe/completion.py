@@ -20,7 +20,8 @@ on the channel's thread through MDA's trusted ingress.
 import hmac
 import logging
 import uuid
-from datetime import timedelta
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from langchain_core.messages import convert_to_messages
@@ -52,6 +53,8 @@ from openswe.slack.thinking import refresh_slack_background_status
 from openswe.source_context import SourceContext
 from openswe.tasks.messages import TASK_MESSAGE_KIND, TaskMessage
 from openswe.threads import final_message
+from openswe.threads.index import IndexedThread
+from openswe.threads.runtimes import RUNTIMES
 from openswe.threads.status import refresh_thread_status
 from openswe.trace_metadata import TRACE_PROJECT_KEY
 from openswe.ui_invalidations import Topic
@@ -81,6 +84,11 @@ _MAX_CONSECUTIVE_FAILURE_REPLIES = 3
 _FAILURE_REPLY_CLAIM = "run_failure_reply"
 _FAILURE_REPLY_CLAIM_TTL = timedelta(days=2)
 _MESSAGE_CONVERSION_ERRORS = (NotImplementedError, TypeError, ValueError)
+# A sandbox deployment (poorwill) sends no completion webhook, so the thread status job
+# completes its runs instead: each once, if it ended within the lookback.
+_UNANNOUNCED_RUN_CLAIM = "run_completion_unannounced"
+_UNANNOUNCED_RUN_LOOKBACK = timedelta(hours=1)
+_UNANNOUNCED_RUN_CLAIM_TTL = timedelta(days=2)
 
 # Shared-secret bearer token proving a /webhooks/run-complete call came from our
 # own dispatch (which appends ?token= when this is set) rather than from an
@@ -623,3 +631,68 @@ async def handle_run_completion(payload: dict[str, Any]) -> dict[str, str]:
         extra={"failure_reply": {"thread_id": thread_id, "status": status, "code": reason_code}},
     )
     return {"status": "ok", "reason": "failure reply posted"}
+
+
+async def complete_unannounced_runs(threads: Sequence[IndexedThread]) -> int:
+    """Complete the ended runs of ``threads`` on a deployment that sends no completion
+    webhook, as the webhook would; how many it completed.
+
+    ``threads`` were busy when the job read them, before its status reconcile marked any
+    idle: a run that ends between the two still gets its completion, which reports a
+    handoff, a Slack reply or a failure.
+    """
+    completed = 0
+    for thread in threads:
+        if thread.runtime != "mda":
+            continue
+        try:
+            completed += await _complete_unannounced(thread)
+        except Exception:
+            logger.warning(
+                "Could not complete a thread's ended runs",
+                extra={"thread_id": thread.thread_id},
+                exc_info=True,
+            )
+    return completed
+
+
+async def _complete_unannounced(thread: IndexedThread) -> int:
+    runtime = RUNTIMES.mda_runtime_for(thread.metadata)
+    if not await runtime.on_sandbox():
+        return 0
+    runs = await runtime.recent_runs(thread.thread_id)
+    since = datetime.now(UTC) - _UNANNOUNCED_RUN_LOOKBACK
+    ended = sorted(
+        (run for run in runs if not run.active and run.updated_at and run.updated_at >= since),
+        key=lambda run: run.updated_at or since,
+    )
+    if not ended:
+        return 0
+    completed = 0
+    for run in ended:
+        key = f"{thread.thread_id}:{run.run_id}"
+        if not await event_claims.claim(
+            _UNANNOUNCED_RUN_CLAIM, key, ttl=_UNANNOUNCED_RUN_CLAIM_TTL
+        ):
+            continue
+        try:
+            # Its own output, as the webhook carries it: a later run may have changed the
+            # thread's state since.
+            output = await runtime.run_output(thread.thread_id, run.run_id)
+            error = output.pop("__error__", None)
+            await handle_run_completion(
+                {
+                    "thread_id": thread.thread_id,
+                    "run_id": run.run_id,
+                    "status": run.status,
+                    "metadata": run.metadata,
+                    "run_ended_at": (run.updated_at or since).isoformat(),
+                    "values": None if error is not None else output,
+                    "error": error,
+                }
+            )
+        except BaseException:
+            await event_claims.release(_UNANNOUNCED_RUN_CLAIM, key)
+            raise
+        completed += 1
+    return completed

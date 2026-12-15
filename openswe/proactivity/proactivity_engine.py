@@ -278,6 +278,8 @@ class ProactivityEngine:
             systems=[_OFFER_SYSTEM],
             run_metadata={"proactive_check_in_id": check_in_id},
             on_behalf_of=self.user.id,
+            # Later offers reuse it only as one of theirs (``own_thread``), which acts as them.
+            acts_as_person=True,
         )
         await THREADS.update(thread_id, metadata)
         return thread_id

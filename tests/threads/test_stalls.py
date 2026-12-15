@@ -50,7 +50,10 @@ class _Runtimes:
     def __init__(self, mda: _Mda) -> None:
         self.mda_runtime = mda
 
-    def runs_on(self, _runtime: Runtime) -> _Mda:
+    def runs_on(self, _runtime: Runtime, _metadata: object) -> _Mda:
+        return self.mda_runtime
+
+    def mda_runtime_for(self, _metadata: object) -> _Mda:
         return self.mda_runtime
 
 

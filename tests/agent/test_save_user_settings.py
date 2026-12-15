@@ -280,6 +280,7 @@ async def test_private_read_exposes_all_ordinary_settings_only_for_requester(
                 "default_visibility": "private",
                 "follow_up_behavior": "queue",
                 "auto_show_changes": True,
+                "poorwill_runtime": False,
             },
             "instructions": "",
         }

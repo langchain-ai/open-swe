@@ -603,7 +603,7 @@ class ThreadOnRuntime:
                 running, head, (info_status, info, _) = await asyncio.gather(
                     client.get(f"{thread_path}/runs", params=_RUNNING_RUN),
                     client.get(f"{thread_path}/state", params=[("select", "checkpoint")]),
-                    RUNTIMES.mda_runtime.info(),
+                    RUNTIMES.mda_runtime_for(self.thread.metadata).info(),
                 )
             except httpx2.TransportError as exc:
                 raise HTTPException(502, _UNREACHABLE) from exc
@@ -686,7 +686,7 @@ class ThreadOnRuntime:
         costs every read: a run's start made sure of its thread, a run can't be on a thread
         MDA lacks, and the thread page's ``/state`` read makes the backend's own again."""
         if self.thread.runtime == "mda":
-            mda = RUNTIMES.mda_runtime
+            mda = RUNTIMES.mda_runtime_for(self.thread.metadata)
             return mda.stream_http if held else mda.read_http
         # Threads from before MDA, which this deployment's Agent Server keeps.
         return httpx2.AsyncClient(

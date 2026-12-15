@@ -111,7 +111,7 @@ def statuses(monkeypatch: pytest.MonkeyPatch) -> list[StatusCall]:
     monkeypatch.setattr(
         type(routed_work.RUNTIMES),
         "runs_on",
-        lambda _self, _runtime: SimpleNamespace(has_active_run=has_active_run),
+        lambda _self, _runtime, _metadata: SimpleNamespace(has_active_run=has_active_run),
     )
     return calls
 

@@ -129,6 +129,7 @@ class ThreadStoreOverClient(ThreadStore):
         title: str,
         metadata: Mapping[str, Any],
         if_exists: Any = "do_nothing",
+        poorwill: bool = False,
     ) -> IndexedThread:
         client = proxy.langgraph_client()
         created = await client.threads.create(

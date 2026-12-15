@@ -301,15 +301,13 @@ async def _resolve_project_agent_id(project_id: str) -> str | None:
 async def get_langsmith_trace_url(
     thread_id: str,
     project_name: str | None = None,
-    *,
-    runtime: Literal["local", "mda"] | None = None,
 ) -> str | None:
     """Build the LangSmith thread URL for a given thread ID, or None if tracing
     isn't configured. This is a best-effort convenience link, not an error path."""
     from openswe.threads.store import THREADS
 
     project_url = await _compose_langsmith_project_url(
-        project_name or await THREADS.trace_project(thread_id, reuse=True, runtime=runtime)
+        project_name or await THREADS.trace_project(thread_id, reuse=True)
     )
     return f"{project_url}/t/{thread_id}" if project_url else None
 

@@ -100,11 +100,25 @@ def mda_runtime_url() -> str:
         raise RemoteRuntimeConfigurationError(
             "MDA_RUNTIME_URL is required: Robin's graphs run on Managed Deep Agents"
         )
+    return _checked_runtime_url("MDA_RUNTIME_URL", url)
+
+
+def poorwill_runtime_url() -> str | None:
+    """The poorwill deployment some people's dashboard threads run on, if there is one."""
+    url = ENV.MDA_POORWILL_RUNTIME_URL.optional()
+    return None if url is None else _checked_runtime_url("MDA_POORWILL_RUNTIME_URL", url)
+
+
+def poorwill_runtime_configured() -> bool:
+    return ENV.MDA_POORWILL_RUNTIME_URL.is_set()
+
+
+def _checked_runtime_url(name: str, url: str) -> str:
     parsed = urlsplit(url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        raise RemoteRuntimeConfigurationError("MDA_RUNTIME_URL is not absolute")
+        raise RemoteRuntimeConfigurationError(f"{name} is not absolute")
     if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
-        raise RemoteRuntimeConfigurationError("MDA_RUNTIME_URL must use HTTPS")
+        raise RemoteRuntimeConfigurationError(f"{name} must use HTTPS")
     if not runtime_tokens_configured():
         raise RemoteRuntimeConfigurationError(
             "REMOTE_RUNTIME_TOKEN_SECRET is required to run graphs on Managed Deep Agents"
@@ -113,8 +127,10 @@ def mda_runtime_url() -> str:
 
 
 def validate_mda_startup_config() -> None:
-    """Refuse to start without the Managed Deep Agents deployment every agent run needs."""
+    """Refuse to start without the Managed Deep Agents deployment every agent run needs,
+    or with a poorwill deployment the backend can't safely call."""
     mda_runtime_url()
+    poorwill_runtime_url()
 
 
 def mda_graph_for(metadata: Mapping[str, JsonValue]) -> str:
@@ -125,6 +141,10 @@ def mda_graph_for(metadata: Mapping[str, JsonValue]) -> str:
 
 def mda_runtime_api_key() -> str | None:
     return ENV.MDA_RUNTIME_API_KEY.optional() or ENV.LANGSMITH_API_KEY.optional()
+
+
+def poorwill_runtime_api_key() -> str | None:
+    return ENV.MDA_POORWILL_RUNTIME_API_KEY.optional() or mda_runtime_api_key()
 
 
 #: Sent with the LangSmith key on reads only: MDA then treats the call as LangSmith

@@ -7,6 +7,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from openswe.agent_api.client import poorwill_runtime_configured
 from openswe.audit_logs.middleware import audit_endpoint
 from openswe.dashboard.deps import DashboardReadDep
 from openswe.database import postgres
@@ -28,6 +29,9 @@ class UserPreferencesUpdate(BaseModel):
     follow_up_behavior: FollowUpBehavior | None = None
     # Open a thread's Changes panel when a run that edited files finishes.
     auto_show_changes: bool | None = None
+    # Make new dashboard threads on the poorwill deployment (MDA_POORWILL_RUNTIME_URL),
+    # where each then stays; existing threads stay where they are.
+    poorwill_runtime: bool | None = None
 
 
 def _normalize(record: dict[str, Any] | None) -> dict[str, Any]:
@@ -38,6 +42,7 @@ def _normalize(record: dict[str, Any] | None) -> dict[str, Any]:
             "queue" if (record or {}).get("follow_up_behavior") == "queue" else "steer"
         ),
         "auto_show_changes": (record or {}).get("auto_show_changes") is not False,
+        "poorwill_runtime": (record or {}).get("poorwill_runtime") is True,
     }
 
 
@@ -75,6 +80,11 @@ async def set_user_preferences(
                 if update.auto_show_changes is not None
                 else existing.get("auto_show_changes")
             ),
+            "poorwill_runtime": (
+                update.poorwill_runtime
+                if update.poorwill_runtime is not None
+                else existing.get("poorwill_runtime")
+            ),
             "created_at": existing.get("created_at") or now_iso(),
             "updated_at": now_iso(),
         }
@@ -85,11 +95,19 @@ async def set_user_preferences(
 router = APIRouter(tags=["user-preferences"])
 
 
+def _with_availability(preferences: dict[str, Any]) -> dict[str, Any]:
+    """``preferences`` as the settings page reads them: with whether this backend has a
+    poorwill deployment to put new threads on, so the page offers the switch only then."""
+    return {**preferences, "poorwill_runtime_available": poorwill_runtime_configured()}
+
+
 @router.get("/me/preferences")
 async def api_get_my_preferences(
     reader: DashboardReadDep,
 ) -> dict[str, Any]:
-    return await get_user_preferences(reader.principal.subject, session=reader.session)
+    return _with_availability(
+        await get_user_preferences(reader.principal.subject, session=reader.session)
+    )
 
 
 @router.put("/me/preferences")
@@ -98,4 +116,6 @@ async def api_put_my_preferences(
     body: UserPreferencesUpdate,
     reader: DashboardReadDep,
 ) -> dict[str, Any]:
-    return await set_user_preferences(reader.principal.subject, body, session=reader.session)
+    return _with_availability(
+        await set_user_preferences(reader.principal.subject, body, session=reader.session)
+    )

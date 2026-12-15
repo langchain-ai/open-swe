@@ -229,7 +229,9 @@ async def test_sidebar_delegated_status_does_not_reread_root_metadata(
         {"run_id": "run-1", "status": "running", "created_at": "2026-09-02T00:00:00Z"}
     )
     runs = SimpleNamespace(latest_run=AsyncMock(return_value=run))
-    monkeypatch.setattr(routed_work, "RUNTIMES", SimpleNamespace(runs_on=lambda runtime: runs))
+    monkeypatch.setattr(
+        routed_work, "RUNTIMES", SimpleNamespace(runs_on=lambda runtime, _metadata: runs)
+    )
     read_thread = AsyncMock(wraps=routed_work.THREADS.get)
     monkeypatch.setattr(routed_work.THREADS, "get", read_thread)
 

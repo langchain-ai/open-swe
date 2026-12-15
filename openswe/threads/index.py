@@ -36,6 +36,11 @@ SelectField = Literal[
 STOPPED_AT_KEY: Final = "stopped_at_ms"
 # The MDA tenant a thread was created in. Set once at creation; updates never change it.
 MDA_TENANT_KEY: Final = "mda_tenant"
+# The MDA deployment a thread runs on, when not the one at MDA_RUNTIME_URL: POORWILL for
+# the one at MDA_POORWILL_RUNTIME_URL. Set once at creation; updates never change it, so
+# every later read, run and cancel finds the thread where it was made.
+MDA_DEPLOYMENT_KEY: Final = "mda_deployment"
+POORWILL: Final = "poorwill"
 _LIVE_RUN: Final = frozenset({"pending", "running"})
 # What the index keeps of an Agent Server thread; its values are its whole conversation.
 INDEXED_FIELDS: Final[list[ThreadSelectField]] = [
@@ -201,7 +206,14 @@ class IndexedThread(BaseModel):
         return {
             key: value
             for key, value in metadata.items()
-            if key not in {MDA_TENANT_KEY, "relayed_thread", "user_mount_scope", "user_files_owner"}
+            if key
+            not in {
+                MDA_TENANT_KEY,
+                MDA_DEPLOYMENT_KEY,
+                "relayed_thread",
+                "user_mount_scope",
+                "user_files_owner",
+            }
         }
 
     async def update_if_current(

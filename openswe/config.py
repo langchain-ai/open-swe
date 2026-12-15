@@ -208,6 +208,19 @@ ENV.var(
     secret=True,
 )
 ENV.var(
+    "MDA_POORWILL_RUNTIME_URL",
+    "A second deployment of the same MDA app (mda/), a sandbox deployment on poorwill, in "
+    "the same workspace and with the same MDA_SERVICE_SECRET. Set: a person who turns on "
+    "poorwill_runtime in their dashboard preferences gets their new dashboard threads "
+    "there, and each such thread stays on it; every other thread stays on MDA_RUNTIME_URL.",
+)
+ENV.var(
+    "MDA_POORWILL_RUNTIME_API_KEY",
+    "LangSmith key the backend uses to call MDA_POORWILL_RUNTIME_URL; defaults to "
+    "MDA_RUNTIME_API_KEY, then LANGSMITH_API_KEY.",
+    secret=True,
+)
+ENV.var(
     "MDA_WORKSPACE_ID",
     "LangSmith workspace of the deployment at MDA_RUNTIME_URL (its LANGSMITH_WORKSPACE_ID, or "
     "else its LANGSMITH_TENANT_ID), which its channels resolve people's Agent Auth principals "

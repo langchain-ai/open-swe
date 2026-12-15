@@ -29,6 +29,7 @@ keeps working unchanged:
   and served from then on.
 """
 
+import asyncio
 import json
 import logging
 import re
@@ -63,6 +64,7 @@ from openswe.dispatch import CHANNEL_METADATA_KEY, channel_of
 from openswe.sandboxes.errors import SandboxDeletedError
 from openswe.threads import index
 from openswe.threads.index import (
+    MDA_DEPLOYMENT_KEY,
     MDA_TENANT_KEY,
     IndexedThread,
     SandboxAlreadyBoundError,
@@ -96,6 +98,7 @@ _SEARCH: Final = re.compile(r"^(?:/noauth)?/threads/search$")
 _COUNT: Final = re.compile(r"^(?:/noauth)?/threads/count$")
 _THREAD: Final = re.compile(r"^(?:/noauth)?/threads/(?P<thread_id>[0-9a-fA-F-]{36})(?P<rest>/.*)?$")
 _CANCEL_MANY: Final = re.compile(r"^(?:/noauth)?/runs/cancel$")
+_RUN_IDS: Final = TypeAdapter(list[str])
 _CREATE_RUN: Final = re.compile(r"^/runs(?:/stream|/wait)?$")
 _CANCEL_RUN: Final = re.compile(r"^/runs/[^/]+/cancel$")
 _CREATE_CRON: Final = "/runs/crons"
@@ -115,14 +118,16 @@ def _routed(scope: Scope) -> bool:
     )
 
 
-def _started(thread_id: str, starting_ms: int) -> Callable[[Headers], Awaitable[None]]:
+def _started(
+    mda: MdaRuntime, thread_id: str, starting_ms: int
+) -> Callable[[Headers], Awaitable[None]]:
     """Mark the thread busy once MDA has its run, and stop the run if the thread was meanwhile."""
 
     async def started(headers: Headers) -> None:
         await index.set_status(thread_id, "busy")
         # MDA names the run it made as ``/threads/{thread_id}/runs/{run_id}``.
         if location := headers.get("content-location"):
-            await RUNTIMES.mda_runtime.interrupt_if_stopped(
+            await mda.interrupt_if_stopped(
                 thread_id, location.rsplit("/", 1)[-1], starting_ms=starting_ms
             )
 
@@ -233,7 +238,7 @@ async def _write(
     """Who a write on ``thread`` is from (:meth:`MdaRuntime.write_for`) for ``user_id``,
     or ``None`` once the write was refused because that can't be had."""
     try:
-        return await RUNTIMES.mda_runtime.write_for(
+        return await RUNTIMES.mda_runtime_for(thread.metadata).write_for(
             thread.thread_id, thread.metadata, user_id=user_id
         )
     except ChannelThreadError, httpx2.HTTPError:
@@ -275,10 +280,10 @@ async def _not_found(send: Send, thread_id: str) -> None:
     await send_json(send, 404, {"detail": f"Thread {thread_id} not found"})
 
 
-async def _ensure_remote_thread(send: Send, thread_id: str) -> bool:
+async def _ensure_remote_thread(send: Send, mda: MdaRuntime, thread_id: str) -> bool:
     """Make sure MDA has the thread; ``False`` once it answered 404 for one it won't make."""
     try:
-        await RUNTIMES.mda_runtime.ensure_remote_thread(thread_id)
+        await mda.ensure_remote_thread(thread_id)
     except NotFoundError:
         await _not_found(send, thread_id)
         return False
@@ -391,7 +396,7 @@ class ThreadRouter:
             if_exists=if_exists,
         )
         if channel_of(thread.metadata) is None:
-            await RUNTIMES.mda.create(thread_id, for_mda(thread.metadata))
+            await RUNTIMES.mda_for(thread.metadata).create(thread_id, for_mda(thread.metadata))
         return thread
 
     async def _thread_itself(
@@ -479,14 +484,14 @@ class ThreadRouter:
         if write is None:
             return
         payload["metadata"] = write.acting(run_metadata)
+        mda = RUNTIMES.mda_runtime_for(thread.metadata)
         # Busy before the answer reaches the caller, so a run that ends at once
         # is not marked busy after its run-complete webhook settled it.
         recorder = StatusRecorder(
-            send, on_success=None if cron else _started(thread_id, starting_ms)
+            send, on_success=None if cron else _started(mda, thread_id, starting_ms)
         )
-        mda = RUNTIMES.mda_runtime
         if cron:
-            if not await _ensure_remote_thread(send, thread_id):
+            if not await _ensure_remote_thread(send, mda, thread_id):
                 return
         else:
             # The index answered whether the thread exists; MDA makes its own copy if
@@ -534,7 +539,7 @@ class ThreadRouter:
                 send, 409, {"detail": "Threads attached to an external sandbox cannot be copied"}
             )
             return
-        made = await RUNTIMES.mda.copy(thread_id)
+        made = await RUNTIMES.mda_for(thread.metadata).copy(thread_id)
         copy_id = made.get("thread_id")
         if not isinstance(copy_id, str):
             raise RuntimeError("The runtime's thread copy returned no thread id")
@@ -543,11 +548,14 @@ class ThreadRouter:
         metadata = {
             key: value
             for key, value in raw.items()
-            if key not in RUN_KEYS and key != MDA_TENANT_KEY
+            if key not in RUN_KEYS and key not in {MDA_TENANT_KEY, MDA_DEPLOYMENT_KEY}
         }
-        # MDA made the copy in the source's tenant, through the source's write.
+        # MDA made the copy in the source's tenant, through the source's write, on the
+        # source's deployment.
         if (tenant := thread.metadata.get(MDA_TENANT_KEY)) is not None:
             metadata[MDA_TENANT_KEY] = tenant
+        if (deployment := thread.metadata.get(MDA_DEPLOYMENT_KEY)) is not None:
+            metadata[MDA_DEPLOYMENT_KEY] = deployment
         copied = await index.create(
             copy_id, runtime=thread.runtime, metadata=metadata, if_exists="do_nothing"
         )
@@ -571,11 +579,15 @@ class ThreadRouter:
                 write = await _write(send, thread)
             if write is None:
                 return
-            mda = RUNTIMES.mda_runtime
+            mda = RUNTIMES.mda_runtime_for(thread.metadata)
             # The channel created its threads there; the backend's own may need it, but a
             # read asks MDA to make it only once MDA has answered that it lacks it.
             made_by_backend = channel_of(thread.metadata) is None
-            if not reads and made_by_backend and not await _ensure_remote_thread(send, thread_id):
+            if (
+                not reads
+                and made_by_backend
+                and not await _ensure_remote_thread(send, mda, thread_id)
+            ):
                 return
             if not reads:
                 http = mda.http
@@ -591,7 +603,7 @@ class ThreadRouter:
                         return
                     # MDA may have swept a thread this process remembers making there.
                     mda.forget_thread(thread_id)
-                    if not await _ensure_remote_thread(send, thread_id):
+                    if not await _ensure_remote_thread(send, mda, thread_id):
                         return
                 await forward(http, scope, send, body, headers=write.headers)
             return
@@ -602,7 +614,27 @@ class ThreadRouter:
     async def _cancel_many(self, scope: Scope, receive: Receive, send: Send, body: bytes) -> None:
         payload = json_body(body) or {}
         thread_id = payload.get("thread_id")
-        if isinstance(thread_id, str):
+        if not isinstance(thread_id, str):
+            await self.app(scope, receive, send)
+            return
+        try:
+            run_ids: list[str] | None = _RUN_IDS.validate_python(payload.get("run_ids"))
+        except ValidationError:
+            run_ids = None
+        thread = await THREADS.get(thread_id)
+        if (
+            thread is None
+            or thread.runtime != "mda"
+            or payload.get("action", "interrupt") != "interrupt"
+            or run_ids is None
+        ):
             await self._to_runtime(scope, receive, send, body, thread_id)
             return
-        await self.app(scope, receive, send)
+        # A sandbox deployment has no bulk cancel, so every MDA deployment is asked per run.
+        mda = RUNTIMES.mda_runtime_for(thread.metadata)
+        cancelled = await asyncio.gather(*(mda.cancel(thread_id, run_id) for run_id in run_ids))
+        if not all(cancelled):
+            await send_json(send, 502, {"detail": "MDA did not cancel every run"})
+            return
+        await send({"type": "http.response.start", "status": 204, "headers": []})
+        await send({"type": "http.response.body", "body": b""})

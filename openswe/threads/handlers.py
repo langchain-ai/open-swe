@@ -369,7 +369,7 @@ async def share_thread(
     if source.metadata.get("visibility") != "private":
         raise HTTPException(409, "thread is not private")
     if _thread_is_busy(source.as_langgraph()) or await RUNTIMES.runs_on(
-        source.runtime
+        source.runtime, source.metadata
     ).has_active_run(thread_id):
         raise HTTPException(409, "stop the run before sharing this thread")
 
@@ -381,8 +381,7 @@ async def share_thread(
     now_ms = _now_ms()
     title = source.metadata.get("title")
     try:
-        state = await THREADS.state_of(source, select=["values"])
-        messages = _shareable_messages(as_json_object(state.get("values")).get("messages"))
+        messages = _shareable_messages(await THREADS.transcript_of(source))
         await THREADS.create(
             copy_id,
             title=title if isinstance(title, str) and title.strip() else "Shared transcript",
@@ -469,11 +468,11 @@ async def continue_thread_privately(
     metadata = await _readable_thread_metadata(thread_id, login=login, email=email)
     if metadata.get("visibility", "public") != "public":
         raise HTTPException(409, "thread is already private")
-    state = as_json_object(await client.threads.get_state(thread_id))
-    values = state.get("values")
-    messages = values.get("messages") if isinstance(values, Mapping) else None
+    source = await THREADS.get(thread_id)
+    if source is None:
+        raise HTTPException(404, "thread not found")
     copied: list[dict[str, Any]] = []
-    for message in messages if isinstance(messages, list) else []:
+    for message in await THREADS.transcript_of(source):
         if not isinstance(message, dict):
             continue
         extra = message.get("additional_kwargs")
@@ -520,8 +519,7 @@ async def continue_thread_privately(
     )
     if copied:
         try:
-            if (source := await THREADS.get(thread_id)) is not None:
-                await THREADS.inline_blobs(source, copied)
+            await THREADS.inline_blobs(source, copied)
             await client.threads.update_state(new_thread_id, values={"messages": copied})
             # The copy is written as the graph's input, which leaves its first node
             # pending, and clients take a pending node for a run in flight.

@@ -81,7 +81,7 @@ class FakeClient:
         """Serve the dashboard's thread reads, its index and its runtime from this client."""
         patch_thread_module(monkeypatch, "langgraph_client", lambda: self)
         threads = ThreadStoreOverClient()
-        runtimes = SimpleNamespace(runs_on=lambda runtime: self.runs)
+        runtimes = SimpleNamespace(runs_on=lambda runtime, _metadata: self.runs)
         patch_thread_module(monkeypatch, "THREADS", threads)
         monkeypatch.setattr(routes, "THREADS", threads)
         for module in (store, routes):

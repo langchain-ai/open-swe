@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, m
 from runtime_api.images import ImageResizer
 from runtime_api.provenance import Provenance
 
+from openswe.agent_api.client import poorwill_runtime_configured
 from openswe.agent_api.connections import SENDER_USER_KEY
 from openswe.bridge.local_access_policy import LocalAccess
 from openswe.config import ENV
@@ -316,6 +317,7 @@ async def create_dashboard_thread_record(
     profile: dict[str, Any] | None = None,
     if_exists: Literal["raise", "do_nothing"] = "raise",
     tenant_id: str | None = None,
+    acts_as_person: bool = False,
 ) -> dict[str, Any]:
     """Create a dashboard thread with immutable ownership and visibility.
 
@@ -324,6 +326,8 @@ async def create_dashboard_thread_record(
     already read it. With ``do_nothing`` a thread that already exists keeps its
     metadata and gets the creation record an earlier attempt may not have written.
     ``tenant_id`` is the caller's authorized workspace, the MDA tenant it is created in.
+    ``acts_as_person`` keeps it on ``MDA_RUNTIME_URL`` whatever the person's poorwill
+    preference: its runs must act as the person, which runs on poorwill never do.
     """
     if prompt is None and not title:
         raise ValueError("a thread opened without a message needs a title")
@@ -395,12 +399,21 @@ async def create_dashboard_thread_record(
             title=initial_title,
             metadata=metadata,
             if_exists=if_exists,
+            poorwill=not acts_as_person and await _on_poorwill(login),
         )
     except ThreadExistsError as exc:
         raise HTTPException(409, f"Thread {thread_id} already exists") from exc
     except SandboxAlreadyBoundError as exc:
         raise HTTPException(409, f"Sandbox {exc} is already bound to another thread") from exc
     return as_thread_dict(thread.as_langgraph())
+
+
+async def _on_poorwill(login: str) -> bool:
+    """Whether ``login``'s new dashboard thread goes on the poorwill deployment: they turned
+    on ``poorwill_runtime``, and this backend has one."""
+    if not poorwill_runtime_configured():
+        return False
+    return bool((await get_user_preferences(login))["poorwill_runtime"])
 
 
 async def _build_dashboard_configurable(
@@ -584,6 +597,7 @@ async def start_dashboard_thread(
     on_behalf_of: uuid.UUID | None = None,
     model_choice: tuple[str, str] | None = None,
     use_personal_model: bool = False,
+    acts_as_person: bool = False,
 ) -> str:
     """Start a person's dashboard thread; the first repo is the one its sandbox opens in.
 
@@ -593,6 +607,7 @@ async def start_dashboard_thread(
     reports back to. ``on_behalf_of`` as ``create_durable_run``. ``model_choice`` pins
     the thread, from its first run, to that model and effort; without it,
     ``use_personal_model`` pins the person's default model, else the thread is on Auto.
+    ``acts_as_person`` as ``create_dashboard_thread_record``.
     """
     identity = ThreadIdentity(login)
     if identity.user_id is not None and repos:
@@ -624,6 +639,7 @@ async def start_dashboard_thread(
         visibility="private" if identity.user_id is not None else visibility,
         repo_explicitly_none=identity.user_id is not None,
         extra_metadata={"unlisted": True} if unlisted else None,
+        acts_as_person=acts_as_person,
     )
     thread_id = str(thread["thread_id"])
     model_override = {"agent_model_id": model_id, "agent_effort": effort} if model_id else {}

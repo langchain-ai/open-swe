@@ -32,7 +32,7 @@ def _flag(cfg: RunConfig) -> dict[str, JsonValue]:
 async def _copy_flag(thread: IndexedThread, flag: dict[str, JsonValue]) -> None:
     """Copy the flag onto the runtime this thread runs on. A failed copy stays in the index."""
     try:
-        await RUNTIMES.runs_on(thread.runtime).update(thread.thread_id, flag)
+        await RUNTIMES.runs_on(thread.runtime, thread.metadata).update(thread.thread_id, flag)
     except Exception:  # noqa: BLE001
         logger.warning(
             "Copying the rollout check to its runtime failed",

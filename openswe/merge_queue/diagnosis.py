@@ -936,7 +936,7 @@ class QueueRecovery:
         thread = await self.create_thread(work.thread_id, operator, kind="repair")
         if thread.metadata.get("owner_user_id") != str(operator.id):
             return
-        if await RUNTIMES.runs_on(thread.runtime).latest_run(thread.thread_id):
+        if await RUNTIMES.runs_on(thread.runtime, thread.metadata).latest_run(thread.thread_id):
             return
         sender = "system:merge-queue-conflict-repair"
         await dispatch_agent_run(
@@ -1086,7 +1086,7 @@ class QueueRecovery:
         operator = await self.operator()
         thread_id = self.watchdog_thread_id()
         thread = await self.create_thread(thread_id, operator, kind="watchdog")
-        latest = await RUNTIMES.runs_on(thread.runtime).latest_run(thread_id)
+        latest = await RUNTIMES.runs_on(thread.runtime, thread.metadata).latest_run(thread_id)
         if latest and latest.active:
             return
         sender = f"system:{WATCHDOG}"
@@ -1173,7 +1173,7 @@ class QueueRecovery:
             )
             thread = await THREADS.get(state.thread_id)
             latest = (
-                await RUNTIMES.runs_on(thread.runtime).latest_run(state.thread_id)
+                await RUNTIMES.runs_on(thread.runtime, thread.metadata).latest_run(state.thread_id)
                 if thread
                 else None
             )

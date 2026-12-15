@@ -4,6 +4,7 @@ from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import NotRequired, TypedDict
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4, uuid7
 
 import pytest
@@ -156,7 +157,9 @@ class _Runs:
 @pytest.fixture(autouse=True)
 def runs(monkeypatch: pytest.MonkeyPatch) -> _Runs:
     listed = _Runs()
-    monkeypatch.setattr(interjections, "RUNTIMES", SimpleNamespace(mda_runtime=listed))
+    monkeypatch.setattr(
+        interjections, "RUNTIMES", SimpleNamespace(mda_runtime_of=AsyncMock(return_value=listed))
+    )
     _RUNS.set(listed)
     return listed
 

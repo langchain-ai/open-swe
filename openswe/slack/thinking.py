@@ -348,7 +348,7 @@ async def _thread_has_active_runs(thread_id: str) -> bool:
     thread = await THREADS.get(thread_id)
     if thread is None:
         raise LookupError(f"Thread {thread_id} is not indexed")
-    return await RUNTIMES.runs_on(thread.runtime).has_active_run(thread_id)
+    return await RUNTIMES.runs_on(thread.runtime, thread.metadata).has_active_run(thread_id)
 
 
 async def _metadata(thread_id: str) -> Mapping[str, object]:

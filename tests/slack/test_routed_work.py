@@ -60,7 +60,7 @@ async def test_delegated_work_reads_every_worker_run_at_once(
     monkeypatch.setattr(
         type(routed_work.RUNTIMES),
         "runs_on",
-        lambda _self, _runtime: SimpleNamespace(latest_run=latest_run),
+        lambda _self, _runtime, _metadata: SimpleNamespace(latest_run=latest_run),
     )
 
     async with asyncio.timeout(2):
@@ -94,7 +94,7 @@ async def test_the_sidebar_sees_a_worker_waiting_on_a_queued_message(
     monkeypatch.setattr(
         type(routed_work.RUNTIMES),
         "runs_on",
-        lambda _self, _runtime: SimpleNamespace(latest_run=latest_run),
+        lambda _self, _runtime, _metadata: SimpleNamespace(latest_run=latest_run),
     )
 
     assert await RoutedWork.delegated_active_for([coordinator]) == {coordinator: queued}
@@ -174,7 +174,13 @@ async def handoff(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     )
     runs = _Runs()
     woken = AsyncMock()
-    monkeypatch.setattr(routed_work, "RUNTIMES", SimpleNamespace(mda_runtime=runs))
+    monkeypatch.setattr(
+        routed_work,
+        "RUNTIMES",
+        SimpleNamespace(
+            mda_runtime_for=lambda _metadata: runs, mda_runtime_of=AsyncMock(return_value=runs)
+        ),
+    )
     monkeypatch.setattr(RoutedWork, "sync_slack_status", AsyncMock())
     monkeypatch.setattr(EventSubscription, "deliver_to", woken)
 

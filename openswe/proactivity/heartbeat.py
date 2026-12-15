@@ -253,6 +253,8 @@ class ProactiveHeartbeat:
                 run_metadata={"proactive_review": "started", **metadata},
                 run_configurable=check_in_run,
                 on_behalf_of=self.engine.user.id,
+                # It reads their user memory and data sources, so its runs act as them.
+                acts_as_person=True,
             )
             outcome = "started"
             patch = UserPreferencesPatch(

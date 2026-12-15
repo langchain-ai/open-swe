@@ -185,7 +185,10 @@ class RuleChannel:
         if (job.attempts or job.lapsed_lease is not None) and (
             thread := await THREADS.get(thread_id)
         ) is not None:
-            if await RUNTIMES.runs_on(thread.runtime).latest_run(thread_id) is not None:
+            if (
+                await RUNTIMES.runs_on(thread.runtime, thread.metadata).latest_run(thread_id)
+                is not None
+            ):
                 return
         await create_durable_run(
             thread_id,

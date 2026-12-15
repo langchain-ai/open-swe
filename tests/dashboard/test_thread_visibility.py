@@ -57,6 +57,7 @@ def private_thread(monkeypatch, request):
     for module in (handlers, listing, tools):
         monkeypatch.setattr(module, "langgraph_client", lambda: client)
     serve_threads_from(monkeypatch, client.threads.get)
+    monkeypatch.setattr(store.THREADS, "state_of", client.threads.get_state)
     monkeypatch.setattr(
         handlers, "_thread_summary", AsyncMock(side_effect=lambda t, **_: t["metadata"])
     )
@@ -469,7 +470,9 @@ async def sharing_store(private_thread, monkeypatch):
         handlers,
         "RUNTIMES",
         SimpleNamespace(
-            runs_on=lambda _: SimpleNamespace(has_active_run=AsyncMock(return_value=False)),
+            runs_on=lambda _runtime, _metadata: SimpleNamespace(
+                has_active_run=AsyncMock(return_value=False)
+            ),
             mda=SimpleNamespace(seed_messages=AsyncMock()),
         ),
     )
@@ -643,7 +646,7 @@ async def test_publish_refuses_live_runs(private_thread, monkeypatch):
     monkeypatch.setattr(
         store.RUNTIMES,
         "runs_on",
-        lambda _: SimpleNamespace(has_active_run=AsyncMock(return_value=True)),
+        lambda _runtime, _metadata: SimpleNamespace(has_active_run=AsyncMock(return_value=True)),
     )
     with pytest.raises(HTTPException) as exc:
         await handlers.share_thread("private-thread", "alice")

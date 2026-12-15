@@ -229,8 +229,9 @@ async def deliver_worker_retry(job: queue.Job) -> None:
             raise ValueError("Worker push retry requires an approved decision")
         # A prior create may have succeeded even if its response never arrived.
         offset = 0
+        mda = await RUNTIMES.mda_runtime_of(thread_id)
         while True:
-            runs = await RUNTIMES.mda_runtime.recent_runs(thread_id, limit=50, offset=offset)
+            runs = await mda.recent_runs(thread_id, limit=50, offset=offset)
             covering = next(
                 (
                     run

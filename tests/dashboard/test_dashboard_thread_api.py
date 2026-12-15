@@ -1503,7 +1503,7 @@ async def _read_thread_state(
                 base_url="http://agent-server.test", transport=httpx.MockTransport(agent_server)
             ),
         )
-    monkeypatch.setattr(RUNTIMES, "runs_on", lambda _runtime: threads)
+    monkeypatch.setattr(RUNTIMES, "runs_on", lambda _runtime, _metadata: threads)
     patch_thread_module(monkeypatch, "THREADS", thread_store.THREADS)
     thread_id = "00000000-0000-4000-8000-0000000000a1"
     await thread_index.create(
@@ -2278,7 +2278,7 @@ async def test_followup_run_does_not_reuse_previous_runs_stored_trace_project(
         }
     )
     runs = SimpleNamespace(latest_run=AsyncMock(return_value=run))
-    monkeypatch.setattr(RUNTIMES, "runs_on", lambda _runtime: runs)
+    monkeypatch.setattr(RUNTIMES, "runs_on", lambda _runtime, _metadata: runs)
     client = SimpleNamespace(threads=SimpleNamespace(update=AsyncMock()))
 
     summaries = await thread_listing._summarize_threads(client, [thread], viewer_login="octocat")
@@ -2588,7 +2588,7 @@ async def test_status_filter_refreshes_threads_missing_run_status(monkeypatch) -
 
     patch_thread_module(monkeypatch, "langgraph_client", lambda: FakeClient())
     monkeypatch.setattr(
-        RUNTIMES, "runs_on", lambda _runtime: SimpleNamespace(latest_run=latest_run)
+        RUNTIMES, "runs_on", lambda _runtime, _metadata: SimpleNamespace(latest_run=latest_run)
     )
 
     result = await thread_listing.list_dashboard_threads_page(
@@ -2634,7 +2634,7 @@ async def test_running_filter_reads_only_threads_that_can_run(monkeypatch) -> No
 
     patch_thread_module(monkeypatch, "langgraph_client", lambda: FakeClient())
     monkeypatch.setattr(
-        RUNTIMES, "runs_on", lambda _runtime: SimpleNamespace(latest_run=latest_run)
+        RUNTIMES, "runs_on", lambda _runtime, _metadata: SimpleNamespace(latest_run=latest_run)
     )
 
     result = await thread_listing.list_dashboard_threads_page(

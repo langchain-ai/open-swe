@@ -163,7 +163,7 @@ class AdvisoryTriage:
         operator = await self.recovery.operator_identity()
         thread = await self.recovery.create_thread(self.wake.thread_id, operator, kind="advisory")
         if thread.metadata.get("owner_user_id") != str(operator.id) or await RUNTIMES.runs_on(
-            thread.runtime
+            thread.runtime, thread.metadata
         ).latest_run(thread.thread_id):
             return
         sender = "system:merge-queue-advisory"

@@ -535,12 +535,10 @@ class ThreadSend:
         only a run started as the same principal. Every run the backend starts with its
         key is the backend's; on a channel's or a tenant-scoped thread a run is its
         person's, or for no person (a relay, a run the backend started itself)."""
-        if (
-            channel_of(metadata) is None
-            and await RUNTIMES.mda_runtime.tenant_of(self.thread_id) is None
-        ):
+        mda = await RUNTIMES.mda_of(self.thread_id)
+        if channel_of(metadata) is None and await mda.runtime.tenant_of(self.thread_id) is None:
             return True
-        live = await RUNTIMES.mda.latest_run(self.thread_id)
+        live = await mda.latest_run(self.thread_id)
         if live is None or not live.active:
             return False
         return acting_user(live.metadata) == await self._sender()
@@ -747,7 +745,7 @@ async def proxy_dashboard_thread_history(
         payload["limit"] = min(limit, _DISCOVERY_HISTORY_LIMIT)
     with phase(record, "history"):
         if thread.runtime == "mda":
-            mda = RUNTIMES.mda_runtime
+            mda = RUNTIMES.mda_runtime_for(thread.metadata)
             if channel_of(thread.metadata) is None:
                 # The channel created its threads there; the backend's own may need it.
                 await mda.ensure_remote_thread(thread_id)

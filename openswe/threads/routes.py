@@ -408,7 +408,7 @@ async def api_set_thread_read_state(
     latest = None
     if body.viewed:
         try:
-            latest = await RUNTIMES.runs_on(thread.runtime).latest_run(thread_id)
+            latest = await RUNTIMES.runs_on(thread.runtime, thread.metadata).latest_run(thread_id)
         except (httpx.HTTPError, httpx2.HTTPError) as exc:
             # Refreshing the latest run is best effort: while the runtime is down or
             # unreachable, the read is saved against the run the index last recorded.

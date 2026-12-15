@@ -1242,7 +1242,7 @@ async def _auto_merge_hold(request: HumanReviewRequest) -> str | None:
             if thread.status == "busy":
                 return "auto-merge paused — a PR thread has an active run"
             # Not the SDK's write client: an MDA channel's own threads are readable only.
-            if await RUNTIMES.runs_on(thread.runtime).has_active_run(thread_id):
+            if await RUNTIMES.runs_on(thread.runtime, thread.metadata).has_active_run(thread_id):
                 return "auto-merge paused — a PR thread has an active run"
     except Exception:
         logger.warning(

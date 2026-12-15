@@ -58,7 +58,7 @@ class PreviousRun:
     @classmethod
     async def before(cls, thread_id: str, run_id: str, at: datetime) -> Self | None:
         """The thread's newest run other than ``run_id`` asked for before ``at``."""
-        runs = await RUNTIMES.mda_runtime.recent_runs(thread_id)
+        runs = await (await RUNTIMES.mda_runtime_of(thread_id)).recent_runs(thread_id)
         run = next((r for r in runs if r.run_id != run_id and r.created_at < at), None)
         if run is None:
             return None

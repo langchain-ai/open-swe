@@ -39,7 +39,7 @@ class _Runtimes:
     def __init__(self, statuses: dict[str, ThreadStatus]) -> None:
         self.runtime = _Runtime(statuses)
 
-    def runs_on(self, _runtime: Runtime) -> _Runtime:
+    def runs_on(self, _runtime: Runtime, _metadata: object) -> _Runtime:
         return self.runtime
 
 

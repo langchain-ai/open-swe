@@ -691,18 +691,11 @@ async def _thread_summary(
         and isinstance(stored_project := metadata.get(LATEST_RUN_TRACE_PROJECT_KEY), str)
     ):
         resolved_trace_project = stored_project or default_trace_project()
-    thread_runtime: Literal["local", "mda"] = (
-        "mda" if metadata.get(RUNTIME_METADATA_KEY) == MDA_RUNTIME else "local"
-    )
     trace_url = None
     if isinstance(thread_id, str):
         try:
             async with asyncio.timeout(trace_link_timeout):
-                trace_url = await get_langsmith_trace_url(
-                    thread_id,
-                    resolved_trace_project,
-                    runtime=None if resolved_trace_project is not None else thread_runtime,
-                )
+                trace_url = await get_langsmith_trace_url(thread_id, resolved_trace_project)
         except TimeoutError:
             logger.debug("Timed out resolving the trace link for thread %s", thread_id)
 
@@ -861,7 +854,7 @@ async def _refresh_latest_run_metadata(
     with phase(record, "runs_list"):
         try:
             async with asyncio.timeout(runs_timeout):
-                run = await RUNTIMES.runs_on(runtime).latest_run(thread_id)
+                run = await RUNTIMES.runs_on(runtime, metadata).latest_run(thread_id)
         except Exception:  # noqa: BLE001
             logger.debug("Could not fetch latest run for thread %s", thread_id, exc_info=True)
             return thread, None, None, None

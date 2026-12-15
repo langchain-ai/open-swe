@@ -49,7 +49,7 @@ async def refresh_thread_status(
     thread = await index.get(thread_id)
     if thread is None:
         return None
-    runtime = RUNTIMES.runs_on(thread.runtime)
+    runtime = RUNTIMES.runs_on(thread.runtime, thread.metadata)
     if channel_of(thread.metadata) is not None:
         # Read as Studio, as every MDA read is. A channel's thread MDA doesn't show
         # the backend says nothing about its run, which must not read as idle.
@@ -122,7 +122,9 @@ async def refresh_thread_status(
 async def thread_run_error(thread_id: str) -> str | None:
     """Why the thread's latest run failed, as its runtime recorded it; the index keeps no state."""
     thread = await index.get(thread_id)
-    return await RUNTIMES.runs_on(thread.runtime if thread else "local").run_error(thread_id)
+    if thread is None:
+        return await RUNTIMES.local.run_error(thread_id)
+    return await RUNTIMES.runs_on(thread.runtime, thread.metadata).run_error(thread_id)
 
 
 async def reconcile_busy_threads() -> int:

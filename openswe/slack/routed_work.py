@@ -174,7 +174,9 @@ class RoutedWork:
             )
         # A run that ended before its handoff was saved never reports on its own.
         try:
-            run = await RUNTIMES.mda_runtime.run(self.thread_id, handoff.run_id)
+            run = await RUNTIMES.mda_runtime_for(thread.metadata).run(
+                self.thread_id, handoff.run_id
+            )
         except Exception:
             logger.warning(
                 "Could not check whether a routed run already ended",
@@ -275,7 +277,7 @@ class RoutedWork:
             else:
                 settled = False
         if not settled:
-            run = await RUNTIMES.runs_on(thread.runtime).latest_run(self.thread_id)
+            run = await RUNTIMES.runs_on(thread.runtime, thread.metadata).latest_run(self.thread_id)
             if run is not None and run.active:
                 return True
             answered = run is not None and metadata.get(ANSWERED_RUN_KEY) == run.run_id
@@ -503,7 +505,8 @@ class _EndedRun:
 
     async def run(self) -> MdaRun | None:
         if not self._read:
-            self._run = await RUNTIMES.mda_runtime.run(self.thread_id, self.run_id)
+            mda = await RUNTIMES.mda_runtime_of(self.thread_id)
+            self._run = await mda.run(self.thread_id, self.run_id)
             self._read = True
         return self._run
 
@@ -544,7 +547,9 @@ class HandoffReport:
             if ended.status == "success":
                 result = parsed.values.answer(_MAX_REPORTED_CHARS) if parsed.values else ""
                 checkpoint = StateSnapshot.model_validate(
-                    await RUNTIMES.mda_runtime.run_checkpoint(thread_id, run_id)
+                    await RUNTIMES.mda_runtime_for(destination.metadata).run_checkpoint(
+                        thread_id, run_id
+                    )
                 )
                 if checkpoint.waiting:
                     outcome = _WAITING

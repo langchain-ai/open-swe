@@ -125,8 +125,14 @@ class _Runtimes:
         self.mda = _Threads()
         self.mda_runtime = mda_runtime
 
-    def runs_on(self, runtime: Runtime) -> _Threads:
+    def runs_on(self, runtime: Runtime, _metadata: object) -> _Threads:
         return self.mda if runtime == "mda" else self.local
+
+    def mda_runtime_for(self, _metadata: object) -> runtimes.MdaRuntime:
+        return self.mda_runtime
+
+    def mda_for(self, _metadata: object) -> _Threads:
+        return self.mda
 
 
 class _Harness:
@@ -1082,8 +1088,10 @@ async def test_stopping_every_run_on_a_channel_thread_acts_as_its_conversation(
         "POST", "/runs/cancel", {"thread_id": THREAD, "run_ids": ["run-1"]}
     )
 
-    assert status == 200
-    assert [forwarded for forwarded, _ in harness.forwarded] == ["/runs/cancel"]
+    assert status == 204
+    assert [forwarded for forwarded, _ in harness.forwarded] == [
+        f"/threads/{THREAD}/runs/run-1/cancel"
+    ]
     assert harness.acted_as == [AS_THE_CONVERSATION]
 
 

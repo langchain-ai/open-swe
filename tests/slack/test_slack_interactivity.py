@@ -414,7 +414,9 @@ async def test_workflow_approval_requires_owner_and_authorized_card_location(
     monkeypatch.setattr(
         workflow_approval,
         "RUNTIMES",
-        SimpleNamespace(mda_runtime=SimpleNamespace(has_queued_run=queued)),
+        SimpleNamespace(
+            mda_runtime_of=AsyncMock(return_value=SimpleNamespace(has_queued_run=queued))
+        ),
     )
     monkeypatch.setattr(workflow_approval, "post_slack_ephemeral_message", confirm)
     monkeypatch.setattr(workflow_approval, "note_for_concierge", note)

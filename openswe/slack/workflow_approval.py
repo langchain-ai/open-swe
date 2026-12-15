@@ -97,7 +97,7 @@ class PushApprover:
 
     async def retry_queued(self) -> bool:
         """Whether a retry an earlier approval queued hasn't started yet, so it pushes this one too."""
-        return await RUNTIMES.mda_runtime.has_queued_run(
+        return await (await RUNTIMES.mda_runtime_of(self.thread_id)).has_queued_run(
             self.thread_id, marked=WORKFLOW_PUSH_RETRY_KEY
         )
 

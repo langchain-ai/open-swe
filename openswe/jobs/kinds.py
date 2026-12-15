@@ -6,7 +6,7 @@ before it starts the worker.
 
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Final
 from uuid import UUID
 
@@ -28,6 +28,7 @@ from openswe.announcements.delivery import ANNOUNCEMENT_TASK, deliver_announceme
 from openswe.baby_sit import WATCH_JOB_KIND, evaluate_watch
 from openswe.background_tasks import CRON_KIND as BACKGROUND_TASKS
 from openswe.background_tasks import monitor_background_tasks
+from openswe.completion import complete_unannounced_runs
 from openswe.event_claims import PURGE_JOB as EVENT_CLAIM_PURGE
 from openswe.event_claims import PURGE_SCHEDULE as EVENT_CLAIM_SCHEDULE
 from openswe.github.app import get_github_app_installation_token
@@ -114,6 +115,7 @@ from openswe.slack.tools.search import PURGE_SCHEDULE as SLACK_SEARCH_GRANT_SCHE
 from openswe.slack.tools.search import SlackSearchGrant
 from openswe.tasks.messages import RETRY_JOB_KIND as TASK_MESSAGE_DELIVERY
 from openswe.tasks.messages import TaskMessage
+from openswe.threads import index as thread_index
 from openswe.threads.index_import import import_agent_server_threads
 from openswe.threads.stalls import fail_stalled_runs
 from openswe.threads.status import RECONCILE_JOB as THREAD_STATUS_RECONCILE
@@ -318,9 +320,14 @@ async def _reconcile(_job: Job) -> object:
 
 @_sandbox_work(THREAD_STATUS_RECONCILE)
 async def _thread_status_reconcile(_job: Job) -> object:
+    # Read first: a run that ends while the reconcile marks its thread idle is completed.
+    busy = await thread_index.busy_since(datetime.now(UTC))
+    settled = await reconcile_busy_threads()
+    failed = await fail_stalled_runs()
     return {
-        "threads_settled": await reconcile_busy_threads(),
-        "stalled_runs_failed": await fail_stalled_runs(),
+        "threads_settled": settled,
+        "stalled_runs_failed": failed,
+        "unannounced_runs_completed": await complete_unannounced_runs(busy),
     }
 
 

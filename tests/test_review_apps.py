@@ -740,7 +740,7 @@ class _Preview:
         self.cancel_each_run = False
         runs = Mock(runs=AsyncMock(side_effect=self._list), cancel_run=AsyncMock())
         self.cancelled = runs.cancel_run
-        monkeypatch.setattr(thread_runtimes.RUNTIMES, "runs_on", lambda _runtime: runs)
+        monkeypatch.setattr(thread_runtimes.RUNTIMES, "runs_on", lambda _runtime, _metadata: runs)
         self.dispatch = AsyncMock(side_effect=self._dispatch)
         monkeypatch.setattr(webhook_common, "dispatch_agent_run", self.dispatch)
         self.jobs: dict[str | None, Job] = {}

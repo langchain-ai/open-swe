@@ -43,6 +43,7 @@ PREFERENCE_SETTING_KEYS = frozenset(
         "default_visibility",
         "follow_up_behavior",
         "auto_show_changes",
+        "poorwill_runtime",
     }
 )
 type SettingValue = str | bool | None

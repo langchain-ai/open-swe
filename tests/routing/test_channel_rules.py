@@ -171,10 +171,10 @@ async def test_a_retried_join_reuses_only_its_own_recent_notice(slack, monkeypat
 async def test_a_retried_investigation_starts_a_run_only_if_none_started(
     slack, monkeypatch, started
 ):
-    thread = SimpleNamespace(runtime="mda")
+    thread = SimpleNamespace(runtime="mda", metadata={})
     monkeypatch.setattr(channels.THREADS, "get", AsyncMock(return_value=thread))
     runs = SimpleNamespace(latest_run=AsyncMock(return_value=object() if started else None))
-    monkeypatch.setattr(channels.RUNTIMES, "runs_on", lambda runtime: runs)
+    monkeypatch.setattr(channels.RUNTIMES, "runs_on", lambda runtime, _metadata: runs)
     retry = job(
         channels.KICKOFF_JOB,
         {"channel_id": "C1", "name": "inc-api", "thread_ts": "5.0", "kickoff": "Investigate."},
