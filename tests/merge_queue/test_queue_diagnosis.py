@@ -536,7 +536,7 @@ class TestRecoveryDelivery:
             conflict_source == "queue" and repair_enabled
         )
         assert ("reply here asking Robin to stop recovery" in text) == (
-            conflict_source == "queue" and repair_enabled
+            repair_enabled and outcome == "confirmed" and reason in {"conflict", "unmergeable"}
         )
         assert ("conflicts with an earlier queued PR" in text) == (conflict_source == "queue")
         assert ("due to a conflict with main" in text) == (
@@ -570,7 +570,7 @@ class TestRecoveryDelivery:
                 assert repair.queue_predecessors == (5, 6)
             if conflict_source is None:
                 assert "Suggested fix:" not in text
-                assert "ask Robin to investigate the dequeue" in text
+                assert "Robin will investigate automatically" in text
             pull = DequeuedPull.model_validate(
                 {
                     "state": "OPEN",

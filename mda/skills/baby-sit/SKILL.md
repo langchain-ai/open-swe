@@ -82,8 +82,8 @@ Always resolve the target to a canonical `https://github.com/<owner>/<repo>/pull
 
 ### Opt-in recovery for a conflict with another queued PR
 
-The queue controller can start a separate, automatic recovery for a queue-only conflict.
-If its notice says Robin is already recovering the PR, do not start a second repair.
+The queue controller can start automatic investigation and recovery, even when it has not yet verified the cause.
+If the notice says Robin will investigate or recover automatically, do not start a second recovery.
 The PR author or queue operator can reply directly in that notice thread asking Robin to stop recovery.
 The recovery run checks those replies on its next check and before pushing or requeueing; do not claim that an opt-out has already taken effect or can undo an action already sent to GitHub.
 When automatic recovery is not running and the PR author or a verified queue operator explicitly asks to watch, update if needed, and requeue after a queue-only conflict, follow this path before normal watch startup.

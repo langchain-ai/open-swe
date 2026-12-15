@@ -451,8 +451,7 @@ class QueueRecovery:
                 if repair:
                     text += (
                         "Robin will watch for the conflict to clear, update this PR from main "
-                        "if needed, and requeue it when safe. To opt out, reply here asking Robin "
-                        "to stop recovery. Robin checks replies before making changes."
+                        "if needed, and requeue it when safe."
                     )
                 else:
                     text += (
@@ -462,12 +461,16 @@ class QueueRecovery:
             elif repair:
                 text += (
                     f"Issue: {issue}\n"
-                    "The cause is not verified yet. Robin will check the recorded main commit "
-                    "and queue evidence before attempting recovery. For a diagnosis in this "
-                    "thread, ask Robin to investigate the dequeue."
+                    "Robin will investigate automatically. If it verifies a queue blocker, "
+                    "it will wait for it to clear and requeue this PR when safe."
                 )
             else:
                 text += f"Issue: {issue}\nSuggested fix: {fix}, pass checks, and requeue the PR."
+            if repair:
+                text += (
+                    " To opt out, reply here asking Robin to stop recovery. "
+                    "Robin checks replies before making changes."
+                )
         else:
             assert removed is not None
             text = (
