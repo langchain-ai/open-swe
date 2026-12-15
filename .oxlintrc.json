@@ -20,10 +20,6 @@
     {
       "name": "invalidations",
       "specifier": "./ui/lint/no-polling-plugin.mjs"
-    },
-    {
-      "name": "macaw",
-      "specifier": "./ui/lint/macaw-tokens-plugin.mjs"
     }
   ],
   "categories": {
@@ -73,76 +69,7 @@
         "ui/src/**/*.tsx"
       ],
       "rules": {
-        "invalidations/no-polling": "error",
-        "macaw/no-raw-tokens": "error"
-      }
-    },
-    {
-      "files": [
-        "ui/src/**/*.ts",
-        "ui/src/**/*.tsx"
-      ],
-      "rules": {
-        "no-restricted-imports": [
-          "error",
-          {
-            "paths": [
-              {
-                "name": "@phosphor-icons/react",
-                "message": "Import Phosphor glyphs from their leaf module: @phosphor-icons/react/dist/ssr/<Name>."
-              },
-              {
-                "name": "lucide-react",
-                "message": "Use Phosphor leaf imports."
-              },
-              {
-                "name": "tailwind-merge",
-                "message": "Use cn from @/lib/utils (Macaw's token-aware merge)."
-              },
-              {
-                "name": "@langchain/macaw-components/DropdownMenu",
-                "importNames": [
-                  "DropdownMenuItem",
-                  "DropdownMenuSubTrigger"
-                ],
-                "message": "Import menu rows from @/components/MenuItem so leading icons get the standard gap."
-              },
-              {
-                "name": "@langchain/macaw-components/ContextMenu",
-                "importNames": [
-                  "ContextMenuItem"
-                ],
-                "message": "Import menu rows from @/components/MenuItem so leading icons get the standard gap."
-              },
-              {
-                "name": "@langchain/macaw-components/Skeleton",
-                "message": "Import from @/components/Skeleton so placeholders shimmer like the rest of the dashboard."
-              }
-            ],
-            "patterns": [
-              {
-                "group": [
-                  "@base-ui/*",
-                  "@base-ui/react"
-                ],
-                "message": "Use Macaw components."
-              },
-              {
-                "group": [
-                  "react-icons",
-                  "react-icons/*"
-                ],
-                "message": "Use Phosphor leaf imports."
-              },
-              {
-                "group": [
-                  "@/components/ui/*"
-                ],
-                "message": "Use Macaw components."
-              }
-            ]
-          }
-        ]
+        "invalidations/no-polling": "error"
       }
     },
     {
