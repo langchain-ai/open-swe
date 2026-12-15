@@ -2,8 +2,11 @@
 
 import asyncio
 import hashlib
+import logging
 import tempfile
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 _GIT_ENV = {
     "PATH": "/usr/bin:/bin",
@@ -13,6 +16,7 @@ _GIT_ENV = {
     "HOME": "/nonexistent",
 }
 _TIMEOUT_SECONDS = 10
+_ATTEMPTS = 2
 _BINARY_PROBE_BYTES = 8000
 
 
@@ -29,7 +33,7 @@ async def merge_file(base: bytes, ours: bytes, theirs: bytes) -> bytes | None:
     """``ours`` and ``theirs`` merged from ``base`` with histogram diff, merge-ort's default.
 
     ``None`` when the merge conflicts or the content is binary, as Git judges it; raises
-    ``MergeFileError`` when Git can't start, times out or fails, which may pass on retry.
+    ``MergeFileError`` when Git can't start, times out or dies twice, which may pass on retry.
     """
     if any(b"\0" in data[:_BINARY_PROBE_BYTES] for data in (base, ours, theirs)):
         return None
@@ -39,33 +43,38 @@ async def merge_file(base: bytes, ours: bytes, theirs: bytes) -> bytes | None:
             path = Path(directory, name)
             path.write_bytes(data)
             names.append(str(path))
-        try:
-            process = await asyncio.create_subprocess_exec(
-                "git",
-                "merge-file",
-                "-p",
-                "--diff-algorithm=histogram",
-                *names,
-                stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
-                env=_GIT_ENV,
-                cwd=directory,
+        for attempt in range(_ATTEMPTS):
+            try:
+                process = await asyncio.create_subprocess_exec(
+                    "git",
+                    "merge-file",
+                    "-p",
+                    "--diff-algorithm=histogram",
+                    *names,
+                    stdin=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.DEVNULL,
+                    env=_GIT_ENV,
+                    cwd=directory,
+                )
+            except OSError as error:
+                raise MergeFileError("Git is unavailable for a squash content merge") from error
+            try:
+                async with asyncio.timeout(_TIMEOUT_SECONDS):
+                    output, _ = await process.communicate()
+            except TimeoutError as error:
+                raise MergeFileError("Git timed out on a squash content merge") from error
+            finally:
+                if process.returncode is None:
+                    process.kill()
+                    await process.wait()
+            status = process.returncode
+            if status == 0:
+                return output
+            if status is not None and 0 < status < 128:
+                return None
+            logger.warning(
+                "Git's squash content merge failed",
+                extra={"status": status, "attempt": attempt + 1},
             )
-        except OSError as error:
-            raise MergeFileError("Git is unavailable for a squash content merge") from error
-        try:
-            async with asyncio.timeout(_TIMEOUT_SECONDS):
-                output, _ = await process.communicate()
-        except TimeoutError as error:
-            raise MergeFileError("Git timed out on a squash content merge") from error
-        finally:
-            if process.returncode is None:
-                process.kill()
-                await process.wait()
-    status = process.returncode
-    if status == 0:
-        return output
-    if status is not None and 0 < status < 128:
-        return None
     raise MergeFileError(f"Git's content merge failed with status {status}")

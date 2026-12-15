@@ -13,6 +13,7 @@ from uuid import uuid7
 import httpx2
 import pytest
 
+from openswe.github import http as github_http
 from openswe.github.http import GitHubClient, RepoClient
 from openswe.github.merge_file import blob_oid, merge_file
 from openswe.github.metering import MeteredTransport
@@ -105,12 +106,49 @@ async def test_native_squash_proves_head_without_waiting_for_tail(monkeypatch, p
         snapshot = (
             await GitHubClient(http)
             .repo("acme", "widgets")
-            .native_queue("main", squash_timeout=0.1, proof_prefix=prefix)
+            .native_queue(
+                "main", squash_timeout=0.1 if prefix is None else None, proof_prefix=prefix
+            )
         )
     assert [[p.number for p in c.members] for c in snapshot.candidates.values()] == [[1]]
     assert len(snapshot.buildable) == 2
     assert not any(entry.squash_disproven for entry in snapshot.buildable)
     assert (tail in attempted) is (prefix is None)
+
+
+async def test_squash_proofs_keep_their_slot_past_the_snapshot_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(github_http, "_PAGE_CONCURRENCY", 1)
+    release = asyncio.Event()
+    attempts: list[str] = []
+
+    async def squash_includes(self, sha, *_args, **_kwargs):
+        attempts.append(sha)
+        await release.wait()
+        return True
+
+    monkeypatch.setattr(RepoClient, "squash_includes", squash_includes)
+
+    async def snapshot(main: str) -> NativeQueueSnapshot:
+        transport = httpx2.MockTransport(
+            lambda _: httpx2.Response(
+                200, json={"data": {"repository": squash_response((1,), main)}}
+            )
+        )
+        async with httpx2.AsyncClient(transport=transport) as http:
+            return (
+                await GitHubClient(http)
+                .repo("acme", "widgets")
+                .native_queue("main", squash_timeout=0.1)
+            )
+
+    for main in ("a", "a", "b"):
+        assert not (await snapshot(main * 40)).candidates
+        assert len(attempts) == 1
+    release.set()
+    assert (await snapshot("b" * 40)).candidates
+    assert len(attempts) == 2
 
 
 @pytest.mark.parametrize("state", ["ready", "busy", "paused", "expired", "applying", "unrelated"])
@@ -863,6 +901,37 @@ async def test_squash_proofs_walk_the_whole_tree(
         assert await repo.squash_includes("c" * 40, "a" * 40, "d" * 40) is (fault is None)
 
 
+async def test_squash_proofs_after_main_moves_reread_only_the_new_commits() -> None:
+    file = 0o100644
+
+    def revision(main: str, pr: str) -> dict[str, dict[str, tuple[str, int]]]:
+        return {"": {"main.py": (main, file), "pr.py": (pr, file)}}
+
+    trees = {
+        "b" * 40: revision("old", "old"),
+        "d" * 40: revision("old", "pr"),
+        "a" * 40: revision("main", "old"),
+        "c" * 40: revision("main", "pr"),
+        "e" * 40: revision("main2", "old"),
+        "f" * 40: revision("main2", "pr"),
+    }
+    listed: list[str] = []
+    transport = tree_repo(trees)
+
+    async def respond(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/graphql":
+            variables = json.loads(request.content)["variables"]
+            listed.extend(v.split(":")[0] for k, v in variables.items() if k.startswith("e"))
+        return await transport.handle_async_request(request)
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+        repo = GitHubClient(http).repo("acme", "widgets")
+        assert await repo.squash_includes("c" * 40, "a" * 40, "d" * 40)
+        listed.clear()
+        assert await repo.squash_includes("f" * 40, "e" * 40, "d" * 40)
+    assert sorted(listed) == ["e" * 40, "f" * 40]
+
+
 @pytest.mark.parametrize("change", ["added", "emptied"])
 @pytest.mark.parametrize("correct", [True, False])
 async def test_squash_proofs_merge_directories_one_side_lacks(change: str, correct: bool) -> None:
@@ -894,10 +963,12 @@ async def test_squash_proofs_merge_directories_one_side_lacks(change: str, corre
         assert await repo.squash_includes("c" * 40, "a" * 40, "d" * 40) is correct
 
 
-async def test_an_unanswerable_squash_proof_holds_only_its_own_entry() -> None:
-
+@pytest.mark.parametrize("unavailable_tree", [False, True])
+async def test_an_unanswerable_squash_proof_holds_only_its_own_entry(
+    unavailable_tree: bool,
+) -> None:
     response = squash_response()
-    squashes = [entry["headCommit"]["oid"] for entry in response["mergeQueue"]["entries"]["nodes"]]
+    failed = True
 
     def respond(request: httpx2.Request) -> httpx2.Response:
         if request.url.path == "/graphql":
@@ -905,18 +976,38 @@ async def test_an_unanswerable_squash_proof_holds_only_its_own_entry() -> None:
             if "mergeQueue" in payload["query"]:
                 return httpx2.Response(200, json={"data": {"repository": response}})
             expressions = [v for k, v in payload["variables"].items() if k.startswith("e")]
-            if any(e.startswith(squashes[1]) for e in expressions):
+            second = response["mergeQueue"]["entries"]["nodes"][1]
+            head = second["pullRequest"]["headRefOid"]
+            squash = second["headCommit"]["oid"]
+            if failed and not unavailable_tree and f"{head}:" in expressions:
                 return httpx2.Response(502)
-            trees = {f"t{i}": None for i in range(len(expressions))}
+            trees = {}
+            for i, expression in enumerate(expressions):
+                revision = expression.split(":")[0]
+                entries = (
+                    [{"name": "pr.py", "oid": "edit", "mode": 0o100644}]
+                    if revision in (head, squash)
+                    else []
+                )
+                trees[f"t{i}"] = (
+                    None
+                    if failed and revision == head
+                    else {"__typename": "Tree", "entries": entries}
+                )
             return httpx2.Response(200, json={"data": {"repository": trees}})
         return httpx2.Response(200, json={"merge_base_commit": {"sha": "b" * 40}, "files": []})
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
-        snapshot = await GitHubClient(http).repo("acme", "widgets").native_queue("main")
+        repo = GitHubClient(http).repo("acme", "widgets")
+        snapshot = await repo.native_queue("main")
+        assert [[p.number for p in c.members] for c in snapshot.candidates.values()] == [[1]]
+        assert snapshot.queue is not None
+        assert not any(entry.squash_disproven for entry in snapshot.queue.entries.nodes)
 
-    assert [[p.number for p in c.members] for c in snapshot.candidates.values()] == [[1]]
-    assert snapshot.queue is not None
-    assert not any(entry.squash_disproven for entry in snapshot.queue.entries.nodes)
+        failed = False
+        response = squash_response(main="e" * 40)
+        rebuilt = await repo.native_queue("main")
+        assert [[p.number for p in c.members] for c in rebuilt.candidates.values()] == [[1], [1, 2]]
 
 
 async def test_squash_proofs_are_reused_only_by_the_same_credential() -> None:
@@ -926,7 +1017,11 @@ async def test_squash_proofs_are_reused_only_by_the_same_credential() -> None:
         seen.append(request.headers["Authorization"])
         if request.url.path == "/graphql":
             names = json.loads(request.content)["variables"]
-            trees = {f"t{n[1:]}": None for n in names if n.startswith("e")}
+            trees = {
+                f"t{n[1:]}": {"__typename": "Tree", "entries": []}
+                for n in names
+                if n.startswith("e")
+            }
             return httpx2.Response(200, json={"data": {"repository": trees}})
         return httpx2.Response(200, json={"merge_base_commit": {"sha": "f" * 40}, "files": []})
 
@@ -979,7 +1074,11 @@ async def test_only_lease_holder_warms_proofs_and_reconciles_a_fresh_snapshot(
                     if warmup_fails:
                         return httpx2.Response(200, json={"errors": [{"message": "unavailable"}]})
                 return snapshot
-            trees = {f"t{k[1:]}": None for k in data["variables"] if k.startswith("e")}
+            trees = {
+                f"t{k[1:]}": {"__typename": "Tree", "entries": []}
+                for k in data["variables"]
+                if k.startswith("e")
+            }
             return httpx2.Response(200, json={"data": {"repository": trees}})
         proof_reads += 1
         return httpx2.Response(200, json={"merge_base_commit": {"sha": "f" * 40}, "files": []})
@@ -1056,11 +1155,21 @@ async def test_native_queue_accepts_merge_and_squash_methods(method: str, accept
             await runtime._timeout(repo)
 
 
-async def test_merge_file_matches_git_and_refuses_conflicts() -> None:
+async def test_merge_file_matches_git_and_refuses_conflicts(monkeypatch) -> None:
     base = b"a\nb\nc\nd\ne\nf\n"
     ours, theirs = b"A\nb\nc\nd\ne\nf\n", b"a\nb\nc\nd\ne\nF\n"
 
     assert await merge_file(base, ours, theirs) == b"A\nb\nc\nd\ne\nF\n"
+    spawn, crashes = asyncio.create_subprocess_exec, iter([True])
+
+    async def crash_once(*args: str, **kwargs: object) -> asyncio.subprocess.Process:
+        if next(crashes, False):
+            return await spawn("sh", "-c", "kill -SEGV $$", **kwargs)
+        return await spawn(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", crash_once)
+    assert await merge_file(base, ours, theirs) == b"A\nb\nc\nd\ne\nF\n"
+    monkeypatch.undo()
     assert await merge_file(base, ours, b"X\nb\nc\nd\ne\nf\n") is None
     assert await merge_file(b"\0a", b"\0b", b"\0c") is None
     assert blob_oid(b"") == "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"

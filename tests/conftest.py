@@ -24,6 +24,7 @@ from openswe.dashboard import authentication, langsmith_api_keys, langsmith_logi
 from openswe.dashboard.langsmith_login import LangSmithAccessToken, LangSmithLogin
 from openswe.dashboard.principal import DashboardPrincipal
 from openswe.github.changed_files import CHANGED_FILES
+from openswe.github.http import KEPT_SQUASH_OBJECTS
 from openswe.sandboxes.state import SANDBOX_BACKENDS, SANDBOX_CONNECTIONS
 from openswe.slack.allowed_bots import AllowedSlackBot
 from openswe.threads import access, diffs, handlers, index, listing, proxy, runs, summary
@@ -599,6 +600,7 @@ async def _reset_ttl_cache(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Non
         # The SDK caches what it reads of LANGSMITH_TRACING, which tests set.
         langsmith_utils.get_env_var.cache_clear()
         await CHANGED_FILES.clear()
+        KEPT_SQUASH_OBJECTS.clear()
         langsmith_api_keys.LANGSMITH_API_KEYS.clear()
         authentication.LANGSMITH_REQUEST_IDENTITIES.clear()
         langsmith_login.LANGSMITH_USER_GROUPS.clear()

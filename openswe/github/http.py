@@ -31,6 +31,7 @@ import re
 import time
 import zipfile
 import zlib
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -39,6 +40,7 @@ from functools import partial
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 from urllib.parse import quote, unquote, urlparse
+from weakref import WeakKeyDictionary
 
 import httpx2
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
@@ -89,6 +91,9 @@ _SQUASH_MERGED_PATHS = 50
 _SQUASH_BLOB_BYTES = 5 * 1024 * 1024
 _REGULAR_FILE_MODES = frozenset({0o100644, 0o100755})
 _SQUASH_PROOFS_KEPT_FOR = timedelta(hours=24)
+_SQUASH_LISTINGS_KEPT = 4096
+_SQUASH_BLOBS_KEPT_BYTES = 64 * 1024 * 1024
+_FULL_SHA = re.compile(r"[0-9a-f]{40}")
 # Readiness, the review page and baby-sit each poll the same heads' CI over REST, which
 # for a commit with ~200 check runs is several full pages that change on every check
 # update, so ETags rarely save them. One read serves every poller and replica this long.
@@ -613,12 +618,14 @@ class GitHubClient:
 
     @asynccontextmanager
     async def fork(self) -> AsyncIterator[Self]:
-        """Own an independent HTTP lifetime with the same credentials and metering."""
-        async with github_client(
-            headers=dict(self.http.headers), timeout=self.http.timeout
-        ) as http:
-            http.event_hooks = self.http.event_hooks
-            yield type(self)(http, login=self.login, installation_id=self.installation_id)
+        """Borrow the transport with independent client state and the same credentials."""
+        http = httpx2.AsyncClient(
+            headers=dict(self.http.headers),
+            timeout=self.http.timeout,
+            transport=self.http._transport,  # noqa: SLF001
+        )
+        http.event_hooks = self.http.event_hooks
+        yield type(self)(http, login=self.login, installation_id=self.installation_id)
 
     @classmethod
     @asynccontextmanager
@@ -1100,6 +1107,55 @@ class KeptCommitCI:
                 await cache_set(self.key, base64.b64encode(packed).decode(), _COMMIT_CI_KEPT_FOR)
         except Exception:
             logger.warning("Commit CI cache write failed", exc_info=True)
+
+
+_RUNNING_SQUASH_PROOFS: WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[str, asyncio.Task[bool | None]]
+] = WeakKeyDictionary()
+
+
+class _KeptSquashObjects:
+    """Recently read tree listings and blobs, by commit and object ID, which never change.
+
+    Keys start with the credential that read them, like ``KeptSquashProof``.
+    """
+
+    def __init__(self) -> None:
+        self.listings: OrderedDict[tuple[str, ...], dict[str, tuple[str, int]]] = OrderedDict()
+        self.blobs: OrderedDict[tuple[str, ...], bytes] = OrderedDict()
+        self.blob_bytes = 0
+
+    def listing(self, key: tuple[str, ...]) -> dict[str, tuple[str, int]] | None:
+        if (listing := self.listings.get(key)) is not None:
+            self.listings.move_to_end(key)
+        return listing
+
+    def keep_listing(self, key: tuple[str, ...], listing: dict[str, tuple[str, int]]) -> None:
+        self.listings[key] = listing
+        self.listings.move_to_end(key)
+        while len(self.listings) > _SQUASH_LISTINGS_KEPT:
+            self.listings.popitem(last=False)
+
+    def blob(self, key: tuple[str, ...]) -> bytes | None:
+        if (data := self.blobs.get(key)) is not None:
+            self.blobs.move_to_end(key)
+        return data
+
+    def keep_blob(self, key: tuple[str, ...], data: bytes) -> None:
+        if key in self.blobs:
+            return
+        self.blobs[key] = data
+        self.blob_bytes += len(data)
+        while self.blob_bytes > _SQUASH_BLOBS_KEPT_BYTES:
+            self.blob_bytes -= len(self.blobs.popitem(last=False)[1])
+
+    def clear(self) -> None:
+        self.listings.clear()
+        self.blobs.clear()
+        self.blob_bytes = 0
+
+
+KEPT_SQUASH_OBJECTS = _KeptSquashObjects()
 
 
 # Aliased ``pullRequest`` fields per query, well under GitHub's node limits.
@@ -1651,7 +1707,7 @@ class RepoClient:
         timeout: float | None,
         prefix: int | None,
     ) -> NativeQueueSnapshot:
-        """Check every single-parent entry's squash; unproven entries end the candidates."""
+        """Check single-parent entries without cancelling started proofs at the snapshot deadline."""
         if snapshot.queue is None:
             return snapshot
         repository = snapshot.repository.lower()
@@ -1684,22 +1740,12 @@ class RepoClient:
                 prior_heads.add((pull.head_branch, pull.head_sha))
         if not squashes:
             return snapshot
-        semaphore = asyncio.Semaphore(_PAGE_CONCURRENCY)
 
         async def prove(entry: NativeEntry, base: str | None) -> bool | None:
             assert entry.head_sha is not None
-            async with semaphore:
-                try:
-                    return await self.squash_includes(
-                        entry.head_sha,
-                        entry.parents[0]["oid"],
-                        entry.pull.head_sha,
-                        stack_base=base,
-                    )
-                except Exception:
-                    # Unknown is unproven for this snapshot only; the next one asks again.
-                    logger.warning("Squash proof for %s failed", entry.head_sha, exc_info=True)
-                    return None
+            return await self._await_squash_proof(
+                entry.head_sha, entry.parents[0]["oid"], entry.pull.head_sha, base
+            )
 
         with MeteredTransport.attributed():
             tasks = {asyncio.create_task(prove(entry, base)): entry.id for entry, base in squashes}
@@ -1732,6 +1778,35 @@ class RepoClient:
                 )
             }
         )
+
+    async def _await_squash_proof(
+        self, commit: str, parent: str, head: str, stack_base: str | None
+    ) -> bool | None:
+        """Join a proof or wait for capacity before starting one across snapshots."""
+        kept = KeptSquashProof(
+            self.github.credential, self.full_name.lower(), commit, parent, head, stack_base
+        )
+        tasks = _RUNNING_SQUASH_PROOFS.setdefault(asyncio.get_running_loop(), {})
+        if kept.key not in tasks and len(tasks) >= _PAGE_CONCURRENCY:
+            if (cached := await kept.read()) is not None:
+                return cached
+        while kept.key not in tasks and len(tasks) >= _PAGE_CONCURRENCY:
+            await asyncio.wait(tuple(tasks.values()), return_when=asyncio.FIRST_COMPLETED)
+        if (running := tasks.get(kept.key)) is None:
+
+            async def prove() -> bool | None:
+                try:
+                    async with self.github.fork() as github:
+                        return await github.repo(self.owner, self.name).squash_includes(
+                            commit, parent, head, stack_base=stack_base
+                        )
+                except Exception:
+                    logger.warning("Squash proof for %s failed", commit, exc_info=True)
+                    return None
+
+            running = tasks[kept.key] = asyncio.create_task(prove())
+            running.add_done_callback(lambda _: tasks.pop(kept.key))
+        return await asyncio.shield(running)
 
     async def squash_includes(
         self, commit: str, parent: str, head: str, *, stack_base: str | None = None
@@ -1773,37 +1848,38 @@ class RepoClient:
         """``commit``'s tree is ``head`` merged into ``parent`` from ``base``, entry by entry.
 
         Entries come from directory listings, which name submodule commits and file modes;
-        only directories both sides changed differently are listed further down, and a
-        directory a revision lacks lists as empty, since Git tracks no empty directories.
+        only directories both sides changed differently are listed further down. A subtree
+        is empty only when the parent listing shows it is absent.
         """
         revisions = (base, parent, commit, head)
-        directories, listed = [""], 0
+        directories, listed = {"": revisions}, 0
         merges: list[tuple[tuple[str, int], ...]] = []
         while directories:
             listed += len(directories)
             if listed > _SQUASH_DIRECTORIES:
                 return False
             listings = await self._tree_listings(
-                [(revision, directory) for directory in directories for revision in revisions]
+                [(revision, path) for path, present in directories.items() for revision in present]
             )
-            deeper = []
+            deeper: dict[str, tuple[str, ...]] = {}
             for directory in directories:
-                trees = [listings[(revision, directory)] for revision in revisions]
+                trees = [listings.get((revision, directory), {}) for revision in revisions]
                 for name in sorted(set().union(*trees)):
-                    base_entry, parent_entry, commit_entry, head_entry = (
-                        tree.get(name) for tree in trees
-                    )
+                    entries = tuple(tree.get(name) for tree in trees)
+                    base_entry, parent_entry, commit_entry, head_entry = entries
                     if base_entry == parent_entry or parent_entry == head_entry:
                         if commit_entry != head_entry:
                             return False
                     elif base_entry == head_entry:
                         if commit_entry != parent_entry:
                             return False
-                    elif all(
-                        entry is None or entry[1] == _TREE_MODE
-                        for entry in (base_entry, parent_entry, head_entry, commit_entry)
-                    ):
-                        deeper.append(f"{directory}/{name}" if directory else name)
+                    elif all(entry is None or entry[1] == _TREE_MODE for entry in entries):
+                        path = f"{directory}/{name}" if directory else name
+                        deeper[path] = tuple(
+                            revision
+                            for revision, entry in zip(revisions, entries, strict=True)
+                            if entry is not None
+                        )
                     elif (
                         base_entry is None
                         or parent_entry is None
@@ -1822,9 +1898,12 @@ class RepoClient:
             directories = deeper
         for base_entry, parent_entry, head_entry, commit_entry in merges:
             with MeteredTransport.attributed():
-                base_blob, parent_blob, head_blob = await asyncio.gather(
-                    *(self._blob(entry[0]) for entry in (base_entry, parent_entry, head_entry))
-                )
+                async with asyncio.TaskGroup() as group:
+                    inputs = [
+                        group.create_task(self._blob(entry[0]))
+                        for entry in (base_entry, parent_entry, head_entry)
+                    ]
+            base_blob, parent_blob, head_blob = (task.result() for task in inputs)
             if base_blob is None or parent_blob is None or head_blob is None:
                 return False
             merged = await merge_file(base_blob, parent_blob, head_blob)
@@ -1835,8 +1914,17 @@ class RepoClient:
     async def _tree_listings(
         self, requests: list[tuple[str, str]]
     ) -> dict[tuple[str, str], dict[str, tuple[str, int]]]:
-        """Each ``(revision, directory)``'s entries, in batched GraphQL queries."""
+        """Each ``(revision, directory)``'s entries, in batched GraphQL queries; a full
+        commit SHA's listings are kept, since they never change."""
         listings: dict[tuple[str, str], dict[str, tuple[str, int]]] = {}
+        scope = (self.github.credential, self.full_name.lower())
+        missing = []
+        for request in requests:
+            if (kept := KEPT_SQUASH_OBJECTS.listing((*scope, *request))) is not None:
+                listings[request] = kept
+            else:
+                missing.append(request)
+        requests = missing
         for start in range(0, len(requests), _SQUASH_TREES_PER_QUERY):
             chunk = requests[start : start + _SQUASH_TREES_PER_QUERY]
             query = (
@@ -1863,10 +1951,15 @@ class RepoClient:
                 if f"t{i}" not in repository:
                     raise ValueError("GitHub left a squash proof tree unanswered")
                 listings[request] = self._tree_entries(repository[f"t{i}"])
+                if _FULL_SHA.fullmatch(request[0]):
+                    KEPT_SQUASH_OBJECTS.keep_listing((*scope, *request), listings[request])
         return listings
 
     async def _blob(self, oid: str) -> bytes | None:
         """Blob ``oid``'s bytes, checked against its object ID; None when it is too large."""
+        key = (self.github.credential, self.full_name.lower(), oid)
+        if (kept := KEPT_SQUASH_OBJECTS.blob(key)) is not None:
+            return kept
         response = await self.github.request(
             "GET",
             f"repos/{self.full_name}/git/blobs/{self.inside(oid)}",
@@ -1877,17 +1970,14 @@ class RepoClient:
             return None
         if blob_oid(data) != oid:
             raise ValueError("GitHub answered a squash proof blob with other content")
+        KEPT_SQUASH_OBJECTS.keep_blob(key, data)
         return data
 
     @staticmethod
     def _tree_entries(tree: object) -> dict[str, tuple[str, int]]:
-        """A directory's entries by name; no directory, or a file in its place, has none."""
-        if tree is None:
-            return {}
-        if not isinstance(tree, Mapping) or not isinstance(tree.get("__typename"), str):
-            raise ValueError("GitHub answered a squash proof tree in an unexpected shape")
-        if tree["__typename"] != "Tree":
-            return {}
+        """Parse a tree listing; an unavailable tree cannot disprove a squash."""
+        if not isinstance(tree, Mapping) or tree.get("__typename") != "Tree":
+            raise ValueError("GitHub did not return an expected squash proof tree")
         entries = tree.get("entries")
         if not isinstance(entries, list):
             raise ValueError("GitHub answered a squash proof tree without its entries")

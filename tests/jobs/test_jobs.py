@@ -507,20 +507,24 @@ async def test_renewal_failures_retry_only_while_the_confirmed_lease_is_safe(
     from openswe.jobs import worker as worker_module
 
     monkeypatch.setattr(worker_module, "_HEARTBEAT_SECONDS", 0.01)
-    monkeypatch.setattr(worker_module, "_RENEW_TIMEOUT_SECONDS", 0.01)
+    renew_timeout = worker_module._RENEW_TIMEOUT_SECONDS
     started, failed, renewed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    lease_loss_reconfirmed = asyncio.Event()
     stopped: list[bool] = []
     finished: list[bool] = []
     hold = Job.hold
 
     async def failing_hold(job: Job) -> Hold:
         if started.is_set():
-            if not recover or not failed.is_set():
+            if failed.is_set() and not recover:
+                lease_loss_reconfirmed.set()
+                return Hold.LOST
+            if not failed.is_set():
                 failed.set()
                 if not recover:
                     job.locked_until = datetime.now(UTC)
                 if hang:
-                    monkeypatch.setattr(worker_module, "_RENEW_TIMEOUT_SECONDS", 1.0)
+                    monkeypatch.setattr(worker_module, "_RENEW_TIMEOUT_SECONDS", renew_timeout)
                     await asyncio.Event().wait()
                 raise OSError("database unavailable")
             result = await hold(job)
@@ -533,11 +537,15 @@ async def test_renewal_failures_retry_only_while_the_confirmed_lease_is_safe(
 
     @worker.register("probe")
     async def probe(job: Job) -> None:
+        if hang:
+            monkeypatch.setattr(worker_module, "_RENEW_TIMEOUT_SECONDS", 0.01)
         started.set()
         try:
             await renewed.wait()
             finished.append(True)
         finally:
+            if hang and not recover:
+                await lease_loss_reconfirmed.wait()
             assert await queue.claim_due(1) == []
             stopped.append(True)
 
