@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from functools import partial
 from typing import Final, cast
 
@@ -233,10 +233,16 @@ class RunSkillsMiddleware(SkillsMiddleware):
     name = "SkillsMiddleware"
     trace_policy = MIDDLEWARE_TRACE_POLICY
 
-    def __init__(self, files: BackendProtocol, *, thread_prompt: bool = False) -> None:
+    def __init__(
+        self,
+        files: BackendProtocol,
+        *,
+        sources: Sequence[str] = SKILL_ROUTES,
+        thread_prompt: bool = False,
+    ) -> None:
         self._files = files
         self._thread_prompt = ThreadPromptMiddleware() if thread_prompt else None
-        super().__init__(backend=files, sources=list(SKILL_ROUTES), system_prompt=prompt("skills"))
+        super().__init__(backend=files, sources=list(sources), system_prompt=prompt("skills"))
 
     def format_skills_locations(self) -> str:
         sources = ", ".join(f"`{source}`" for source in reversed(self.sources))

@@ -1,4 +1,4 @@
-.PHONY: all format format-check lint typecheck mda-typecheck mda-test test tests prompt-budget integration_tests help run dev dev-mda mda-cli mda-cli-install dev-ui postgres migration tunnel web build-dashboard desktop install-desktop install-checkout swagger cli hooks
+.PHONY: all format format-check lint typecheck mda-typecheck mda-test robin-slack-test test tests prompt-budget integration_tests help run dev dev-mda mda-cli mda-cli-install dev-ui postgres migration tunnel web build-dashboard desktop install-desktop install-checkout swagger cli hooks
 
 # Default target executed when no arguments are given to make.
 all: help
@@ -143,11 +143,12 @@ integration_tests:
 
 PYTHON_FILES=.
 
-# Both locks record ../sdks/managed-deepagents's pyproject.toml, dependency groups included,
+# These locks record ../sdks/managed-deepagents's pyproject.toml, dependency groups included,
 # so an edit there fails this until they are relocked (CI runs it on SDK changes too).
 lint:
 	uv lock --check
 	uv lock --project mda --check
+	uv lock --project templates/robin-slack --check
 	uv run ruff check $(PYTHON_FILES)
 	uv run ruff format $(PYTHON_FILES) --diff
 
@@ -169,6 +170,10 @@ mda-typecheck:
 
 mda-test:
 	cd mda && uv run --locked --group test pytest $(PYTEST_ARGS)
+
+# templates/robin-slack plays mda/'s graph from its own project, with no Robin backend.
+robin-slack-test:
+	cd templates/robin-slack && uv run --locked --group test pytest $(PYTEST_ARGS)
 
 ######################
 # HELP

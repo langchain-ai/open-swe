@@ -20,11 +20,12 @@ import logging
 import os
 import socket
 import time
+import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Final, cast
+from typing import ClassVar, Final, Protocol, cast
 from weakref import WeakKeyDictionary
 
 import httpx2
@@ -354,6 +355,11 @@ class Run:
         # The run's invocation, which its usage counts its replies by; a worker learns
         # its own when it adopts a run token.
         self.invocation_id = context.invocation_id
+        if OpenSweBackend.in_process() is not None:
+            # No backend dispatched the run: what its caller sent cannot change its plan,
+            # and each run is an invocation of its own.
+            self._carried = self._token = self._worker_grant = None
+            self.invocation_id = str(uuid.uuid7())
         self._planned: Catalog | None = None
         # The worker's own catalog, once it adopted a run token.
         self.adopted: Catalog | None = None
@@ -423,7 +429,7 @@ class Run:
 
     @property
     def has_run(self) -> bool:
-        return self.bearer is not None
+        return self.bearer is not None or OpenSweBackend.in_process() is not None
 
     @property
     def awaiting_adoption(self) -> bool:
@@ -485,6 +491,8 @@ class Run:
         if self._planned is None:
             if self._carried is not None:
                 self._planned = self._kind.applied(Catalog.model_validate(self._carried))
+            elif (in_process := OpenSweBackend.in_process()) is not None:
+                self._planned = self._kind.applied(in_process.catalog(self.graph))
             elif self.has_run:
                 raise BackendCallError("The run started without its catalog")
             else:
@@ -578,9 +586,11 @@ class Run:
 def current_run() -> Run:
     """The run in progress, which every call the graph makes acts as."""
     context = getattr(get_runtime(), "context", None)
-    if not isinstance(context, RunContext):
-        raise BackendCallError("This run carries no Robin run context; start it through Robin")
-    return context.run()
+    if isinstance(context, RunContext):
+        return context.run()
+    if (in_process := OpenSweBackend.in_process()) is not None:
+        return in_process.run_context().run()
+    raise BackendCallError("This run carries no Robin run context; start it through Robin")
 
 
 class RunLocal[T]:
@@ -633,12 +643,47 @@ class RunContext(BaseModel):
         return self._run
 
 
+class InProcessBackend(Protocol):
+    """The backend's calls answered in this deployment's own process, for a deployment with
+    no Robin backend: it plans every run, which carries no token, and answers its calls."""
+
+    def catalog(self, graph: Graph) -> Catalog:
+        """What a run of ``graph`` may do."""
+        ...
+
+    def run_context(self) -> RunContext:
+        """The run context of a run that arrived without one."""
+        ...
+
+    async def post(
+        self,
+        path: str,
+        body: dict[str, JsonValue],
+        *,
+        timeout: float,
+        delivery: Delivery,
+        headers: Mapping[str, str] | None = None,
+    ) -> JsonValue: ...
+
+
 class OpenSweBackend:
     """The Open SWE backend, called as one run: ``run``, or else the run in progress."""
 
+    # What a deployment with no Robin backend serves instead; Robin's own never has one.
+    _in_process: ClassVar[InProcessBackend | None] = None
+
+    @classmethod
+    def serve_in_process(cls, backend: InProcessBackend) -> None:
+        """Answer every run's calls with ``backend``, in this process, from now on."""
+        cls._in_process = backend
+
+    @classmethod
+    def in_process(cls) -> InProcessBackend | None:
+        return cls._in_process
+
     def __init__(self, run: Run | None = None) -> None:
         base = os.environ.get(BACKEND_URL_ENV, "").strip().rstrip("/")
-        if not base:
+        if not base and self._in_process is None:
             raise BackendCallError(f"{BACKEND_URL_ENV} is not configured")
         self._base = base
         self._run = run
@@ -687,6 +732,10 @@ class OpenSweBackend:
         ``headers`` is the trace position to nest the call's spans under, by default
         the running call's span.
         """
+        if (in_process := self._in_process) is not None:
+            return await in_process.post(
+                path, body, timeout=timeout, delivery=delivery, headers=headers
+            )
         return await self._post(path, body, seconds=timeout, delivery=delivery, trace=headers)
 
     async def _post(

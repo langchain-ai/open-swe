@@ -48,6 +48,19 @@ langchain-quickjs = { path = "../vendor/langchain-quickjs", editable = true }
 # Shared with the backend; `mda build` bundles it as a local package.
 open-swe-runtime-api = { path = "../packages/runtime-api", editable = true }
 
+# What another deployment root installs to play Robin's graph (rt.graph), such as
+# templates/robin-slack: the runtime, its memory layers and the prompts it renders, beside it as here.
+# This deployment's build installs none of it and runs it from its own root.
+[tool.setuptools]
+py-modules = ["memory"]
+
+[tool.setuptools.packages.find]
+include = ["rt*", "prompts*"]
+namespaces = true
+
+[tool.setuptools.package-data]
+"*" = ["*.jinja"]
+
 # Its own type-check root: checked against this project's environment alone, an
 # import of the backend (`openswe`) or a database driver fails to resolve.
 [tool.ty.src]
