@@ -25,7 +25,7 @@ from openswe.human_review.standard import Origin, RequestResult
 from openswe.review.assessment_feedback import PublishedAssessment
 from openswe.slack.channels import ChannelLookupUnavailable, SlackChannel
 from openswe.slack.client import GitHubPrRef
-from openswe.slack.diff_image import SlackDiffImage
+from openswe.slack.diff_image import HostedDiff, SlackDiffImage
 from openswe.slack.http import SlackRequestError
 from openswe.users import User
 from openswe.users.models import UserIdentity
@@ -100,7 +100,9 @@ async def test_nomination_keeps_card_posted_by_concurrent_settlement(
         SlackDiffImage,
         "upload",
         AsyncMock(
-            side_effect=lambda tags: "F-kept" if "human_review.request_id" in tags else "F-unused"
+            side_effect=lambda tags: HostedDiff(
+                "F-kept" if "human_review.request_id" in tags else "F-unused", ready=True
+            )
         ),
     )
     delete_unused = AsyncMock()
@@ -165,9 +167,9 @@ async def test_nomination_keeps_card_posted_by_concurrent_settlement(
 async def test_dashboard_selects_review_workflow(
     case: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    uploads: list[asyncio.Future[str | None]] = []
+    uploads: list[asyncio.Future[HostedDiff | None]] = []
 
-    def hosting(_: SlackDiffImage, tags: dict[str, object]) -> asyncio.Future[str | None]:
+    def hosting(_: SlackDiffImage, tags: dict[str, object]) -> asyncio.Future[HostedDiff | None]:
         """A diff image upload that is still running."""
         uploads.append(asyncio.get_running_loop().create_future())
         return uploads[-1]

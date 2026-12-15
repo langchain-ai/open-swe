@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from dataclasses import dataclass
+from typing import Final
 
 from openswe.expedited_review.diff_image import render_diff_png
 from openswe.expedited_review.eligibility import ChangedFile
@@ -11,6 +12,18 @@ from openswe.slack.http import SLACK_REQUEST_ERRORS, SlackClient, slack_error
 from openswe.utils.startup_trace import apm_span
 
 logger = logging.getLogger(__name__)
+
+# How long a card waits for Slack to process its image before posting without it;
+# a later job adds an image that takes longer.
+_READY_GRACE: Final = 2.0
+
+
+@dataclass(frozen=True)
+class HostedDiff:
+    """An uploaded diff image; a block may cite it only once Slack has processed it."""
+
+    file_id: str
+    ready: bool
 
 
 @dataclass
@@ -32,8 +45,8 @@ class SlackDiffImage:
                     extra={"slack_error": error, "slack_file_id": file_id},
                 )
 
-    async def upload(self, tags: dict[str, object]) -> str | None:
-        """Return a ready Slack file id, or let the caller fall back to text."""
+    async def upload(self, tags: dict[str, object]) -> HostedDiff | None:
+        """Host the image, or return ``None`` to let the caller fall back to text."""
         if not self.files:
             return None
         try:
@@ -44,13 +57,8 @@ class SlackDiffImage:
                     None, None, self.filename, png, title="Diff"
                 )
             with apm_span("slack.diff_image.processing", tags):
-                ready = await wait_for_slack_file(file_id)
-            if ready:
-                return file_id
-            logger.warning(
-                "Slack did not finish processing the diff image",
-                extra={"slack_file_id": file_id},
-            )
+                ready = await wait_for_slack_file(file_id, timeout=_READY_GRACE)
         except Exception:
             logger.warning("Could not render or upload a Slack diff image", exc_info=True)
-        return None
+            return None
+        return HostedDiff(file_id, ready)

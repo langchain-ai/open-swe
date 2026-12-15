@@ -37,7 +37,7 @@ from openswe.github.repo_files import RepoSettings
 from openswe.github.repositories import Repository
 from openswe.human_review import card as standard_card
 from openswe.human_review.coverage import Coverage
-from openswe.human_review.deadlines import PUBLISH_STEP, schedule
+from openswe.human_review.deadlines import DIFF_IMAGE_STEP, PUBLISH_STEP, schedule
 from openswe.human_review.people import Outcome
 from openswe.human_review.requests import (
     ChannelChoice,
@@ -67,8 +67,9 @@ from openswe.slack.client import (
     post_slack_thread_reply_with_ts,
     remove_slack_reaction,
     update_slack_message,
+    wait_for_slack_file,
 )
-from openswe.slack.diff_image import SlackDiffImage
+from openswe.slack.diff_image import HostedDiff, SlackDiffImage
 from openswe.slack.dm import note_for_concierge, send_dm, send_dm_with_location
 from openswe.slack.http import SlackRequestError
 from openswe.threads.pr_fixes import dispatch_pull_request_prompt
@@ -90,6 +91,8 @@ _AGENT_WAKE_CONTEXT: InputMessageContext = {
     "kind": "system",
 }
 _PUBLISH_RETRY = timedelta(minutes=1)
+# Slack usually finishes a slow image within seconds; the job queue's backoff covers longer.
+_DIFF_IMAGE_CHECK = timedelta(seconds=10)
 
 
 @dataclass
@@ -119,31 +122,95 @@ class ReviewCard:
             )
             return None
 
-    async def _diff_image_id(
-        self, files: list[ChangedFile], hosting: asyncio.Future[str | None] | None = None
-    ) -> str | None:
-        """A hosted-but-unposted PNG of the diff, which the card renders inline; ``hosting``
-        is that PNG's upload, if the caller already started it."""
-        request = self.request
-        shown = ExpeditedDiff(files, request.excluded_hunks).shown
+    def _diff_image_key(self, shown: list[ChangedFile]) -> list[str]:
+        """What a hosted diff image depicts: the head and the diff the card draws."""
         fingerprint = hashlib.sha256(
             "\0".join(file.model_dump_json() for file in shown).encode()
         ).hexdigest()
-        image_key = [request.head_sha, fingerprint, request.slack_diff_file_id]
-        if request.slack_diff_file_id and request.run_config.get("slack_diff_image") == image_key:
-            if hosting is not None:
-                hosting.cancel()
-            return request.slack_diff_file_id
-        file_id = await (
+        return [self.request.head_sha, fingerprint]
+
+    async def _diff_image_id(
+        self, files: list[ChangedFile], hosting: asyncio.Future[HostedDiff | None] | None = None
+    ) -> str | None:
+        """The PNG of the diff the card renders inline, once Slack can show it; ``hosting``
+        is that PNG's upload, if the caller already started it.
+
+        An upload Slack is still processing stays recorded, so a later render or
+        ``attach_diff_image`` shows it instead of uploading another.
+        """
+        request = self.request
+        shown = ExpeditedDiff(files, request.excluded_hunks).shown
+        key = self._diff_image_key(shown)
+        recorded = request.run_config.get("slack_diff_image")
+        if isinstance(recorded, list) and recorded[:2] == key and recorded[2:]:
+            file_id = recorded[2]
+            if isinstance(file_id, str) and file_id:
+                if hosting is not None:
+                    hosting.cancel()
+                if file_id == request.slack_diff_file_id or await wait_for_slack_file(
+                    file_id, timeout=0
+                ):
+                    return file_id
+                return None
+        hosted = await (
             hosting
             if hosting is not None
             else SlackDiffImage(shown, f"diff-{request.head_sha[:12]}.png").upload(self._span_tags)
         )
         request.run_config = {
             **request.run_config,
-            "slack_diff_image": [request.head_sha, fingerprint, file_id or ""],
+            "slack_diff_image": [*key, hosted.file_id if hosted else ""],
         }
-        return file_id
+        return hosted.file_id if hosted and hosted.ready else None
+
+    async def _defer_diff_image(self) -> None:
+        """Have a job add the diff image once Slack finishes processing it."""
+        if self.request.pending_diff_file_id:
+            logger.info(
+                "Posted an expedited card before Slack processed its diff image",
+                extra={
+                    "request_id": str(self.request.id),
+                    "slack_file_id": self.request.pending_diff_file_id,
+                },
+            )
+            await schedule(self.request, DIFF_IMAGE_STEP, _DIFF_IMAGE_CHECK)
+
+    async def attach_diff_image(self) -> bool:
+        """Show a diff image Slack processed after the card went up; ``False`` while it can't yet."""
+        file_id = self.request.pending_diff_file_id
+        if not file_id:
+            return True
+        if not await wait_for_slack_file(file_id, timeout=0):
+            return False
+        files = await self._files()
+        if files is None:
+            return False
+        async with HumanReviewRequest.locked(self.request.id) as (_, row):
+            if row is None or row.pending_diff_file_id != file_id:
+                return True
+            self.request = row
+            shown = ExpeditedDiff(files, row.excluded_hunks).shown
+            if row.run_config.get("slack_diff_image") != [*self._diff_image_key(shown), file_id]:
+                # The diff changed since; the card's next render hosts a new image.
+                return True
+            row.slack_diff_file_id = file_id
+        await self.refresh()
+        request = self.request
+        if request.awaiting_ready and request.slack_dm_channel_id and request.slack_dm_message_ts:
+            text, blocks = await self._readiness_prompt(files)
+            try:
+                await update_slack_message(
+                    request.slack_dm_channel_id,
+                    request.slack_dm_message_ts,
+                    text,
+                    blocks=block_payload(blocks),
+                )
+            except SlackRequestError as exc:
+                logger.warning(
+                    "Could not add the diff image to the author's confirmation DM",
+                    extra={"request_id": str(request.id), "slack_error": exc.code},
+                )
+        return True
 
     async def _warn_target(self, card: tuple[str, list[Block]]) -> tuple[str, list[Block]]:
         pr = self.request.pull_request
@@ -164,7 +231,7 @@ class ReviewCard:
         *,
         title: str,
         files: list[ChangedFile],
-        diff_image: asyncio.Future[str | None] | None = None,
+        diff_image: asyncio.Future[HostedDiff | None] | None = None,
     ) -> str:
         """Post an expedited card and return its timestamp; ``diff_image`` is its diff
         image's upload, if the caller started it early."""
@@ -173,8 +240,8 @@ class ReviewCard:
             raise SlackRequestError("draft card is author-only")
         if not approval.slack_channel_id:
             raise SlackRequestError("no Slack channel")
-        # Hosting the diff image takes seconds (render, upload, then Slack's processing),
-        # so the card's other lookups run meanwhile.
+        # Hosting the diff image takes seconds (render, upload, then a short wait for
+        # Slack's processing), so the card's other lookups run meanwhile.
         diff_image_id, choices, (warning, prefix) = await asyncio.gather(
             self._diff_image_id(files, diff_image),
             self._initial_channel_choices(),
@@ -214,7 +281,7 @@ class ReviewCard:
         *,
         title: str,
         files: list[ChangedFile],
-        diff_image: asyncio.Future[str | None] | None = None,
+        diff_image: asyncio.Future[HostedDiff | None] | None = None,
         configured_channel: str | None = None,
     ) -> bool:
         """Post and record the card once across nomination and recovery."""
@@ -234,6 +301,7 @@ class ReviewCard:
             row.slack_message_ts = await self.post_expedited(
                 title=title, files=files, diff_image=diff_image
             )
+        await self._defer_diff_image()
         return True
 
     @property
@@ -269,28 +337,35 @@ class ReviewCard:
             return "Could not read the diff for the author-only card; try again."
         approval.slack_diff_file_id = await self._diff_image_id(files) or ""
         await approval.save()
-        warning, prefix = await self._warn_target(("", []))
-        origin = approval.dm_origin
-        footer = await origin_footer(approval.thread_id, origin.location if origin else None)
-        text, blocks = expedited_card.readiness_prompt(
-            approval,
-            title=pr.title,
-            author=await approval.author_mention(),
-            files=files,
-            diff_image_id=approval.slack_diff_file_id or None,
-            max_blocks=MESSAGE_MAX_BLOCKS - len(prefix) - len(footer),
-        )
+        text, blocks = await self._readiness_prompt(files)
         dm_location = await send_dm_with_location(
             author.slack_user_id,
-            text + warning,
-            blocks=block_payload([*prefix, *blocks, *footer]),
-            origin=origin,
+            text,
+            blocks=block_payload(blocks),
+            origin=approval.dm_origin,
         )
         if dm_location is None:
             return "Slack could not deliver the author-only confirmation; retry sending the prompt."
         approval.slack_dm_channel_id, approval.slack_dm_message_ts = dm_location
         await approval.save()
+        await self._defer_diff_image()
         return None
+
+    async def _readiness_prompt(self, files: list[ChangedFile]) -> tuple[str, list[Block]]:
+        """The author-only draft card's text and blocks."""
+        approval = self.request
+        warning, prefix = await self._warn_target(("", []))
+        origin = approval.dm_origin
+        footer = await origin_footer(approval.thread_id, origin.location if origin else None)
+        text, blocks = expedited_card.readiness_prompt(
+            approval,
+            title=approval.pull_request.title,
+            author=await approval.author_mention(),
+            files=files,
+            diff_image_id=approval.slack_diff_file_id or None,
+            max_blocks=MESSAGE_MAX_BLOCKS - len(prefix) - len(footer),
+        )
+        return text + warning, [*prefix, *blocks, *footer]
 
     async def mark_ready(self) -> bool:
         """Open a draft's card for approval now its PR is ready; ``False`` once the request closed."""

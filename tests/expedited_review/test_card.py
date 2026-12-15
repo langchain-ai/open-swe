@@ -16,6 +16,7 @@ from openswe.human_review.requests import HumanReviewParticipant, HumanReviewReq
 from openswe.slack import client as slack_client
 from openswe.slack.blocks import MESSAGE_MAX_BLOCKS, SECTION_TEXT_MAX_CHARS, block_payload, context
 from openswe.slack.cards import repost_thread_card
+from openswe.slack.diff_image import HostedDiff
 from openswe.users.models import User, UserIdentity
 
 
@@ -466,10 +467,10 @@ _DRAWN = [ChangedFile(filename="x.py", additions=1, patch="@@ -0,0 +1 @@\n+x = 1
 async def test_a_diff_image_upload_started_early_is_used_instead_of_a_new_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    upload = AsyncMock(return_value="F_LATE")
+    upload = AsyncMock(return_value=HostedDiff("F_LATE", ready=True))
     monkeypatch.setattr("openswe.human_review.lifecycle.SlackDiffImage.upload", upload)
     hosting = asyncio.get_running_loop().create_future()
-    hosting.set_result("F_EARLY")
+    hosting.set_result(HostedDiff("F_EARLY", ready=True))
     approval = HumanReviewRequest(pull_request_id=uuid4(), head_sha="abc123", kind="expedited")
 
     assert await ReviewCard(approval)._diff_image_id(_DRAWN, hosting) == "F_EARLY"
@@ -481,7 +482,8 @@ async def test_an_early_diff_image_upload_is_cancelled_when_the_card_has_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "openswe.human_review.lifecycle.SlackDiffImage.upload", AsyncMock(return_value="F_1")
+        "openswe.human_review.lifecycle.SlackDiffImage.upload",
+        AsyncMock(return_value=HostedDiff("F_1", ready=True)),
     )
     approval = HumanReviewRequest(pull_request_id=uuid4(), head_sha="abc123", kind="expedited")
     approval.slack_diff_file_id = await ReviewCard(approval)._diff_image_id(_DRAWN) or ""

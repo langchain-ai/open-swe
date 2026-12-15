@@ -18,12 +18,13 @@ from openswe.github import http as github_http
 from openswe.github.http import RepoClient
 from openswe.github.pull_request_status import PullRequestClient
 from openswe.human_review import lifecycle, standard
-from openswe.human_review.deadlines import BROADCAST_STEP, PUBLISH_STEP, schedule
+from openswe.human_review.deadlines import BROADCAST_STEP, DIFF_IMAGE_STEP, PUBLISH_STEP, schedule
 from openswe.human_review.lifecycle import ReviewCard
 from openswe.human_review.people import Outcome
 from openswe.human_review.requests import HumanReviewParticipant, HumanReviewRequest
 from openswe.jobs import queue
 from openswe.slack import cards
+from openswe.slack.diff_image import HostedDiff
 from openswe.slack.http import SlackRequestError
 from openswe.users import User
 from tests.expedited_review.conftest import OpenApproval
@@ -396,6 +397,40 @@ async def test_a_failed_card_publish_is_retried_by_its_deadline(
     assert (await _stored(approval)).run_config.get("author_dm_status")
 
 
+async def test_card_posts_before_slack_processes_its_diff_image_and_gains_it_later(
+    open_approval: OpenApproval, monkeypatch: pytest.MonkeyPatch, github_app: AsyncMock
+) -> None:
+    approval = await open_approval()
+    approval.slack_message_ts = ""
+    approval = await approval.save()
+    files = [ChangedFile(filename="agent/example.py", additions=1, patch="@@ -0,0 +1 @@\n+x")]
+    monkeypatch.setattr(ChangedFile, "of_pull", AsyncMock(return_value=files))
+    monkeypatch.setattr(lifecycle, "channel_choices", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        lifecycle.SlackDiffImage, "upload", AsyncMock(return_value=HostedDiff("F_SLOW", False))
+    )
+    processed = AsyncMock(side_effect=[False, True])
+    monkeypatch.setattr(lifecycle, "wait_for_slack_file", processed)
+    posted = AsyncMock(return_value="3.0")
+    monkeypatch.setattr(lifecycle, "post_slack_thread_reply_with_ts", posted)
+    updated = AsyncMock()
+    monkeypatch.setattr(lifecycle, "update_slack_message", updated)
+
+    await ReviewCard(approval).refresh()
+
+    assert (await _stored(approval)).slack_message_ts == "3.0"
+    assert "F_SLOW" not in str(posted.call_args) and "+x" in str(posted.call_args)
+    assert "F_SLOW" not in str(updated.await_args_list)
+    [job] = await queue.find({"request_id": str(approval.id), "step": DIFF_IMAGE_STEP})
+    assert job.payload == {"request_id": str(approval.id), "step": DIFF_IMAGE_STEP}
+    with pytest.raises(RuntimeError, match="not processed"):
+        await standard.run_deadline(str(approval.id), DIFF_IMAGE_STEP)
+    assert await standard.run_deadline(str(approval.id), DIFF_IMAGE_STEP) == {"status": "attached"}
+    assert (await _stored(approval)).slack_diff_file_id == "F_SLOW"
+    assert updated.await_args is not None and updated.await_args.args[1] == "3.0"
+    assert "F_SLOW" in str(updated.await_args)
+
+
 async def test_readiness_button_is_delivered_only_to_the_author(
     open_approval: OpenApproval, monkeypatch: pytest.MonkeyPatch, github_app: AsyncMock
 ) -> None:
@@ -487,8 +522,8 @@ async def test_draft_card_is_not_posted_until_ready(
     monkeypatch.setattr(ChangedFile, "of_pull", AsyncMock(return_value=files))
     uploaded = AsyncMock(
         side_effect=[
-            None if image_change == "failed-upload" else "F_INITIAL",
-            None if image_change == "failed-refresh" else "F_UPDATED",
+            None if image_change == "failed-upload" else HostedDiff("F_INITIAL", ready=True),
+            None if image_change == "failed-refresh" else HostedDiff("F_UPDATED", ready=True),
         ]
     )
     monkeypatch.setattr(lifecycle.SlackDiffImage, "upload", uploaded)

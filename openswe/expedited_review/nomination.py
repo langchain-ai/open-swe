@@ -40,7 +40,7 @@ from openswe.review.approvals import AUTO_APPROVE_RULES_DIR, ApprovalPolicy
 from openswe.review.assessment_feedback import PublishedAssessment
 from openswe.slack.channels import SlackChannel
 from openswe.slack.client import GitHubPrRef, delete_slack_message
-from openswe.slack.diff_image import SlackDiffImage
+from openswe.slack.diff_image import HostedDiff, SlackDiffImage
 from openswe.slack.http import SlackRequestError
 from openswe.users import User
 from openswe.utils.json_types import JsonObject
@@ -462,7 +462,7 @@ class ExpeditedReviewNomination:
             },
             requested_by_user_id=requester.id if requester is not None else None,
         )
-        diff_image: asyncio.Future[str | None] | None = None
+        diff_image: asyncio.Future[HostedDiff | None] | None = None
         card = ReviewCard(approval)
         try:
             if not payload.draft:
@@ -515,8 +515,8 @@ class ExpeditedReviewNomination:
                 diff_image.cancel()
             await self.rollback(card.request, displaced)
             raise
-        if not posted and diff_image is not None and (unused_file_id := diff_image.result()):
-            await SlackDiffImage.delete_unused(unused_file_id)
+        if not posted and diff_image is not None and (unused := diff_image.result()):
+            await SlackDiffImage.delete_unused(unused.file_id)
         if not approval.active or not approval.slack_message_ts:
             raise ExpeditedReviewInterrupted(
                 "The expedited review changed before its card was posted."

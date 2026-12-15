@@ -199,6 +199,14 @@ class HumanReviewRequest(Base):
         )
 
     @property
+    def pending_diff_file_id(self) -> str:
+        """The diff image uploaded for this card that Slack had not processed when it was drawn."""
+        image = self.run_config.get("slack_diff_image")
+        if isinstance(image, list) and len(image) == 3 and isinstance(image[2], str):
+            return image[2] if image[2] != self.slack_diff_file_id else ""
+        return ""
+
+    @property
     def has_card(self) -> bool:
         """Whether the Slack message is Open SWE's card rather than someone's own post."""
         return self.kind != "posted"

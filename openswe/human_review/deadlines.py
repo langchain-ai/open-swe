@@ -13,7 +13,9 @@ PUBLISH_STEP = "publish"
 # Copies a just-posted expedited card to its review channel and deletes the PR's older
 # cards, after the request that posted it has answered.
 BROADCAST_STEP = "broadcast"
-_KEYED_STEPS = frozenset({PUBLISH_STEP, BROADCAST_STEP})
+# Adds a diff image Slack was still processing when the expedited card went up.
+DIFF_IMAGE_STEP = "diff_image"
+_KEYED_STEPS = frozenset({PUBLISH_STEP, BROADCAST_STEP, DIFF_IMAGE_STEP})
 
 
 async def schedule(request: HumanReviewRequest, step: str, after: timedelta) -> bool:
