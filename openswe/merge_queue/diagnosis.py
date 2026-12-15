@@ -363,6 +363,7 @@ class QueueRecovery:
             and not result.uncertain
             and not result.forbidden
             and removed == expected
+            and not result.stack_removed
             and bool(enqueue_event_id)
             and self.config.policy.validation is not None
             and (conflict_source != "queue" or bool(queue_predecessors))
@@ -428,6 +429,15 @@ class QueueRecovery:
             )
         elif removed == expected:
             text = f"Merge queue update: {who}, Robin dequeued {link}.\n"
+            if result.stack_removed:
+                others = ", ".join(
+                    f"<https://github.com/{self.config.repository}/pull/{other}|#{other}>"
+                    for other in result.stack_removed
+                )
+                text += (
+                    f"GitHub also removed {others} from the queue because they're in the same "
+                    "stack. Requeue them once this PR is fixed.\n"
+                )
             if conflict_source == "main":
                 if request.reason == "unmergeable":
                     text += (

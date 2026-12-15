@@ -450,6 +450,7 @@ class TestRecoveryDelivery:
             ("confirmed", "conflict", "langchain-ai/langchainplus", None, True, "main"),
             ("confirmed", "unmergeable", "langchain-ai/langchainplus", None, True, "queue"),
             ("confirmed", "unmergeable", "langchain-ai/langchainplus", False, False, "queue"),
+            ("stacked", "unmergeable", "langchain-ai/langchainplus", None, False, "queue"),
         ],
     )
     async def test_conflict_notice_deduplicates_across_ticks(
@@ -518,6 +519,7 @@ class TestRecoveryDelivery:
             removed=None if outcome in {"uncertain", "forbidden"} else removed,
             uncertain=outcome == "uncertain",
             forbidden=outcome == "forbidden",
+            stack_removed=(5, 8) if outcome == "stacked" else (),
         )
         options = {
             "enqueue_event_id": "added",
@@ -551,7 +553,15 @@ class TestRecoveryDelivery:
             "replacement": "changed during automatic removal",
             "uncertain": "could not confirm",
             "forbidden": "permissions",
+            "stacked": "Robin dequeued",
         }[outcome] in text
+        assert ("in the same stack" in text) == (outcome == "stacked")
+        if outcome == "stacked":
+            assert "pull/5|#5>, <https://github.com/langchain-ai/langchainplus/pull/8|#8>" in text
+            assert not repair_jobs
+            assert result.model_dump()["stack_removed"] == (5, 8)
+        else:
+            assert "stack_removed" not in result.model_dump()
         if outcome == "confirmed" and conflict_source is None:
             assert {
                 "conflict": "merge conflicts",

@@ -8,7 +8,15 @@ from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID, uuid7
 
 import httpx2
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    PositiveInt,
+    SecretStr,
+    model_validator,
+)
 
 from openswe.merge_queue.git import SHA
 from openswe.merge_queue.recovery import RecoveryMember
@@ -75,6 +83,9 @@ class ConflictRemovalResult(BaseModel):
     removed: RecoveryMember | None
     uncertain: bool = False
     forbidden: bool = False
+    stack_removed: tuple[PositiveInt, ...] = Field(
+        default=(), max_length=100, exclude_if=lambda value: not value
+    )
 
 
 class WorkflowPolicy(BaseModel):
