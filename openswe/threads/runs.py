@@ -441,11 +441,15 @@ async def _build_dashboard_configurable(
                 "GitHub token unavailable; continuing without repository access", exc_info=True
             )
             github_token = None
+        user = await identity.user()
         if not github_token:
-            user = await identity.user()
             if user is None:
                 raise HTTPException(401, "Sign in with LangSmith to use Robin")
             person = RunPerson.of(user, github_linked=False)
+        elif user is not None and not (overrides or {}).get(RELAYED_FROM_KEY):
+            # A shared Slack thread's PR opens only as a requester the run names by id;
+            # a message another agent thread relays acts for no one.
+            configurable["user_id"] = str(user.id)
     person.configure(configurable)
     schedule_id = metadata.get("schedule_id")
     if source == "schedule" and isinstance(schedule_id, str) and schedule_id:

@@ -6,10 +6,12 @@ from uuid import UUID
 import pytest
 
 from openswe.dashboard import profiles
+from openswe.run_auth import PRRequesterRequired, RunAuth
 from openswe.threads import runs as thread_runs
 from openswe.threads.identity import ThreadIdentity
 from openswe.users import User
-from tests.conftest import patch_thread_module
+from openswe.utils.dashboard_handoff import RELAYED_FROM_KEY
+from tests.conftest import patch_thread_module, serve_threads_from
 
 
 class _FakeThreadsClient:
@@ -54,6 +56,7 @@ class _FakeLangGraphClient:
 def dashboard_run_client(monkeypatch: pytest.MonkeyPatch) -> _FakeLangGraphClient:
     client = _FakeLangGraphClient()
     monkeypatch.setattr(profiles, "get_valid_access_token", AsyncMock(return_value="token"))
+    monkeypatch.setattr(ThreadIdentity, "user", AsyncMock(return_value=None))
 
     async def fake_get_profile(login: str) -> dict[str, Any]:
         return {}
@@ -114,6 +117,36 @@ async def test_revoked_github_starts_chat_without_repository_access(
     assert configurable["repo_explicitly_none"] is True
     assert "repo" not in configurable
     assert "github_login" not in configurable
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("relayed", [False, True])
+async def test_web_run_on_a_slack_channel_thread_opens_its_pr_as_the_sender(
+    monkeypatch, dashboard_run_client, relayed
+):
+    user = User(id=UUID("00000000-0000-0000-0000-000000000002"))
+    monkeypatch.setattr(ThreadIdentity, "user", AsyncMock(return_value=user))
+    metadata = {
+        "source": "dashboard",
+        "visibility": "public",
+        "owner_type": "user",
+        "owner_login": "alice",
+        "source_context": {"slack_thread": {"channel_id": "CSHARED", "thread_ts": "1.0"}},
+    }
+    serve_threads_from(monkeypatch, AsyncMock(return_value={"metadata": metadata}))
+    configurable = await thread_runs._build_dashboard_configurable(
+        "thread-id",
+        "octo",
+        metadata,
+        overrides={RELAYED_FROM_KEY: "agent-thread" if relayed else None},
+    )
+
+    auth = RunAuth.from_config({"configurable": configurable})
+    if relayed:
+        with pytest.raises(PRRequesterRequired):
+            await auth.pr_author_login(for_creation=True)
+    else:
+        assert await auth.pr_author_login(for_creation=True) == "octo"
 
 
 @pytest.mark.asyncio
