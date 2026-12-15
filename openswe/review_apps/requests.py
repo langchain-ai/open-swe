@@ -48,6 +48,9 @@ class PluginReviews:
         )
         if approved is None:
             raise PermissionError("An administrator must enable this app in Robin's reviews")
+        step = approved.manifest.review
+        if step is None or not step.supports_repository(repository):
+            raise PermissionError("This app does not review that repository")
         outcomes = ReviewOutcomes(app, repository, number)
         request_id = str(uuid7())
         checks = await PreviewReady.checks(config)

@@ -198,7 +198,12 @@ class ReviewOutcomes:
         if release is None:
             return None
         approved = await PluginApps.releases({self.app: release})
-        if not any(found.manifest.review and found.manifest.review.browser for found in approved):
+        if not any(
+            (step := found.manifest.review)
+            and step.browser
+            and step.supports_repository(self.repository)
+            for found in approved
+        ):
             return None
         owner, repo = self.repository.split("/", 1)
         check = await PreviewReady.waiting(owner, repo, self.number, head_sha)

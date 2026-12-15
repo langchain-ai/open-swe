@@ -127,23 +127,24 @@ export function CaptureAction({
     Usage.record(host, "capture_requested")
     capture.mutate()
   }
+  const activeStatus = previewPending
+    ? "Preview pending"
+    : capturing
+      ? "Capturing screenshots…"
+      : queued
+        ? "Capture queued"
+        : null
+  const outcomeLabel = stalled
+    ? "Capture has not reported an outcome"
+    : attempt.label
+  const showAttempt = showOutcome && outcome && outcome.status !== "complete"
+  const outcomeMatchesStatus = !earlierCommit && activeStatus === outcomeLabel
   return (
     <div className="flex max-w-full flex-col items-start gap-space-2">
-      {showOutcome && outcome && outcome.status !== "complete" && (
-        <p role="status" className="text-xs text-secondary">
-          {stalled ? "Capture has not reported an outcome" : attempt.label}
-          {earlierCommit ? " (earlier commit)" : ""}
-          {outcome.reason ? `: ${outcome.reason}` : ""}
-        </p>
-      )}
       <div className="flex max-w-full flex-wrap items-center gap-space-3">
-        {previewPending || capturing || queued ? (
+        {activeStatus ? (
           <p role="status" className="text-xs text-secondary">
-            {previewPending
-              ? "Waiting for the preview to finish deploying."
-              : capturing
-                ? "Capturing screenshots…"
-                : "Capture queued"}
+            {activeStatus}
           </p>
         ) : hasCapture || outcome ? (
           <IconButton
@@ -170,6 +171,24 @@ export function CaptureAction({
         )}
         {children}
       </div>
+      {showAttempt && (outcome.reason || !outcomeMatchesStatus) && (
+        <div className="max-w-prose wrap-anywhere text-xs text-secondary">
+          {outcome.reason ? (
+            <details>
+              <summary className="w-fit cursor-pointer">
+                {outcomeMatchesStatus ? "Capture status details" : outcomeLabel}
+                {earlierCommit ? " (earlier commit)" : ""}
+              </summary>
+              <p className="mt-space-1">{outcome.reason}</p>
+            </details>
+          ) : (
+            <p role="status">
+              {outcomeLabel}
+              {earlierCommit ? " (earlier commit)" : ""}
+            </p>
+          )}
+        </div>
+      )}
       {capture.isError && (
         <p role="alert" className="text-xs text-error-secondary">
           {errorMessage(capture.error)}

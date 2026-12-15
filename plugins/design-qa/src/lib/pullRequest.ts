@@ -4,6 +4,10 @@ export interface PullRequestRef {
   number: number
 }
 
+export const DESIGN_QA_REPOSITORY = "langchain-ai/langchainplus"
+export const supportsRepository = (repository: string) =>
+  repository.toLowerCase() === DESIGN_QA_REPOSITORY
+
 const URL_PATTERN = /github\.com\/([\w.-]+)\/([\w.-]+)\/pulls?\/(\d+)/i
 const REFERENCE_PATTERN = /([\w.-]+)\/([\w.-]+)#(\d+)/
 const NUMBER_PATTERN = /^#?(\d+)$/

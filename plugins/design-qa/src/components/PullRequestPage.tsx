@@ -1,15 +1,16 @@
-import { Accordion, AccordionItem } from "@langchain/macaw-components/Accordion"
 import { Button } from "@langchain/macaw-components/Button"
 import { Card } from "@langchain/macaw-components/Card"
-import { Link } from "@langchain/macaw-components/Link"
 import { Select } from "@langchain/macaw-components/Select"
+import { animation } from "@langchain/macaw-components/utils/animation"
+import { cn } from "@langchain/macaw-components/utils/cn"
 import zIndices from "@langchain/macaw-components/utils/zIndices"
 import type { JsonObject, PullRequest } from "@openswe/plugin-sdk"
 import { usePluginHost } from "@openswe/plugin-sdk/react"
 import { ArrowLeftIcon } from "@phosphor-icons/react/dist/ssr/ArrowLeft"
 import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/ssr/ArrowSquareOut"
+import { CaretDownIcon } from "@phosphor-icons/react/dist/ssr/CaretDown"
 import { GithubLogoIcon } from "@phosphor-icons/react/dist/ssr/GithubLogo"
-import { useEffect, useState, type MouseEvent } from "react"
+import { useEffect, useId, useState, type MouseEvent } from "react"
 
 import type {
   FrontendReviewRun,
@@ -39,6 +40,7 @@ import {
   useTitle,
   useVisibleRun,
 } from "../lib/queries"
+import type { FindingsView } from "../lib/route"
 import { useRouter } from "../lib/router"
 import { Usage } from "../lib/usage"
 import { MarkdownDescription } from "./MarkdownDescription"
@@ -47,16 +49,18 @@ import { Author } from "./Author"
 import { CaptureAction } from "./CaptureAction"
 import { PinButton } from "./PinButton"
 import { RobinIcon } from "./RobinIcon"
-import { ShareRepositories } from "./ShareRepositories"
+import { RepositoryUnavailable } from "./RepositoryUnavailable"
 import { UpdateBanner } from "./UpdateBanner"
 
 /** One pull request's saved Design QA runs. */
 export function PullRequestPage({
   pr,
   runId,
+  findings,
 }: {
   pr: PullRequestRef
   runId: string | null
+  findings?: FindingsView
 }) {
   const host = usePluginHost()
   const { inbox, navigate } = useRouter()
@@ -88,6 +92,9 @@ export function PullRequestPage({
     return () => window.removeEventListener("keydown", onKeyDown)
   }, [inbox, navigate])
   const label = pullRequestLabel(pr)
+  const descriptionId = useId()
+  const [describedPull, setDescribedPull] = useState<string | null>(null)
+  const showDescription = describedPull === label
   useTitle(clip(label, MAX_LABEL))
   const runs = useRuns(pr)
   useCaptureChanges(pr)
@@ -95,11 +102,11 @@ export function PullRequestPage({
   const current = runs.data?.pull
   const selectedId = runId ?? runs.data?.runs[0]?.id
   const detail = useRun(pr, selectedId)
-  const run =
-    useVisibleRun(
-      { repository: repositoryOf(pr), pull: pr.number, run: selectedId ?? "" },
-      detail.data
-    ) ?? undefined
+  const run = detail.data ?? undefined
+  const visibleRun = useVisibleRun(
+    { repository: repositoryOf(pr), pull: pr.number, run: selectedId ?? "" },
+    run
+  )
   // The scenario last asked about, kept in the shared context until the person
   // asks about another or opens another run.
   const [asked, setAsked] = useState<{
@@ -109,7 +116,7 @@ export function PullRequestPage({
   } | null>(null)
   const askedScenario =
     run && asked?.run === run.id
-      ? run.report?.scenarios.find(({ id }) => id === asked.scenario)
+      ? visibleRun?.report?.scenarios.find(({ id }) => id === asked.scenario)
       : undefined
   usePullRequestChat(pr, run, current, askedScenario, asked?.theme ?? "light")
   const author = current?.author ?? null
@@ -159,119 +166,136 @@ export function PullRequestPage({
         </Button>
       </nav>
       <header className="flex flex-col gap-space-3">
-        <div className="flex flex-wrap items-end justify-between gap-space-3">
-          <div className="min-w-0">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-space-2 gap-y-space-1 text-xs text-secondary">
+        <div className="flex flex-wrap items-start justify-between gap-space-3">
+          <div className="min-w-0 flex-1 basis-72">
+            <div className="flex flex-wrap items-center gap-x-space-2 gap-y-space-1 text-xs text-secondary">
               <span>
                 {label}
                 {current?.draft ? " (Draft)" : ""}
               </span>
               {author && (
-                <>
-                  <Author
-                    login={author}
-                    person={people.get(author.toLowerCase())}
-                  />
-                </>
+                <Author
+                  login={author}
+                  person={people.get(author.toLowerCase())}
+                />
               )}
             </div>
-            <h1 className="text-xl font-semibold tracking-tight text-primary">
-              <a
-                href={github}
-                target="_blank"
-                rel="noreferrer"
-                title="Open on GitHub"
-                className="rounded-sm underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-focus"
-                onClick={openGitHub}
-                onAuxClick={openGitHub}
-              >
-                {title}
-              </a>
+            <h1 className="mt-space-1 wrap-anywhere text-xl font-semibold tracking-tight text-primary">
+              {title}
             </h1>
           </div>
-          <div className="flex max-w-full min-w-0 flex-wrap items-center gap-space-3">
+          <div className="flex max-w-full flex-wrap items-center gap-space-2">
+            <Button
+              as={
+                <a
+                  href={github}
+                  target="_blank"
+                  rel="noreferrer"
+                  onAuxClick={openGitHub}
+                />
+              }
+              size="sm"
+              color="primary"
+              leftDecorator={GithubLogoIcon}
+              rightDecorator={ArrowSquareOutIcon}
+              onClick={openGitHub}
+            >
+              Open GitHub
+            </Button>
             {run?.head_url && (
               <Button
                 size="sm"
-                color="primary"
+                color="secondary"
+                variant="outlined"
                 rightDecorator={ArrowSquareOutIcon}
                 onClick={() => void host.nav.openExternal(run.head_url)}
               >
                 Open preview
               </Button>
             )}
-            {runs.isSuccess && (
-              <CaptureAction
-                pr={pr}
-                outcome={runs.data.outcome}
-                currentHeadSha={current?.headSha}
-                hasCapture={runs.data.runs.length > 0}
-                run={runs.data.runs[0]}
-                disabled={current?.state !== "open"}
-              >
-                {options.length > 1 && (
-                  <label className="flex max-w-full min-w-0 flex-wrap items-center gap-space-3 text-xs text-secondary">
-                    Review run
-                    <Select
-                      aria-label="Review run"
-                      size="sm"
-                      triggerClassName="w-auto min-w-0 max-w-full"
-                      value={selectedId}
-                      onChange={(id) => {
-                        if (id) navigate({ page: "pull", pr, run: id })
-                      }}
-                      options={options}
-                    />
-                  </label>
-                )}
-              </CaptureAction>
-            )}
             <PinButton pr={pr} title={title} />
-            <Link
-              as={
-                <button
-                  type="button"
-                  className="rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-focus"
-                />
-              }
-              variant="sm"
-              className="gap-space-2"
+          </div>
+        </div>
+        <div>
+          <div className="flex flex-wrap items-center gap-space-2">
+            <Button
+              type="button"
+              size="sm"
+              color="secondary"
+              variant="plain"
               leftDecorator={RobinIcon}
               rightDecorator={ArrowSquareOutIcon}
-              aria-label="Open Robin PR view in a new tab"
               onClick={() => void openReview()}
             >
               Robin PR view
-            </Link>
-            <Link
-              href={github}
-              target="_blank"
-              rel="noreferrer"
-              variant="sm"
-              className="gap-space-2"
-              leftDecorator={GithubLogoIcon}
-              rightDecorator={ArrowSquareOutIcon}
-              aria-label="Open on GitHub in a new tab"
-              onClick={openGitHub}
-              onAuxClick={openGitHub}
-            >
-              GitHub
-            </Link>
+            </Button>
+            {current?.body && (
+              <Button
+                type="button"
+                size="sm"
+                color="secondary"
+                variant="plain"
+                rightDecorator={CaretDownIcon}
+                className={cn(
+                  "[&_svg]:transition-transform [&_svg]:duration-normal motion-reduce:[&_svg]:transition-none",
+                  !showDescription && "[&_svg]:-rotate-90"
+                )}
+                aria-expanded={showDescription}
+                aria-controls={descriptionId}
+                onClick={() => setDescribedPull(showDescription ? null : label)}
+              >
+                PR description
+              </Button>
+            )}
           </div>
+          {current?.body && (
+            <div
+              id={descriptionId}
+              className={cn(
+                animation.contentResize,
+                "w-full max-w-4xl motion-reduce:transition-none",
+                showDescription ? "grid-rows-[1fr]" : "grid-rows-[0fr]"
+              )}
+            >
+              <div className="min-h-0 overflow-hidden" inert={!showDescription}>
+                <div className="pt-space-3">
+                  <MarkdownDescription body={current.body} />
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </header>
-      {current && !run?.report && (
-        <Accordion>
-          <AccordionItem
-            key={github}
-            title="PR Description"
-            defaultExpanded={false}
-            contents={<MarkdownDescription body={current.body} />}
-          />
-        </Accordion>
+      {runs.isSuccess && (
+        <section aria-label="Screenshot capture" className="min-w-0">
+          <CaptureAction
+            pr={pr}
+            outcome={runs.data.outcome}
+            currentHeadSha={current?.headSha}
+            hasCapture={runs.data.runs.length > 0}
+            run={runs.data.runs[0]}
+            disabled={current?.state !== "open"}
+          >
+            {options.length > 1 && (
+              <label className="flex max-w-full min-w-0 flex-wrap items-center gap-space-3 text-xs text-secondary">
+                Review run
+                <Select
+                  aria-label="Review run"
+                  size="sm"
+                  triggerClassName="w-auto min-w-0 max-w-full"
+                  value={selectedId}
+                  onChange={(id) => {
+                    if (id) navigate({ page: "pull", pr, run: id, findings })
+                  }}
+                  options={options}
+                />
+              </label>
+            )}
+          </CaptureAction>
+        </section>
       )}
       {isForbidden(runs.error) || isForbidden(detail.error) ? (
-        <ShareRepositories repository={repositoryOf(pr)} />
+        <RepositoryUnavailable />
       ) : runs.isError ? (
         <ErrorCard message={errorMessage(runs.error)} />
       ) : detail.isError ? (
@@ -285,8 +309,8 @@ export function PullRequestPage({
           )}
           {empty && (
             <Card role="status" className="p-space-4 text-sm text-secondary">
-              No saved comparisons. Capture checks the deployed preview and the
-              configured base site, then saves matching screenshots here.
+              No screenshots are available for this PR yet. Design QA needs a
+              deployed preview and a working base site to compare.
             </Card>
           )}
           {selectedId && detail.isPending && (
@@ -299,8 +323,12 @@ export function PullRequestPage({
               key={run.id}
               pr={pr}
               run={run}
+              comparisonScenarios={visibleRun?.report?.scenarios ?? []}
               currentHeadSha={current?.headSha}
-              description={current?.body}
+              findings={findings}
+              onViewChange={(next) =>
+                navigate({ page: "pull", pr, run: run.id, findings: next })
+              }
               onAsk={(scenario, shots) =>
                 setAsked({
                   run: run.id,

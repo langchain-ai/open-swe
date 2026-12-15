@@ -105,7 +105,7 @@ The manifest is a JSON script inside the bundle, read when a version is publishe
 | `sidebar.icon` | One of `puzzle-piece`, `notebook`, `file-text`, `book-open`, `kanban`, `chart-bar`, `chat-circle`, `calendar`, `lightbulb`, `images`, `siren`, `robot`. |
 | `permissions` | What the plugin may ask for; see below. |
 | `collections` | Optional rules for storage collections, by name: `{ "captures": { "write": "app" } }`; see [Who writes a collection](#who-writes-a-collection). |
-| `review` | Optional work pull request reviews do for the app: `{ "instructions": "…", "writes": ["captures"], "browser": true, "paths": ["**/*.tsx"], "triage": "…" }`; see [Review steps](#review-steps). |
+| `review` | Optional work pull request reviews do for the app: `{ "instructions": "…", "writes": ["captures"], "browser": true, "paths": ["**/*.tsx"], "triage": "…" }`. Optional `repositories` limits the review step to named `owner/repo` repositories; omitting it keeps the existing scope. This does not grant repository access; see [Review steps](#review-steps). |
 
 ### Permissions
 

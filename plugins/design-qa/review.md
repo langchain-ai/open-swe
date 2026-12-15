@@ -61,6 +61,7 @@ Always record one with `record_app_review_outcome`:
    Never blanket-hide `[role="banner"]`, `[role="alert"]`, every Banner component, or all text containing “deprecated”: these can include navigation, the changed UI or meaningful errors.
    Reapply the same exclusions after navigation or rerender and verify them in both themes before screenshots and recordings; do not click dismissals that can persist to the server or alter flags, API responses or server data to suppress notices.
    Record excluded notices and selectors in each scenario's `layout_warnings` so the capture discloses its normalization.
+   Keep each layout warning to one short sentence about what changed or could not be matched.
    When relevance or safe removal is uncertain, keep the notice and record the mismatch in `layout_warnings`; do not turn unrelated notice content or its resulting page offset into a finding or higher risk score, and name any comparison it prevents in `coverage.missed`.
 1. **Wait for loaded content.**
    From each chart/table's code, identify its loading indicator and positive ready state (rendered chart, rows, or a genuine empty/error state); wait for both sides to reach the same intended state before screenshots or recordings, after navigation, interactions and theme changes.
@@ -93,20 +94,20 @@ Always record one with `record_app_review_outcome`:
   "coverage": {"surfaces": ["Settings page", "App header on home"],
    "missed": [{"title": "App header on home", "path": "/", "reason": "Shown only with the org_nav flag, which has no client-side override."}]},
   "design_system": {"sources": ["DESIGN.md", "macaw-design skill"],
-   "findings": [{"severity": "error", "title": "Hand-rolled dropdown", "body": "A div with raw colors.", "rule": "Macaw · Select", "location": "src/Members.tsx:42", "scenario": "settings"}]},
+   "findings": [{"severity": "error", "title": "Hand-rolled dropdown", "body": "A div with raw colors replaces the account selector.", "rule": "Macaw · Select", "recommendation": "Replace the custom trigger and menu with Macaw Select.", "location": "src/Members.tsx:42", "scenario": "settings", "region": {"x": 120, "y": 64, "width": 300, "height": 40}}]},
   "scenarios": [{"id": "settings", "title": "Settings page", "path": "/settings", "before_url": "settings-before.png", "after_url": "settings-after.png",
    "before_dark_url": "settings-before-dark.png", "after_dark_url": "settings-after-dark.png", "width": 1440, "height": 900,
-   "actions": ["Open the account menu"], "before_video_url": "settings-before.mp4", "after_video_url": "settings-after.mp4",
-   "annotations": [{"x": 120, "y": 64, "width": 300, "height": 40, "title": "Label clipped", "body": "Cut off at this width.", "severity": "error"}]}]}}
+   "actions": ["Open the account menu"], "before_video_url": "settings-before.mp4", "after_video_url": "settings-after.mp4"}]}}
 ```
 
 - `summary`: at most four `- ` lines of 15 words or fewer, problems first; name any surface in `coverage.missed`.
 - `coverage.surfaces`: every placement the map found, titled as its scenario is when shot; `coverage.missed`: each one without a scenario, with its `title`, `path` and the `reason` in one sentence.
 - `risk.reason`: one sentence of 20 words or fewer.
 - `findings`, worst first: `error` breaks a written rule or looks broken, such as a hand-rolled component, raw or off-scale value, missing focus, poor contrast, clipping or a broken theme; `warning` is only inconsistent.
-  `rule` cites the design system, `location` is the diff's `file:line`, and `scenario` is an `id`.
+  `body` explains, `rule` cites the standard, `recommendation` names the fix, and `location` is the diff's `file:line` if known.
+  `scenario` is the comparison's exact `id`; `region` is the affected pixel rectangle (`x`, `y`, `width`, `height`) on its light PR screenshot.
+  Omit unverified links or bounds.
   Empty `sources` means the repository has no design system, so check against the surrounding UI.
-- `annotations`: at most three areas of the light after screenshot, with `severity` `error`, `warning` or `info`.
 - Group evidence by scenario: each scenario must name the exact route and query (or Storybook iframe path and story id), the visible state, replay steps, and its actual base/PR screenshots.
   Use separate scenarios for materially different tab, menu, empty, error, or disabled states; do not dump unrelated screenshots into one scenario.
 - `path` is the real browser path and query; for a modal, the parent route with the steps in `actions`.

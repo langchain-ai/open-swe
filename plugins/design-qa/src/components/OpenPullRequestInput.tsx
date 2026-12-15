@@ -2,24 +2,24 @@ import { Button } from "@langchain/macaw-components/Button"
 import { Input } from "@langchain/macaw-components/Input"
 import { useId, useState } from "react"
 
-import { parsePullRequestInput } from "../lib/pullRequest"
+import {
+  DESIGN_QA_REPOSITORY,
+  parsePullRequestInput,
+  repositoryOf,
+  supportsRepository,
+} from "../lib/pullRequest"
 import { useRouter } from "../lib/router"
 
 /** Opens the Design QA page of a pull request someone types or pastes, once they submit it. */
-export function OpenPullRequestInput({
-  shared,
-}: {
-  shared: readonly string[]
-}) {
+export function OpenPullRequestInput() {
   const { navigate } = useRouter()
   const hintId = useId()
   const [value, setValue] = useState("")
   const [invalid, setInvalid] = useState(false)
-  const numbers = shared.length === 1
 
   const open = (text: string) => {
-    const pr = parsePullRequestInput(text, shared)
-    if (!pr) {
+    const pr = parsePullRequestInput(text, [DESIGN_QA_REPOSITORY])
+    if (!pr || !supportsRepository(repositoryOf(pr))) {
       setInvalid(text.trim().length > 0)
       return
     }
@@ -44,9 +44,7 @@ export function OpenPullRequestInput({
           aria-label="Open Design QA for a pull request"
           isError={invalid}
           aria-describedby={invalid ? hintId : undefined}
-          placeholder={
-            numbers ? "PR number or link" : "owner/repo#123 or PR link"
-          }
+          placeholder="PR number or link"
           value={value}
           onChange={(next) => {
             setValue(next)
@@ -63,9 +61,7 @@ export function OpenPullRequestInput({
           role="alert"
           className="mt-space-2 text-xs text-error-secondary"
         >
-          {numbers
-            ? "Enter a PR number, owner/repo#123, or a GitHub PR link."
-            : "Enter owner/repo#123 or a GitHub PR link. A bare number works when you share a single repository."}
+          Enter a langchainplus PR number or GitHub pull request link.
         </p>
       )}
     </form>

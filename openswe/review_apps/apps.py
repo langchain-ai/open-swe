@@ -276,14 +276,16 @@ class ReviewApps:
         repository = await Repository.get(name)
         if repository is None or repository.private is not True:
             return None
+        normalized = normalize_repo_full_name(name).lower()
         apps = tuple(
             app
             for release in await PluginApps.releases(pinned)
             if (app := ReviewApp.of(release)) is not None
+            and app.step.supports_repository(normalized)
         )
         if not apps:
             return None
-        return cls(apps, normalize_repo_full_name(name).lower(), cfg.pr_number)
+        return cls(apps, normalized, cfg.pr_number)
 
     @classmethod
     async def triaged(cls, cfg: RunConfig) -> Self | None:

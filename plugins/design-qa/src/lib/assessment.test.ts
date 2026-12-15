@@ -10,6 +10,8 @@ const finding = (severity: DesignSystemFinding["severity"]) => ({
   rule: "DESIGN.md · Colors",
   location: null,
   scenario: null,
+  recommendation: null,
+  region: null,
 })
 
 describe("Assessment.risk", () => {

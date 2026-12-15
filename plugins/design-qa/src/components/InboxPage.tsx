@@ -27,7 +27,11 @@ import {
 } from "../lib/capture"
 import { runOverview } from "../lib/coverage"
 import { useImage, useNearViewport } from "../lib/media"
-import { splitRepository } from "../lib/pullRequest"
+import {
+  DESIGN_QA_REPOSITORY,
+  splitRepository,
+  supportsRepository,
+} from "../lib/pullRequest"
 import {
   DesignQa,
   errorMessage,
@@ -41,35 +45,35 @@ import {
   useRepositoryCaptures,
   useMedia,
   useRepositories,
-  useShareRepositories,
   useTitle,
   useVisibleCaptures,
   type InboxItem,
   type RunMedia,
 } from "../lib/queries"
-import { InboxOrder, PAGE_SIZES, SORTS } from "../lib/inboxOrder"
+import {
+  InboxOrder,
+  PAGE_SIZES,
+  SORTS,
+  type InboxLayout,
+} from "../lib/inboxOrder"
 import type { InboxRoute, InboxScope } from "../lib/route"
 import { RouteLink, useRouter } from "../lib/router"
 import { Author } from "./Author"
 import { OpenPullRequestInput } from "./OpenPullRequestInput"
 import { PersonPicker } from "./PersonPicker"
-import { ShareRepositories } from "./ShareRepositories"
+import { RepositoryUnavailable } from "./RepositoryUnavailable"
 import { CaptureAction } from "./CaptureAction"
 import { PinButton } from "./PinButton"
 import { UpdateBanner } from "./UpdateBanner"
 import { useUsage, type UsageAction } from "../lib/usage"
 
-/** Open pull requests and their capture status, as cards. */
+/** Open pull requests and their capture status. */
 export function InboxPage() {
   useTitle(null)
   const repositories = useRepositories()
-  const share = useShareRepositories()
   const { route, inbox, navigate } = useRouter()
   const current = route.page === "inbox" ? route : inbox
-  const shared = repositories.data?.map((one) => one.fullName) ?? []
   const record = useUsage()
-  useInboxChanges(shared)
-  usePrefetchInbox(current.scope)
 
   return (
     <main className="mx-auto flex w-full max-w-6xl flex-col gap-space-5 px-space-5 py-space-6 sm:px-space-6">
@@ -79,21 +83,24 @@ export function InboxPage() {
           Design QA
         </h1>
         <div className="w-full max-w-sm min-w-0 sm:w-80">
-          <OpenPullRequestInput shared={shared} />
+          <OpenPullRequestInput />
         </div>
       </header>
 
       {repositories.isPending ? (
         <Skeleton
           className="h-48 w-full"
-          aria-label="Loading your repositories"
+          aria-label="Checking access to langchainplus"
         />
       ) : repositories.isError && !isForbidden(repositories.error) ? (
         <Card role="alert" className="p-space-5 text-sm text-error-secondary">
-          Could not load your repositories: {errorMessage(repositories.error)}
+          Could not check access to langchainplus:{" "}
+          {errorMessage(repositories.error)}
         </Card>
-      ) : shared.length === 0 ? (
-        <ShareRepositories unshared={repositories.isError} />
+      ) : !repositories.data?.some(({ fullName }) =>
+          supportsRepository(fullName)
+        ) ? (
+        <RepositoryUnavailable />
       ) : (
         <>
           <div className="flex flex-wrap items-center justify-between gap-space-3">
@@ -130,17 +137,8 @@ export function InboxPage() {
                 },
               ]}
             />
-            <Button
-              size="sm"
-              color="secondary"
-              variant="plain"
-              loading={share.isPending}
-              onClick={() => share.mutate(undefined)}
-            >
-              Share repositories
-            </Button>
           </div>
-          <PullRequests key={current.scope} route={current} shared={shared} />
+          <PullRequests key={current.scope} route={current} />
         </>
       )}
     </main>
@@ -154,17 +152,7 @@ const TAB_ACTIONS = {
   people: "tab_people",
 } as const satisfies Record<InboxScope, UsageAction>
 
-const DESCRIPTIONS: Record<InboxScope, string> = {
-  "review-requested":
-    "Open PRs with a GitHub review request for you or a team you belong to, in the repositories you shared. Comment mentions are not included.",
-  mine: "Your open PRs in the repositories you shared.",
-  pinned: "Your pins are private.",
-  people:
-    "Anyone's open PRs in the repositories you shared. Search by name or GitHub handle.",
-}
-
-const LISTED =
-  "Only PRs with a saved before-and-after capture are listed; changes below 0.1% are left out."
+const REPOSITORIES = [DESIGN_QA_REPOSITORY] as const
 
 const EMPTY: Record<InboxScope, { title: string; body: string }> = {
   "review-requested": {
@@ -172,7 +160,7 @@ const EMPTY: Record<InboxScope, { title: string; body: string }> = {
     body: "PRs appear here when you or a team you belong to are requested as reviewers. Open any PR above to view its QA page.",
   },
   mine: {
-    title: "No open PRs in your shared repositories",
+    title: "No open langchainplus PRs",
     body: "Your open PRs appear here once a capture saves a before-and-after pair. Open any PR above to view its QA page.",
   },
   pinned: {
@@ -181,32 +169,25 @@ const EMPTY: Record<InboxScope, { title: string; body: string }> = {
   },
   people: {
     title: "No open PRs from them",
-    body: "Their open PRs in the repositories you shared appear here once a capture saves a before-and-after pair.",
+    body: "Their open langchainplus PRs appear here once a capture saves a before-and-after pair.",
   },
 }
 
-function PullRequests({
-  route,
-  shared,
-}: {
-  route: InboxRoute
-  shared: readonly string[]
-}) {
+function PullRequests({ route }: { route: InboxRoute }) {
   const { scope, person } = route
   const { navigate } = useRouter()
   const queryClient = useQueryClient()
+  useInboxChanges(REPOSITORIES)
+  usePrefetchInbox(scope)
   const search = useInboxSearch(scope, person)
   const choosing = scope === "people" && !person
   const [text, setText] = useState("")
-  const { preferences, change } = useInboxPreferences()
+  const { preferences, canChange, loadError, retry, change } =
+    useInboxPreferences()
   const record = useUsage()
-  const { pageSize, sort } = preferences
-  const readable = new Set(shared.map((name) => name.toLowerCase()))
-  // A pin stays in storage while its repository isn't shared, out of the list.
-  const pulls = (search.pulls ?? []).filter(
-    ({ repository }) => scope !== "pinned" || readable.has(repository)
-  )
-  const captures = useRepositoryCaptures(shared)
+  const { pageSize, sort, layout } = preferences
+  const pulls = search.pulls ?? []
+  const captures = useRepositoryCaptures(REPOSITORIES)
   const hidden = pulls.filter(({ repository, number }) =>
     DesignQa.hidden(captures.byRepository.get(repository), number)
   )
@@ -236,8 +217,10 @@ function PullRequests({
     visibleCaptures.byRepository
   )
   const items = page.items
-  const people = usePeople(items.map(({ pull }) => pull.author))
-  if (isForbidden(search.error)) return <ShareRepositories unshared />
+  const people = usePeople(
+    scope === "mine" ? [] : items.map(({ pull }) => pull.author)
+  )
+  if (isForbidden(search.error)) return <RepositoryUnavailable />
 
   const loading =
     search.pulls === undefined
@@ -259,9 +242,11 @@ function PullRequests({
               : "Requested PRs for Design QA"
       }
     >
-      <p className="mb-space-3 text-xs text-secondary">
-        {DESCRIPTIONS[scope]} {LISTED}
-      </p>
+      {scope === "people" && (
+        <div className="mb-space-3 flex flex-wrap items-baseline gap-x-space-2 gap-y-space-1 text-xs text-secondary">
+          <p>Find open langchainplus PRs by name or GitHub handle.</p>
+        </div>
+      )}
       <div className="mb-space-4 flex flex-wrap items-center gap-space-3">
         {scope === "people" && (
           <PersonPicker
@@ -294,6 +279,7 @@ function PullRequests({
             <Select
               size="sm"
               aria-label="Sort pull requests"
+              disabled={!canChange}
               triggerClassName="w-auto"
               value={sort}
               options={[...SORTS]}
@@ -305,6 +291,21 @@ function PullRequests({
                 if (route.index !== 0) turnTo(0)
               }}
             />
+            <div role="group" aria-label="PR results layout">
+              <GroupedTabs<InboxLayout>
+                size="sm"
+                disabled={!canChange}
+                value={layout}
+                onChange={(next) => {
+                  record(next === "list" ? "inbox_list" : "inbox_cards")
+                  change({ layout: next })
+                }}
+                options={[
+                  { value: "cards", display: "Cards" },
+                  { value: "list", display: "List" },
+                ]}
+              />
+            </div>
             <span className="text-xs text-secondary" aria-live="polite">
               {search.pulls === undefined
                 ? "Loading pull requests…"
@@ -325,6 +326,19 @@ function PullRequests({
         )}
       </div>
 
+      {loadError && (
+        <div className="mb-space-4 flex flex-wrap items-center gap-space-2 text-sm text-secondary">
+          <p role="status">Could not load your inbox settings.</p>
+          <Button
+            size="sm"
+            color="secondary"
+            variant="plain"
+            onClick={() => void retry()}
+          >
+            Retry loading settings
+          </Button>
+        </div>
+      )}
       {failed && (
         <Card
           role="alert"
@@ -345,10 +359,16 @@ function PullRequests({
       {loading ? (
         <div
           aria-label="Loading pull requests"
-          className="grid gap-space-4 sm:grid-cols-2 xl:grid-cols-3"
+          className={cn(
+            "grid gap-space-4",
+            layout === "cards" && "sm:grid-cols-2 xl:grid-cols-3"
+          )}
         >
           {Array.from({ length: Math.min(shown.length || 6, 6) }, (_, slot) => (
-            <Skeleton key={slot} className="h-64 w-full" />
+            <Skeleton
+              key={slot}
+              className={cn("w-full", layout === "list" ? "h-12" : "h-64")}
+            />
           ))}
         </div>
       ) : choosing ? (
@@ -392,22 +412,28 @@ function PullRequests({
           </p>
         </Card>
       ) : (
-        <div
+        <ul
           aria-busy={search.remembered}
-          className="grid auto-rows-fr gap-space-4 sm:grid-cols-2 xl:grid-cols-3"
+          className={cn(
+            layout === "list"
+              ? "divide-y divide-default rounded-lg border border-default bg-surface-level-2"
+              : "grid auto-rows-fr gap-space-4 sm:grid-cols-2 xl:grid-cols-3"
+          )}
         >
           {items.map((item) => (
-            <PullRequestCard
+            <PullRequestResult
               key={`${item.repository}#${item.pull.number}`}
               item={item}
+              layout={layout}
+              authorLogin={scope === "mine" ? null : item.pull.author}
               author={
-                item.pull.author
+                scope !== "mine" && item.pull.author
                   ? people.get(item.pull.author.toLowerCase())
                   : undefined
               }
             />
           ))}
-        </div>
+        </ul>
       )}
       {ordered.length > PAGE_SIZES[0] && (
         <nav
@@ -423,6 +449,7 @@ function PullRequests({
               <Select
                 size="sm"
                 aria-label="Pull requests per page"
+                disabled={!canChange}
                 triggerClassName="w-auto"
                 value={String(pageSize)}
                 options={PAGE_SIZES.map((size) => ({ value: String(size) }))}
@@ -517,11 +544,15 @@ function cardStatuses(
   return statuses
 }
 
-function PullRequestCard({
+function PullRequestResult({
   item,
+  layout,
+  authorLogin,
   author,
 }: {
   item: InboxItem
+  layout: InboxLayout
+  authorLogin: string | null
   author: Person | undefined
 }) {
   const { pull: pr, run, attempt } = item
@@ -546,29 +577,43 @@ function PullRequestCard({
   if (!repository) return null
   const ref = { ...repository, number: pr.number }
 
-  return (
-    <Card className="flex h-full min-w-0 flex-col overflow-hidden p-0">
+  const to = { page: "pull", pr: ref, run: run?.id ?? null } as const
+  const compact = layout === "list"
+  const identifier = item.repository + " #" + pr.number
+  const content = (
+    <>
       <RouteLink
-        to={{ page: "pull", pr: ref, run: run?.id ?? null }}
-        className="flex min-w-0 flex-1 flex-col rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-focus"
+        to={to}
+        aria-label={pr.title + ", " + identifier}
+        className={cn(
+          "group min-w-0 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus",
+          compact && "flex-1 basis-52"
+        )}
       >
-        <div className="flex aspect-[16/6] items-center justify-center overflow-hidden border-b border-default bg-surface-level-3">
-          <Thumbnail
-            media={{
-              repository: item.repository,
-              pull: pr.number,
-              run: run?.id ?? "",
-            }}
-            cover={run ? runOverview(run).cover : undefined}
-          />
-        </div>
-        <div className="flex flex-1 flex-col gap-space-2 p-space-4">
-          <div className="flex flex-wrap items-center justify-between gap-space-2">
+        {!compact && (
+          <div className="flex aspect-[16/6] items-center justify-center overflow-hidden border-b border-default bg-surface-level-3">
+            <Thumbnail
+              media={{
+                repository: item.repository,
+                pull: pr.number,
+                run: run?.id ?? "",
+              }}
+              cover={run ? runOverview(run).cover : undefined}
+            />
+          </div>
+        )}
+        <div
+          className={cn(
+            "flex min-w-0 flex-col gap-space-1",
+            !compact && "px-space-4 pt-space-2"
+          )}
+        >
+          <div className="flex flex-wrap items-center gap-x-space-2 gap-y-space-1">
             <span
               className="min-w-0 truncate text-xs text-secondary"
-              title={`${item.repository} #${pr.number}`}
+              title={identifier}
             >
-              {item.repository} #{pr.number}
+              {identifier}
             </span>
             {(closed ?? pr.draft) && (
               <Badge color="secondary" size="xs">
@@ -576,64 +621,101 @@ function PullRequestCard({
               </Badge>
             )}
           </div>
-          <h2 className="line-clamp-2 text-sm font-semibold text-primary">
+          <h2 className="line-clamp-2 wrap-anywhere text-sm font-semibold text-primary underline-offset-4 group-hover:underline">
             {pr.title}
           </h2>
-          {statuses.length > 0 || risk || designSystem ? (
-            <div className="flex flex-wrap items-center gap-space-2">
-              {statuses.map((status) => (
-                <Fragment key={status.label}>
-                  <Tooltip title={status.reason}>
-                    <Badge color={status.color} size="sm">
-                      {status.label}
-                    </Badge>
-                  </Tooltip>
-                  {status.reason && (
-                    <span className="sr-only">{status.reason}</span>
-                  )}
-                </Fragment>
-              ))}
-              {risk && (
-                <StatusBadge variant={risk.tone} size="sm">
-                  {`Risk ${report?.risk?.score}/5`}
-                </StatusBadge>
-              )}
-              {designSystem && (
-                <StatusBadge variant={designSystem.tone} size="sm">
-                  {designSystem.label}
-                </StatusBadge>
-              )}
-            </div>
-          ) : null}
-          {(pr.author || run) && (
-            <div className="mt-auto flex min-w-0 items-center justify-between gap-space-2 pt-space-1 text-xs text-secondary">
-              {pr.author ? (
-                <Author login={pr.author} person={author} />
-              ) : (
-                <span />
-              )}
-              {run && (
-                <span className="shrink-0 text-tertiary">
-                  Run {new Date(run.created_at).toLocaleDateString()}
-                </span>
-              )}
-            </div>
-          )}
         </div>
       </RouteLink>
-      <div className="flex items-center justify-between gap-space-2 p-space-4 pt-0">
-        <CaptureAction
-          pr={ref}
-          outcome={attempt ?? item.outcome}
-          currentHeadSha={"headSha" in pr ? pr.headSha : undefined}
-          hasCapture={Boolean(run)}
-          run={run}
-          disabled={closed !== null}
-          showOutcome={false}
-        />
-        <PinButton pr={ref} title={pr.title} compact />
+      {(statuses.length > 0 || risk || designSystem) && (
+        <div
+          className={cn(
+            "flex min-w-0 flex-wrap items-center gap-space-2",
+            !compact && "px-space-4"
+          )}
+        >
+          {statuses.map((status) => (
+            <Fragment key={status.label}>
+              <Tooltip title={status.reason}>
+                <Badge color={status.color} size="sm">
+                  {status.label}
+                </Badge>
+              </Tooltip>
+              {status.reason && (
+                <span className="sr-only">{status.reason}</span>
+              )}
+            </Fragment>
+          ))}
+          {risk && (
+            <StatusBadge variant={risk.tone} size="sm">
+              {risk.label}
+            </StatusBadge>
+          )}
+          {designSystem && !designSystem.errors && !designSystem.warnings && (
+            <StatusBadge variant={designSystem.tone} size="sm">
+              {designSystem.label}
+            </StatusBadge>
+          )}
+          {designSystem &&
+            (["error", "warning"] as const).map((severity) => {
+              const count =
+                severity === "error"
+                  ? designSystem.errors
+                  : designSystem.warnings
+              if (!count) return null
+              const label = Assessment.findingCount(severity, count)
+              return (
+                <RouteLink
+                  key={severity}
+                  to={{ ...to, findings: severity }}
+                  aria-label={label + " in " + pr.title}
+                  className="rounded-sm underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-focus"
+                >
+                  <StatusBadge variant={severity} size="sm">
+                    {label}
+                  </StatusBadge>
+                </RouteLink>
+              )
+            })}
+        </div>
+      )}
+      <div
+        className={cn(
+          "flex min-w-0 flex-wrap items-center gap-x-space-3 gap-y-space-2",
+          !compact && "mt-auto px-space-4 pb-space-3"
+        )}
+      >
+        {authorLogin && <Author login={authorLogin} person={author} />}
+        {run && (
+          <span className="shrink-0 text-xs text-tertiary">
+            Run {new Date(run.created_at).toLocaleDateString()}
+          </span>
+        )}
+        <div className="ml-auto flex items-center gap-space-2">
+          <CaptureAction
+            pr={ref}
+            outcome={attempt ?? item.outcome}
+            currentHeadSha={"headSha" in pr ? pr.headSha : undefined}
+            hasCapture={Boolean(run)}
+            run={run}
+            disabled={closed !== null}
+            showOutcome={false}
+          />
+          <PinButton pr={ref} title={pr.title} compact />
+        </div>
       </div>
-    </Card>
+    </>
+  )
+
+  return compact ? (
+    <li className="flex flex-wrap items-center gap-x-space-4 gap-y-space-2 px-space-4 py-space-2">
+      {content}
+    </li>
+  ) : (
+    <li className="min-w-0">
+      <Card className="flex h-full min-w-0 flex-col gap-space-2 overflow-hidden p-0">
+        {content}
+      </Card>
+    </li>
   )
 }
 

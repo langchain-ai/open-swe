@@ -1,41 +1,43 @@
-import { Badge } from "@langchain/macaw-components/Badge"
 import { Button } from "@langchain/macaw-components/Button"
 import { Card } from "@langchain/macaw-components/Card"
-import { Link } from "@langchain/macaw-components/Link"
-import { Tooltip } from "@langchain/macaw-components/Tooltip"
-import { Text } from "@langchain/macaw-components/Text"
-import { cn } from "@langchain/macaw-components/utils/cn"
-import { StatusBadge } from "@langchain/macaw-components/StatusBadge"
 import { GroupedTabs } from "@langchain/macaw-components/GroupedTabs"
+import { Link } from "@langchain/macaw-components/Link"
+import { StatusBadge } from "@langchain/macaw-components/StatusBadge"
+import {
+  TabGroup,
+  TabLabel,
+  TabList,
+  TabPanel,
+  TabPanels,
+} from "@langchain/macaw-components/Tabs"
+import { cn } from "@langchain/macaw-components/utils/cn"
 import { useHostContext, usePluginHost } from "@openswe/plugin-sdk/react"
 import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/ssr/ArrowSquareOut"
-import { CaretDownIcon } from "@phosphor-icons/react/dist/ssr/CaretDown"
-import { CaretUpIcon } from "@phosphor-icons/react/dist/ssr/CaretUp"
 import { MoonIcon } from "@phosphor-icons/react/dist/ssr/Moon"
 import { SunIcon } from "@phosphor-icons/react/dist/ssr/Sun"
-import { useState } from "react"
+import { useId, useState } from "react"
 
-import { MarkdownDescription } from "./MarkdownDescription"
+import { clip } from "../lib/ask"
 import { Assessment } from "../lib/assessment"
 import {
   CaptureAttempt,
   StoredCapture,
-  type DesignSystemReview,
   type FrontendReviewRun,
   type FrontendRunStatus,
   type FrontendScenario,
-  type MissedSurface,
   type ScenarioShots,
   type ShotTheme,
 } from "../lib/capture"
 import { pairedScenarios } from "../lib/coverage"
-import { useNearViewport } from "../lib/media"
-import { usePixelChange, type RunMedia } from "../lib/queries"
 import { scenarioLinks } from "../lib/links"
+import { useNearViewport } from "../lib/media"
 import { repositoryOf, type PullRequestRef } from "../lib/pullRequest"
+import { usePixelChange, type RunMedia } from "../lib/queries"
+import type { FindingsView } from "../lib/route"
+import { useUsage } from "../lib/usage"
+import { AgentFindings } from "./AgentFindings"
 import { AskAboutChange } from "./AskAboutChange"
 import { EvidenceViewer } from "./EvidenceViewer"
-import { useUsage } from "../lib/usage"
 
 const STATUS_LABELS: Record<FrontendRunStatus, string> = {
   pending: "Queued",
@@ -45,208 +47,275 @@ const STATUS_LABELS: Record<FrontendRunStatus, string> = {
   failed: "Failed",
 }
 
-/** One run's recap, scenario cards and capture details. */
 export function ReportView({
   pr,
   run,
+  comparisonScenarios: scenarios,
   currentHeadSha,
-  description,
+  findings,
+  onViewChange,
   onAsk,
 }: {
   pr: PullRequestRef
   run: FrontendReviewRun
+  comparisonScenarios: FrontendScenario[]
   currentHeadSha?: string | null
-  description?: string | null
-  /** The person asked the agent about `scenario`, in the theme of `shots`. */
+  findings?: FindingsView
+  onViewChange: (findings?: FindingsView) => void
   onAsk: (scenario: FrontendScenario, shots: ScenarioShots) => void
 }) {
-  const host = usePluginHost()
   const report = run.report
-  const scenarios = report?.scenarios ?? []
+  const comparisonId = useId()
+  const hasScreenshots = (scenario: FrontendScenario) =>
+    Boolean(
+      scenario.before_url ||
+      scenario.after_url ||
+      StoredCapture.hasDark(scenario)
+    )
+  const comparisons = scenarios
+    .filter(hasScreenshots)
+    .map((scenario, index) => ({
+      scenario,
+      id: `${comparisonId}-${scenario.id}`,
+      label: `${index + 1}. ${scenario.title}`,
+    }))
+  const withoutScreenshots = scenarios.filter(
+    (scenario) => !hasScreenshots(scenario)
+  )
+  const hasSavedScreenshots = report?.scenarios.some(hasScreenshots)
   const media = { repository: repositoryOf(pr), pull: pr.number, run: run.id }
-  const [expanded, setExpanded] = useState(false)
-  const paired = pairedScenarios(scenarios)
-  const routes = paired.filter((item) => !item.interaction).length
-  const interactions = scenarios.filter((item) => item.interaction)
-  const pairedInteractions = paired.filter((item) => item.interaction).length
-  const assessmentThread = report?.assessment_thread_id
-  const reviewed = report?.ai_review_status === "complete"
-  const risk = reviewed && report.risk ? Assessment.risk(report.risk) : null
   const designSystem =
-    reviewed && report.design_system
-      ? Assessment.designSystem(report.design_system)
-      : null
+    report?.ai_review_status === "complete" ? report.design_system : null
+  const verdict = designSystem ? Assessment.designSystem(designSystem) : null
+  const counts = [
+    { severity: "error", count: verdict?.errors ?? 0 },
+    { severity: "warning", count: verdict?.warnings ?? 0 },
+  ] as const
   return (
-    <div className="flex flex-col gap-space-5">
+    <div className="flex min-w-0 flex-col gap-space-4">
       {currentHeadSha && currentHeadSha !== run.head_sha && (
         <p role="status" className="text-sm text-warning-secondary">
           New PR changes have not been reviewed. Saved{" "}
           {run.head_sha.slice(0, 7)}, current {currentHeadSha.slice(0, 7)}.
         </p>
       )}
-      {report && (
-        <Card
-          aria-label="PR Description"
-          className="flex flex-col gap-space-3 p-space-4"
-        >
-          <div className="flex flex-wrap items-center gap-space-2">
-            <Button
-              size="sm"
-              color="secondary"
-              variant="plain"
-              aria-expanded={expanded}
-              rightDecorator={expanded ? CaretUpIcon : CaretDownIcon}
-              onClick={() => setExpanded(!expanded)}
+      <TabGroup
+        selectedIndex={findings === undefined ? 0 : 1}
+        onChange={(index) => onViewChange(index === 0 ? undefined : "all")}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-x-space-4 gap-y-space-2 border-b border-default">
+          <TabList className="border-b-0">
+            <TabLabel label="Before / After" data-track-value="comparisons" />
+            <TabLabel label="Agent Findings" data-track-value="findings" />
+          </TabList>
+          {verdict && (verdict.errors > 0 || verdict.warnings > 0) && (
+            <div
+              className="flex flex-wrap items-center gap-space-1"
+              role="group"
+              aria-label="Filter agent findings"
             >
-              PR Description
-            </Button>
-            {risk && (
-              <Button
-                size="sm"
-                color="secondary"
-                variant="plain"
-                aria-label={`Risk ${report.risk?.score}/5: show assessment`}
-                aria-expanded={expanded}
-                onClick={() => setExpanded(true)}
-              >
-                <StatusBadge variant={risk.tone} size="sm">
-                  {`Risk ${report.risk?.score}/5`}
-                </StatusBadge>
-              </Button>
-            )}
-            {designSystem && (
-              <Button
-                size="sm"
-                color="secondary"
-                variant="plain"
-                aria-label={`${designSystem.label}: show findings`}
-                aria-expanded={expanded}
-                onClick={() => setExpanded(true)}
-              >
-                <StatusBadge variant={designSystem.tone} size="sm">
-                  {designSystem.label}
-                </StatusBadge>
-              </Button>
-            )}
-            {report.ai_review_status !== "complete" && (
-              <Badge color="secondary" size="xs">
-                {report.ai_review_status === "running"
-                  ? "Reviewing"
-                  : report.ai_review_status === "failed"
-                    ? "Unavailable"
-                    : "Not run"}
-              </Badge>
-            )}
-          </div>
-          {expanded && (
-            <div className="flex flex-col gap-space-3">
-              <MarkdownDescription body={description} />
-              {report.risk?.reason && (
-                <Text as="p" variant="sm" color="secondary">
-                  {report.risk.reason}
-                </Text>
+              {counts.map(
+                ({ severity, count }) =>
+                  count > 0 && (
+                    <Button
+                      key={severity}
+                      size="sm"
+                      color="secondary"
+                      variant={findings === severity ? "outlined" : "plain"}
+                      aria-label={`Show ${Assessment.findingCount(severity, count)}`}
+                      aria-pressed={findings === severity}
+                      onClick={() =>
+                        onViewChange(findings === severity ? "all" : severity)
+                      }
+                    >
+                      <StatusBadge size="sm" variant={severity}>
+                        {Assessment.findingCount(severity, count)}
+                      </StatusBadge>
+                    </Button>
+                  )
               )}
-              {reviewed &&
-                report.design_system &&
-                report.design_system.findings.length > 0 && (
-                  <DesignSystemFindings
-                    review={report.design_system}
-                    scenarios={scenarios}
-                  />
-                )}
             </div>
           )}
-          {report.assessment_error && (
-            <p role="status" className="text-xs text-warning-secondary">
-              {report.assessment_error}
-            </p>
-          )}
-          {assessmentThread && (
-            <button
-              type="button"
-              className="w-fit text-xs text-secondary underline underline-offset-2"
-              onClick={() => void host.nav.openThread(assessmentThread)}
-            >
-              AI review conversation
-            </button>
-          )}
-        </Card>
-      )}
-      {report && report.missed.length > 0 && (
-        <MissedSurfaces missed={report.missed} />
-      )}
-      {(run.status !== "complete" || run.error) && (
-        <Card role="status" className="flex flex-col gap-space-2 p-space-4">
-          <h3 className="text-sm font-medium">
-            {run.status === "pending"
-              ? "Frontend review queued…"
-              : run.status === "running"
-                ? "Capturing screenshots…"
-                : run.status === "blocked"
-                  ? CaptureAttempt.isPreviewPending(run.error)
-                    ? "Preview pending"
-                    : "Capture blocked"
-                  : "Capture failed"}
-          </h3>
-          {run.error && <p className="text-sm text-secondary">{run.error}</p>}
-        </Card>
-      )}
-      {scenarios.map((scenario, index) => (
-        <ScenarioCard
-          key={scenario.id}
-          pr={pr}
-          run={run}
-          scenario={scenario}
-          index={index}
-          media={media}
-          designSystem={reviewed ? report.design_system : null}
-          currentHeadSha={currentHeadSha}
-          onAsk={onAsk}
-        />
-      ))}
-      <details className="text-xs text-secondary">
-        <summary className="w-fit cursor-pointer">
-          Capture details ({scenarios.length} states)
-        </summary>
-        <div className="mt-space-3 flex flex-col gap-space-2">
-          <p>Status: {STATUS_LABELS[run.status]}</p>
-          <p>
-            Build:{" "}
-            {report?.build_verification === "verified"
-              ? "Verified"
-              : "Unverified"}
-          </p>
-          <p>Changed routes captured: {routes}</p>
-          <p>
-            Interactions: {pairedInteractions}/{interactions.length} states
-            paired
-          </p>
-          <p>
-            AI review:{" "}
-            {report?.ai_review_status === "complete"
-              ? "Complete"
-              : report?.ai_review_status === "running"
-                ? "Reviewing"
-                : report?.ai_review_status === "failed"
-                  ? "Failed"
-                  : "Not run"}
-          </p>
-          <p>
-            Base {run.base_sha.slice(0, 12)}: {run.base_url}
-          </p>
-          <p>
-            PR {run.head_sha.slice(0, 12)}: {run.head_url}
-          </p>
-          {report?.build_verification !== "verified" && (
-            <p>Preview builds have not been verified against these commits.</p>
-          )}
-          <p>
-            Recordings:{" "}
-            {report?.video_status === "recorded" ? "Available" : "Not captured"}
-          </p>
         </div>
-      </details>
+        <TabPanels className="min-w-0 pt-space-4">
+          <TabPanel className="flex flex-col gap-space-4">
+            {comparisons.length > 0 ? (
+              <nav aria-label="Jump to comparison">
+                <ul className="flex flex-wrap gap-x-space-4 gap-y-space-1">
+                  {comparisons.map(({ id, label }) => (
+                    <li key={id} className="min-w-0 max-w-full wrap-anywhere">
+                      <Link
+                        href={`#${id}`}
+                        variant="xs"
+                        className="min-h-6"
+                        onClick={(event) => {
+                          const card =
+                            event.currentTarget.ownerDocument.getElementById(id)
+                          if (!card) return
+                          event.preventDefault()
+                          card.focus({ preventScroll: true })
+                          card.scrollIntoView({ block: "start" })
+                        }}
+                      >
+                        {label}
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              </nav>
+            ) : (
+              run.status === "complete" && (
+                <p role="status" className="text-sm text-secondary">
+                  {hasSavedScreenshots
+                    ? "No visible changes in the saved comparisons."
+                    : "No screenshots were saved for this run."}
+                </p>
+              )
+            )}
+            {comparisons.map(({ scenario, id, label }) => (
+              <ScenarioCard
+                key={scenario.id}
+                pr={pr}
+                run={run}
+                scenario={scenario}
+                id={id}
+                label={label}
+                media={media}
+                currentHeadSha={currentHeadSha}
+                onAsk={onAsk}
+              />
+            ))}
+            <CaptureNotice run={run} secondary={comparisons.length > 0} />
+            <CaptureDetails run={run} withoutScreenshots={withoutScreenshots} />
+          </TabPanel>
+          <TabPanel>
+            <AgentFindings
+              media={media}
+              report={report}
+              review={designSystem}
+              filter={findings ?? "all"}
+            />
+          </TabPanel>
+        </TabPanels>
+      </TabGroup>
     </div>
+  )
+}
+
+function CaptureNotice({
+  run,
+  secondary,
+}: {
+  run: FrontendReviewRun
+  secondary: boolean
+}) {
+  if (run.status === "complete" && !run.error) return null
+  const label =
+    run.status === "blocked"
+      ? new CaptureAttempt({
+          ...run,
+          status: "blocked",
+          reason: run.error ?? "",
+        }).label
+      : run.status === "pending"
+        ? "Capture queued"
+        : run.status === "running"
+          ? "Capturing screenshots…"
+          : run.status === "failed"
+            ? "Capture failed"
+            : "Capture notice"
+
+  if (secondary) {
+    return run.error ? (
+      <details className="max-w-prose wrap-anywhere text-xs text-secondary">
+        <summary className="w-fit cursor-pointer">{label}</summary>
+        <p className="mt-space-1">{run.error}</p>
+      </details>
+    ) : (
+      <p role="status" className="text-xs text-secondary">
+        {label}
+      </p>
+    )
+  }
+  return (
+    <Card role="status" className="flex flex-col gap-space-1 p-space-4 text-sm">
+      <h3 className="font-medium">{label}</h3>
+      {run.error && (
+        <p className="max-w-prose wrap-anywhere text-secondary">{run.error}</p>
+      )}
+    </Card>
+  )
+}
+
+function CaptureDetails({
+  run,
+  withoutScreenshots,
+}: {
+  run: FrontendReviewRun
+  withoutScreenshots: FrontendScenario[]
+}) {
+  const report = run.report
+  const scenarios = report?.scenarios ?? []
+  const paired = pairedScenarios(scenarios)
+  const routes = paired.filter((item) => !item.interaction).length
+  const interactions = scenarios.filter((item) => item.interaction).length
+  const pairedInteractions = paired.filter((item) => item.interaction).length
+  const missed = report?.missed ?? []
+  return (
+    <details className="text-xs text-secondary">
+      <summary className="w-fit cursor-pointer">
+        Capture Details
+        {(missed.length > 0 || withoutScreenshots.length > 0) &&
+          " · Coverage Gaps"}
+      </summary>
+      <div className="mt-space-3 flex max-w-prose flex-col gap-space-2 wrap-anywhere">
+        <p>Status: {STATUS_LABELS[run.status]}</p>
+        <p>
+          Build:{" "}
+          {report?.build_verification === "verified"
+            ? "Verified"
+            : "Unverified"}
+        </p>
+        <p>Changed routes captured: {routes}</p>
+        <p>
+          Interactions: {pairedInteractions}/{interactions} states paired
+        </p>
+        <p>
+          Base {run.base_sha.slice(0, 12)}: {run.base_url}
+        </p>
+        <p>
+          PR {run.head_sha.slice(0, 12)}: {run.head_url}
+        </p>
+        <p>
+          Recordings:{" "}
+          {report?.video_status === "recorded" ? "Available" : "None saved"}
+        </p>
+        {missed.length > 0 && (
+          <div>
+            <h3 className="font-medium text-primary">Unavailable Surfaces</h3>
+            <ul className="mt-space-1 list-inside list-disc">
+              {missed.map((surface, index) => (
+                <li key={index}>
+                  {surface.title}
+                  {surface.path && ` (${surface.path})`}
+                  {surface.reason && `: ${surface.reason}`}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {withoutScreenshots.map((scenario) => (
+          <div key={scenario.id} className="border-t border-default pt-space-2">
+            <h3 className="font-medium text-primary">{scenario.title}</h3>
+            <p className="font-mono">{scenario.path}</p>
+            <p>
+              {scenario.error ?? "No screenshots were saved for this state."}
+            </p>
+            <ScenarioNotes scenario={scenario} className="mt-space-1" />
+          </div>
+        ))}
+      </div>
+    </details>
   )
 }
 
@@ -259,19 +328,18 @@ function ScenarioCard({
   pr,
   run,
   scenario,
-  index,
+  id,
+  label,
   media,
-  designSystem,
   currentHeadSha,
   onAsk,
 }: {
   pr: PullRequestRef
   run: FrontendReviewRun
   scenario: FrontendScenario
-  index: number
+  id: string
+  label: string
   media: RunMedia
-  /** The run's design system check, once reviewed. */
-  designSystem: DesignSystemReview | null
   currentHeadSha: string | null | undefined
   onAsk: (scenario: FrontendScenario, shots: ScenarioShots) => void
 }) {
@@ -279,49 +347,50 @@ function ScenarioCard({
   const { theme: dashboard } = useHostContext()
   const [chosen, setChosen] = useState<ShotTheme | null>(null)
   const record = useUsage()
-  const dark = StoredCapture.hasDark(scenario)
-  const shots = StoredCapture.shots(scenario, chosen ?? dashboard)
+  const hasLight = Boolean(scenario.before_url || scenario.after_url)
+  const canSwitchTheme = hasLight && StoredCapture.hasDark(scenario)
+  const shots = StoredCapture.shots(
+    scenario,
+    chosen ?? (hasLight ? dashboard : "dark")
+  )
   return (
     <section
-      aria-label={scenario.title}
+      id={id}
+      aria-labelledby={`${id}-title`}
       tabIndex={-1}
-      className="scroll-mt-space-4 min-w-0 overflow-hidden rounded-lg border border-default bg-surface-level-2 outline-none focus-visible:ring-2 focus-visible:ring-focus"
+      className="scroll-mt-space-4 min-w-0 overflow-hidden rounded-lg border border-default bg-surface-level-2 focus:outline-2 focus:outline-offset-2 focus:outline-focus"
     >
       <div className="flex flex-wrap items-center justify-between gap-space-3 px-space-4 py-space-3">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-space-2">
-            <h3 className="text-sm font-semibold">
-              <span className="mr-space-2 text-secondary">{index + 1}.</span>
-              {scenario.title}
-            </h3>
-            {designSystem && (
-              <ScenarioFindings
-                review={designSystem}
-                scenarioId={scenario.id}
-              />
-            )}
-          </div>
+          <h3
+            id={`${id}-title`}
+            className="wrap-anywhere text-sm font-semibold"
+          >
+            {label}
+          </h3>
           <div className="mt-space-1 flex flex-wrap items-center gap-x-space-3 gap-y-space-1 text-xs text-secondary">
             <ChangedShare media={media} shots={shots} />
-            {scenarioLinks(run, scenario.path).map(({ label, href }) => (
-              <Link
-                key={label}
-                href={href}
-                variant="xs"
-                rightDecorator={ArrowSquareOutIcon}
-                title={href}
-                onClick={(event) => {
-                  event.preventDefault()
-                  void host.nav.openExternal(href)
-                }}
-              >
-                {label}
-              </Link>
-            ))}
+            {scenarioLinks(run, scenario.path).map(
+              ({ label: linkLabel, href }) => (
+                <Link
+                  key={linkLabel}
+                  href={href}
+                  variant="xs"
+                  rightDecorator={ArrowSquareOutIcon}
+                  title={href}
+                  onClick={(event) => {
+                    event.preventDefault()
+                    void host.nav.openExternal(href)
+                  }}
+                >
+                  {linkLabel}
+                </Link>
+              )
+            )}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-space-2">
-          {dark && (
+          {canSwitchTheme && (
             <GroupedTabs
               size="sm"
               value={shots.theme}
@@ -345,39 +414,80 @@ function ScenarioCard({
           />
         </div>
       </div>
-      {scenario.before_error ||
-      scenario.after_error ||
-      scenario.layout_warnings.length ? (
-        <div className="flex flex-col gap-space-1 border-t border-default px-space-4 py-space-2 text-xs text-warning-secondary">
-          {scenario.before_error && <p>Base: {scenario.before_error}</p>}
-          {scenario.after_error && <p>PR: {scenario.after_error}</p>}
-          {scenario.layout_warnings.map((warning) => (
-            <p key={warning}>{warning}</p>
-          ))}
-        </div>
-      ) : null}
       <EvidenceViewer media={media} scenario={scenario} shots={shots} />
-      {scenario.actions.length || scenario.annotations.length ? (
-        <details className="border-t border-default px-space-4 py-space-2 text-xs text-secondary">
-          <summary className="w-fit cursor-pointer">
-            {scenario.interaction ? "Interaction & notes" : "Review notes"}
-          </summary>
-          {scenario.actions.length ? (
-            <ol className="mt-space-2 list-inside list-decimal">
-              {scenario.actions.map((action, actionIndex) => (
-                <li key={actionIndex}>{action}</li>
-              ))}
-            </ol>
-          ) : null}
-          {scenario.annotations.map((note, noteIndex) => (
-            <p key={noteIndex} className="mt-space-2">
-              <span className="font-medium text-primary">{note.title}:</span>{" "}
-              {note.body}
-            </p>
-          ))}
-        </details>
-      ) : null}
+      <ScenarioNotes
+        scenario={scenario}
+        className="border-t border-default px-space-4 py-space-2"
+      />
     </section>
+  )
+}
+
+function ScenarioNotes({
+  scenario,
+  className,
+}: {
+  scenario: FrontendScenario
+  className?: string
+}) {
+  const notes = [
+    ...new Set(
+      [
+        scenario.before_error && "Base: " + scenario.before_error,
+        scenario.after_error && "PR: " + scenario.after_error,
+        ...scenario.layout_warnings,
+      ].flatMap((note) => (note?.trim() ? [note.trim()] : []))
+    ),
+  ]
+  if (!notes.length && scenario.actions.length === 0) return null
+  const brief = notes
+    .slice(0, 2)
+    .map((note) => clip(note.replace(/\s+/g, " "), 140))
+  const hasMore =
+    notes.length > brief.length ||
+    brief.some((note, index) => note !== notes[index])
+  return (
+    <div
+      className={cn(
+        "flex flex-wrap gap-x-space-4 gap-y-space-1 text-xs text-secondary",
+        className
+      )}
+    >
+      {notes.length > 0 && (
+        <details className="min-w-0 open:basis-full">
+          <summary className="w-fit cursor-pointer">Capture Notes</summary>
+          <div className="mt-space-2 space-y-space-2 rounded-md bg-surface-level-1 px-space-3 py-space-2 text-sm wrap-anywhere">
+            <ul className="list-disc space-y-space-1 pl-space-4">
+              {brief.map((note, index) => (
+                <li key={index}>{note}</li>
+              ))}
+            </ul>
+            {hasMore && (
+              <details>
+                <summary className="w-fit cursor-pointer text-xs">
+                  Full capture notes ({notes.length})
+                </summary>
+                <ul className="mt-space-2 list-disc space-y-space-2 pl-space-4">
+                  {notes.map((note) => (
+                    <li key={note}>{note}</li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </div>
+        </details>
+      )}
+      {scenario.actions.length > 0 && (
+        <details className="min-w-0 open:basis-full">
+          <summary className="w-fit cursor-pointer">Replay Steps</summary>
+          <ol className="mt-space-2 max-w-prose list-inside list-decimal wrap-anywhere">
+            {scenario.actions.map((action, actionIndex) => (
+              <li key={actionIndex}>{action}</li>
+            ))}
+          </ol>
+        </details>
+      )}
+    </div>
   )
 }
 
@@ -407,133 +517,4 @@ function ChangedShare({
       ) : null}
     </span>
   )
-}
-
-/**
- * Where the change departs from the design system, worst first, one line each:
- * what's wrong, where in the code, and the scenario that shows it. The rule
- * and the reviewer's explanation show on hover or focus.
- */
-function DesignSystemFindings({
-  review,
-  scenarios,
-}: {
-  review: DesignSystemReview
-  scenarios: readonly FrontendScenario[]
-}) {
-  const ordered = [...review.findings].sort(
-    (a, b) => Number(b.severity === "error") - Number(a.severity === "error")
-  )
-  return (
-    <Card
-      aria-label="Design system findings"
-      className="flex flex-col divide-y divide-default p-0"
-    >
-      {ordered.map((finding, index) => {
-        const scenario = scenarios.find(({ id }) => id === finding.scenario)
-        const error = finding.severity === "error"
-        const explained = Boolean(finding.body || finding.rule)
-        return (
-          <div
-            key={index}
-            className={cn(
-              "flex min-w-0 flex-wrap items-center gap-x-space-3 gap-y-space-1 border-l-2 px-space-4 py-space-2",
-              error ? "border-l-error" : "border-l-warning"
-            )}
-          >
-            <StatusBadge variant={error ? "error" : "warning"}>
-              {error ? "Violation" : "Warning"}
-            </StatusBadge>
-            <Tooltip
-              title={finding.body || undefined}
-              description={finding.rule || undefined}
-            >
-              <span
-                tabIndex={explained ? 0 : undefined}
-                className="min-w-0 rounded-sm text-sm font-medium text-primary outline-none focus-visible:ring-2 focus-visible:ring-focus"
-              >
-                {finding.title}
-              </span>
-            </Tooltip>
-            {finding.location && (
-              <span
-                className="min-w-0 truncate font-mono text-xs text-tertiary"
-                title={finding.location}
-              >
-                {finding.location}
-              </span>
-            )}
-            {scenario && (
-              <Text as="span" variant="xs" color="secondary">
-                {scenario.title}
-              </Text>
-            )}
-            {finding.body && (
-              <Text as="p" variant="sm" color="secondary" className="w-full">
-                {finding.body}
-              </Text>
-            )}
-            {finding.rule && (
-              <Text as="p" variant="xs" color="secondary" className="w-full">
-                {finding.rule}
-              </Text>
-            )}
-          </div>
-        )
-      })}
-    </Card>
-  )
-}
-
-/** The surfaces the review mapped from the diff but couldn't capture, with why. */
-function MissedSurfaces({ missed }: { missed: readonly MissedSurface[] }) {
-  return (
-    <Card
-      aria-label="Not captured"
-      className="flex flex-col divide-y divide-default p-0"
-    >
-      <h3 className="px-space-4 py-space-2 text-sm font-semibold">
-        Not captured ({missed.length})
-      </h3>
-      {missed.map((surface, index) => (
-        <div
-          key={index}
-          className="flex min-w-0 flex-col gap-space-1 border-l-2 border-l-warning px-space-4 py-space-2"
-        >
-          <div className="flex min-w-0 flex-wrap items-center gap-x-space-3">
-            <span className="text-sm font-medium text-primary">
-              {surface.title}
-            </span>
-            {surface.path && (
-              <span
-                className="min-w-0 truncate font-mono text-xs text-tertiary"
-                title={surface.path}
-              >
-                {surface.path}
-              </span>
-            )}
-          </div>
-          {surface.reason && (
-            <p className="text-xs text-secondary">{surface.reason}</p>
-          )}
-        </div>
-      ))}
-    </Card>
-  )
-}
-
-/** A scenario's design system findings, as one colored count beside its title. */
-function ScenarioFindings({
-  review,
-  scenarioId,
-}: {
-  review: DesignSystemReview
-  scenarioId: string
-}) {
-  const findings = review.findings.filter(
-    ({ scenario }) => scenario === scenarioId
-  )
-  if (findings.length === 0) return null
-  const verdict = Assessment.designSystem({ ...review, findings })
-  return <StatusBadge variant={verdict.tone}>{verdict.label}</StatusBadge>
 }

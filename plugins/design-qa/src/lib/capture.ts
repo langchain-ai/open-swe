@@ -61,6 +61,9 @@ export interface DesignSystemFinding {
   location: string | null
   /** The scenario whose screenshots show it, when one does. */
   scenario: string | null
+  recommendation: string | null
+  /** Pixel bounds on the linked scenario's light PR screenshot. */
+  region: PixelRect | null
 }
 
 /** The review's check of every visual change against the repository's design system. */
@@ -419,6 +422,8 @@ export class StoredCapture {
         const finding = Fields.of(value)
         const title = finding.text("title")
         if (title === null) return []
+        const scenario = finding.text("scenario")
+        const region = finding.fields("region").rect()
         return [
           {
             severity: finding.oneOf(
@@ -430,7 +435,17 @@ export class StoredCapture {
             body: finding.text("body") ?? "",
             rule: finding.text("rule") ?? "",
             location: finding.text("location"),
-            scenario: finding.text("scenario"),
+            scenario,
+            recommendation: finding.text("recommendation")?.trim() || null,
+            region:
+              scenario &&
+              region &&
+              region.x >= 0 &&
+              region.y >= 0 &&
+              region.width > 0 &&
+              region.height > 0
+                ? region
+                : null,
           },
         ]
       }),

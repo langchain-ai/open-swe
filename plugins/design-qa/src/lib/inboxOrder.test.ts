@@ -55,9 +55,12 @@ it("reads saved preferences, falling back on what it doesn't know", () => {
   ).toEqual({
     pageSize: 50,
     sort: "risk-high",
+    layout: "cards",
   })
   expect(InboxOrder.read({ pageSize: 7, sort: "alphabetical" })).toEqual(
     InboxOrder.defaults
   )
+  expect(InboxOrder.read({ layout: "list" }).layout).toBe("list")
+  expect(InboxOrder.read({ layout: "unknown" }).layout).toBe("cards")
   expect(InboxOrder.read(undefined)).toEqual(InboxOrder.defaults)
 })

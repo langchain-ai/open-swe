@@ -20,6 +20,8 @@ export type UsageAction =
   | "compare_swipe"
   | "compare_onion"
   | "ask_opened"
+  | "inbox_cards"
+  | "inbox_list"
   | "sort_changed"
   | "page_size_changed"
 

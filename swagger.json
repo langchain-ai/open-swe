@@ -8133,6 +8133,15 @@
             "title": "Paths",
             "type": "array"
           },
+          "repositories": {
+            "items": {
+              "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Repositories",
+            "type": "array"
+          },
           "triage": {
             "anyOf": [
               {

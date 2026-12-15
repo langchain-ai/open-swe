@@ -17,6 +17,7 @@ import {
   queryOptions,
   useInfiniteQuery,
   useMutation,
+  useMutationState,
   useQueries,
   useQuery,
   useQueryClient,
@@ -39,12 +40,17 @@ import { InboxSnapshot } from "./inboxSnapshot"
 import { Limiter } from "./limiter"
 import { Pins, type Pin, type PinKey } from "./pins"
 import { PixelChange } from "./pixelChange"
-import { repositoryOf, type PullRequestRef } from "./pullRequest"
+import {
+  repositoryOf,
+  supportsRepository,
+  type PullRequestRef,
+} from "./pullRequest"
 import { InboxOrder, type InboxPreferences } from "./inboxOrder"
 import type { InboxScope } from "./route"
 
 /** An inbox tab GitHub's search fills, rather than the person's pins. */
 export type SearchScope = Exclude<InboxScope, "pinned" | "people">
+export type ComparisonMode = "split" | "swipe" | "onion"
 
 /** The most pull requests read from GitHub at once, leaving the web UI's request budget room for the rest. */
 const PULL_READS = 6
@@ -129,7 +135,7 @@ export const keys = {
     ["inbox", "outcome", repository] as const,
   inboxOutcome: (repository: string, number: number) =>
     ["inbox", "outcome", repository, number] as const,
-  preferences: ["preferences"] as const,
+  preferences: (name: "inbox" | "comparison") => ["preferences", name] as const,
   pins: ["pins"] as const,
   people: (logins: readonly string[]) => ["people", ...logins] as const,
   peopleSearch: (query: string) => ["people-search", query] as const,
@@ -333,17 +339,23 @@ export class DesignQa {
    * theirs) for review, or their own, or with `author` that login's, as
    * GitHub's search lists them, newest activity first: no captures read yet.
    */
-  searchPage(
+  async searchPage(
     scope: SearchScope,
     page: number,
     author?: string
   ): Promise<PullRequestSearch> {
-    return author
+    const result = await (author
       ? this.host.pulls.search({ role: "author", page, author })
       : this.host.pulls.search({
           role: scope === "mine" ? "author" : "review-requested",
           page,
-        })
+        }))
+    return {
+      ...result,
+      pulls: result.pulls.filter(({ repository }) =>
+        supportsRepository(repository)
+      ),
+    }
   }
 
   /** The last list a tab's search found, kept private to the person. */
@@ -353,7 +365,11 @@ export class DesignQa {
 
   async snapshot(scope: SearchScope): Promise<PullRequestSummary[] | null> {
     const found = await this.snapshotStore().get(scope)
-    return found ? InboxSnapshot.read(found.document) : null
+    return found
+      ? InboxSnapshot.read(found.document).filter(({ repository }) =>
+          supportsRepository(repository)
+        )
+      : null
   }
 
   async saveSnapshot(scope: SearchScope, document: JsonObject): Promise<void> {
@@ -369,7 +385,7 @@ export class DesignQa {
     const pins: Pin[] = []
     for await (const stored of this.documents(this.pinStore())) {
       const pin = Pins.read(stored.document)
-      if (pin) pins.push(pin)
+      if (pin && supportsRepository(pin.repository)) pins.push(pin)
     }
     return pins
   }
@@ -395,9 +411,20 @@ export class DesignQa {
     }
   }
 
-  /** The person's own inbox preferences, kept private to them. */
+  /** The person's own preferences, kept private to them. */
   private preferenceStore() {
-    return this.host.storage.collection<"inbox", JsonObject>("preferences")
+    return this.host.storage.collection<"inbox" | "comparison", JsonObject>(
+      "preferences"
+    )
+  }
+
+  async comparisonMode(): Promise<ComparisonMode> {
+    const mode = (await this.preferenceStore().get("comparison"))?.document.mode
+    return mode === "swipe" || mode === "onion" ? mode : "split"
+  }
+
+  async saveComparisonMode(mode: ComparisonMode): Promise<void> {
+    await this.preferenceStore().put("comparison", { mode })
   }
 
   async preferences(): Promise<InboxPreferences> {
@@ -410,6 +437,7 @@ export class DesignQa {
     await this.preferenceStore().put("inbox", {
       pageSize: preferences.pageSize,
       sort: preferences.sort,
+      layout: preferences.layout,
     })
   }
 
@@ -618,31 +646,6 @@ export function useRepositories() {
     queryKey: keys.repositories,
     queryFn: () => host.repositories.list(),
     staleTime: Infinity,
-  })
-}
-
-/**
- * Asks the person to share repositories, suggesting `repository` when given,
- * then reloads what failed without them.
- */
-export function useShareRepositories() {
-  const host = usePluginHost()
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: (repository?: string) =>
-      host.repositories.pick({
-        multiple: true,
-        suggested: repository ? [repository] : undefined,
-      }),
-    onSuccess: async (picked) => {
-      if (picked.length === 0) return
-      await queryClient.invalidateQueries({
-        predicate: (query) =>
-          query.state.status === "error" ||
-          query.queryKey[0] === "repositories" ||
-          query.queryKey[0] === "inbox",
-      })
-    },
   })
 }
 
@@ -878,22 +881,21 @@ export function useInboxPreferences() {
   const host = usePluginHost()
   const qa = DesignQa.of(host)
   const queryClient = useQueryClient()
+  const queryKey = keys.preferences("inbox")
   const query = useQuery({
-    queryKey: keys.preferences,
+    queryKey,
     queryFn: () => qa.preferences(),
     staleTime: Infinity,
   })
   const save = useMutation({
     mutationFn: (next: InboxPreferences) => qa.savePreferences(next),
     onMutate: (next) => {
-      const previous = queryClient.getQueryData<InboxPreferences>(
-        keys.preferences
-      )
-      queryClient.setQueryData(keys.preferences, next)
+      const previous = queryClient.getQueryData<InboxPreferences>(queryKey)
+      queryClient.setQueryData(queryKey, next)
       return { previous }
     },
     onError: (error, _next, context) => {
-      queryClient.setQueryData(keys.preferences, context?.previous)
+      queryClient.setQueryData(queryKey, context?.previous)
       void host.ui.toast({
         title: "Could not save your inbox settings",
         description: errorMessage(error),
@@ -901,12 +903,58 @@ export function useInboxPreferences() {
       })
     },
   })
-  const preferences = query.data ?? InboxOrder.defaults
   return {
-    preferences,
-    change: (update: Partial<InboxPreferences>) =>
-      save.mutate({ ...preferences, ...update }),
+    preferences: query.data ?? InboxOrder.defaults,
+    canChange: query.data !== undefined && !save.isPending,
+    loadError: query.isError && query.data === undefined,
+    retry: query.refetch,
+    change: (update: Partial<InboxPreferences>) => {
+      if (query.data && !save.isPending)
+        save.mutate({ ...query.data, ...update })
+    },
   }
+}
+
+export function useComparisonMode() {
+  const host = usePluginHost()
+  const qa = DesignQa.of(host)
+  const queryClient = useQueryClient()
+  const queryKey = keys.preferences("comparison")
+  const exactKey = { queryKey, exact: true }
+  const query = useQuery({
+    queryKey,
+    queryFn: () => qa.comparisonMode(),
+    staleTime: Infinity,
+  })
+  const pending = useMutationState({
+    filters: { mutationKey: queryKey, exact: true, status: "pending" },
+    select: ({ state }) => state.variables,
+  }).at(-1)
+  const save = useMutation({
+    mutationKey: queryKey,
+    scope: { id: "comparison-preference" },
+    mutationFn: (mode: ComparisonMode) => qa.saveComparisonMode(mode),
+    onMutate: () => queryClient.cancelQueries(exactKey),
+    onSuccess: (_result, mode) => {
+      queryClient.setQueryData(queryKey, mode)
+    },
+    onError: (error) => {
+      void host.ui.toast({
+        title: "Could not save your comparison mode",
+        description: errorMessage(error),
+        intent: "error",
+      })
+    },
+    onSettled: () => {
+      if (queryClient.isMutating({ mutationKey: queryKey, exact: true }) === 1)
+        return queryClient.invalidateQueries(exactKey)
+    },
+  })
+  const mode =
+    pending === "split" || pending === "swipe" || pending === "onion"
+      ? pending
+      : (query.data ?? "split")
+  return { mode, setMode: save.mutate }
 }
 
 /**

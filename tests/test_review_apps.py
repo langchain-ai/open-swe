@@ -160,6 +160,8 @@ def test_design_qa_declares_a_review_step_the_platform_accepts() -> None:
     manifest = PluginManifest.model_validate(declared)
 
     assert manifest.review is not None
+    assert manifest.review.supports_repository("LangChain-AI/LangchainPlus")
+    assert not manifest.review.supports_repository("acme/widgets")
     assert (manifest.review.writes, manifest.review.browser) == (["captures"], True)
     # Reviews leave Design QA out of pull requests that change no frontend.
     assert manifest.review.covers(["smith-frontend/src/Settings.tsx", "README.md"])
@@ -279,6 +281,30 @@ async def test_a_review_of_a_private_repository_works_for_the_apps_the_admin_add
         assert (found.repository, found.number) == ("acme/widgets", 7)
         # The release the admin approved, never whatever the owner released since.
         assert releases.await_args is not None and releases.await_args.args == ({app: release},)
+
+
+@pytest.mark.parametrize(
+    ("repository", "works"), [("Acme/Widgets", True), ("acme/elsewhere", False)]
+)
+async def test_review_selection_limits_scoped_apps_to_their_repositories(
+    monkeypatch: pytest.MonkeyPatch, repository: str, works: bool
+) -> None:
+    app, release = uuid4(), uuid4()
+    settings = Settings({"review_apps": [{"app": str(app), "release": str(release)}]})
+    monkeypatch.setattr(review_apps_module, "cached_settings", AsyncMock(return_value=settings))
+    monkeypatch.setattr(
+        review_apps_module.Repository, "get", AsyncMock(return_value=Mock(private=True))
+    )
+    manifest = PluginManifest.model_validate(
+        _manifest({"instructions": "Capture.", "repositories": [repository]}, {})
+    )
+    monkeypatch.setattr(
+        PluginApps,
+        "releases",
+        AsyncMock(return_value=[Mock(app=app, id=release, manifest=manifest)]),
+    )
+
+    assert (await ReviewApps.configured(_review()) is not None) is works
 
 
 @pytest.mark.parametrize(

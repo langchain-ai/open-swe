@@ -190,6 +190,8 @@ describe("StoredCapture.read assessment", () => {
             rule: "Macaw · Select",
             location: "src/Filters.tsx:42",
             scenario: "filters",
+            recommendation: "Use Macaw Select instead of a custom control.",
+            region: { x: 120, y: 64, width: 300, height: 40 },
           },
           { title: "Spacing off-scale", severity: "bogus" },
           { severity: "error" },
@@ -229,6 +231,8 @@ describe("StoredCapture.read assessment", () => {
         rule: "Macaw · Select",
         location: "src/Filters.tsx:42",
         scenario: "filters",
+        recommendation: "Use Macaw Select instead of a custom control.",
+        region: { x: 120, y: 64, width: 300, height: 40 },
       },
       {
         severity: "warning",
@@ -237,6 +241,8 @@ describe("StoredCapture.read assessment", () => {
         rule: "",
         location: null,
         scenario: null,
+        recommendation: null,
+        region: null,
       },
     ])
     expect(
@@ -250,6 +256,28 @@ describe("StoredCapture.read assessment", () => {
       },
       { title: "/settings", path: "/settings", reason: "" },
     ])
+  })
+
+  it("does not show invalid finding regions as screenshot evidence", () => {
+    const report = read({
+      design_system: {
+        findings: [
+          {
+            title: "Unnamed scenario",
+            region: { x: 0, y: 4, width: 60, height: 14 },
+          },
+          {
+            title: "Invalid dimensions",
+            scenario: "filters",
+            region: { x: 0, y: 4, width: 0, height: 14 },
+          },
+        ],
+      },
+    })
+
+    expect(report?.design_system?.findings.map(({ region }) => region)).toEqual(
+      [null, null]
+    )
   })
 
   it("leaves captures saved before reviews scored them unscored", () => {

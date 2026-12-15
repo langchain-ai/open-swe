@@ -21,17 +21,24 @@ export const SORTS: ReadonlyArray<{ value: InboxSort; label: string }> = [
   { value: "oldest", label: "Oldest" },
 ]
 
-/** How a person likes the inbox: how many pull requests a page, in what order. */
+export type InboxLayout = "cards" | "list"
+
+/** How a person likes the inbox displayed. */
 export interface InboxPreferences {
   pageSize: number
   sort: InboxSort
+  layout: InboxLayout
 }
 
 type Run = FrontendReviewRun | undefined
 
 /** The inbox's order, and the preferences that choose it. */
 export class InboxOrder {
-  static readonly defaults: InboxPreferences = { pageSize: 15, sort: "updated" }
+  static readonly defaults: InboxPreferences = {
+    pageSize: 15,
+    sort: "updated",
+    layout: "cards",
+  }
 
   /** Stored preferences, each field the default when it's missing or unknown. */
   static read(stored: JsonObject | undefined): InboxPreferences {
@@ -40,6 +47,7 @@ export class InboxOrder {
     return {
       pageSize:
         PAGE_SIZES.find((one) => one === size) ?? this.defaults.pageSize,
+      layout: stored?.layout === "list" ? "list" : this.defaults.layout,
       sort:
         SORTS.find((one) => one.value === sort)?.value ?? this.defaults.sort,
     }

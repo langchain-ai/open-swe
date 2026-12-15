@@ -1,4 +1,8 @@
-import type { DesignSystemReview, RiskAssessment } from "./capture"
+import type {
+  DesignSystemFinding,
+  DesignSystemReview,
+  RiskAssessment,
+} from "./capture"
 
 /** How a result reads, in Macaw's status colors. */
 export type Tone = "success" | "warning" | "error"
@@ -16,6 +20,14 @@ export class Assessment {
       risk.score <= 2 ? "success" : risk.score === 3 ? "warning" : "error"
     const level = { success: "Low", warning: "Medium", error: "High" }[tone]
     return { tone, label: `Risk ${risk.score}/5 · ${level}` }
+  }
+
+  static findingCount(
+    severity: DesignSystemFinding["severity"],
+    count: number
+  ): string {
+    const word = severity === "error" ? "violation" : "warning"
+    return `${count} ${word}${count === 1 ? "" : "s"}`
   }
 
   /** The design system check as it reads: any error fails it, any warning flags it. */

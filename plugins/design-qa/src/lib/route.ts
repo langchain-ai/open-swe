@@ -1,5 +1,7 @@
 import type { PullRequestRef } from "./pullRequest"
 
+export type FindingsView = "all" | "error" | "warning"
+
 export type InboxScope = "review-requested" | "mine" | "pinned" | "people"
 
 /** An inbox tab and which of its pages, counting from 0. */
@@ -20,7 +22,12 @@ export interface InboxRoute {
  */
 export type Route =
   | InboxRoute
-  | { page: "pull"; pr: PullRequestRef; run: string | null }
+  | {
+      page: "pull"
+      pr: PullRequestRef
+      run: string | null
+      findings?: FindingsView
+    }
 
 const NAME = /^[\w.-]+$/
 const NUMBER = /^[1-9]\d{0,9}$/
@@ -64,12 +71,21 @@ export function parseRoute(path: string): Route {
     (page === undefined || PAGE.test(page))
   )
     return { page: "inbox", scope, index: page ? Number(page) - 1 : 0 }
-  const [owner, repo, number, runs, id, ...rest] = segments
+  const [owner, repo, number, runs, id, view, severity, ...rest] = segments
+  const findings =
+    view === "findings" && id && RUN.test(id)
+      ? severity === undefined
+        ? "all"
+        : severity === "error" || severity === "warning"
+          ? severity
+          : undefined
+      : undefined
   if (
     !owner ||
     !repo ||
     !number ||
     rest.length > 0 ||
+    (view !== undefined && findings === undefined) ||
     (runs !== undefined && (runs !== "runs" || !id)) ||
     !NAME.test(owner) ||
     !NAME.test(repo) ||
@@ -82,6 +98,7 @@ export function parseRoute(path: string): Route {
     page: "pull",
     pr: { owner, repo, number: Number(number) },
     run: run && RUN.test(run) ? run : null,
+    ...(findings ? { findings } : {}),
   }
 }
 
@@ -96,5 +113,9 @@ export function routePath(route: Route): string {
   }
   const { owner, repo, number } = route.pr
   const run = route.run ? `/runs/${encodeURIComponent(route.run)}` : ""
-  return `/${owner}/${repo}/${number}${run}`
+  const findings =
+    run && route.findings
+      ? `/findings${route.findings === "all" ? "" : `/${route.findings}`}`
+      : ""
+  return `/${owner}/${repo}/${number}${run}${findings}`
 }

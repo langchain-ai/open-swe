@@ -5,7 +5,11 @@ import { Text } from "@langchain/macaw-components/Text"
 import { GroupedTabs } from "@langchain/macaw-components/GroupedTabs"
 import { Slider } from "@langchain/macaw-components/Slider"
 import { cn } from "@langchain/macaw-components/utils/cn"
-import { useEffect, useRef, useState, type PointerEvent } from "react"
+import {
+  CaretDownIcon,
+  CaretRightIcon,
+} from "@langchain/macaw-components/icons"
+import { useEffect, useId, useRef, useState, type PointerEvent } from "react"
 
 import {
   StoredCapture,
@@ -18,13 +22,14 @@ import {
   errorMessage,
   isForbidden,
   useMedia,
+  useComparisonMode,
+  type ComparisonMode,
   type RunMedia,
 } from "../lib/queries"
-import { ComparisonViewport } from "./ComparisonViewport"
-import { ShareAgainButton } from "./ShareRepositories"
+import { ComparisonViewport, usePanGesture } from "./ComparisonViewport"
 import { useUsage } from "../lib/usage"
 
-type ViewMode = "split" | "swipe" | "onion"
+type Side = "before" | "after"
 
 /** Past this many pixels a pair is too heavy to inspect interactively. */
 const MAX_PIXELS = 16_000_000
@@ -33,32 +38,77 @@ function Screenshot({
   image,
   label,
   annotations = [],
+  side,
+  pair,
+  onClose,
+  overlay = false,
 }: {
   image: LoadedImage
   label: string
   annotations?: FrontendAnnotation[]
+  side?: Side
+  pair?: Record<Side, LoadedImage>
+  onClose?: () => void
+  overlay?: boolean
 }) {
   const [original, setOriginal] = useState(false)
+  const [preview, setPreview] = useState(side)
   const opener = useRef<HTMLButtonElement>(null)
+  const originalViewport = useRef<HTMLDivElement>(null)
+  const { dragging, cancelPan, handlers: panHandlers } = usePanGesture(original)
+
+  function closeOriginal() {
+    cancelPan()
+    setOriginal(false)
+  }
+  const natural = pair && preview ? pair[preview] : image
+  const naturalLabel =
+    pair && preview
+      ? preview === "before"
+        ? "Before screenshot"
+        : "After screenshot"
+      : label
+  const shot = (
+    <img
+      src={image.url}
+      alt={label}
+      draggable={false}
+      className="block h-auto w-full"
+    />
+  )
   return (
     <div className="relative">
-      <Button
-        ref={opener}
-        data-screenshot
-        size="sm"
-        color="secondary"
-        variant="plain"
-        aria-label={`Open ${label.toLowerCase()} at natural size`}
-        className="block h-auto w-full cursor-zoom-in rounded-none border-0 p-0"
-        onClick={() => setOriginal(true)}
-      >
-        <img
-          src={image.url}
-          alt={label}
-          draggable={false}
-          className="block h-auto w-full"
-        />
-      </Button>
+      {overlay ? (
+        shot
+      ) : (
+        <Button
+          ref={opener}
+          data-screenshot
+          size="sm"
+          color="secondary"
+          variant="plain"
+          aria-label={
+            onClose
+              ? `Close ${label.toLowerCase()}`
+              : `Open ${label.toLowerCase()} at natural size`
+          }
+          className={cn(
+            "block h-auto w-full rounded-none border-0 p-0",
+            onClose
+              ? "cursor-inherit"
+              : "cursor-zoom-in in-[[data-pannable]]:cursor-inherit"
+          )}
+          onClick={
+            onClose ??
+            (() => {
+              setPreview(side)
+              setOriginal(true)
+            })
+          }
+        >
+          {shot}
+        </Button>
+      )}
       {annotations.map((annotation, index) => (
         <div
           key={index}
@@ -76,26 +126,106 @@ function Screenshot({
           }}
         />
       ))}
-      <Dialog open={original} onOpenChange={setOriginal}>
-        <DialogContent
-          title={`${label} · ${image.width} × ${image.height}`}
-          description="Natural size, without annotations. Scroll to inspect the full image."
-          className="max-h-[calc(100dvh-32px)] w-[calc(100vw-32px)]"
-          childrenClassName="min-h-0 overflow-auto p-space-3"
-          onCloseAutoFocus={(event) => {
-            event.preventDefault()
-            opener.current?.focus({ preventScroll: true })
+      {!overlay && !onClose && original && (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) closeOriginal()
           }}
         >
-          <img
-            src={image.url}
-            alt={`${label} at natural size`}
-            width={image.width}
-            height={image.height}
-            className="block max-w-none"
-          />
-        </DialogContent>
-      </Dialog>
+          <DialogContent
+            title={`${naturalLabel} · ${natural.width} × ${natural.height}`}
+            description={`${pair ? "Use Left and Right to switch screenshots, or Shift + Left/Right to pan horizontally. " : ""}Scroll or drag to pan at natural size. Press Escape or click the image to close.`}
+            className="max-h-[calc(100dvh-32px)] w-[calc(100vw-32px)]"
+            childrenClassName="min-h-0 gap-space-2 overflow-hidden p-space-3"
+            onOpenAutoFocus={(event) => {
+              event.preventDefault()
+              originalViewport.current?.focus({ preventScroll: true })
+            }}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault()
+              opener.current?.focus({ preventScroll: true })
+            }}
+            onKeyDown={(event) => {
+              if (
+                !pair ||
+                event.defaultPrevented ||
+                event.shiftKey ||
+                event.altKey ||
+                event.ctrlKey ||
+                event.metaKey
+              )
+                return
+              if (event.key !== "ArrowLeft" && event.key !== "ArrowRight")
+                return
+              event.preventDefault()
+              setPreview(event.key === "ArrowLeft" ? "before" : "after")
+            }}
+          >
+            {pair && preview && (
+              <GroupedTabs<Side>
+                size="sm"
+                value={preview}
+                onChange={setPreview}
+                options={[
+                  { value: "before", display: "Before" },
+                  { value: "after", display: "After" },
+                ]}
+              />
+            )}
+            <div
+              ref={originalViewport}
+              role="region"
+              aria-label="Screenshot at natural size"
+              tabIndex={0}
+              className={cn(
+                "min-h-0 overflow-auto bg-surface-level-3 focus-visible:outline-2 focus-visible:outline-[var(--border-focus)]",
+                dragging && "cursor-grabbing"
+              )}
+              onKeyDown={(event) => {
+                if (
+                  !pair ||
+                  event.target !== event.currentTarget ||
+                  !event.shiftKey ||
+                  event.altKey ||
+                  event.ctrlKey ||
+                  event.metaKey
+                )
+                  return
+                if (event.key !== "ArrowLeft" && event.key !== "ArrowRight")
+                  return
+                event.preventDefault()
+                event.currentTarget.scrollLeft +=
+                  event.key === "ArrowLeft" ? -80 : 80
+              }}
+              {...panHandlers}
+            >
+              <Button
+                data-screenshot
+                size="sm"
+                color="secondary"
+                variant="plain"
+                aria-label={`Close ${naturalLabel.toLowerCase()}`}
+                className={cn(
+                  "block h-auto rounded-none border-0 p-0 select-none",
+                  dragging ? "cursor-grabbing" : "cursor-zoom-out"
+                )}
+                style={{ width: natural.width }}
+                onClick={closeOriginal}
+              >
+                <img
+                  src={natural.url}
+                  alt={`${naturalLabel} at natural size`}
+                  width={natural.width}
+                  height={natural.height}
+                  draggable={false}
+                  className="block max-w-none"
+                />
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   )
 }
@@ -147,21 +277,23 @@ function LoadedEvidence({
   annotation,
   onClearAnnotation,
 }: EvidenceViewerProps) {
-  const [mode, setMode] = useState<ViewMode>("split")
+  const { mode, setMode } = useComparisonMode()
+  const [hintsOpen, setHintsOpen] = useState(false)
+  const hintsId = useId()
   const [showHints, setShowHints] = useState(true)
-  const [hintSelection, setHintSelection] = useState({
-    annotation,
-    hidden: false,
-  })
-  if (hintSelection.annotation !== annotation)
-    setHintSelection({ annotation, hidden: false })
-  const selectedAnnotation = hintSelection.hidden ? undefined : annotation
-  const hintsVisible = showHints || Boolean(selectedAnnotation)
-  const annotations = selectedAnnotation
-    ? [selectedAnnotation]
+  const annotationKey = annotation ? JSON.stringify(annotation) : null
+  const [hiddenAnnotation, setHiddenAnnotation] = useState<string | null>(null)
+  const selectedAnnotation =
+    hiddenAnnotation === annotationKey ? undefined : annotation
+  const notes = annotation ? [annotation] : scenario.annotations
+  const annotations = annotation
+    ? selectedAnnotation
+      ? [selectedAnnotation]
+      : []
     : showHints
       ? scenario.annotations
       : []
+  const hintsVisible = annotations.length > 0
   const record = useUsage()
   const [swipe, setSwipe] = useState(50)
   const [opacity, setOpacity] = useState(50)
@@ -195,11 +327,10 @@ function LoadedEvidence({
     return (
       <div className="flex flex-col gap-space-2 p-space-4">
         <p role="alert" className="text-sm text-error-secondary">
-          Could not load screenshots: {errorMessage(failed)}
+          {isForbidden(failed)
+            ? "Screenshots are unavailable. Check your GitHub access to langchainplus and the app’s repository grant."
+            : "Could not load screenshots: " + errorMessage(failed)}
         </p>
-        {isForbidden(failed) && (
-          <ShareAgainButton repository={media.repository} />
-        )}
       </div>
     )
   if (!shots.before || !shots.after) {
@@ -251,13 +382,20 @@ function LoadedEvidence({
       </p>
     )
 
-  const combined = (
+  const pair = { before: before.image, after: after.image }
+  const screenshot = (side: Side, onClose?: () => void) => (
+    <Screenshot
+      image={pair[side]}
+      label={side === "before" ? "Before screenshot" : "After screenshot"}
+      annotations={annotations}
+      side={side}
+      pair={pair}
+      onClose={onClose}
+    />
+  )
+  const combined = (onClose?: () => void) => (
     <div className="relative isolate">
-      <Screenshot
-        image={after.image}
-        label="After screenshot"
-        annotations={annotations}
-      />
+      {screenshot("after", onClose)}
       <div
         inert
         className="pointer-events-none absolute inset-0"
@@ -268,9 +406,10 @@ function LoadedEvidence({
         }
       >
         <Screenshot
-          image={before.image}
+          image={pair.before}
           label="Before screenshot"
           annotations={annotations}
+          overlay
         />
       </div>
       {mode === "swipe" && (
@@ -337,66 +476,21 @@ function LoadedEvidence({
 
   return (
     <div role="region" aria-label="Visual comparison" className="min-w-0">
-      {(scenario.annotations.length > 0 || annotation) && (
-        <div className="flex flex-wrap items-start justify-between gap-space-2 border-t border-default bg-surface-level-3 px-space-3 py-space-2">
-          <div className="flex min-w-0 flex-1 flex-col gap-space-1">
-            <Text variant="xs" className="text-secondary" role="status">
-              {hintsVisible
-                ? `${annotations.length} highlighted ${annotations.length === 1 ? "area" : "areas"} · review hints`
-                : "Hints hidden · original appearance"}
-            </Text>
-            {hintsVisible &&
-              annotations.map((note, index) => (
-                <Text key={index} variant="xs" className="text-secondary">
-                  <span className="font-medium text-primary">
-                    {note.title}:
-                  </span>{" "}
-                  {note.body}
-                </Text>
-              ))}
-          </div>
-          <Button
-            size="sm"
-            color="secondary"
-            variant="outlined"
-            aria-pressed={hintsVisible}
-            onClick={() => {
-              setShowHints(!hintsVisible)
-              setHintSelection({ annotation, hidden: hintsVisible })
-              if (hintsVisible) onClearAnnotation?.()
-            }}
-          >
-            {hintsVisible ? "Hide hints" : "Show hints"}
-          </Button>
-        </div>
-      )}
       <ComparisonViewport
-        width={before.image.width}
-        height={before.image.height}
+        width={pair.before.width}
+        height={pair.before.height}
         panes={
           mode === "split"
             ? [
                 {
                   id: "before",
                   label: "Before",
-                  content: (
-                    <Screenshot
-                      image={before.image}
-                      label="Before screenshot"
-                      annotations={annotations}
-                    />
-                  ),
+                  content: (close) => screenshot("before", close),
                 },
                 {
                   id: "after",
                   label: "After",
-                  content: (
-                    <Screenshot
-                      image={after.image}
-                      label="After screenshot"
-                      annotations={annotations}
-                    />
-                  ),
+                  content: (close) => screenshot("after", close),
                 },
               ]
             : [
@@ -407,43 +501,89 @@ function LoadedEvidence({
                 },
               ]
         }
+        sides={{
+          before: (close) => screenshot("before", close),
+          after: (close) => screenshot("after", close),
+        }}
+        layoutControls={
+          <GroupedTabs<ComparisonMode>
+            size="sm"
+            value={mode}
+            onChange={(next) => {
+              if (next === mode) return
+              record(`compare_${next}`)
+              setMode(next)
+            }}
+            options={[
+              { value: "split", display: "2-up" },
+              { value: "swipe", display: "Swipe" },
+              { value: "onion", display: "Onion Skin" },
+            ]}
+          />
+        }
+        modeControls={
+          mode === "onion" && (
+            <div className="flex w-48 max-w-full items-center gap-space-2 text-xs text-secondary">
+              <span className="shrink-0">After opacity</span>
+              <Slider
+                aria-label="After opacity"
+                className="flex-1"
+                min={0}
+                max={100}
+                value={opacity}
+                onChange={(next) =>
+                  setOpacity(Array.isArray(next) ? (next[0] ?? 50) : next)
+                }
+              />
+              <span className="w-8 text-right tabular-nums">{opacity}%</span>
+            </div>
+          )
+        }
       />
-      <div className="flex flex-wrap items-center justify-between gap-space-3 px-space-3 py-space-2">
-        <GroupedTabs
-          size="sm"
-          value={mode}
-          onChange={(next) => {
-            record(`compare_${next}`)
-            setMode(next)
-          }}
-          options={[
-            { value: "split", display: "2-up" },
-            { value: "swipe", display: "Swipe" },
-            { value: "onion", display: "Onion Skin" },
-          ]}
-        />
-        {mode === "swipe" && (
-          <Text variant="xs" className="text-secondary">
-            Before ← divider → After · Drag or focus the grip and use arrow keys
-          </Text>
-        )}
-        {mode === "onion" && (
-          <div className="flex w-64 max-w-full items-center gap-space-3 text-xs text-secondary">
-            <span className="shrink-0">After opacity</span>
-            <Slider
-              aria-label="After opacity"
-              className="flex-1"
-              min={0}
-              max={100}
-              value={opacity}
-              onChange={(next) =>
-                setOpacity(Array.isArray(next) ? (next[0] ?? 50) : next)
-              }
-            />
-            <span className="w-8 text-right tabular-nums">{opacity}%</span>
+      {notes.length > 0 && (
+        <div className="px-space-3 py-space-2">
+          <div className="flex flex-wrap items-center justify-between gap-space-2">
+            <Button
+              size="sm"
+              color="secondary"
+              variant="plain"
+              leftDecorator={hintsOpen ? CaretDownIcon : CaretRightIcon}
+              aria-label={`Review hints (${notes.length})`}
+              aria-expanded={hintsOpen}
+              aria-controls={hintsId}
+              onClick={() => setHintsOpen(!hintsOpen)}
+            >
+              Review hints ({notes.length})
+            </Button>
+            <Button
+              size="sm"
+              color="secondary"
+              variant="plain"
+              onClick={() => {
+                setShowHints(!hintsVisible)
+                setHiddenAnnotation(hintsVisible ? annotationKey : null)
+                if (hintsVisible) onClearAnnotation?.()
+              }}
+            >
+              {hintsVisible ? "Hide highlights" : "Show highlights"}
+            </Button>
           </div>
-        )}
-      </div>
+          <div id={hintsId} hidden={!hintsOpen}>
+            <ul className="flex flex-col gap-space-1 px-space-2 pt-space-2">
+              {notes.map((note, index) => (
+                <li key={index}>
+                  <Text variant="xs" className="text-secondary">
+                    <span className="font-medium text-primary">
+                      {note.title}
+                    </span>
+                    {note.body && ": " + note.body}
+                  </Text>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
       {(scenario.before_video_url || scenario.after_video_url) && (
         <Card className="m-space-3 grid gap-space-3 p-space-3 sm:grid-cols-2">
           {scenario.before_video_url && (

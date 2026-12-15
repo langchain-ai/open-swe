@@ -7,32 +7,47 @@ The app itself uses only the generic app API.
 
 ## Inbox
 
-The inbox lists open pull requests with a saved before-and-after capture in the repositories you shared with the app: **Requested from you** (GitHub's `review-requested`, which includes your teams) and **My PRs**.
+The inbox lists open pull requests with a saved before-and-after capture in `langchain-ai/langchainplus`: **Requested from you** (GitHub's `review-requested`, which includes your teams) and **My PRs**.
 **People** lists anyone's open pull requests: search the people Robin knows by name or GitHub handle and pick one; the tab's path names them (`/people/<login>`), so going back returns to them.
 **Pinned** lists eligible pull requests you pinned from a card or a pull request's page, closed ones included; each card is read from GitHub.
-Pins stay in your private storage until you unpin them, even while a card is hidden; a pin in a repository you stop sharing is hidden until you share it again.
+Pins stay in your private storage until you unpin them, even while a card is hidden; older pins for other repositories stay saved but are not shown.
 All tabs, including Pinned, list a pull request only once a capture marked complete saved at least one paired scenario, before counting, sorting and pagination: one never captured, queued or capturing, waiting for its preview, or whose captures failed or were blocked without a pair stays out.
-To see why one has no capture, open it with **Open PR** or Robin's review link: its page shows the latest attempt's status and reason above the captures, with **Capture** or **Retry capture** to request one.
+To see why one has no capture, open it with **Open PR** or Robin's review link: its page shows the latest attempt's status, with details available on demand, with **Capture** or **Retry capture** to request one.
 A pull request's latest saved pair stays on its card after a later attempt is queued, waits for its preview, is skipped, is blocked or fails, with that attempt's badge, and **Earlier commit** when the pair is of a commit before the pull request's head.
 Each tab lists 10, 15 (the default), 20, 50 or 100 pull requests a page, sorted by recent updates, highest or lowest risk, most design system issues, or newest or oldest; Design QA keeps these choices for you in its private storage.
 Pull requests with no risk score or design system check follow the rest when sorting by those.
 When a newer Design QA release is out, a banner at the top offers to update; the web UI confirms it, asking about any new permissions, and reloads Design QA on the new release.
 GitHub's search is read a page at a time: the first page's cards show as soon as it answers while the rest load, and until then the tab shows the list its last search found, kept in your private storage.
 The filter and sorts cover every pull request loaded so far.
-Every shared repository's captures load beside the search, the other tabs' first page and your pins load in the background, and each pull request's current state on GitHub is read only for a card that has a capture or a pin, on the page shown and the next one, filling in its card as it answers.
+Langchainplus captures load beside the search, the other tabs' first page and your pins load in the background, and each pull request's current state on GitHub is read only for a card that has a capture or a pin, on the page shown and the next one, filling in its card as it answers.
 The tab and page are part of the app's path (`/mine`, `/mine/2`, `/requested/3`), so going back from a pull request returns to them.
-Share more repositories from the inbox; a repository you stop sharing, or can no longer read, drops out.
+There is no repository picker in Design QA.
+Before rolling out this release, feature it with `langchain-ai/langchainplus` as its repository so Robin can grant access to people who can already read it on GitHub.
+Existing installs that already have that grant continue to work.
+The approved review step also runs captures only for langchainplus.
 It reads each repository's captures in one query rather than one per pull request, shows a capture a review saves within seconds without searching GitHub again, and searches again every five minutes and when you come back to the tab.
 
-Cards show the first paired screenshot, in the dashboard's theme when the review shot it in both, the title, who opened the pull request and the latest capture's date, with badges only for what needs attention: a later capture attempt that was blocked or failed (its reason on hover), a capture of an earlier commit than the pull request's head, a capture or review still running, the textual risk score and the design system result.
+Switch between **Cards** and **List** without changing the filter, sort, or page.
+Design QA remembers the layout with your private inbox preferences.
+Cards show the first paired screenshot in the dashboard's theme when available; compact rows omit the screenshot.
+Both layouts show the latest capture date, author (except on **My PRs**), and upfront badges for capture, risk, and design system status.
+Click a violation or warning count to open the matching findings for that run.
 Previews known to be deploying read **Preview pending**, not capture errors.
-**Open PR** takes `owner/repo#number`, a GitHub pull request URL, or a bare number when you share one repository, and opens it when you press **Open PR** or Enter; pasting only fills the field.
+**Open PR** takes `owner/repo#number`, a GitHub pull request URL, or a bare number for langchainplus, and opens it when you press **Open PR** or Enter; pasting only fills the field.
 
 Design QA counts what people do in it, by action name only (switching tabs, picking a person, opening a pull request, pinning, requesting a capture, switching theme or comparison, asking the agent, opening GitHub or Robin's PR view), with `analytics.track` in Robin's product analytics.
 
 ## Comparing
 
-Each capture's scenarios render as cards offering **2-up**, **Swipe** and **Onion Skin** over the original screenshots, with synchronized zoom and pan (**Fit**, **100%**, **200%**, **400%**; **+**, **-** and **0** on a focused pane).
+Each capture's scenarios render as cards offering **2-up**, **Swipe** and **Onion Skin** over the original screenshots, with synchronized zoom and pan.
+The toolbar groups comparison modes with zoom controls: **Fit to view**, zoom out, and zoom in.
+Fit is the minimum zoom.
+Use **+**, **-**, or **0** on a focused pane to zoom or fit.
+**Expand comparison** is at the right end of the toolbar.
+Design QA remembers your comparison mode in private app preferences.
+In the expanded view, use Left and Right to switch sides.
+Drag or press Shift + Left/Right on a focused screenshot pane to pan horizontally.
+Press Escape or click the screenshot to close.
 A pane scrolls only when its screenshot is larger than it; otherwise the wheel scrolls the page.
 A screenshot read again, as when a review writes a capture, keeps showing until its replacement decodes.
 Original screenshot colors stay independent of the app's theme; no pixel tint is painted over them.
@@ -47,15 +62,18 @@ While the dashboard stays open, Design QA stays mounted when you navigate away; 
 Capture writes still invalidate cached media and verdicts; a full reload or app update starts a new in-memory cache, while inbox snapshots and preferences remain in private app storage.
 Exactly 0.1%, incomplete captures and comparisons that cannot be measured stay visible.
 Saved capture documents are unchanged.
-A pull request's page names who opened it, and its title opens it on GitHub in a new tab, as does the **GitHub** link beside **Pin**; **Robin PR view** opens Robin's review of it.
-The **PR Description** card keeps the risk score from 1 to 5 and design system badge visible; its dropdown opens the actual PR description as sanitized Markdown, the risk reason and findings.
-Risk and design system badges open the same details; each finding includes its severity, title, file, explanation, rule and scenario name.
-The header groups **Open preview**, capture retry and the review-run selector with compact controls; screenshot zoom is capped at 400%.
-Saved highlight boxes and notes show by default, and **Hide hints** turns them off per card without resetting zoom.
-Clicking a screenshot opens its unannotated original at natural pixel size in a Macaw Dialog; the swipe divider has a compact keyboard focus grip.
-The latest capture attempt's reason shows above the captures only when it didn't capture, such as a blocked or failed attempt.
-Captures saved before reviews scored risk or checked the design system show neither.
-Replay steps, missing sides, blockers and clipping warnings stay visible on their card.
+**Open GitHub** is the primary action on a PR, and **Open preview** opens the preview when a run has one.
+The PR description stays available in a compact disclosure beside **Robin PR view**.
+Capture retry and the review-run selector sit above the evidence.
+**Before / After** leads with the saved comparisons.
+Use the story links to jump to a numbered comparison.
+Saved highlights stay visible on the screenshots by default.
+**Review hints** opens their text, and **Hide highlights** turns off the boxes without changing the saved run.
+**Agent Findings** shows the design system findings separately, including the rule, code location, recommended change, and affected comparison or highlighted area when recorded.
+Older findings may have only an explanation or a scenario link.
+Capture attempt status and comparison coverage stay in the comparison view.
+Each card keeps replay steps and capture notes below the comparison.
+**Capture Details** explains coverage gaps, including states without screenshots and surfaces the review could not reach.
 An interaction state the review recorded, such as a popover opening, plays its base and PR recordings below its screenshots.
 Production, Preview and Base links keep each scenario's route and open in a new tab.
 
@@ -74,15 +92,15 @@ Shared library components are traced to running consumers or their real Storyboo
 When the diff changes what people see and a preview is up, the review works as a design system engineer: it reads the repository's `DESIGN.md` files, the UI guidance in its `AGENTS.md` files, its design system skills, and the docs and tokens of the component library the app uses (Macaw's from its installed package or `langchain-ai/macaw-design-system`), then checks every frontend line the diff changes against them: components, tokens, icons, states, themes, accessibility, layout patterns and copy.
 It records each departure as an error or warning finding, scores the change's risk from 1 to 5, and keeps the recap to at most four points.
 Before it opens a browser, it maps every surface the diff reaches from the code: it follows each changed component, hook, style and asset through its importers to the routes, layouts and shared chrome (headers, top bars, sidebars) that render it, notes what gates each one (feature flags, permissions, data), and puts the places the pull request's description targets first; a placement in shared chrome is shot once, on the app's home page.
-It reaches gated surfaces by picking an organization or workspace where they show, or with the app's own client-side flag override, never by changing server data, and lists each surface it couldn't reach, with the gate that hid it, under **Not captured** on the pull request's page.
+It reaches gated surfaces by picking an organization or workspace where they show, or with the app's own client-side flag override, never by changing server data, and lists each surface it couldn't reach, with the gate that hid it, in **Capture Details** on the pull request's page.
 It then signs its browser in, screenshots up to fifteen of those surfaces on the base and on the preview at one viewport size, in light mode and again in dark (switching the page with `prefers-color-scheme`, or the app's own theme setting when it ignores that, and leaving dark out when a side has none), records up to three interactions whose motion matters (a popover, menu or dialog opening, a hover, a transition) on both sides with its browser's recorder, looks at each pair, and saves one capture with `save_app_document`: a document under `pulls/<number>/` with the screenshots as attachments.
 Before screenshots and recordings, the review removes unrelated environment- or account-dependent banners (such as deprecation countdowns, announcements, promotions and billing reminders) in its browser on both sides, including their empty layout space, and records the excluded notices and selectors in each scenario's layout warnings.
 It keeps banners the PR adds, removes or changes, their affected conditions or layout, and validation, permission or error messages relevant to the state being reviewed; it never blanket-hides all banners or ARIA alerts.
-Uncertain exclusions stay visible with a warning, not a finding or higher risk score for unrelated notice content or its page offset; any comparison they prevent is listed under **Not captured**.
+Uncertain exclusions stay visible with a warning, not a finding or higher risk score for unrelated notice content or its page offset; any comparison they prevent is listed in **Capture Details**.
 These instructions apply only to new captures after a release containing them is published and approved under **Defaults → Apps in reviews**; existing saved screenshots and pixel measurements are unchanged.
 Each screenshot waits for the page to settle: fonts, images in view and loading indicators finish, CSS and web animations freeze, and it's taken again until two takes in a row match.
 Charts and tables must reach the same intended ready state on both sides; the review identifies their actual loading and loaded selectors rather than treating network idle or stable skeleton pixels as readiness.
-The screenshot helper checks for visible loaders before every take and returns without a usable screenshot if they persist for thirty seconds; timed-out or unstable pairs are omitted and listed under **Not captured**, not compared against loaded content.
+The screenshot helper checks for visible loaders before every take and returns without a usable screenshot if they persist for thirty seconds; timed-out or unstable pairs are omitted and listed in **Capture Details**, not compared against loaded content.
 Loading states are captured only as separate matched scenarios when the PR changes loading UI; verified PR-caused loading failures remain reportable.
 Unrelated motion, such as a carousel, can be hidden on both sides and named in a warning, but never loaders, changed content or their ancestors; the review doesn't note a difference that comes only from when a page rendered.
 Once a capture is saved and marked complete, Robin's existing GitHub review publication includes an authenticated Design QA page link, even when the capture found no bugs.
