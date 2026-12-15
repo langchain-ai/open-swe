@@ -301,7 +301,7 @@ MDA's dev server also refuses loopback webhooks, so the completion webhook (`COM
 
 `mda/langgraph-api-version` sets the Agent Server version Robin's MDA runs, so Robin can try a release before MDA's default moves to it.
 The deploys, `make dev-mda` and `tests/e2e/mda-dev.sh` pass it to the `mda` CLI as `MDA_LANGGRAPH_API_VERSION`; an empty file means MDA's default.
-A non-empty `mda/langgraph-api-version.<environment>` (`staging` or `prod`) overrides it for that environment's deploy only.
+A non-empty `mda/langgraph-api-version.<environment>` overrides it for that environment's deploy only, where `<environment>` is the deploy workflow's matrix name: `robin-staging` is the MDA behind beta Robin, `staging` is `open-swe-mda-staging`.
 
 ## Who a channel's run is for
 
