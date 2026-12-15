@@ -3,10 +3,10 @@
   "headroom_chars": 200,
   "scenarios": {
     "non_admin": {
-      "total": 90852,
+      "total": 91197,
       "groups": {
-        "system": 52218,
-        "context": 9213,
+        "system": 52412,
+        "context": 9364,
         "code_tools": 20238,
         "native_tools": 9183
       },
@@ -35,7 +35,7 @@
           "Task Execution": 7965,
           "This Thread": 1403,
           "Thread Participants and Attribution": 2591,
-          "Working in the Sandbox": 9152,
+          "Working in the Sandbox": 9346,
           "Working with Code": 1038
         },
         "context": {
@@ -46,7 +46,7 @@
           "source/Repository Modification Scope": 1173,
           "source/Source Context": 2220,
           "task-role/(envelope)": 75,
-          "task-role/Task coordination": 1975
+          "task-role/Task coordination": 2126
         },
         "code_tools": {
           "(preamble)": 3074,
@@ -125,10 +125,10 @@
       }
     },
     "admin": {
-      "total": 99953,
+      "total": 100298,
       "groups": {
-        "system": 55597,
-        "context": 9213,
+        "system": 55791,
+        "context": 9364,
         "code_tools": 25960,
         "native_tools": 9183
       },
@@ -158,7 +158,7 @@
           "Task Execution": 7965,
           "This Thread": 820,
           "Thread Participants and Attribution": 2591,
-          "Working in the Sandbox": 9152,
+          "Working in the Sandbox": 9346,
           "Working with Code": 1038
         },
         "context": {
@@ -169,7 +169,7 @@
           "source/Repository Modification Scope": 1173,
           "source/Source Context": 2220,
           "task-role/(envelope)": 75,
-          "task-role/Task coordination": 1975
+          "task-role/Task coordination": 2126
         },
         "code_tools": {
           "(preamble)": 3074,
