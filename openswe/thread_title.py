@@ -60,6 +60,51 @@ class ThreadTitleStyle:
     def system_prompt(self) -> str:
         return prompt("thread-title", instructions=self.instructions)
 
+    async def generate(self, model: BaseChatModel, title_input: str, *, thread_id: str) -> str:
+        system_prompt = self.system_prompt
+        subject = HumanMessage(content=title_input)
+        # Empty callbacks keep title tokens out of the thread's message stream.
+        config: RunnableConfig = {
+            "callbacks": [],
+            "run_name": "thread-title",
+            "metadata": {"thread_id": thread_id},
+        }
+        try:
+            structured = model.with_structured_output(_ThreadTitle, include_raw=True)
+            result = await structured.ainvoke(
+                [SystemMessage(content=system_prompt), subject], config=config
+            )
+            if not isinstance(result, dict):
+                return ""
+            if result["raw"].response_metadata.get("normalized_finish_reason") == "length":
+                logger.warning(
+                    "Thread title exceeded its token budget; retrying as text",
+                    extra={"thread_id": thread_id},
+                )
+            elif (error := result["parsing_error"]) is not None:
+                raise error
+            else:
+                parsed = result["parsed"]
+                return self.normalize(parsed.title) if isinstance(parsed, _ThreadTitle) else ""
+        except OutputParserException, ValidationError:
+            logger.warning(
+                "Thread title extraction failed; retrying as text",
+                extra={"thread_id": thread_id},
+                exc_info=True,
+            )
+
+        response = await model.ainvoke(
+            [SystemMessage(content=system_prompt + "\n\n" + prompt("thread-title-plain")), subject],
+            config=config,
+        )
+        if response.response_metadata.get("normalized_finish_reason") == "length":
+            logger.warning(
+                "Thread title text retry exceeded its token budget; keeping the original title",
+                extra={"thread_id": thread_id},
+            )
+            return ""
+        return self.normalize(response.text)
+
     @staticmethod
     def normalize(title: str) -> str:
         return " ".join(title.strip().strip("`\"'").split()).rstrip(".")
@@ -130,37 +175,7 @@ async def generate_and_store_thread_title(
     if not isinstance(title_input, str):
         return
     style = await ThreadTitleStyle.for_user(user_id)
-    messages = [
-        SystemMessage(content=style.system_prompt),
-        HumanMessage(content=title_input),
-    ]
-    # Empty callbacks keep title tokens out of the thread's message stream.
-    config: RunnableConfig = {
-        "callbacks": [],
-        "run_name": "thread-title",
-        "metadata": {"thread_id": thread_id},
-    }
-    try:
-        structured = model.with_structured_output(_ThreadTitle)
-        result = await structured.ainvoke(messages, config=config)
-    except OutputParserException, ValidationError:
-        logger.warning(
-            "Thread title extraction failed; retrying as text",
-            extra={"thread_id": thread_id},
-            exc_info=True,
-        )
-        response = await model.ainvoke(
-            [
-                SystemMessage(content=style.system_prompt + "\n\n" + prompt("thread-title-plain")),
-                HumanMessage(content=title_input),
-            ],
-            config=config,
-        )
-        title = style.normalize(response.text)
-    else:
-        if not isinstance(result, _ThreadTitle):
-            return
-        title = style.normalize(result.title)
+    title = await style.generate(model, title_input, thread_id=thread_id)
     if not title:
         return
 

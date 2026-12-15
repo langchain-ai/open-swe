@@ -5,12 +5,16 @@ from types import SimpleNamespace
 from typing import Any, Literal, cast
 from unittest.mock import AsyncMock
 
+import httpx2
 import pytest
 from anthropic.types import Message, TextBlock, ToolUseBlock, Usage
 from langchain_anthropic import ChatAnthropic
 from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.runnables import RunnableConfig
+from langchain_openai import ChatOpenAI
+from pydantic import SecretStr
 
 from openswe.input_messages import InputMessageContext, human_input
 from openswe.thread_title import (
@@ -32,18 +36,26 @@ class _StructuredModel:
     def __init__(self, recorder: dict[str, Any] | None = None) -> None:
         self._recorder = recorder if recorder is not None else {}
 
-    async def ainvoke(self, messages: list[Any], config: Any = None, **_: Any) -> _ThreadTitle:
+    async def ainvoke(
+        self, messages: list[BaseMessage], config: RunnableConfig | None = None
+    ) -> dict[str, object]:
         self._recorder["stream"] = _RUN_STREAM.get()
         self._recorder["config"] = config
         self._recorder["messages"] = messages
-        return _ThreadTitle(title="Review thread title generation")
+        return {
+            "raw": AIMessage(content='{"title":"Review thread title generation"}'),
+            "parsed": _ThreadTitle(title="Review thread title generation"),
+            "parsing_error": None,
+        }
 
 
 class _Model:
     def __init__(self, recorder: dict[str, Any] | None = None) -> None:
         self._recorder = recorder if recorder is not None else {}
 
-    def with_structured_output(self, schema: type[_ThreadTitle]) -> _StructuredModel:
+    def with_structured_output(
+        self, schema: type[_ThreadTitle], *, include_raw: bool = False
+    ) -> _StructuredModel:
         assert schema is _ThreadTitle
         return _StructuredModel(self._recorder)
 
@@ -299,7 +311,9 @@ async def test_title_extraction_retries_once_and_preserves_seed_on_failure(
         )
     )
     completion = AsyncMock(side_effect=OutputParserException("Retry failed"))
-    model = SimpleNamespace(with_structured_output=lambda schema: structured, ainvoke=completion)
+    model = SimpleNamespace(
+        with_structured_output=lambda schema, **_: structured, ainvoke=completion
+    )
 
     schedule_thread_title_generation(
         thread_id="thread-123",
@@ -318,6 +332,59 @@ async def test_title_extraction_retries_once_and_preserves_seed_on_failure(
         "title_seed": "fix it",
     }
     assert "Thread title generation failed" in caplog.text
+
+
+@pytest.mark.parametrize("fallback_exhausts_budget", [False, True])
+async def test_openai_title_token_exhaustion(fallback_exhausts_budget: bool) -> None:
+    seed = "please fix title generation"
+    threads = _Threads({"source": "dashboard", "title": seed, "title_seed": seed})
+    title = "Fix title generation"
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        structured = b'"json_schema"' in request.content
+        exhausted = structured or fallback_exhausts_budget
+        return httpx2.Response(
+            200,
+            json={
+                "id": "resp_test",
+                "object": "response",
+                "created_at": 0,
+                "model": "gpt-6-luna",
+                "status": "incomplete" if exhausted else "completed",
+                "incomplete_details": {"reason": "max_output_tokens"} if exhausted else None,
+                "output": (
+                    [{"id": "rs_test", "type": "reasoning", "summary": []}]
+                    if structured
+                    else [
+                        {
+                            "id": "msg_test",
+                            "type": "message",
+                            "role": "assistant",
+                            "status": "incomplete" if exhausted else "completed",
+                            "content": [{"type": "output_text", "text": title, "annotations": []}],
+                        }
+                    ]
+                ),
+                "usage": {"input_tokens": 10, "output_tokens": 256, "total_tokens": 266},
+            },
+        )
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http_client:
+        model = ChatOpenAI(
+            model="gpt-6-luna",
+            api_key=SecretStr("test"),
+            use_responses_api=True,
+            http_async_client=http_client,
+        )
+        await generate_and_store_thread_title(
+            thread_id="thread-123",
+            conversation=seed,
+            model=model,
+            client=SimpleNamespace(threads=threads),
+        )
+
+    assert threads.metadata["title"] == (seed if fallback_exhausts_budget else title)
+    assert threads.metadata["title_seed"] == (seed if fallback_exhausts_budget else None)
 
 
 async def test_haiku_empty_tool_arguments_recover_to_a_stored_title(
