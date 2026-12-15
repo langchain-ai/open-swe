@@ -737,15 +737,24 @@ async def test_a_channel_open_swe_doesnt_operate_in_is_said_so(
     facts["owned"].assert_not_awaited()
 
 
+@pytest.mark.parametrize("retry_after", ["1", "7"], ids=["lookup-crashed", "slack-retry"])
 async def test_a_channel_slack_cant_confirm_yet_fails_the_call_so_it_comes_again(
-    monkeypatch: pytest.MonkeyPatch, facts: dict[str, AsyncMock | Mock]
+    monkeypatch: pytest.MonkeyPatch, facts: dict[str, AsyncMock | Mock], retry_after: str
 ) -> None:
-    _channel_is(monkeypatch, SlackChannelContext(id="C1", lookup_retry_after=7))
+    if retry_after == "1":
+        monkeypatch.setattr(webhook_common, "resolve_slack_channel_context", _CHANNEL_CONTEXT)
+        monkeypatch.setattr(
+            SlackChannel,
+            "context_for",
+            AsyncMock(side_effect=ConnectionError("the database system is shutting down")),
+        )
+    else:
+        _channel_is(monkeypatch, SlackChannelContext(id="C1", lookup_retry_after=7))
 
     answered = await _facts(_api(monkeypatch))
 
     assert answered.status_code == 503
-    assert answered.headers["retry-after"] == "7"
+    assert answered.headers["retry-after"] == retry_after
 
 
 def _prepared(

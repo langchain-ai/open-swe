@@ -361,12 +361,14 @@ def run_id_for_logging(run: Any) -> str:
 async def resolve_slack_channel_context(
     channel_id: str, *, use_cache: bool = True
 ) -> SlackChannelContext:
-    """Fetch Slack channel context without blocking Slack-triggered runs on failure."""
+    """Fetch Slack channel context, marking failed lookups for a retry."""
     try:
         return await SlackChannel.context_for(channel_id, use_cache=use_cache)
     except Exception:  # noqa: BLE001
-        logger.exception("Failed to resolve Slack channel context")
-        return SlackChannelContext(id=channel_id)
+        logger.exception(
+            "Failed to resolve Slack channel context", extra={"slack_channel_id": channel_id}
+        )
+        return SlackChannelContext(id=channel_id, lookup_retry_after=1)
 
 
 def is_repo_allowed(repo_config: dict[str, str]) -> bool:
