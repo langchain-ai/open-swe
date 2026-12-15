@@ -23,6 +23,7 @@ from rt.models import build_model
 from rt.tracing import MIDDLEWARE_TRACE_POLICY, keep_span_bookkeeping_on_the_loop
 from runtime_api.catalog import RunModels
 from standalone.backend import StandaloneBackend
+from tools.schedules import cancel_schedule, list_schedules, schedule
 
 configure_trace_policy(MIDDLEWARE_TRACE_POLICY)
 keep_span_bookkeeping_on_the_loop()
@@ -56,4 +57,5 @@ def agent(models: RunModels) -> DeepAgentDefinition:
         sandbox=_PARTS.sandbox,
         subagents=_PARTS.sync_subagents(subagent_model),
         middleware=_PARTS.middleware,
+        tools=[schedule, list_schedules, cancel_schedule],
     )

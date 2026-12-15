@@ -20,7 +20,7 @@ managed-deepagents = { path = "../../../sdks/managed-deepagents/packages/pypi", 
 open-swe-runtime = { path = "../../mda", editable = true }
 
 [tool.ty.src]
-include = ["agent.py", "identity.py", "channels", "standalone", "tests"]
+include = ["agent.py", "identity.py", "channels", "standalone", "tools", "tests"]
 
 # The runtime installs as an editable package ty cannot follow; check against its source.
 [tool.ty.environment]

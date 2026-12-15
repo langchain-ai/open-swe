@@ -3,7 +3,8 @@
 Robin's coding agent on its own: mention it in Slack (or DM it), it works in a sandbox MDA keeps for that Slack thread, and it answers in the thread.
 It runs Robin's graph (`../../mda`, installed as `open-swe-runtime`); `standalone/backend.py` answers Robin's backend calls in process, so no Robin server or database stands behind it.
 
-It holds no credentials: it can clone public repositories and hands changes back as a patch (`skills/share-a-patch`), but cannot push, open pull requests or read private repositories.
+Its sandbox holds no credentials, so it clones public repositories on its own.
+Each person's LangSmith tool kit (`tools/mcp.py`) lets it act as them, for example pushing and opening pull requests with their GitHub; without such a tool it hands changes back as a patch (`skills/share-a-patch`).
 
 ## Deploy
 

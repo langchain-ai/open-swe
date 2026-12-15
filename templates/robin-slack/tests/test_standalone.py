@@ -32,7 +32,19 @@ from standalone.backend import StandaloneBackend
 
 from tests.conftest import REPLIES, REQUESTS
 
-_OFFERED = ["ls", "read_file", "write_file", "edit_file", "delete", "glob", "grep", "execute"]
+_OFFERED = [
+    "ls",
+    "read_file",
+    "write_file",
+    "edit_file",
+    "delete",
+    "glob",
+    "grep",
+    "execute",
+    "schedule",
+    "list_schedules",
+    "cancel_schedule",
+]
 # What only Robin's hosted deployment offers.
 _HOSTED = ["/my-skills/", "/organization-skills/", "slack_reply", "open_pull_request", "browser"]
 
