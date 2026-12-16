@@ -171,9 +171,9 @@ async def test_a_slack_thread_a_person_started_is_split_before_its_message_is_wr
     assert surface.tool_mode in {"default", "traditional"}
 
 
-@pytest.mark.parametrize("setting", [None, "false"])
-async def test_new_human_threads_keep_the_default_tools_when_the_experiment_is_off(
-    monkeypatch: pytest.MonkeyPatch, setting: str | None
+@pytest.mark.parametrize(("setting", "split"), [(None, True), ("false", False)])
+async def test_new_human_threads_are_split_unless_the_experiment_is_turned_off(
+    monkeypatch: pytest.MonkeyPatch, setting: str | None, split: bool
 ) -> None:
     if setting is None:
         monkeypatch.delenv("TOOL_MODE_EXPERIMENT", raising=False)
@@ -184,8 +184,10 @@ async def test_new_human_threads_keep_the_default_tools_when_the_experiment_is_o
     config["metadata"] = {"human_input": True}
     planned = await _agent_catalog(config)
     surface = cast(ToolSurface, planned["surface"])
-    assert surface.tool_mode is None
-    assert surface.code_mode
+    assert (surface.tool_mode in {"default", "traditional"}) == split
+    if not split:
+        assert surface.tool_mode is None
+        assert surface.code_mode
 
 
 def _base_config() -> RunnableConfig:

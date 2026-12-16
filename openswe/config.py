@@ -281,10 +281,10 @@ ENV.var(
 ENV.var(
     "TOOL_MODE_EXPERIMENT",
     "Whether new human-started agent threads split 50/50 between the default tool interface "
-    "and calling every tool directly, with no `eval`, tagged `tool_mode` on their traces. Off by "
-    "default, which leaves new threads on the default tool interface. Threads already split "
-    "keep theirs.",
-    default="false",
+    "and calling every tool directly, with no `eval`, tagged `tool_mode` on their traces. "
+    "Defaults to true; false leaves new threads on the default tool interface. Threads already "
+    "split keep theirs.",
+    default="true",
 )
 ENV.var(
     "MDA_GITHUB_USER_CONNECTION",
