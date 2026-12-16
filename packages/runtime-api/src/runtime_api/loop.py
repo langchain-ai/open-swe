@@ -22,6 +22,7 @@ from uuid import UUID
 
 from pydantic import AliasChoices, BaseModel, Field, JsonValue
 
+from runtime_api.agent_access_tokens import ActingFor
 from runtime_api.catalog import InboxSpec, ModelExperiment, ModelSpec, RouteName
 from runtime_api.endpoint import LOOP_CALL_SECONDS, Endpoint
 from runtime_api.operations import RunRequest
@@ -151,16 +152,31 @@ class SandboxBound(BaseModel):
     unreachable: str | None = None
 
 
+class GatewayPerson(BaseModel):
+    """The person a run's model calls name in the agent access token the runtime mints
+    for them with its own deployment key: their LangSmith user, the workspace the usage
+    lands in, and the automation that started the run, when one did."""
+
+    ls_user_id: str
+    workspace_id: str
+    cron_id: str | None = None
+
+    def acting_for(self) -> ActingFor:
+        return ActingFor(self.ls_user_id, self.workspace_id, self.cron_id)
+
+
 class GatewayCredential(BaseModel):
     """What the run's model calls authenticate to the LLM gateway with.
 
-    A run a person started calls models as them, on their LangSmith login; any other
-    run uses the deployment's own LangSmith key, which never leaves its environment.
+    A run a person started calls models as them: named in an agent access token the
+    runtime mints (``person``), or on their LangSmith login (``token``). Any other run
+    uses the deployment's own LangSmith key, which never leaves its environment.
     """
 
     # The person's LangSmith OAuth access token; None for a run the deployment's key serves.
     # A plain string kept out of reprs: a SecretStr would serialize masked over the wire.
     token: str | None = Field(default=None, repr=False)
+    person: GatewayPerson | None = None
     # Why the run cannot call models as the person it acts for, which they are told.
     unavailable: str | None = None
 
@@ -169,7 +185,7 @@ class GatewayCredential(BaseModel):
         """Which credential this is, for logs: never the token itself."""
         if self.unavailable is not None:
             return "unavailable"
-        return "person" if self.token is not None else "deployment"
+        return "person" if self.token is not None or self.person is not None else "deployment"
 
 
 class RunSender(BaseModel):

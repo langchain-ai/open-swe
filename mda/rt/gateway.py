@@ -1,9 +1,11 @@
 """Model calls through the LLM gateway as whoever the run acts for.
 
-A run a person started calls models on their LangSmith login; any other run on this
-deployment's own key (``runtime_api.models.gateway_api_key``). The backend decides
-which from the run's token (``gateway_credential``) and hands over the person's
-current token, never this deployment's key.
+A run a person started calls models as them; any other run on this deployment's own
+key (``runtime_api.models.gateway_api_key``). The backend decides which from the run's
+token (``gateway_credential``). It names the person, and this deployment mints an agent
+access token naming them with its own key (``RuntimeTokens``), since the gateway takes
+only a token whose agent is this deployment's; or it hands over the person's current
+LangSmith login token. It never hands over a key.
 
 Local runs with a configured LANGSMITH_GATEWAY_API_KEY use that key for model calls.
 
@@ -20,10 +22,20 @@ from contextvars import ContextVar
 from typing import Final
 
 from langchain.agents.middleware.types import ModelRequest, ModelResponse
+from managed_deepagents._connections import resolve_agent_auth_base_url  # noqa: PLC2701
+from managed_deepagents._langsmith_env import resolve_platform_injected_api_key  # noqa: PLC2701
+from managed_deepagents._langsmith_urls import agent_auth_token_url  # noqa: PLC2701
+from runtime_api.agent_access_tokens import (
+    AgentAccessToken,
+    AgentAccessTokenRefused,
+    AgentAccessTokens,
+    AgentAuthUnavailable,
+    NotAMember,
+)
 from runtime_api.endpoint import call
 from runtime_api.gateway_auth import GatewayBearer
-from runtime_api.loop import GATEWAY_CREDENTIAL, GatewayCredential
-from runtime_api.models import GatewayModelRoute, gateway_api_key
+from runtime_api.loop import GATEWAY_CREDENTIAL, GatewayCredential, GatewayPerson
+from runtime_api.models import GatewayModelRoute, gateway_api_key, gateway_base_url
 from runtime_api.operations import RunRequest
 
 from rt.backend import STATE_KEY, BackendCallError, Run, RunLocal, current_run
@@ -39,6 +51,54 @@ _STALE_SECONDS: Final = 90.0
 
 class GatewaySignInRequired(RuntimeError):
     """The run acts for a person whose LangSmith login can no longer call models."""
+
+
+class RuntimeTokens:
+    """Agent access tokens this deployment mints with the key the platform injected, for
+    the gateway, naming the person the backend names."""
+
+    NOT_A_MEMBER = (
+        "Robin calls models as the person this run acts for, and LangSmith says they are no "
+        "longer a member of Robin's LangSmith workspace. A workspace admin can add them back."
+    )
+    REFUSED = (
+        "LangSmith won't let Robin call models as the person this run acts for right now. "
+        "Ask whoever runs Robin to check its LangSmith workspace setup."
+    )
+
+    def __init__(self) -> None:
+        self._client: AgentAccessTokens | None = None
+
+    def client(self) -> AgentAccessTokens:
+        """The minting client, made again when the key or endpoint changes."""
+        key = resolve_platform_injected_api_key(os.environ)
+        if not key:
+            raise AgentAuthUnavailable("no_deployment_key")
+        token_url = agent_auth_token_url(resolve_agent_auth_base_url(os.environ))
+        if self._client is None or not self._client.uses(token_url, key):
+            self._client = AgentAccessTokens(token_url=token_url, deployment_key=key)
+        return self._client
+
+    @staticmethod
+    def audience() -> str:
+        """The gateway, as Agent Auth issues tokens for it (the variable MDA reads too)."""
+        configured = os.environ.get("LANGSMITH_AGENT_ACCESS_TOKEN_GATEWAY_AUDIENCE", "").strip()
+        return (configured or gateway_base_url()).rstrip("/")
+
+    async def token(self, person: GatewayPerson) -> AgentAccessToken:
+        """A gateway token naming ``person``; raises ``GatewaySignInRequired`` when Agent
+        Auth refuses to name them, and ``AgentAuthUnavailable`` when it can't be asked."""
+        try:
+            value = await self.client().token(self.audience(), person.acting_for())
+        except NotAMember as exc:
+            raise GatewaySignInRequired(self.NOT_A_MEMBER) from exc
+        except AgentAccessTokenRefused as exc:
+            logger.error(
+                "Agent Auth refused to name a run's person",
+                extra={"ls_error": exc.ls_error, "status_code": exc.status},
+            )
+            raise GatewaySignInRequired(self.REFUSED) from exc
+        return AgentAccessToken(value)
 
 
 class _KeptCredential:
@@ -137,6 +197,7 @@ class RunGateway:
 
     def __init__(self) -> None:
         self._kept = RunLocal(_KeptCredential)
+        self._tokens = RuntimeTokens()
         self._route: ContextVar[GatewayModelRoute] = ContextVar(
             "gateway_model_route", default="default"
         )
@@ -215,17 +276,32 @@ class RunGateway:
         A failure inside a request's own auth reaches the loop as a connection error it
         retries, so the loop asks first and tells the person instead.
         """
-        return (await self.credential()).unavailable
+        credential = await self.credential()
+        if credential.unavailable is not None or credential.person is None:
+            return credential.unavailable
+        try:
+            await self._tokens.token(credential.person)
+        except GatewaySignInRequired as refused:
+            return str(refused)
+        except AgentAuthUnavailable as exc:
+            # The call asks again itself, and fails as an outage the loop retries.
+            logger.warning(
+                "Agent Auth could not name a run's person ahead of its model call",
+                extra={"reason": exc.reason, "status_code": exc.status},
+            )
+        return None
 
     async def route(self) -> GatewayModelRoute:
         """The current call's attribution, independent of cached models and other tasks."""
         return self._route.get()
 
-    async def token(self) -> str:
-        """The bearer for one gateway request."""
+    async def token(self) -> str | AgentAccessToken:
+        """The credential for one gateway request."""
         credential = await self.credential()
         if credential.unavailable is not None:
             raise GatewaySignInRequired(credential.unavailable)
+        if credential.person is not None:
+            return await self._tokens.token(credential.person)
         if credential.token is not None:
             return credential.token
         key = gateway_api_key()

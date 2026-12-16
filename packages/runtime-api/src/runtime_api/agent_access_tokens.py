@@ -14,7 +14,7 @@ A run an automation started names it as the token's cron trigger.
 import asyncio
 import time
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Generator, MutableMapping
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from typing import Final
@@ -90,6 +90,26 @@ class ActingFor:
         if self.cron_id is not None:
             form |= {"ls_trigger_kind": CRON_TRIGGER, "ls_trigger_id": self.cron_id}
         return form
+
+
+class AgentAccessToken(httpx2.Auth):
+    """A minted token as a request's whole LangSmith credential: sent in its own header,
+    with no API key or bearer beside it, which the receiving service would try first."""
+
+    def __init__(self, value: str) -> None:
+        self.value = value
+
+    def __repr__(self) -> str:
+        return "AgentAccessToken(...)"
+
+    def apply(self, headers: MutableMapping[str, str]) -> None:
+        for name in ("Authorization", "x-api-key"):
+            headers.pop(name, None)
+        headers[AGENT_ACCESS_TOKEN_HEADER] = self.value
+
+    def auth_flow(self, request: httpx2.Request) -> Generator[httpx2.Request, httpx2.Response]:
+        self.apply(request.headers)
+        yield request
 
 
 @dataclass(frozen=True)

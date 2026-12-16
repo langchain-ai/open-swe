@@ -6,6 +6,7 @@ from collections.abc import Callable, Coroutine
 import httpx2
 import pytest
 from langchain_core.messages import HumanMessage
+from runtime_api.agent_access_tokens import AGENT_ACCESS_TOKEN_HEADER, AgentAccessToken
 
 from openswe.agent_api.run_state import as_messages
 from openswe.dashboard.options import available_requested_models
@@ -139,16 +140,19 @@ async def test_missing_credentials_skips_classification(
     assert decision == JevDecision(outcome="classifier_failure", reason="missing_credentials")
 
 
-@pytest.mark.parametrize("has_token", [True, False])
+@pytest.mark.parametrize("has_token", [True, False, "named"])
 async def test_a_run_jev_calls_with_its_runs_credential_not_the_deployment_key(
-    transport: InstallTransport, has_token: bool
+    transport: InstallTransport, has_token: bool | str
 ) -> None:
     """Jev working for a run bills whoever the run's model calls bill: it sends the run's
-    bearer, never the deployment key, and asks nothing when the run has none."""
+    bearer, or alone the agent access token naming its person, never the deployment key,
+    and asks nothing when the run has none."""
     sent: list[str] = []
 
     def handle(request: httpx2.Request) -> httpx2.Response:
-        sent.append(request.headers["Authorization"])
+        named = request.headers.get(AGENT_ACCESS_TOKEN_HEADER)
+        sent.append(f"token {named}" if named else request.headers["Authorization"])
+        assert not (named and "Authorization" in request.headers)
         return httpx2.Response(
             200,
             json={
@@ -164,10 +168,10 @@ async def test_a_run_jev_calls_with_its_runs_credential_not_the_deployment_key(
             },
         )
 
-    async def token() -> str:
+    async def token() -> str | AgentAccessToken:
         if not has_token:
             raise RuntimeError("The run's person must sign in again")
-        return "person-token"
+        return AgentAccessToken("minted") if has_token == "named" else "person-token"
 
     transport(handle)
     decision = JevDecision()
@@ -179,7 +183,9 @@ async def test_a_run_jev_calls_with_its_runs_credential_not_the_deployment_key(
         decision=decision,
     )
 
-    if has_token:
+    if has_token == "named":
+        assert (choice, sent) == ("fast", ["token minted"])
+    elif has_token:
         assert (choice, sent) == ("fast", ["Bearer person-token"])
     else:
         assert (choice, sent) == (None, [])

@@ -1,10 +1,11 @@
 """Gateway calls that ask for their credential on every request.
 
 A run's model calls go through the LangSmith LLM Gateway as whoever the run acts for:
-a person's LangSmith OAuth token, or the deployment's LangSmith API key for system
-work. The gateway takes either as ``Authorization: Bearer``. OAuth access tokens
-last minutes, far shorter than a run, so each SDK here asks for the token again
-before every request instead of holding a key.
+an agent access token naming a person, a person's LangSmith OAuth token, or the
+deployment's LangSmith API key for system work. The gateway takes a key or OAuth token
+as ``Authorization: Bearer``, and an agent access token in its own header with nothing
+beside it. Either token lasts minutes, far shorter than a run, so each SDK here asks for
+the credential again before every request instead of holding a key.
 
 The provider SDKs wired by ``GatewayBearer`` stay the caller's dependencies.
 """
@@ -21,10 +22,12 @@ import openai
 from fireworks import AsyncFireworks
 from fireworks import DefaultAsyncHttpxClient as FireworksAsyncHttpxClient
 
+from runtime_api.agent_access_tokens import AGENT_ACCESS_TOKEN_HEADER, AgentAccessToken
 from runtime_api.models import GATEWAY_MODEL_ROUTE_HEADER, GatewayModelRoute
 
-type GatewayToken = Callable[[], Awaitable[str]]
-"""The bearer credential for one gateway request, asked for again before each one."""
+type GatewayToken = Callable[[], Awaitable[str | AgentAccessToken]]
+"""The credential for one gateway request, asked for again before each one: a bearer,
+or an agent access token."""
 
 # SDK constructors insist on a key; the bearer auth replaces it on every request.
 PLACEHOLDER_API_KEY = "langsmith-gateway"
@@ -131,7 +134,11 @@ class GatewayBearer:
         token = await self.token()
         for name in _PROVIDER_KEY_HEADERS:
             headers.pop(name, None)
-        headers["Authorization"] = f"Bearer {token}"
+        if isinstance(token, AgentAccessToken):
+            token.apply(headers)
+        else:
+            headers.pop(AGENT_ACCESS_TOKEN_HEADER, None)
+            headers["Authorization"] = f"Bearer {token}"
         headers[GATEWAY_MODEL_ROUTE_HEADER] = (
             await self.route() if self.route is not None else "default"
         )

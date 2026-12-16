@@ -18,6 +18,7 @@ import httpx2
 from langchain_typesafe import Choice, ClassifierResponse, Question, State, TypeSafeClassifier
 from langchain_typesafe.client import TypeSafePermissionDeniedError
 
+from runtime_api.agent_access_tokens import AgentAccessToken
 from runtime_api.models import (
     GATEWAY_MODEL_ROUTE_HEADER,
     GATEWAY_SERVICE_HEADER,
@@ -29,6 +30,8 @@ from runtime_api.models import (
 logger = logging.getLogger(__name__)
 
 JEV_TIMEOUT_SECONDS = 3.0
+# The classifier insists on a key; an agent access token replaces it on every request.
+_TOKEN_IN_PLACE_OF_KEY = "langsmith-agent-access-token"
 # Pinned so confidence thresholds tuned against it keep holding.
 SYSTEM_ONE_MODEL = "typesafe/jev-1.13.0"
 
@@ -61,16 +64,16 @@ class Jev:
 
     transport: Callable[[], httpx2.AsyncBaseTransport] | None = None
     timeout: float | None = None
-    # The bearer of the run Jev works for, read on every call; the environment's key when
-    # unset. Raising means the run has none to call with.
-    token: Callable[[], Awaitable[str]] | None = None
+    # The credential of the run Jev works for, read on every call: a bearer, or an agent
+    # access token; the environment's key when unset. Raising means the run has none.
+    token: Callable[[], Awaitable[str | AgentAccessToken]] | None = None
 
     @staticmethod
     def configured() -> bool:
         """Whether this deployment has a gateway key to reach Jev with."""
         return bool(gateway_api_key())
 
-    async def _api_key(self, questions: Mapping[str, Question]) -> str | None:
+    async def _api_key(self, questions: Mapping[str, Question]) -> str | AgentAccessToken | None:
         if self.token is None:
             return gateway_api_key()
         try:
@@ -85,8 +88,8 @@ class Jev:
 
     async def ask(self, task: State, *, questions: Mapping[str, Question]) -> ClassifierResponse:
         """Jev's answers to ``questions`` about ``task``; raises ``JevUnavailable`` without one."""
-        api_key = await self._api_key(questions)
-        if not api_key:
+        credential = await self._api_key(questions)
+        if not credential:
             logger.warning(
                 "Jev classification has no API key", extra={"questions": list(questions)}
             )
@@ -102,11 +105,14 @@ class Jev:
                         GATEWAY_SERVICE_HEADER: GATEWAY_SERVICE_NAME,
                         GATEWAY_MODEL_ROUTE_HEADER: "default",
                     },
+                    auth=credential if isinstance(credential, AgentAccessToken) else None,
                 ) as client,
             ):
                 classifier = TypeSafeClassifier(
                     model=SYSTEM_ONE_MODEL,
-                    api_key=api_key,
+                    api_key=_TOKEN_IN_PLACE_OF_KEY
+                    if isinstance(credential, AgentAccessToken)
+                    else credential,
                     base_url=gateway_base_url(),
                     async_client=client,
                 )

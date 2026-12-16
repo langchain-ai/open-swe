@@ -21,6 +21,7 @@ from rt.loop import RunLoop
 from rt.middleware import BackendRunMiddleware, RunState
 from rt.models import _SDK_RETRY_DISABLE, _build, build_model
 from rt.run_tools import RunSubagentMiddleware, RunToolsets
+from runtime_api.agent_access_tokens import AGENT_ACCESS_TOKEN_HEADER, AgentAccessTokens
 from runtime_api.catalog import Catalog, LoopRules, ModelSpec, RoutingRules, RunModels
 from runtime_api.gateway_auth import (
     GatewayBearer,
@@ -28,7 +29,7 @@ from runtime_api.gateway_auth import (
     _Httpx2BearerAuth,
     _HttpxBearerAuth,
 )
-from runtime_api.loop import GATEWAY_CREDENTIAL, GatewayCredential
+from runtime_api.loop import GATEWAY_CREDENTIAL, GatewayCredential, GatewayPerson
 from runtime_api.model_errors import is_model_failure_reply
 from runtime_api.models import (
     DEFAULT_MODEL_ID,
@@ -300,28 +301,52 @@ async def test_a_shared_model_calls_the_gateway_as_each_run_acts_for(
         (503, "credential validation failed"),
     ],
 )
-@pytest.mark.parametrize("person", [False, True])
+@pytest.mark.parametrize("person", ["deployment", "login", "named"])
 async def test_gateway_rejections_preserve_the_original_credential(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     use_httpx2: bool,
     status: int,
     message: str,
-    person: bool,
+    person: str,
 ) -> None:
+    """A named person's calls carry only the token this deployment minted for them, never
+    a key beside it."""
     gateway = RunGateway()
-    credential = GatewayCredential(token="private-person-token") if person else GatewayCredential()
+    credential = {
+        "deployment": GatewayCredential(),
+        "login": GatewayCredential(token="private-person-token"),
+        "named": GatewayCredential(person=GatewayPerson(ls_user_id="ls-1", workspace_id="ws")),
+    }[person]
     monkeypatch.setattr(gateway, "credential", AsyncMock(return_value=credential))
     monkeypatch.setenv("LANGSMITH_GATEWAY_API_KEY", "private-deployment-key")
+    minted: list[bytes] = []
+
+    def agent_auth(request: httpx2.Request) -> httpx2.Response:
+        minted.append(request.content)
+        return httpx2.Response(200, json={"access_token": "private-minted", "expires_in": 300})
+
+    tokens = AgentAccessTokens(
+        token_url="https://langsmith.test/token",
+        deployment_key="private-runtime-key",
+        transport=httpx2.MockTransport(agent_auth),
+    )
+    monkeypatch.setattr(gateway._tokens, "client", lambda: tokens)
     bearer = GatewayBearer(gateway.token)
     seen: list[str] = []
 
+    def sent(headers: httpx.Headers | httpx2.Headers) -> str:
+        if AGENT_ACCESS_TOKEN_HEADER in headers:
+            assert "Authorization" not in headers
+            return f"token {headers[AGENT_ACCESS_TOKEN_HEADER]}"
+        return headers["Authorization"]
+
     async def reject_httpx(request: httpx.Request) -> httpx.Response:
-        seen.append(request.headers["Authorization"])
+        seen.append(sent(request.headers))
         return httpx.Response(status, json={"error": {"message": message}})
 
     async def reject_httpx2(request: httpx2.Request) -> httpx2.Response:
-        seen.append(request.headers["Authorization"])
+        seen.append(sent(request.headers))
         return httpx2.Response(status, json={"error": {"message": message}})
 
     if use_httpx2:
@@ -345,8 +370,14 @@ async def test_gateway_rejections_preserve_the_original_credential(
                 assert response.status_code == status
                 assert response.json() == {"error": {"message": message}}
 
-    original = "Bearer private-person-token" if person else "Bearer private-deployment-key"
+    original = {
+        "deployment": "Bearer private-deployment-key",
+        "login": "Bearer private-person-token",
+        "named": "token private-minted",
+    }[person]
     assert seen == [original] * 2
+    # Minted once with this deployment's key, naming the person the backend named.
+    assert len(minted) == (1 if person == "named" else 0)
     for record in caplog.records:
         assert "private-" not in str(record.__dict__)
 
@@ -362,6 +393,30 @@ async def test_gateway_sign_in_required_does_not_use_the_deployment_key(
     )
     monkeypatch.setenv("LANGSMITH_GATEWAY_API_KEY", "private-deployment-key")
     with pytest.raises(GatewaySignInRequired, match="Sign in again"):
+        await gateway.token()
+
+
+@pytest.mark.parametrize(
+    ("ls_error", "told"), [("user_not_in_workspace", "no longer a member"), ("agent_disabled", "")]
+)
+async def test_a_person_agent_auth_wont_name_is_told_before_any_call(
+    monkeypatch: pytest.MonkeyPatch, ls_error: str, told: str
+) -> None:
+    gateway = RunGateway()
+    named = GatewayCredential(person=GatewayPerson(ls_user_id="ls-1", workspace_id="ws"))
+    monkeypatch.setattr(gateway, "credential", AsyncMock(return_value=named))
+    monkeypatch.setenv("LANGSMITH_GATEWAY_API_KEY", "private-deployment-key")
+    refusing = AgentAccessTokens(
+        token_url="https://langsmith.test/token",
+        deployment_key="runtime-key",
+        transport=httpx2.MockTransport(lambda _: httpx2.Response(400, json={"ls_error": ls_error})),
+    )
+    monkeypatch.setattr(gateway._tokens, "client", lambda: refusing)
+
+    reason = await gateway.unavailable()
+
+    assert reason is not None and told in reason
+    with pytest.raises(GatewaySignInRequired):
         await gateway.token()
 
 
