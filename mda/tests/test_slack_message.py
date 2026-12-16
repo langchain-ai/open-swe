@@ -79,6 +79,7 @@ def test_options_parse_and_strip_the_same_way(
         ("<@U0BOT> /breakout in the parser", Breakout("in the parser")),
         ("<@U0BOT> /breakout to <#C2|target> fix it", Breakout("fix it", "<#C2|target>", "C2")),
         ("<@U0BOT> /breakout to the parser", Breakout("to the parser")),
+        ("<@U0BOT> /breakout into <#C2>", Breakout("", "<#C2>", "C2")),
         (
             "details <@U0BOT> /breakout <#C2|target> fix it",
             Breakout("fix it", "<#C2|target>", "C2"),

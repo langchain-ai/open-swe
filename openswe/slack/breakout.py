@@ -62,7 +62,7 @@ class BreakoutCommand:
             options=message.options,
         )
         parts = message.argument.split(maxsplit=1)
-        if parts and parts[0].lower() in {"in", "to"} and len(parts) > 1:
+        if parts and parts[0].lower() in {"in", "into", "to"} and len(parts) > 1:
             destination = parts[1].split(maxsplit=1)
             if destination[0].startswith(("#", "<#")):
                 parts = destination
