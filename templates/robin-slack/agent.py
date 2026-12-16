@@ -23,6 +23,7 @@ from rt.models import build_model
 from rt.tracing import MIDDLEWARE_TRACE_POLICY, keep_span_bookkeeping_on_the_loop
 from runtime_api.catalog import RunModels
 from standalone.backend import StandaloneBackend
+from standalone.sandbox import with_github
 from tools.schedules import cancel_schedule, list_schedules, schedule
 
 configure_trace_policy(MIDDLEWARE_TRACE_POLICY)
@@ -35,6 +36,7 @@ OpenSweBackend.serve_in_process(_BACKEND)
 _PARTS: Final = build_parts(
     "agent", Path(__file__).resolve().parent, browse=False, hub_skills=False
 )
+_SANDBOX: Final = with_github(_PARTS.sandbox)
 
 
 def _models(_runtime: ManagedServerRuntime) -> RunModels:
@@ -54,7 +56,7 @@ def agent(models: RunModels) -> DeepAgentDefinition:
         context_schema=RunContext,
         routes=_PARTS.routes,
         # The Slack thread's sandbox, which MDA creates and keeps for the thread.
-        sandbox=_PARTS.sandbox,
+        sandbox=_SANDBOX,
         subagents=_PARTS.sync_subagents(subagent_model),
         middleware=_PARTS.middleware,
         tools=[schedule, list_schedules, cancel_schedule],

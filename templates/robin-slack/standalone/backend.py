@@ -64,6 +64,7 @@ _SANDBOX: Final = SandboxSpec(
         mem_bytes=16 * 1024**3,
         idle_ttl_seconds=2 * 60 * 60,
         delete_after_stop_seconds=DEFAULT_DELETE_AFTER_STOP_SECONDS,
+        env_vars={"GH_TOKEN": "proxy-injected"},
     ),
     recreate_if_missing=True,
 )

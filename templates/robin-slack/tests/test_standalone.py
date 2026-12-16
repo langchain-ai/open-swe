@@ -61,6 +61,9 @@ def sandbox(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     peek = mda_runtime._peek_managed_host_name
     monkeypatch.setattr(mda_runtime, "_peek_managed_host_name", lambda key: peek(key) or fake.id)
     monkeypatch.setattr(mda_sandbox_proxy, "patch_sandbox_proxy_config", lambda *args: None)
+    monkeypatch.setattr(
+        mda_sandbox_proxy, "resolve_sandbox_proxy_config", AsyncMock(return_value={"rules": []})
+    )
     return fake
 
 
