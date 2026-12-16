@@ -286,11 +286,10 @@ It signs in with `LANGSMITH_API_KEY` from the shell or `mda/.env`, else with you
 The deploy workflow writes the deployed commit (`git rev-parse HEAD`) into `mda/.env` as `LANGSMITH_REVISION_ID`; a manual deploy sets it there too.
 Each turn's root trace carries that commit as `revision_id`, an `environment` derived from the CLI-injected `MDA_DEPLOYMENT_NAME` (`open-swe-mda-prod` reports `production`), and the backend's current `LANGCHAIN_REVISION_ID` as `LANGSMITH_AGENT_VERSION` from the run's catalog, overriding whatever metadata queued work saved.
 
-CI deploys run the Rust `mda` CLI from this project's locked environment; manual deploys and local commands run `langsmith mda` against the same environment.
+CI deploys, manual deploys and local commands all run `langsmith mda`, the Go mda CLI built from this checkout, against this project's locked environment.
 `managed-deepagents` is langchainplus's own `sdks/managed-deepagents`, installed editable from the same checkout (`[tool.uv.sources]` in `pyproject.toml`); the backend installs the same tree ([`vendor/README.md`](../vendor/README.md)).
 Robin therefore runs MDA as it is on the commit it deploys from, and a change to the SDK deploys Robin's MDA runtime and backend like a change to Robin.
 `langsmith mda build`, `dev` and `deploy` bundle the installed runtime, so what deploys is exactly that tree.
-`make mda-cli` builds the Rust `mda` CLI with cargo from that tree and copies it into the runtime this project installs, where the `mda` command runs it; only CI still needs it.
 A change to the SDK's own dependencies needs both projects relocked (`uv lock` here and in the parent directory); `--locked` rejects an out-of-date lockfile.
 `langchain-quickjs`, the code mode, is vendored in [`vendor/langchain-quickjs`](../vendor/README.md) and managed with `uv run scripts/vendor.py`.
 Keep `deepagents` exactly pinned and refresh `mda/uv.lock` when bumping it; `--locked` rejects an out-of-date lockfile.

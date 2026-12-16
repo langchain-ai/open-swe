@@ -1,4 +1,4 @@
-.PHONY: all format format-check lint typecheck mda-typecheck mda-test robin-slack-test test tests prompt-budget integration_tests help run dev dev-mda mda-cli mda-cli-install dev-ui postgres migration tunnel web build-dashboard desktop install-desktop install-checkout swagger cli hooks
+.PHONY: all format format-check lint typecheck mda-typecheck mda-test robin-slack-test test tests prompt-budget integration_tests help run dev dev-mda dev-ui postgres migration tunnel web build-dashboard desktop install-desktop install-checkout swagger cli hooks
 
 # Default target executed when no arguments are given to make.
 all: help
@@ -30,26 +30,6 @@ dev-mda: export FF_TRANSCRIPT_API = true
 dev-mda: export MDA_EXPERIMENTAL_FEATURES = media_offload
 dev-mda:
 	cd mda && uv run --locked $(LANGSMITH_MDA) dev --port 2025 --no-browser
-
-# The Rust `mda` CLI, which CI still builds, tests and deploys with (ci_test_robin.yaml,
-# robin_deploy_mda.yml); nothing local needs it. Built with cargo from this checkout's SDK (../sdks/managed-deepagents),
-# the source mda/ installs editable, then copied to where its `mda` command runs it from
-# (managed_deepagents/_binaries/mda, which the SDK gitignores). cargo rebuilds only what
-# changed. The binary is replaced by renaming a fresh copy over it: overwriting it in
-# place leaves macOS its old cached code signature, and the kernel kills the new build
-# on launch (exit 137). `make mda-cli-install MDA_BIN=<path>` installs a binary built
-# elsewhere instead.
-MDA_SDK := ../sdks/managed-deepagents
-MDA_BIN ?= $(MDA_SDK)/target/release/mda
-mda-cli:
-	cargo build --locked --release --manifest-path $(MDA_SDK)/Cargo.toml
-	@$(MAKE) --no-print-directory mda-cli-install
-mda-cli-install:
-	@dest="$$(cd mda && uv run --locked python -c 'from managed_deepagents._cli import binary_path; print(binary_path())')" && \
-		if ! cmp -s $(MDA_BIN) "$$dest"; then \
-			mkdir -p "$$(dirname "$$dest")" && cp $(MDA_BIN) "$$dest.tmp" && mv -f "$$dest.tmp" "$$dest" && \
-			echo "Installed the mda CLI at $$dest"; \
-		fi
 
 postgres:
 	docker compose up -d --wait postgres
@@ -189,7 +169,6 @@ help:
 	@echo '----'
 	@echo 'dev                          - run LangGraph dev server (starts the local PostgreSQL container unless POSTGRES_URI is set)'
 	@echo 'dev-mda                      - Managed Deep Agents dev server on :2025, where every agent run goes'
-	@echo 'mda-cli                      - build the mda CLI from ../sdks/managed-deepagents (needs cargo)'
 	@echo 'dev-ui                       - Vite, LangGraph, and MDA in one terminal (UI hot reload on :2024)'
 	@echo 'postgres                     - start the local PostgreSQL container on 127.0.0.1:5433'
 	@echo 'migration m="..."            - create the next database migration'

@@ -8,7 +8,8 @@ Mention it in Slack, it works in a sandbox, and it answers in the thread.
 1. Add `LANGSMITH_ENDPOINT` and `LANGSMITH_WORKSPACE_ID` to `.env` in this folder.
    Outside US prod, also add `LANGSMITH_GATEWAY_BASE_URL`, for example `https://dev.gateway.smith.langchain.com`.
 1. Add `ANTHROPIC_API_KEY` to your workspace's secrets in LangSmith.
-1. Run `make -C ../.. mda-cli` (needs cargo), then `uv run mda deploy`.
+1. Run `uv run ../../../scripts/langsmith-mda deploy`.
+   `scripts/langsmith-mda` runs `langsmith mda`, the mda CLI built from this checkout (needs Go), against the SDK the template installs.
 1. When it asks, create the Slack app and install it in your workspace.
 1. When it asks, create the GitHub App and install it on the repositories Robin may use.
    Install it on one account only: Robin's commands fail until it is installed, and when it is installed on several.

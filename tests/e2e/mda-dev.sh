@@ -10,13 +10,9 @@ E2E="$ROOT/tests/e2e"
 BUILD="$E2E/.mda-build"
 PORT="${E2E_MDA_PORT:-2025}"
 
-# Locally the build is `langsmith mda build`, from this checkout
-# (scripts/langsmith-mda). CI sets E2E_MDA_CLI_PREBUILT=1 after installing the Rust
-# `mda` CLI (ci_test_robin.yaml), and builds with that until its workflow moves.
+# The build is `langsmith mda build`, from this checkout (scripts/langsmith-mda). CI
+# builds the CLI once and names it in LANGSMITH_BIN (ci_test_robin.yaml).
 MDA=("$ROOT/../scripts/langsmith-mda")
-if [[ "${E2E_MDA_CLI_PREBUILT:-0}" == 1 ]]; then
-  MDA=(mda)
-fi
 # mda/README.md, "Agent Server version".
 MDA_LANGGRAPH_API_VERSION="$(cat "$ROOT/mda/langgraph-api-version" 2>/dev/null || true)"
 export MDA_LANGGRAPH_API_VERSION

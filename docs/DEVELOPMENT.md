@@ -371,7 +371,6 @@ Ask users to attach that file to a report.
 |---|---|
 | `make dev` | `langgraph dev` on port 2024: graphs, webhooks, dashboard API, and the bundled dashboard when a build exists |
 | `make dev-mda` | `langsmith mda dev` on port 2025: the Managed Deep Agents runtime every Robin thread runs on |
-| `make mda-cli` | Build the Rust `mda` CLI from `../sdks/managed-deepagents`, which CI still uses; `make dev-mda` no longer needs it |
 | `make dev-ui` | Vite, the backend, and MDA together; the UI hot-reloads on port 2024 |
 | `make web` | The Vite dev server alone on port 3000 |
 | `make build-dashboard` | Installs the dashboard's dependencies and builds it into `ui/.output/public` |

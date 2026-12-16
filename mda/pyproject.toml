@@ -39,8 +39,7 @@ test = [
 ]
 
 # The SDK as it is in this checkout of langchainplus (sdks/managed-deepagents), so Robin
-# runs MDA main. `make mda-cli` builds the `mda` CLI from the same tree, and the backend's
-# pyproject.toml installs the same source (vendor/README.md).
+# runs MDA main. The backend's pyproject.toml installs the same source (vendor/README.md).
 [tool.uv.sources]
 managed-deepagents = { path = "../../sdks/managed-deepagents/packages/pypi", editable = true }
 # The code mode, vendored so Robin can change it before upstream does.
