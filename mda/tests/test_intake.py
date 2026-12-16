@@ -567,7 +567,9 @@ async def test_acceptance_uses_the_destination_state(
     data.update(triagedAt="2026-11-06T10:00:00Z", stateId="todo-state")
     if expanded:
         data["state"] = {"type": state_type, "name": "Destination"}
-    monkeypatch.setattr(automations.connections, "get", AsyncMock(return_value="test-token"))
+    monkeypatch.setattr(
+        automations.linear, "installation_token", AsyncMock(return_value="test-token")
+    )
     post = AsyncMock(
         return_value=httpx.Response(
             200,
@@ -641,7 +643,9 @@ async def test_an_unresolved_acceptance_still_starts_the_label_automations(
     )
     monkeypatch.setattr(linear, "ask_backend", backend)
     monkeypatch.setattr(automations, "ask_backend", backend)
-    monkeypatch.setattr(automations.connections, "get", AsyncMock(return_value="test-token"))
+    monkeypatch.setattr(
+        automations.linear, "installation_token", AsyncMock(return_value="test-token")
+    )
     monkeypatch.setattr(
         automations.httpx2.AsyncClient,
         "post",

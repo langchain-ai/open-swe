@@ -53,6 +53,7 @@ def agent_auth(monkeypatch: pytest.MonkeyPatch) -> Iterator[type[FakeAgentAuth]]
     monkeypatch.setenv("MDA_RUNTIME_API_KEY", "lsv2_test")
     monkeypatch.setenv("LANGSMITH_ENDPOINT", "https://api.smith.langchain.com")
     monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("OPEN_SWE_SLACK_TRANSPORT", raising=False)
     yield FakeAgentAuth
     ttl_cache.clear()
 
@@ -136,4 +137,18 @@ async def test_reads_the_environment_without_a_deployment_id(
     monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-environment")
 
     assert await http.SlackBotToken.read() == "xoxb-environment"
+    assert agent_auth.contexts == []
+
+
+async def test_reads_only_the_environment_on_the_channel_service(
+    monkeypatch: pytest.MonkeyPatch, agent_auth: type[FakeAgentAuth]
+) -> None:
+    monkeypatch.setenv("OPEN_SWE_SLACK_TRANSPORT", "channel_service")
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-environment")
+
+    assert await http.SlackBotToken.read() == "xoxb-environment"
+
+    monkeypatch.delenv("SLACK_BOT_TOKEN")
+    with pytest.raises(http.SlackConfigurationError, match="SLACK_BOT_TOKEN is required"):
+        await http.SlackBotToken.read()
     assert agent_auth.contexts == []

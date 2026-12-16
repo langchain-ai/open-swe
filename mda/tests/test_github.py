@@ -1,11 +1,16 @@
 """What Open SWE's GitHub channel starts for each GitHub delivery."""
 
+import importlib
 import uuid
+from collections.abc import Iterator
+from types import ModuleType
 from typing import Any, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
+import httpx
 import pytest
 import rt.github as github
+import rt.github_issues as github_issues
 from managed_deepagents import (
     GitHubChannelThread,
     GitHubEvent,
@@ -389,14 +394,19 @@ class _Backend:
 
 
 class _GitHub:
-    """GitHub's API, as the App reads an issue's comments and reacts to one."""
+    """GitHub's API, as the App reads an issue's comments and reacts to one, each as the
+    installation the mention names."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.comments: list[dict[str, object]] = []
-        self.listed = AsyncMock(side_effect=lambda: list(self.comments))
+        self.listed = AsyncMock(side_effect=lambda _installation_id: list(self.comments))
         self.acknowledged = AsyncMock()
-        monkeypatch.setattr(IssueMention, "comments", lambda _mention: self.listed())
-        monkeypatch.setattr(IssueMention, "acknowledge", lambda _mention: self.acknowledged())
+        monkeypatch.setattr(
+            IssueMention, "comments", lambda mention: self.listed(mention.installation_id)
+        )
+        monkeypatch.setattr(
+            IssueMention, "acknowledge", lambda mention: self.acknowledged(mention.installation_id)
+        )
 
 
 @pytest.fixture
@@ -411,14 +421,16 @@ def backend(monkeypatch: pytest.MonkeyPatch, gh: _GitHub) -> _Backend:
     return backend
 
 
-def _event(name: str, payload: dict, *, from_app: bool = False) -> GitHubEvent:
+def _event(
+    name: str, payload: dict, *, from_app: bool = False, installation_id: int = 1
+) -> GitHubEvent:
     action = payload.get("action")
     return GitHubEvent(
         key=cast(SupportedEventKey, name if action is None else f"{name}.{action}"),
         name=name,
         action=action,
         delivery_id="delivery-1",
-        installation_id=1,
+        installation_id=installation_id,
         repository=GitHubRepository(
             id=1, owner="acme", name="api", full_name="acme/api", private=True
         ),
@@ -495,6 +507,47 @@ async def test_the_people_only_the_comments_name_are_looked_up_once_more(
     # The mention's own comment joins the comments GitHub listed.
     assert any('comment_id="5"' in text for text in contents)
     gh.acknowledged.assert_awaited_once()
+
+
+async def test_an_issue_is_read_and_acknowledged_as_the_installation_it_came_from(
+    backend: _Backend, gh: _GitHub
+) -> None:
+    """On the Channel Service each installation has its own token, and a handler has no
+    run to tell which: the mention names the delivery's."""
+    mention = _event("issue_comment", _comment("@openswe go", on_pr=False), installation_id=12)
+
+    await github.on_event(mention, _THREAD)
+
+    gh.listed.assert_awaited_once_with(12)
+    gh.acknowledged.assert_awaited_once_with(12)
+
+
+async def test_the_app_token_is_the_installations_on_either_transport(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = AsyncMock(return_value="ghs_installation")
+    monkeypatch.setattr(github_issues.github, "installation_token", token)
+    listed = AsyncMock(
+        return_value=httpx.Response(
+            200, json=[{"id": 9, "body": "seen it", "user": {"login": "carol"}}]
+        )
+    )
+    reacted = AsyncMock(return_value=httpx.Response(201, json={}))
+    monkeypatch.setattr(github_issues.httpx2.AsyncClient, "get", listed)
+    monkeypatch.setattr(github_issues.httpx2.AsyncClient, "post", reacted)
+    mention = IssueMention.of(
+        "issue_comment", _comment("@openswe go", on_pr=False), installation_id=12
+    )
+    assert mention is not None
+
+    [comment] = await mention.comments()
+    await mention.acknowledge()
+
+    assert comment["comment_id"] == 9
+    assert token.await_args_list == [call(installation_id=12)] * 2
+    for sent in (listed, reacted):
+        assert sent.await_args is not None
+        assert sent.await_args.kwargs["headers"]["Authorization"] == "Bearer ghs_installation"
 
 
 async def test_a_follow_up_mention_is_the_persons_own_message(
@@ -780,8 +833,6 @@ def test_the_channel_forwards_every_delivery_to_the_backend(
 ) -> None:
     """The backend logs every delivery and runs its own work, reviews, the merge queue
     and CI among it, from deliveries no handler here takes."""
-    import importlib
-
     import channels.github as module
     from managed_deepagents import channels
 
@@ -798,6 +849,55 @@ def test_the_channel_forwards_every_delivery_to_the_backend(
 
     assert declared["forward_to"] == ["https://backend.example/mda/github/deliveries"]
     assert declared["include_own_events"] is True
+
+
+@pytest.fixture
+def github_channel_module(monkeypatch: pytest.MonkeyPatch) -> Iterator[ModuleType]:
+    """``channels.github`` as the deploy workflow's environment builds it; rebuilt as it was
+    after the test."""
+    import channels.github as module
+
+    monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.example/")
+    yield module
+    monkeypatch.undo()
+    importlib.reload(module)
+
+
+@pytest.mark.parametrize(
+    ("transport", "provider_transport", "connections"),
+    [
+        pytest.param(None, None, ["mda/github-token"], id="unset"),
+        pytest.param("webhook", None, ["mda/github-token"], id="webhook"),
+        pytest.param("channel_service", "channel_service", None, id="channel-service"),
+    ],
+)
+def test_the_channel_takes_its_transport_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+    github_channel_module: ModuleType,
+    transport: str | None,
+    provider_transport: str | None,
+    connections: list[str] | None,
+) -> None:
+    """Deploy sets up the App for the transport the channel names: on the webhook, its
+    token on the ``mda/github-token`` connection; on the Channel Service, none."""
+    if transport is None:
+        monkeypatch.delenv("OPEN_SWE_GITHUB_TRANSPORT", raising=False)
+    else:
+        monkeypatch.setenv("OPEN_SWE_GITHUB_TRANSPORT", transport)
+
+    requirements = importlib.reload(github_channel_module).channel.requirements("github")
+
+    assert requirements["providerConfig"].get("transport") == provider_transport
+    assert requirements.get("agentConnections") == connections
+
+
+def test_the_channel_refuses_a_transport_it_doesnt_know(
+    monkeypatch: pytest.MonkeyPatch, github_channel_module: ModuleType
+) -> None:
+    monkeypatch.setenv("OPEN_SWE_GITHUB_TRANSPORT", "trigger_server")
+
+    with pytest.raises(ValueError, match="OPEN_SWE_GITHUB_TRANSPORT must be"):
+        importlib.reload(github_channel_module)
 
 
 @pytest.mark.parametrize("event", ["check_run", "check_suite", "workflow_run", "status"])

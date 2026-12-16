@@ -1,6 +1,7 @@
 """GitHub, through Open SWE's own App: every delivery the App's webhook sends.
 
-The App's webhook is this deployment's. The channel forwards every delivery to the
+The App's webhook reaches this deployment, straight or through LangSmith's Channel
+Service, as ``OPEN_SWE_GITHUB_TRANSPORT`` says. The channel forwards every delivery to the
 backend as GitHub sent it (``forward_to``, the backend's ``/mda/github/deliveries``),
 which logs it and runs its own work: reviews, walkthroughs, human review, the merge
 queue, CI and the pull request state the dashboard shows. GitHub hears back only
@@ -10,6 +11,7 @@ the coding agent's run on the issue's conversation here, a pull request comment 
 the backend's to route, and an issue or pull request may fire automations.
 """
 
+import os
 from typing import cast
 
 from managed_deepagents import GitHubHandlers, channels
@@ -17,9 +19,19 @@ from rt.github import on_event
 from rt.github_routes import AGENT_EVENT_KEYS
 from rt.intake import backend_endpoint
 
+# How the App's webhooks reach this deployment. The deploy workflow sets it per
+# environment, the same when `mda deploy` builds the channel and when it runs.
+_TRANSPORT = os.environ.get("OPEN_SWE_GITHUB_TRANSPORT") or "webhook"
+if _TRANSPORT not in ("webhook", "channel_service"):
+    raise ValueError(
+        f"OPEN_SWE_GITHUB_TRANSPORT must be webhook or channel_service, not {_TRANSPORT!r}"
+    )
+
 channel = channels.github(
-    # The App's repository permissions (docs/INSTALLATION.md): its token
-    # (``mda/github-token``) is the one a sandbox's GitHub proxy carries where MDA writes it.
+    transport="channel_service" if _TRANSPORT == "channel_service" else "webhook",
+    # The App's repository permissions (docs/INSTALLATION.md), which deploy narrows the
+    # App's installation token to: the token the handler reads issues and comments with
+    # (``github.installation_token()``).
     # No security_events for now: robin-agent has it as read only, and asking for write
     # kept deploy from renewing prod's token on the langchain-ai installation, past the
     # 100 installations Agent Auth reports. Add it back once the App grants write.

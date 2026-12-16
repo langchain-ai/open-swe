@@ -59,6 +59,7 @@ Every call is authenticated with the run token.
   `rt/mcp.py` connects to each before the run's first model call, in a node of its own: it reads the credential with `managed_deepagents.connections`, lists the server's tools, and offers those the catalog allows under the backend's names to each model call, since `search_tools` finds only the backend's tools.
   Each call reads the credential again and sends it only to the server's HTTPS origin, at a public address.
   `ConnectionRef.for_mcp_server` lets a server receive only an `open-swe-mcp-<server>` connection, or `mda/linear-token` on Linear's MCP origin, `https://mcp.linear.app`, so no server gets a credential Robin or a channel reads for itself, such as `mda/github-token`.
+  On the Channel Service there is no `mda/linear-token` for it to receive.
 - **File and shell tools:** this runtime's own (`ls`, `read_file`, `write_file`, `edit_file`, `delete`, `glob`, `grep`, `execute`), run by `FileToolsMiddleware` (`rt/file_tools.py`).
   They run in the thread's sandbox.
   Around every call: an `execute` whose command names `push`, `gh` or `pulls` or nests three shells is first put to the backend's push and pull request guards (`check_shell`), a match wider than what they block; they may refuse it, or let an approved push run as they fixed it.
@@ -374,7 +375,7 @@ The channel's handler (`rt/github.py`) takes only the events that may start an a
   `act_on_github_delivery` checks each automation fires on the delivery's event in its repository, applies the public-repository gate to pull requests, claims each once per delivery and signs its run on a thread of its own.
   An automation that fails fires nothing and stops nothing else.
 - A `@robin-agent` mention (or a legacy handle) on an issue, in its title or body or in a comment, starts the coding agent's run on the issue's conversation, the channel's own thread (`rt/github_issues.py`).
-  `github_issue_facts` answers which of the people the prompt quotes are Robin users, whether the sender's email is known, whether a run already took the issue in; the handler writes the run's input: on a new conversation the issue (`prompts/github-issue.md.jinja`) and every comment, read with the App's token (`mda/github-token`), on a later one the person's own message, anyone who isn't a user fenced as untrusted.
+  `github_issue_facts` answers which of the people the prompt quotes are Robin users, whether the sender's email is known, whether a run already took the issue in; the handler writes the run's input: on a new conversation the issue (`prompts/github-issue.md.jinja`) and every comment, read with the token of the App's installation the delivery came from (`github.installation_token()`), on a later one the person's own message, anyone who isn't a user fenced as untrusted.
   `act_on_github_delivery` checks the commenter and the public-repository gate again, indexes the thread and answers with the run context with a run token signed for the thread, the run metadata and the run-complete webhook; the handler then reacts 👀 to the comment, as the App.
   A new mention interrupts the run in progress, as before; while the thread waits on an interrupt it only answers whether Robin acts, so the channel points the issue to the decision.
 - A pull request comment, review or review comment goes to `act_on_github_delivery` to route; its run the backend still writes: it reads the pull request's comments with the person's own token and keeps a private thread's to the comments of its owner.
@@ -395,6 +396,8 @@ Without them, the deploy of a deployment with no App fails before uploading anyt
 The channel asks for the App's repository permissions (`app.permissions`), and deploy renews the token it keeps at `mda/github-token` with them only where the App's installation grants them and the App is installed once; its report names the token's permissions.
 Under `langsmith mda dev` the token comes from `MDA_DEV_MDA__GITHUB_TOKEN`.
 
+`OPEN_SWE_GITHUB_TRANSPORT`, set per environment by the deploy workflow, picks whether the App's webhook reaches the channel straight from GitHub (`webhook`) or through LangSmith's Channel Service (`channel_service`); an issue's thread is keyed the same on both, so a conversation continues across the move.
+
 ## Slack
 
 The deployment's Slack channel (`channels/slack.py`) takes the Slack conversations it can start; every other conversation stays on the backend's own Slack intake.
@@ -405,7 +408,7 @@ Later messages in that Slack thread, and Slack's Stop, reach it the same way.
 A listening channel's untagged messages start conversations too, each Slack thread its own; the channel's integration binding sets its conversation mode.
 A concierge DM is one conversation for the whole DM: a DM no thread holds yet goes to MDA as a whole, bound for Slack's `0` timestamp to the DM's thread (`uuid5` of `slack:v1:{app}:{team}:{channel}:0`), and each Slack thread a message opens in it is bound to that thread too, so Slack's Stop there and the handler's question find it.
 The handler starts each of the DM's runs on that thread (`thread: {"mode": "persistent", "id": ...}`), so Stop in a Slack thread cancels only the runs that thread started; the run context names the Slack thread the agent answers in.
-Trigger Server verifies the request as if Slack had sent it and hands the message to the channel, whose handler (`rt/slack.py`) decides what it starts, as `/webhooks/slack` decides for the backend's own conversations, and builds the turn's prompt from the Slack thread, read with the deployment's bot token (`rt/slack_prompt.py`, a copy of the backend's builder; `rt/slack_message.py`, of its message parser).
+Trigger Server verifies the request as if Slack had sent it and hands the message to the channel, whose handler (`rt/slack.py`) decides what it starts, as `/webhooks/slack` decides for the backend's own conversations, and builds the turn's prompt from the Slack thread, read with the Slack app's bot token (`slack.installation_token()`; `rt/slack_prompt.py`, a copy of the backend's builder; `rt/slack_message.py`, of its message parser).
 It asks the backend only for what needs Robin's records: `slack_message_facts` (is the channel external, a DM, a listening channel; concierge mode; the bot allow-list; a solo follow-up; who holds the conversation) and then `start_slack_turn`.
 A message the backend answers itself isn't the channel's to start (one in a conversation the backend holds, a breakout naming a channel with nothing to do there, a web question with nothing to ask): the handler hands it back to the backend's `act_on_slack_message` with Slack's event, and the backend answers it as `/webhooks/slack` always has, never sending it to MDA again.
 That is the only way the backend hears those messages.
@@ -467,6 +470,13 @@ Preview deploys run labeled PRs' code and never get them: register the preview's
 
 An environment's Slack conversations go to MDA once `langsmith mda deploy` has registered its Slack app (without a terminal it prints no Slack URLs).
 To keep an environment on the backend, leave its `MDA_SLACK_*_<ENV>` secrets out of its deploy and point its Slack app's URLs at the backend's `/webhooks/slack` and `/webhooks/slack/interactivity`.
+
+### Trigger Server or the Channel Service
+
+`OPEN_SWE_SLACK_TRANSPORT`, set per environment by the deploy workflow, picks whether the Slack app's events reach the channel through Trigger Server (`trigger_server`, the default) or LangSmith's Channel Service (`channel_service`); the backend's own `OPEN_SWE_SLACK_TRANSPORT` must match.
+On the Channel Service, Agent Auth keeps the bot token on the app's installation, which only the deployment may read: the handlers read it with `slack.installation_token()`, and the backend reads its own `SLACK_BOT_TOKEN` and won't start without it.
+Move the same Slack app: the Channel Service keys each Slack thread as Trigger Server does (`slack:v1:{app}:{team}:{channel}:{root_ts}`), so conversations continue across the move.
+The first `channel_service` deploy stores the app from `MDA_SLACK_BOT_TOKEN` and `MDA_SLACK_SIGNING_SECRET`; then point the app's Event Subscriptions and Interactivity request URLs at the URLs deploy prints, and have Slack verify them.
 
 ## Observability
 

@@ -5,8 +5,9 @@ the issue itself: the ``github-issue`` prompt, then the description and every
 comment, each as its author wrote it; a later mention or an edit of the issue is a
 follow-up, written as the person's own message. Anyone who isn't an Open SWE user
 is fenced as untrusted (``rt.untrusted``), so the backend says who is
-(``github_issue_facts``). The comments are read here, with the App's token
-(``mda/github-token``), as the backend read them before. It writes byte for byte
+(``github_issue_facts``). The comments are read here, with the token of the App's
+installation the delivery came from (``github.installation_token``), as the backend
+read them before. It writes byte for byte
 what the backend's ``prepare_github_issue_run`` wrote:
 ``tests/github_prompt_backend.json`` holds what it wrote for each case.
 """
@@ -18,7 +19,7 @@ from dataclasses import dataclass
 from typing import Final, cast
 
 import httpx2
-from managed_deepagents import connections
+from managed_deepagents import github
 from runtime_api.github import LOGIN_PATTERN, REPOSITORY_PATTERN
 
 from rt.input_messages import (
@@ -37,8 +38,6 @@ from rt.untrusted import fence, sanitize
 
 logger = logging.getLogger(__name__)
 
-# The App's installation token, which ``mda deploy`` stores for the GitHub channel.
-GITHUB_TOKEN: Final = "mda/github-token"  # noqa: S105 - a connection name, not a secret
 _API: Final = "https://api.github.com"
 _HEADERS: Final = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
 _TIMEOUT: Final = httpx2.Timeout(30.0)
@@ -120,9 +119,13 @@ class IssueMention:
     sender_id: object
     # The comment, for an ``issue_comment``.
     comment: Mapping[str, object]
+    # The App's installation the delivery came from, whose token reads the issue.
+    installation_id: int | None = None
 
     @classmethod
-    def of(cls, event: str, payload: Mapping[str, object]) -> IssueMention | None:
+    def of(
+        cls, event: str, payload: Mapping[str, object], *, installation_id: int | None = None
+    ) -> IssueMention | None:
         """The mention a delivery carries; ``None`` without its issue or repository."""
         issue = _fields(payload.get("issue"))
         repository = _fields(payload.get("repository"))
@@ -152,6 +155,7 @@ class IssueMention:
             sender=str(sender.get("login", "") or ""),
             sender_id=sender.get("id"),
             comment=_fields(payload.get("comment")),
+            installation_id=installation_id,
         )
 
     @property
@@ -296,7 +300,7 @@ class IssueMention:
         url = f"{_API}/repos/{self.owner}/{self.name}/issues/{self.number}/comments"
         listed: list[object] = []
         async with httpx2.AsyncClient(timeout=_TIMEOUT) as client:
-            headers = {**_HEADERS, "Authorization": f"Bearer {await _app_token()}"}
+            headers = {**_HEADERS, "Authorization": f"Bearer {await self._app_token()}"}
             for page in range(1, _MAX_PAGES + 1):
                 try:
                     response = await client.get(
@@ -341,7 +345,7 @@ class IssueMention:
             async with httpx2.AsyncClient(timeout=_TIMEOUT) as client:
                 response = await client.post(
                     url,
-                    headers={**_HEADERS, "Authorization": f"Bearer {await _app_token()}"},
+                    headers={**_HEADERS, "Authorization": f"Bearer {await self._app_token()}"},
                     json={"content": "eyes"},
                 )
         except Exception as exc:  # noqa: BLE001 - a courtesy never fails the run
@@ -351,7 +355,9 @@ class IssueMention:
         if response.status_code not in {200, 201}:
             logger.warning("GitHub answered %s reacting to a comment", response.status_code)
 
+    async def _app_token(self) -> str:
+        """The token of the App's installation the delivery came from, which MDA keeps fresh.
 
-async def _app_token() -> str:
-    """The App's installation token, which MDA keeps fresh."""
-    return await connections.get(GITHUB_TOKEN, {"type": "agent"})
+        On the webhook transport, the deployment's one App token, whatever the installation.
+        """
+        return await github.installation_token(installation_id=self.installation_id)

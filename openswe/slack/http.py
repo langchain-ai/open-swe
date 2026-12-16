@@ -54,8 +54,10 @@ class SlackBotToken:
     MDA's Slack channel owns the Slack app: ``mda deploy`` hands its bot token to Trigger
     Server, which keeps it in Agent Auth as the MDA deployment's own secret. With
     ``MDA_DEPLOYMENT_ID`` the backend reads it from there, so an app that is reinstalled
-    or rotated gets its new token in one place. Without it, as in local development, the
-    token is ``SLACK_BOT_TOKEN``.
+    or rotated gets its new token in one place. On the Channel Service
+    (``OPEN_SWE_SLACK_TRANSPORT=channel_service``) Agent Auth keeps it on the deployment's
+    Slack app installation, which only the deployment's own key reads, so the token is
+    ``SLACK_BOT_TOKEN``, as it is without ``MDA_DEPLOYMENT_ID`` in local development.
     """
 
     #: The reserved connection Trigger Server keeps the token under.
@@ -68,7 +70,7 @@ class SlackBotToken:
     async def read(cls) -> str:
         """The token, or :class:`SlackConfigurationError` when the deployment has none."""
         deployment_id = ENV.MDA_DEPLOYMENT_ID.optional()
-        if not deployment_id:
+        if not deployment_id or ENV.OPEN_SWE_SLACK_TRANSPORT.get() == "channel_service":
             return required_slack_value(ENV.SLACK_BOT_TOKEN)
         try:
             return await ttl_cache.cached(
@@ -107,7 +109,8 @@ def validate_slack_startup_config() -> None:
     backend needs one, and without it those routes reject every request.
     """
     required = [ENV.SLACK_APP_ID, ENV.SLACK_BOT_USER_ID, ENV.SLACK_BOT_USERNAME]
-    if not ENV.MDA_DEPLOYMENT_ID.is_set():
+    on_channel_service = ENV.OPEN_SWE_SLACK_TRANSPORT.get() == "channel_service"
+    if not ENV.MDA_DEPLOYMENT_ID.is_set() or on_channel_service:
         required.insert(0, ENV.SLACK_BOT_TOKEN)
     for variable in required:
         required_slack_value(variable)

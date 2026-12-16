@@ -6,11 +6,22 @@ fires, each on a thread of its own (``rt.linear_automations``). Every handled
 delivery goes to the backend's event log.
 """
 
+import os
+
 from managed_deepagents import channels
 from rt.linear import record, start_session
 from rt.linear_automations import start_automations
 
+# How the Linear app's webhooks reach this deployment. The deploy workflow sets it per
+# environment, the same when `mda deploy` builds the channel and when it runs.
+_TRANSPORT = os.environ.get("OPEN_SWE_LINEAR_TRANSPORT") or "webhook"
+if _TRANSPORT not in ("webhook", "channel_service"):
+    raise ValueError(
+        f"OPEN_SWE_LINEAR_TRANSPORT must be webhook or channel_service, not {_TRANSPORT!r}"
+    )
+
 channel = channels.linear(
+    transport="channel_service" if _TRANSPORT == "channel_service" else "webhook",
     app={
         "name": "Robin",
         "description": (

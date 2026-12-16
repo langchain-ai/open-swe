@@ -6,7 +6,7 @@ input): MDA's Slack handler builds the turn, and the backend only answers what n
 its data and signs the run. The model reads the text, and the backend dedupes
 context blocks by it, so ``build_input`` writes what ``_slack_context_input`` does.
 
-Slack is read with this deployment's bot token (``mda/slack-bot-token``). A read
+Slack is read with the Slack app's bot token (``slack.installation_token()``). A read
 that fails is logged and treated as empty, as on the backend: the turn still starts.
 """
 
@@ -26,12 +26,10 @@ from langchain_core.messages.content import (
     create_image_block,
     create_text_block,
 )
+from managed_deepagents import slack
 
-# The deployment's Slack client and bot token, as MDA's own Slack channel reads Slack.
-from managed_deepagents._channels.slack.api import (  # noqa: PLC2701
-    slack_api,
-    slack_bot_token,
-)
+# The deployment's Slack client, as MDA's own Slack channel reads Slack.
+from managed_deepagents._channels.slack.api import slack_api  # noqa: PLC2701
 from managed_deepagents._channels.types import ChannelError  # noqa: PLC2701
 from runtime_api.images import ImageResizer
 from runtime_api.loop import VISIBLE_FROM
@@ -901,7 +899,7 @@ def build_input(
 async def _api(method: str, params: Mapping[str, object]) -> Mapping[str, object] | None:
     """A Slack read with the bot token; ``None``, logged, when Slack refuses or fails it."""
     try:
-        return await slack_api(await slack_bot_token(), method, params, http_method="GET")
+        return await slack_api(await slack.installation_token(), method, params, http_method="GET")
     except ChannelError as error:
         logger.warning(
             "A Slack read failed",
@@ -1230,7 +1228,7 @@ async def _slack_file(url: str, token: str) -> tuple[httpx2.Response, bytes]:
 async def _slack_image_block(url: str) -> ImageContentBlock | TextContentBlock | None:
     """An image attached in Slack as a model content block, as ``rt.images`` fetches others."""
     try:
-        response, content = await _slack_file(url, await slack_bot_token())
+        response, content = await _slack_file(url, await slack.installation_token())
     except _TooLargeError:
         logger.warning("A Slack image exceeds the size limit; skipping it")
         return create_text_block(

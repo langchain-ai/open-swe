@@ -35,11 +35,9 @@ from managed_deepagents import (
     SlackChannelThread,
     SlackMessageEvent,
     reply,
+    slack,
 )
-from managed_deepagents._channels.slack.api import (  # noqa: PLC2701
-    slack_api,
-    slack_bot_token,
-)
+from managed_deepagents._channels.slack.api import slack_api  # noqa: PLC2701
 from pydantic import JsonValue
 from runtime_api.slack import (
     ACT_ON_SLACK_MESSAGE,
@@ -156,8 +154,10 @@ def decline_text(declined: SlackTurnDeclined) -> str:
 async def _bot_identity() -> tuple[str, str]:
     """Open SWE's bot user and its name in Slack, as ``auth.test`` reports them; kept."""
     global _bot  # noqa: PLW0603 - an app keeps its bot user for good
+    # Robin's Slack app is installed in one workspace per environment, so the Slack token
+    # reads here and in rt.slack_prompt, rt.slack_clicks and rt.slack_choices name no team.
     if _bot is None:
-        identity = await slack_api(await slack_bot_token(), "auth.test", {})
+        identity = await slack_api(await slack.installation_token(), "auth.test", {})
         user_id, name = identity.get("user_id"), identity.get("user")
         _bot = (
             user_id if isinstance(user_id, str) else "",

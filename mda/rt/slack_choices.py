@@ -6,10 +6,8 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Final
 
-from managed_deepagents._channels.slack.api import (  # noqa: PLC2701
-    slack_api,
-    slack_bot_token,
-)
+from managed_deepagents import slack
+from managed_deepagents._channels.slack.api import slack_api  # noqa: PLC2701
 from pydantic import JsonValue
 
 from rt import slack_prompt
@@ -55,7 +53,7 @@ class SlackChoiceMessage:
                 continue
             try:
                 await slack_api(
-                    await slack_bot_token(),
+                    await slack.installation_token(),
                     "chat.update",
                     {
                         "channel": channel_id,

@@ -65,10 +65,16 @@ def test_startup_needs_no_signing_secret_and_no_bot_token_agent_auth_holds(
         monkeypatch.setenv(name, "test-value")
     monkeypatch.delenv("SLACK_SIGNING_SECRET", raising=False)
     monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("OPEN_SWE_SLACK_TRANSPORT", raising=False)
     monkeypatch.setenv("MDA_DEPLOYMENT_ID", "11111111-1111-4111-8111-111111111111")
 
     http.validate_slack_startup_config()
 
+    monkeypatch.setenv("OPEN_SWE_SLACK_TRANSPORT", "channel_service")
+    with pytest.raises(http.SlackConfigurationError, match="SLACK_BOT_TOKEN is required"):
+        http.validate_slack_startup_config()
+
+    monkeypatch.delenv("OPEN_SWE_SLACK_TRANSPORT")
     monkeypatch.delenv("MDA_DEPLOYMENT_ID")
     with pytest.raises(http.SlackConfigurationError, match="SLACK_BOT_TOKEN is required"):
         http.validate_slack_startup_config()

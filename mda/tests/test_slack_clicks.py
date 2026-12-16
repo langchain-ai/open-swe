@@ -132,7 +132,7 @@ class _Slack:
         self.refuse = False
         monkeypatch.setattr(clicks, "ask_backend", backend)
         monkeypatch.setattr(clicks._Click, "_respond", respond)
-        monkeypatch.setattr(clicks, "slack_bot_token", bot_token)
+        monkeypatch.setattr(clicks.slack, "installation_token", bot_token)
         monkeypatch.setattr(clicks, "slack_api", api)
 
     @property

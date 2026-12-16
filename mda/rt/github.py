@@ -79,7 +79,11 @@ async def on_event[Payload: GitHubPayload](
         GITHUB_DELIVERY_FACTS, delivery, msg_id=f"msg_{event.delivery_id}_facts"
     )
     routed = route(event.name, delivery.payload, facts, from_app=event.from_app)
-    mention = IssueMention.of(event.name, delivery.payload) if routed.issue_run else None
+    mention = (
+        IssueMention.of(event.name, delivery.payload, installation_id=event.installation_id)
+        if routed.issue_run
+        else None
+    )
     issue_run, automations = await asyncio.gather(
         _issue_run_request(event.delivery_id, mention, thread),
         _automations(delivery, f"{event.repository.owner}/{event.repository.name}")

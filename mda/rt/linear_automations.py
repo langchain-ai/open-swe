@@ -24,10 +24,9 @@ from managed_deepagents import (
     LinearEventResult,
     LinearIssueCreateEvent,
     LinearIssueUpdateEvent,
-    connections,
+    linear,
 )
 from pydantic import JsonValue
-from runtime_api.connections import LINEAR_APP_TOKEN
 from runtime_api.linear import (
     LINEAR_AUTOMATION_RULES,
     PLAN_LINEAR_AUTOMATIONS,
@@ -154,7 +153,7 @@ class IssueEvent:
         state_id = self.data.get("stateId")
         if not isinstance(state_id, str) or not state_id:
             raise ValueError("Linear acceptance has no destination state ID")
-        token = await connections.get(LINEAR_APP_TOKEN, {"type": "agent"})
+        token = await linear.installation_token()
         async with httpx2.AsyncClient(timeout=10, follow_redirects=False) as client:
             response = await client.post(
                 "https://api.linear.app/graphql",

@@ -263,6 +263,15 @@ ENV.var(
     "MDA_WORKSPACE_ID, with MDA_RUNTIME_API_KEY. Unset: it reads SLACK_BOT_TOKEN.",
 )
 ENV.var(
+    "OPEN_SWE_SLACK_TRANSPORT",
+    "How the Slack app's events reach the MDA deployment at MDA_DEPLOYMENT_ID, as its own "
+    "OPEN_SWE_SLACK_TRANSPORT says: trigger_server (the default), where the Slack channel keeps "
+    "the bot token as mda/slack-bot-token, or channel_service, where Agent Auth keeps it on the "
+    "deployment's Slack app installation, which only the deployment reads, and the backend "
+    "reads SLACK_BOT_TOKEN.",
+    validate=lambda var: var.get("trigger_server") in {"trigger_server", "channel_service"},
+)
+ENV.var(
     "MDA_LANGSMITH_PROJECT",
     "LangSmith project the deployment at MDA_RUNTIME_URL traces its runs into (its "
     "LANGSMITH_PROJECT, which LangGraph Platform sets to the deployment name); trace links, "

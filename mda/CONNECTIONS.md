@@ -7,10 +7,12 @@ Each backend setting is off until set, and unset keeps that credential on the ba
 | Slug | Owner | Read by | Backend setting |
 |---|---|---|---|
 | none: a person's Agent Auth principal | user | The backend's runs for a person on a channel's thread | `MDA_WORKSPACE_ID`, when not the backend's workspace |
-| `mda/github-token` | agent | The GitHub channel, as it reads an issue and its comments | none |
+| `mda/github-token`, or the GitHub App's installation tokens | agent | The GitHub channel, with `github.installation_token()` | none |
 | `open-swe-github-<env>` | user | `open_pull_request`, for the requester's own PR | `MDA_GITHUB_USER_CONNECTION=open-swe-github-<env>` |
-| `mda/linear-token` | agent | The Linear channel; its `langsmith mda deploy` keeps it | none |
+| `mda/linear-token`, or the Linear app's installation token | agent | The Linear channel and automations, with `linear.installation_token()` | none |
 | `mda/slack-bot-token` | agent | The backend's own Slack calls, with the Slack app's bot token; the Slack channel's `langsmith mda deploy` keeps it | `MDA_DEPLOYMENT_ID`, this deployment's id |
+
+On the Channel Service the backend reads `SLACK_BOT_TOKEN` instead of `mda/slack-bot-token` ([README](README.md#trigger-server-or-the-channel-service)).
 
 ## 0. Prepare the shell
 
@@ -40,9 +42,11 @@ The backend resolves each person's Agent Auth principal in the deployment's work
 Set `MDA_WORKSPACE_ID` on the backend to the workspace id the deployment runs in (`$LANGSMITH_WORKSPACE_ID`) only when it is not the backend's own.
 The key needs permission to manage the workspace's integrations or to create deployments; without it, such a follow-up reads none of the person's user connections.
 
-## 2. `mda/github-token`: nothing to create
+## 2. The GitHub App's token: nothing to create
 
-The GitHub channel's `langsmith mda deploy` keeps the GitHub App's installation token under this reserved slug, and Agent Auth renews it.
+On `webhook`, deploy keeps the App's token under `mda/github-token`; on `channel_service`, Agent Auth keeps one on each installation, and the move deletes `mda/github-token`.
+Agent Auth renews both, and the handler reads either with `github.installation_token()`.
+
 Deploy this change first: `mda/channels/github.py` now asks for the App's repository permissions, and deploy renews the token with them.
 Set the GitHub App's **Code scanning alerts** permission to **Read & write**, and have an organization admin approve the expanded permission for existing installations before deploying.
 Check the deploy report lists contents, pull requests, issues, checks, security events and workflows as write, and statuses and actions as read; an installation that has not granted all of them keeps the old token.
@@ -71,9 +75,10 @@ A person who has not granted it is asked to connect GitHub the first time a run 
 Only Slack can show that request today: a GitHub or Linear run links its pause to LangSmith Studio, which cannot resume with a person's grant, so the run stays paused.
 Set `MDA_GITHUB_USER_CONNECTION=open-swe-github-$ENV` on the backend only once those channels can ask, or where Slack is the only channel.
 
-## 4. `mda/linear-token`: nothing to create
+## 4. The Linear app's token: nothing to create
 
-The Linear channel's `langsmith mda deploy` keeps the Linear app's token under this reserved slug, and Agent Auth renews it.
+On `webhook`, deploy keeps the app's token under `mda/linear-token`; on `channel_service`, Agent Auth keeps it on the app's installation.
+Agent Auth renews both, and the automations read either with `linear.installation_token()`.
 Linear holds one app token per app, so a client that requests its own for the same app, such as with client credentials, revokes the channel's.
 
 Robin keeps no MCP servers on connections: runs' MCP servers come from LangSmith Managed Tools kits, which are managed in LangSmith.
@@ -90,4 +95,5 @@ A run whose tool says `no agent connection is set for slug '<slug>'` means this 
 ## Local development
 
 `langsmith mda dev` reads an agent-owned connection from `mda/.env` as `MDA_DEV_<SLUG>`, with `-` as `_` and `/` as `__`: `MDA_DEV_OPEN_SWE_EXA` and `MDA_DEV_MDA__GITHUB_TOKEN` (`gh auth token` works).
+`linear.installation_token()` returns `MDA_DEV_MDA__LINEAR_TOKEN` there.
 User-owned connections need a deployed agent.

@@ -327,7 +327,7 @@ def slack(monkeypatch: pytest.MonkeyPatch) -> Any:
             return "xoxb-token"
 
         monkeypatch.setattr(slack_prompt, "slack_api", api)
-        monkeypatch.setattr(slack_prompt, "slack_bot_token", token)
+        monkeypatch.setattr(slack_prompt.slack, "installation_token", token)
         return api
 
     return install
@@ -601,7 +601,7 @@ async def test_slack_files_are_fetched_with_the_bot_token_and_others_without(
 
     monkeypatch.setattr(slack_prompt, "_slack_file", slack_file)
     monkeypatch.setattr(slack_prompt, "fetch_image_block", other)
-    monkeypatch.setattr(slack_prompt, "slack_bot_token", token)
+    monkeypatch.setattr(slack_prompt.slack, "installation_token", token)
 
     blocks = await slack_prompt.image_blocks(
         ["https://files.slack.com/a.png", "https://img.example/b.png"]

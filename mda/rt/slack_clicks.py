@@ -21,11 +21,9 @@ from managed_deepagents import (
     SlackActivityEvent,
     SlackChannelThread,
     SlackInteractionEvent,
+    slack,
 )
-from managed_deepagents._channels.slack.api import (  # noqa: PLC2701
-    slack_api,
-    slack_bot_token,
-)
+from managed_deepagents._channels.slack.api import slack_api  # noqa: PLC2701
 from managed_deepagents._channels.types import ChannelError  # noqa: PLC2701
 from runtime_api.slack import (
     ACT_ON_SLACK_CLICK,
@@ -247,7 +245,7 @@ class _Click:
         # Slack shows a response_url note in the channel, even for a click in a thread.
         try:
             await slack_api(
-                await slack_bot_token(),
+                await slack.installation_token(),
                 "chat.postEphemeral",
                 {
                     "channel": self.event.channel_id,

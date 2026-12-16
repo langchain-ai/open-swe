@@ -1,11 +1,13 @@
 """MDA's Slack channel decides what each message starts and builds the turn's prompt."""
 
 import asyncio
+import importlib
 import json
 import logging
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import replace
+from types import ModuleType
 from typing import Any, Literal, cast
 
 import httpx
@@ -290,7 +292,7 @@ def test_later_human_turn_retires_only_older_own_reply_choices(
 
     monkeypatch.setattr(slack.slack_prompt, "slack_history", slack_history)
     monkeypatch.setattr(slack.slack_prompt, "_api", history)
-    monkeypatch.setattr(choices, "slack_bot_token", token)
+    monkeypatch.setattr(choices.slack, "installation_token", token)
     monkeypatch.setattr(choices, "slack_api", api)
     event = _event(message_ts="90000.2")
     if bot:
@@ -1090,13 +1092,13 @@ def test_a_listening_channel_message_or_solo_followup_is_a_turn(
 
 
 def test_the_channel_asks_its_handlers_for_every_message_and_click() -> None:
-    from channels.slack import channel  # noqa: PLC0415
+    from channels.slack import _OPTIONS as options  # noqa: PLC0415, PLC2701
     from rt.slack_clicks import start_click  # noqa: PLC0415
 
-    handlers = channel.on_event or {}
-    assert channel.multitask_strategy == "interrupt"
+    handlers = options.get("on_event") or {}
+    assert options.get("multitask_strategy") == "interrupt"
     # The agent answers with Open SWE's Slack tools: the channel posts nothing itself.
-    assert channel.auto_post is False
+    assert options.get("auto_post") is False
     assert set(handlers) == {
         "mention",
         "directMessage",
@@ -1110,6 +1112,61 @@ def test_the_channel_asks_its_handlers_for_every_message_and_click() -> None:
     assert all(handlers[key] is slack.start_turn for key in ("mention", "directMessage", "message"))
     assert handlers["edit"] is slack.start_edit
     assert handlers["interaction"] is start_click
+
+
+@pytest.fixture
+def slack_channel_module(monkeypatch: pytest.MonkeyPatch) -> Iterator[ModuleType]:
+    """``channels.slack`` as the deploy workflow's environment builds it; rebuilt as it was
+    after the test."""
+    import channels.slack as module  # noqa: PLC0415
+
+    monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.example/")
+    yield module
+    monkeypatch.undo()
+    importlib.reload(module)
+
+
+@pytest.mark.parametrize(
+    ("transport", "expected"),
+    [
+        pytest.param(None, ("trigger_server", None, ["mda/slack-bot-token"]), id="unset"),
+        pytest.param(
+            "trigger_server",
+            ("trigger_server", None, ["mda/slack-bot-token"]),
+            id="trigger-server",
+        ),
+        pytest.param("channel_service", (None, "channel_service", None), id="channel-service"),
+    ],
+)
+def test_the_channel_takes_its_transport_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+    slack_channel_module: ModuleType,
+    transport: str | None,
+    expected: tuple[str | None, str | None, list[str] | None],
+) -> None:
+    """Deploy sets up the app for the transport the channel names: on Trigger Server, its
+    bot token on the ``mda/slack-bot-token`` connection; on the Channel Service, none."""
+    if transport is None:
+        monkeypatch.delenv("OPEN_SWE_SLACK_TRANSPORT", raising=False)
+    else:
+        monkeypatch.setenv("OPEN_SWE_SLACK_TRANSPORT", transport)
+
+    requirements = importlib.reload(slack_channel_module).channel.requirements("slack")
+
+    assert (
+        requirements.get("transport"),
+        requirements["providerConfig"].get("transport"),
+        requirements.get("agentConnections"),
+    ) == expected
+
+
+def test_the_channel_refuses_a_transport_it_doesnt_know(
+    monkeypatch: pytest.MonkeyPatch, slack_channel_module: ModuleType
+) -> None:
+    monkeypatch.setenv("OPEN_SWE_SLACK_TRANSPORT", "webhook")
+
+    with pytest.raises(ValueError, match="OPEN_SWE_SLACK_TRANSPORT must be"):
+        importlib.reload(slack_channel_module)
 
 
 def _edit(text: str = "<@UBOT> and the tests too, please", **changes: Any) -> SlackActivityEvent:
