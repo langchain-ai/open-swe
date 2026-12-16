@@ -1,10 +1,15 @@
 import {
   AIMessage,
   HumanMessage,
+  ToolMessage,
   type BaseMessage,
 } from "@langchain/core/messages"
 
-import { shownText } from "./inputEnvelope"
+import {
+  senderContexts,
+  shownMessage,
+  type SenderContext,
+} from "./inputEnvelope"
 import { isObject, messageText, stringAt } from "./models"
 
 export type TodoStatus = "pending" | "in_progress" | "completed"
@@ -25,6 +30,70 @@ export function decodeTodo(value: unknown): TodoItem | null {
   }
 }
 
+/**
+ * An image in a message: one carried inline as a data URL, or one the
+ * dashboard API serves at `path` (under `/dashboard/api`) behind the session.
+ */
+export type TranscriptImage =
+  | { kind: "inline"; uri: string }
+  | { kind: "stored"; path: string }
+
+/** Where the dashboard serves a thread's stored attachment, as messages link to it. */
+const STORED_IMAGE_PATH =
+  /^\/dashboard\/api(\/threads\/[^/?#]+\/(?:transcript\/)?attachments\/[^/?#]+)$/
+
+/** The SHA-256 digest MDA names an image by after moving its bytes out of thread state. */
+const BLOB_DIGEST = /^[0-9a-f]{64}$/
+
+const DATA_URL_IMAGE = /^data:image\/[^;]+;base64,/
+
+/**
+ * The images in a message's content blocks, read as the dashboard reads them:
+ * inline bytes (`image` with `data`/`base64`, or a data URL), an attachment the
+ * thread stored, or an image MDA offloaded, which carries only its digest.
+ */
+export function messageImages(
+  content: unknown,
+  threadID: string | null
+): TranscriptImage[] {
+  if (!Array.isArray(content)) return []
+  return content.flatMap((block): TranscriptImage[] => {
+    if (!isObject(block)) return []
+    const image = contentImage(block, threadID)
+    return image ? [image] : []
+  })
+}
+
+function contentImage(
+  block: Record<string, unknown>,
+  threadID: string | null
+): TranscriptImage | null {
+  if (block.type === "image_url") {
+    const url = isObject(block.image_url)
+      ? stringAt(block.image_url, "url")
+      : stringAt(block, "image_url")
+    return url && DATA_URL_IMAGE.test(url) ? { kind: "inline", uri: url } : null
+  }
+  if (block.type !== "image") return null
+  const data = stringAt(block, "data") ?? stringAt(block, "base64")
+  const mimeType = stringAt(block, "mime_type") ?? stringAt(block, "mimeType")
+  if (data && mimeType)
+    return { kind: "inline", uri: `data:${mimeType};base64,${data}` }
+  const url = stringAt(block, "url")
+  if (url && DATA_URL_IMAGE.test(url)) return { kind: "inline", uri: url }
+  const stored = url ? STORED_IMAGE_PATH.exec(url)?.[1] : undefined
+  if (stored) return { kind: "stored", path: stored }
+  const extras = isObject(block.extras) ? block.extras : {}
+  const digest =
+    stringAt(block, "deepagents_blob") ?? stringAt(extras, "deepagents_blob")
+  return digest && BLOB_DIGEST.test(digest) && threadID
+    ? {
+        kind: "stored",
+        path: `/threads/${encodeURIComponent(threadID)}/blobs/${digest}`,
+      }
+    : null
+}
+
 export type ToolKind = "read" | "search" | "edit" | "command" | "other"
 
 /** One tool call the agent made, reduced to what a row shows. */
@@ -32,6 +101,14 @@ export interface ToolActivity {
   name: string
   detail?: string
   kind: ToolKind
+  /** What the tool answered, once it has. */
+  output?: ToolOutput
+}
+
+export interface ToolOutput {
+  text: string
+  images: TranscriptImage[]
+  failed: boolean
 }
 
 const DETAIL_KEYS = [
@@ -44,19 +121,24 @@ const DETAIL_KEYS = [
   "description",
 ]
 
-export function toolActivity(name: string, detail?: string): ToolActivity {
-  return { name, detail, kind: toolKind(name) }
+export function toolActivity(
+  name: string,
+  detail?: string,
+  output?: ToolOutput
+): ToolActivity {
+  return { name, detail, kind: toolKind(name), ...(output ? { output } : {}) }
 }
 
-/** A tool call from its name and arguments. */
+/** A tool call from its name, arguments and, once it answered, its result. */
 export function toolActivityFromCall(
   name: string,
-  args: unknown
+  args: unknown,
+  output?: ToolOutput
 ): ToolActivity {
   const detail = DETAIL_KEYS.map((key) => stringAt(args, key)).find(
     (value) => value !== undefined
   )
-  return toolActivity(name, detail)
+  return toolActivity(name, detail, output)
 }
 
 function toolKind(raw: string): ToolKind {
@@ -106,7 +188,17 @@ export function activitySummary(group: ActivityGroup): string {
 }
 
 export type TranscriptItem =
-  | { id: string; kind: "user"; text: string; queued?: boolean }
+  | {
+      id: string
+      kind: "user"
+      text: string
+      images?: TranscriptImage[]
+      queued?: boolean
+      /** Written by a system sender, such as an automation, rather than a person. */
+      system?: boolean
+      /** Sent from this device, and refused by the server. */
+      failed?: boolean
+    }
   | { id: string; kind: "assistant"; text: string }
   | { id: string; kind: "activity"; group: ActivityGroup }
   | { id: string; kind: "todos"; todos: TodoItem[] }
@@ -120,21 +212,73 @@ export class TranscriptBuilder {
   private pending: ToolActivity[] = []
   private pendingID = ""
   private todosIndex: number | null = null
+  private contexts: ReadonlyMap<string, SenderContext> = new Map()
+  private outputs: ReadonlyMap<string, ToolOutput> = new Map()
 
-  user(id: string, raw: string, queued = false) {
-    const text = shownText(raw)
-    if (!text) return
+  /** `threadID` names the thread whose offloaded images the messages link to. */
+  constructor(private readonly threadID: string | null = null) {}
+
+  user(
+    id: string,
+    raw: string,
+    queued = false,
+    failed = false,
+    images: TranscriptImage[] = []
+  ) {
+    // A message of only images shows them; otherwise its text decides.
+    const shown =
+      raw.trim() || !images.length
+        ? shownMessage(raw, this.contexts)
+        : { text: "", system: false }
+    if (!shown) return
     this.flush()
-    this.items.push({ id, kind: "user", text, ...(queued ? { queued } : {}) })
+    this.items.push({
+      id,
+      kind: "user",
+      text: shown.text,
+      ...(images.length ? { images } : {}),
+      ...(queued ? { queued } : {}),
+      ...(failed ? { failed } : {}),
+      ...(shown.system ? { system: true } : {}),
+    })
   }
 
-  /** A thread's messages in order: what people wrote, the agent's replies and its tool calls. */
+  /**
+   * A thread's messages in order: what people wrote, the agent's replies and
+   * its tool calls. Like the dashboard, it skips conversation summaries and
+   * replies the agent superseded.
+   */
   messages(messages: readonly BaseMessage[]): this {
+    this.contexts = senderContexts(
+      messages
+        .filter((message) => HumanMessage.isInstance(message))
+        .map((message) => messageText(message.content))
+    )
+    this.outputs = new Map(
+      messages
+        .filter((message) => ToolMessage.isInstance(message))
+        .map((message) => [
+          message.tool_call_id,
+          {
+            text: messageText(message.content).trim(),
+            images: messageImages(message.content, this.threadID),
+            failed: message.status === "error",
+          },
+        ])
+    )
     messages.forEach((message, index) => {
       const id = message.id ?? `m${index}`
+      if (message.additional_kwargs?.lc_source === "summarization") return
       if (HumanMessage.isInstance(message)) {
-        this.user(id, messageText(message.content))
+        this.user(
+          id,
+          messageText(message.content),
+          false,
+          false,
+          messageImages(message.content, this.threadID)
+        )
       } else if (AIMessage.isInstance(message)) {
+        if (message.response_metadata?.open_swe_superseded === true) return
         this.assistant(id, messageText(message.content))
         message.tool_calls?.forEach((call, offset) =>
           this.tool(call.id ?? `${id}-tools-${offset}`, call.name, call.args)
@@ -163,7 +307,7 @@ export class TranscriptBuilder {
       return
     }
     if (this.pending.length === 0) this.pendingID = id
-    this.pending.push(toolActivityFromCall(name, args))
+    this.pending.push(toolActivityFromCall(name, args, this.outputs.get(id)))
   }
 
   finish(): TranscriptItem[] {

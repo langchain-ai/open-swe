@@ -2,7 +2,8 @@ import type { DiffFile } from "./models"
 
 /** One rendered row of a file diff. */
 export type DiffLine =
-  | { kind: "gap"; count: number }
+  /** Unmodified lines left out; `start` is the first one's head line number, when known. */
+  | { kind: "gap"; count: number; start?: number }
   | { kind: "context"; old: number; new: number; text: string }
   | { kind: "added"; new: number; text: string }
   | { kind: "removed"; old: number; text: string }
@@ -33,7 +34,8 @@ export function linesFromPatch(patch: string): DiffLine[] {
       old = oldStart
       next = newStart
       const hidden = newStart - 1 - shownThrough
-      if (hidden > 0) result.push({ kind: "gap", count: hidden })
+      if (hidden > 0)
+        result.push({ kind: "gap", count: hidden, start: shownThrough + 1 })
       continue
     }
     // Before the first hunk come the file headers (`diff`, `index`, `---`,
@@ -94,17 +96,20 @@ export function linesFromContents(
   })
   const result: DiffLine[] = []
   let hidden = 0
+  let start = 1
   all.forEach((line, index) => {
     if (keep.has(index)) {
-      if (hidden > 0) result.push({ kind: "gap", count: hidden })
+      if (hidden > 0) result.push({ kind: "gap", count: hidden, start })
       hidden = 0
       result.push(line)
     } else {
+      // Hidden lines are unchanged, so each has a head line number.
+      if (hidden === 0 && line.kind === "context") start = line.new
       hidden += 1
     }
   })
   if (hidden > 0 && result.length > 0)
-    result.push({ kind: "gap", count: hidden })
+    result.push({ kind: "gap", count: hidden, start })
   return result
 }
 
@@ -163,4 +168,63 @@ function diffAll(a: string[], b: string[]): DiffLine[] {
     y--
   }
   return lines.reverse()
+}
+
+/** The file's lines at the head, to fill in unmodified lines; null when the diff didn't send them. */
+export function headLines(file: DiffFile): string[] | null {
+  if (file.status === "removed" || !file.modifiedContent) return null
+  const lines = file.modifiedContent.split("\n")
+  if (lines.at(-1) === "") lines.pop()
+  return lines
+}
+
+/** `lines` with a gap for the head lines after the last one shown, when there are any. */
+export function withTrailingGap(
+  lines: DiffLine[],
+  head: string[] | null
+): DiffLine[] {
+  if (!head || lines.length === 0 || lines.at(-1)?.kind === "gap") return lines
+  let shownThrough = 0
+  for (const line of lines)
+    if (line.kind === "added" || line.kind === "context")
+      shownThrough = line.new
+  return shownThrough > 0 && shownThrough < head.length
+    ? [
+        ...lines,
+        {
+          kind: "gap",
+          count: head.length - shownThrough,
+          start: shownThrough + 1,
+        },
+      ]
+    : lines
+}
+
+/**
+ * The context rows for head lines `from` through `to` of the gap at `index`,
+ * numbered on the base side by the nearest unchanged row.
+ */
+export function gapRows(
+  lines: DiffLine[],
+  index: number,
+  head: string[],
+  from: number,
+  to: number
+): DiffLine[] {
+  const near =
+    lines.slice(index + 1).find((line) => line.kind === "context") ??
+    lines
+      .slice(0, index)
+      .reverse()
+      .find((line) => line.kind === "context")
+  const offset = near?.kind === "context" ? near.old - near.new : 0
+  const rows: DiffLine[] = []
+  for (let line = from; line <= to && line <= head.length; line++)
+    rows.push({
+      kind: "context",
+      old: line + offset,
+      new: line,
+      text: head[line - 1] ?? "",
+    })
+  return rows
 }

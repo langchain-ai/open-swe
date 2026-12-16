@@ -77,48 +77,6 @@ export interface DiffStats {
   deletions: number
 }
 
-/** Where a thread stands in the inbox. */
-export type InboxCategory = "needsAttention" | "working" | "inReview" | "older"
-export const INBOX_CATEGORIES: InboxCategory[] = [
-  "needsAttention",
-  "working",
-  "inReview",
-  "older",
-]
-
-export const CATEGORY_TITLES: Record<InboxCategory, string> = {
-  needsAttention: "Needs Attention",
-  working: "Working",
-  inReview: "In Review",
-  older: "Older",
-}
-
-/** The git state a row shows: its pull request's, or whether it changed anything. */
-export type GitState =
-  | "open"
-  | "draft"
-  | "merged"
-  | "closed"
-  | "changes"
-  | "noChanges"
-export const GIT_STATES: GitState[] = [
-  "open",
-  "draft",
-  "merged",
-  "closed",
-  "changes",
-  "noChanges",
-]
-
-export const GIT_STATE_TITLES: Record<GitState, string> = {
-  open: "Open",
-  draft: "Draft",
-  merged: "Merged",
-  closed: "Closed",
-  changes: "Changes",
-  noChanges: "No Changes",
-}
-
 export interface AgentThread {
   id: string
   title: string
@@ -126,6 +84,9 @@ export interface AgentThread {
   repoFullName: string
   branch: string
   model?: string
+  effort?: string
+  /** Whether the thread runs a model someone picked, or leaves it to Auto. */
+  modelSelection?: "auto" | "explicit"
   status: AgentStatus
   viewed: boolean
   resolved: boolean
@@ -136,6 +97,8 @@ export interface AgentThread {
   ownerLogin?: string
   pr?: PullRequestSummary
   diffStats?: DiffStats
+  /** Whether this is a worker a coordinator delegated to, rather than a person. */
+  delegatedWorker?: boolean
 }
 
 const PR_STATES: PullRequestState[] = ["draft", "open", "merged", "closed"]
@@ -182,6 +145,11 @@ export function decodeThread(value: unknown): AgentThread {
     repoFullName: stringAt(value, "repoFullName") ?? "",
     branch: stringAt(value, "branch") ?? "",
     model: stringAt(value, "model"),
+    effort: stringAt(value, "effort"),
+    modelSelection:
+      value.modelSelection === "auto" || value.modelSelection === "explicit"
+        ? value.modelSelection
+        : undefined,
     status,
     viewed: typeof value.viewed === "boolean" ? value.viewed : true,
     resolved: value.resolved === true,
@@ -192,7 +160,17 @@ export function decodeThread(value: unknown): AgentThread {
     ownerLogin: stringAt(value, "ownerLogin"),
     pr: decodePullRequest(value.pr),
     diffStats: decodeDiffStats(value.diffStats),
+    delegatedWorker:
+      value.userRequestedWorker !== true &&
+      ((isObject(value.taskMembership) &&
+        value.taskMembership.role === "worker") ||
+        value.triggerKind === "task_delegation"),
   }
+}
+
+/** Workers a coordinator started on its own; the web sidebar never lists them. */
+export function isAutomaticallyDelegatedWorker(thread: AgentThread): boolean {
+  return thread.delegatedWorker === true
 }
 
 /** A thread built in the app, with the repository's short name worked out. */
@@ -219,28 +197,6 @@ export function makeThread(
   }
 }
 
-export function threadCategory(thread: AgentThread): InboxCategory {
-  if (thread.status === "running") return "working"
-  if (thread.pr && (thread.pr.state === "open" || thread.pr.state === "draft"))
-    return "inReview"
-  if (
-    !thread.viewed ||
-    thread.status === "error" ||
-    thread.status === "interrupted"
-  ) {
-    return "needsAttention"
-  }
-  return "older"
-}
-
-export function gitState(thread: AgentThread): GitState {
-  if (thread.pr) return thread.pr.state
-  const stats = thread.diffStats
-  return !stats || (stats.additions === 0 && stats.deletions === 0)
-    ? "noChanges"
-    : "changes"
-}
-
 export function isEmptyDiff(stats: DiffStats | undefined): boolean {
   return !stats || (stats.additions === 0 && stats.deletions === 0)
 }
@@ -254,15 +210,6 @@ export function workspaceName(thread: AgentThread): string {
   if (thread.repo) return thread.repo
   return thread.repoFullName || "No Repo"
 }
-
-export const AGENT_SOURCES = [
-  "dashboard",
-  "slack",
-  "github",
-  "linear",
-  "schedule",
-  "claude_code",
-]
 
 export function sourceTitle(source: string | undefined): string {
   switch (source) {
@@ -286,6 +233,7 @@ export function sourceTitle(source: string | undefined): string {
 
 export interface Identity {
   login: string
+  displayName?: string
   email?: string
   avatarURL?: string
 }
@@ -295,6 +243,7 @@ export function decodeIdentity(value: unknown): Identity {
   if (!login) throw new Error("malformed identity")
   return {
     login,
+    displayName: stringAt(value, "display_name") || undefined,
     email: stringAt(value, "email"),
     avatarURL: stringAt(value, "avatar_url"),
   }

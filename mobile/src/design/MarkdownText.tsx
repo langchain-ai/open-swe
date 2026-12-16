@@ -12,7 +12,14 @@ import { useSchemeColors } from "./theme"
  * agent's reply can link anywhere; links open only when tapped, and only
  * web, mail and phone links.
  */
-export function MarkdownText({ source }: { source: string }) {
+export function MarkdownText({
+  source,
+  trimEnd = false,
+}: {
+  source: string
+  /** Drop the space the last block leaves under itself, as inside a bubble. */
+  trimEnd?: boolean
+}) {
   const colors = useSchemeColors()
   const theme = useMemo<PartialMarkdownTheme>(
     () => ({
@@ -28,7 +35,8 @@ export function MarkdownText({ source }: { source: string }) {
         border: colors.stroke,
         surface: colors.surface,
         surfaceLight: colors.surfaceRaised,
-        accent: colors.brand,
+        // List bullets, numbers and task boxes, which read as part of the text.
+        accent: colors.textSecondary,
         tableBorder: colors.stroke,
         tableHeader: colors.surface,
         tableHeaderText: colors.textPrimary,
@@ -48,7 +56,9 @@ export function MarkdownText({ source }: { source: string }) {
         h5: 17,
         h6: 17,
       },
-      fontFamilies: { mono: "Menlo" },
+      // The library's default theme sets Avenir Next on iOS; undefined
+      // overrides it back to the system font.
+      fontFamilies: { regular: undefined, heading: undefined, mono: "Menlo" },
       headingWeight: "600",
       borderRadius: { s: 6, m: 12, l: 16 },
       showCodeLanguage: false,
@@ -59,6 +69,8 @@ export function MarkdownText({ source }: { source: string }) {
     <Markdown
       theme={theme}
       styles={{ text: { lineHeight: 23 } }}
+      // Every top-level block leaves the theme's large spacing (16) under it.
+      style={trimEnd ? { marginBottom: -16 } : undefined}
       imageOptions={{ remoteImages: "deny" }}
       highlightCode
     >

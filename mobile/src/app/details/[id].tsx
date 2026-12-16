@@ -1,4 +1,4 @@
-import { router, useLocalSearchParams } from "expo-router"
+import { useLocalSearchParams } from "expo-router"
 import {
   Linking,
   Pressable,
@@ -8,10 +8,11 @@ import {
   View,
 } from "react-native"
 
-import { sourceTitle, STATUS_TITLES } from "../../core/models"
-import { Separator, Symbol } from "../../design/components"
-import { Theme } from "../../design/theme"
-import { useAgentStore } from "../../state/appModel"
+import { sourceTitle, STATUS_TITLES } from "@/core/models"
+import { Separator, Symbol } from "@/design/components"
+import { Theme } from "@/design/theme"
+import { closeScreen } from "@/navigation/routes"
+import { useAgentStore } from "@/state/appModel"
 
 const formatDate = (date: Date) =>
   date.toLocaleString(undefined, {
@@ -54,7 +55,7 @@ export default function ThreadDetailsSheet() {
       <View>
         <View style={styles.header}>
           <Pressable
-            onPress={() => router.back()}
+            onPress={closeScreen}
             style={styles.close}
             accessibilityLabel="Close"
           >

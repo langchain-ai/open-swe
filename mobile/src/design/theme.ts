@@ -1,6 +1,6 @@
 import { DynamicColorIOS, useColorScheme, type ColorValue } from "react-native"
 
-import type { GitState, PullRequestState } from "../core/models"
+import type { PullRequestState } from "@/core/models"
 
 /**
  * Robin's palette: the Macaw semantic tokens the web and desktop dashboard
@@ -95,37 +95,6 @@ export const Palette = {
   working: Theme.brand,
   addition: Theme.success,
   deletion: Theme.error,
-}
-
-/** A pull request's tone in agent rows, as the dashboard draws it. */
-export function gitStateColor(state: GitState): ColorValue {
-  switch (state) {
-    case "merged":
-      return Theme.brandText
-    case "open":
-      return Theme.success
-    case "closed":
-      return Theme.error
-    default:
-      return Theme.textSecondary
-  }
-}
-
-export function gitStateSymbol(
-  state: GitState
-): "arrow.triangle.merge" | "arrow.triangle.pull" | "plusminus" | null {
-  switch (state) {
-    case "merged":
-      return "arrow.triangle.merge"
-    case "open":
-    case "draft":
-    case "closed":
-      return "arrow.triangle.pull"
-    case "changes":
-      return "plusminus"
-    case "noChanges":
-      return null
-  }
 }
 
 /** The dashboard's `PR_STATE_STYLES`: badge text and background per state. */

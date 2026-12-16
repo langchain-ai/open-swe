@@ -136,66 +136,6 @@ export function usePulse(duration = 900): Animated.Value {
   return value
 }
 
-/** Four small arrowheads, the "all agents" mark. */
-export function AllAgentsGlyph() {
-  const arrow = (degrees: number) => (
-    <View style={{ transform: [{ rotate: `${degrees}deg` }] }}>
-      <Symbol
-        name="location.north"
-        size={11}
-        color={Theme.brand}
-        weight="bold"
-      />
-    </View>
-  )
-  return (
-    <View style={{ gap: 2 }}>
-      <View style={{ flexDirection: "row", gap: 2 }}>
-        {arrow(-20)}
-        {arrow(20)}
-      </View>
-      <View style={{ flexDirection: "row", gap: 2 }}>
-        {arrow(-160)}
-        {arrow(160)}
-      </View>
-    </View>
-  )
-}
-
-/** A cross of dots that pulses while agents are working. */
-export function WorkingGlyph() {
-  const pulse = usePulse(700)
-  const offsets: [number, number][] = [
-    [0, -9],
-    [-9, 0],
-    [0, 0],
-    [9, 0],
-    [0, 9],
-  ]
-  return (
-    <View style={{ width: 26, height: 26 }}>
-      {offsets.map(([x, y], index) => (
-        <Animated.View
-          key={index}
-          style={{
-            position: "absolute",
-            left: 13 + x - 3.5,
-            top: 13 + y - 3.5,
-            width: 7,
-            height: 7,
-            borderRadius: 3.5,
-            backgroundColor: Theme.brand,
-            opacity: pulse.interpolate({
-              inputRange: [0, 1],
-              outputRange: index % 2 === 0 ? [1, 0.45] : [0.45, 1],
-            }),
-          }}
-        />
-      ))}
-    </View>
-  )
-}
-
 const styles = StyleSheet.create({
   card: {
     backgroundColor: Theme.surface,

@@ -1,32 +1,34 @@
+import * as Crypto from "expo-crypto"
 import AsyncStorage from "@react-native-async-storage/async-storage"
 
-import type { AgentService, AgentVisibility } from "../core/agentService"
-import { APIError } from "../core/apiClient"
-import {
-  makeThread,
-  sourceTitle,
-  threadCategory,
-  workspaceKey,
-  workspaceName,
-  type AgentThread,
-  type Identity,
-  type InboxCategory,
-} from "../core/models"
-import {
-  DEFAULT_PREFERENCES,
-  loadPreferences,
-  savePreferences,
-  type ListPreferences,
-} from "./listPreferences"
+import type {
+  AgentService,
+  AgentVisibility,
+  ModelChoice,
+  ModelChoices,
+} from "@/core/agentService"
+import { APIError } from "@/core/apiClient"
+import { makeThread, type AgentThread, type Identity } from "@/core/models"
+import type { SpendLimit } from "@/core/usage"
 import { Observable } from "./observable"
-
-export interface Workspace {
-  key: string
-  name: string
-  count: number
-}
+import {
+  DEFAULT_SIDEBAR_PREFS,
+  loadSidebarPrefs,
+  saveSidebarPrefs,
+  type SidebarPrefs,
+} from "./sidebarPrefs"
 
 const LAST_REPOSITORY_KEY = "lastRepository"
+
+/** A message sent from this device, shown in its thread until the thread shows it itself. */
+export interface PendingMessage {
+  id: string
+  text: string
+  /** The server refused it. */
+  failed?: boolean
+}
+
+const NO_PENDING: readonly PendingMessage[] = []
 
 /**
  * The signed-in person's agents, as the inbox and lists show them.
@@ -41,15 +43,21 @@ export class AgentStore extends Observable {
   hasLoaded = false
   isLoading = false
   errorMessage: string | null = null
-  preferences: ListPreferences = DEFAULT_PREFERENCES
+  sidebarPrefs: SidebarPrefs = DEFAULT_SIDEBAR_PREFS
   /** The repository a new agent starts in, remembered from the last one. */
   lastRepository: string | null = null
   onUnauthorized: (() => void) | null = null
+  /** What composers' model menus offer; null until loaded, or when it failed to load. */
+  modelChoices: ModelChoices | null = null
+  private modelChoicesRequested = false
+  /** The person's spend caps, as of the last time settings opened. */
+  spendLimits: SpendLimit[] = []
+  private pending = new Map<string, readonly PendingMessage[]>()
 
   constructor(readonly service: AgentService) {
     super()
-    loadPreferences().then((preferences) => {
-      this.preferences = preferences
+    loadSidebarPrefs().then((prefs) => {
+      this.sidebarPrefs = prefs
       this.changed()
     })
     AsyncStorage.getItem(LAST_REPOSITORY_KEY).then((repo) => {
@@ -57,10 +65,49 @@ export class AgentStore extends Observable {
     })
   }
 
-  setPreferences(preferences: ListPreferences) {
-    this.preferences = preferences
-    savePreferences(preferences)
+  /** Load what the model menus offer, once; a failed load is tried again on the next call. */
+  loadModelChoices() {
+    if (this.modelChoicesRequested) return
+    this.modelChoicesRequested = true
+    this.service.modelChoices().then(
+      (choices) => {
+        this.modelChoices = choices
+        this.changed()
+      },
+      () => {
+        this.modelChoicesRequested = false
+      }
+    )
+  }
+
+  /** Refresh the spend caps; a failure keeps the last ones. */
+  loadSpendLimits() {
+    this.service.spendLimits().then(
+      (limits) => {
+        this.spendLimits = limits
+        this.changed()
+      },
+      (error: unknown) => console.debug("Spend limits unavailable", error)
+    )
+  }
+
+  setSidebarPrefs(patch: Partial<SidebarPrefs>) {
+    this.sidebarPrefs = { ...this.sidebarPrefs, ...patch }
+    saveSidebarPrefs(this.sidebarPrefs)
     this.changed()
+  }
+
+  isSectionCollapsed(key: string): boolean {
+    return this.sidebarPrefs.collapsedSectionKeys.includes(key)
+  }
+
+  toggleSection(key: string) {
+    const keys = this.sidebarPrefs.collapsedSectionKeys
+    this.setSidebarPrefs({
+      collapsedSectionKeys: keys.includes(key)
+        ? keys.filter((collapsed) => collapsed !== key)
+        : [...keys, key],
+    })
   }
 
   async refresh() {
@@ -70,11 +117,18 @@ export class AgentStore extends Observable {
       const [threads, identity, pinned] = await Promise.all([
         this.service.threads(),
         this.service.me().catch(() => this.identity),
-        this.service.pinnedThreadIDs().catch(() => this.pinnedIDs),
+        this.service.pinnedThreads().catch(() => null),
       ])
-      this.threads = threads
+      // Pinned threads show whatever the filters, as in the web sidebar.
+      const pinnedThreads =
+        pinned ?? this.threads.filter((thread) => this.pinnedIDs.has(thread.id))
+      const pinnedIDs = new Set(pinnedThreads.map((thread) => thread.id))
+      this.threads = [
+        ...pinnedThreads,
+        ...threads.filter((thread) => !pinnedIDs.has(thread.id)),
+      ]
       this.identity = identity
-      this.pinnedIDs = pinned
+      this.pinnedIDs = pinnedIDs
       this.hasLoaded = true
       this.errorMessage = null
     } catch (error) {
@@ -86,43 +140,6 @@ export class AgentStore extends Observable {
   }
 
   // Derived views
-
-  threadsIn(category: InboxCategory): AgentThread[] {
-    return this.threads.filter((thread) => threadCategory(thread) === category)
-  }
-
-  count(category: InboxCategory): number {
-    return this.threadsIn(category).length
-  }
-
-  /** Repositories with threads, most recently active first; threads with no repository last. */
-  get workspaces(): Workspace[] {
-    const groups = new Map<string, AgentThread[]>()
-    for (const thread of this.threads) {
-      const key = workspaceKey(thread)
-      groups.set(key, [...(groups.get(key) ?? []), thread])
-    }
-    const latest = (threads: AgentThread[]) =>
-      Math.max(...threads.map((thread) => thread.updatedAt.getTime()))
-    const named = [...groups.entries()]
-      .filter(([key]) => key !== "")
-      .sort((a, b) => latest(b[1]) - latest(a[1]))
-      .map(([key, threads]) => ({
-        key,
-        name: workspaceName(threads[0]),
-        count: threads.length,
-      }))
-    const none = groups.get("")
-    return none
-      ? [...named, { key: "", name: "No Repo", count: none.length }]
-      : named
-  }
-
-  get allSources(): string[] {
-    return [
-      ...new Set(this.threads.map((thread) => thread.source ?? "dashboard")),
-    ].sort((a, b) => sourceTitle(a).localeCompare(sourceTitle(b)))
-  }
 
   thread(id: string): AgentThread | undefined {
     return this.threads.find((thread) => thread.id === id)
@@ -184,6 +201,21 @@ export class AgentStore extends Observable {
     }
   }
 
+  /**
+   * Stop a thread's live run. Not optimistic: showing it stopped before the
+   * server agrees would leave a still-running run looking idle. Resolves with
+   * whether it stopped.
+   */
+  async stop(id: string): Promise<boolean> {
+    try {
+      this.upsert(await this.service.cancel(id))
+      return true
+    } catch (error) {
+      this.report(error)
+      return false
+    }
+  }
+
   async archive(id: string) {
     const index = this.threads.findIndex((thread) => thread.id === id)
     if (index === -1) return
@@ -201,34 +233,75 @@ export class AgentStore extends Observable {
   }
 
   /**
-   * Start an agent; resolves with its id. Its row is seeded so the inbox and the
-   * thread view show it before the next list refresh.
+   * Start an agent; returns its thread id at once, before the server answers,
+   * as the dashboard does. Its row and its prompt are seeded, so the inbox and
+   * the thread page show both right away; a start the server refuses leaves
+   * the prompt marked as not sent.
    */
-  async startAgent(
+  startAgent(
     prompt: string,
     repo: string | null,
-    visibility: AgentVisibility
-  ): Promise<string> {
-    const id = await this.service.startAgent(prompt, repo, visibility)
+    visibility: AgentVisibility,
+    model: ModelChoice
+  ): string {
+    const threadID = Crypto.randomUUID().toLowerCase()
+    const messageID = Crypto.randomUUID().toLowerCase()
     this.lastRepository = repo
     if (repo) AsyncStorage.setItem(LAST_REPOSITORY_KEY, repo).catch(() => {})
     else AsyncStorage.removeItem(LAST_REPOSITORY_KEY).catch(() => {})
-    if (!this.thread(id)) {
-      const title = prompt.split("\n")[0].slice(0, 80) || "New agent"
-      this.upsert(
-        makeThread({
-          id,
-          title,
-          repoFullName: repo ?? "",
-          status: "running",
-          viewed: true,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-          ownerLogin: this.identity?.login,
-        })
+    this.upsert(
+      makeThread({
+        id: threadID,
+        title: prompt.split("\n")[0].slice(0, 80) || "New agent",
+        repoFullName: repo ?? "",
+        status: "running",
+        viewed: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        ownerLogin: this.identity?.login,
+      })
+    )
+    this.addPending(threadID, { id: messageID, text: prompt })
+    this.service
+      .startAgent({ threadID, messageID, prompt, repo, visibility, model })
+      .catch((error: unknown) => {
+        this.failPending(threadID, messageID)
+        const thread = this.thread(threadID)
+        if (thread) this.upsert({ ...thread, status: "error" })
+        this.report(error)
+      })
+    return threadID
+  }
+
+  // Messages sent from this device that the thread has not shown yet
+
+  pendingMessages(threadID: string | null): readonly PendingMessage[] {
+    return (threadID && this.pending.get(threadID)) || NO_PENDING
+  }
+
+  addPending(threadID: string, message: Omit<PendingMessage, "failed">) {
+    this.pending.set(threadID, [...this.pendingMessages(threadID), message])
+    this.changed()
+  }
+
+  /** Forget the messages the thread now shows itself, or that failed to send and were taken back. */
+  removePending(threadID: string, ids: ReadonlySet<string>) {
+    const current = this.pendingMessages(threadID)
+    const kept = current.filter((message) => !ids.has(message.id))
+    if (kept.length === current.length) return
+    if (kept.length) this.pending.set(threadID, kept)
+    else this.pending.delete(threadID)
+    this.changed()
+  }
+
+  private failPending(threadID: string, id: string) {
+    this.pending.set(
+      threadID,
+      this.pendingMessages(threadID).map((message) =>
+        message.id === id ? { ...message, failed: true } : message
       )
-    }
-    return id
+    )
+    this.changed()
   }
 
   dismissError() {

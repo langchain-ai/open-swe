@@ -1,11 +1,35 @@
-import { Button, Host, Menu } from "@expo/ui/swift-ui"
-import { labelStyle, tint } from "@expo/ui/swift-ui/modifiers"
+import {
+  Button,
+  Host,
+  Menu,
+  Picker,
+  Text as SwiftText,
+} from "@expo/ui/swift-ui"
+import {
+  buttonStyle,
+  contentShape,
+  controlSize,
+  disabled,
+  frame,
+  labelStyle,
+  pickerStyle,
+  shapes,
+  tag,
+  tint,
+} from "@expo/ui/swift-ui/modifiers"
 import * as Clipboard from "expo-clipboard"
+import * as Haptics from "expo-haptics"
 import { Stack, useLocalSearchParams } from "expo-router"
 import type { SFSymbol } from "expo-symbols"
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState, type ReactNode } from "react"
+import {
+  GestureDetector,
+  ScrollView as GestureScrollView,
+  usePanGesture,
+} from "react-native-gesture-handler"
 import {
   ActivityIndicator,
+  Alert,
   LayoutAnimation,
   Linking,
   Pressable,
@@ -17,8 +41,14 @@ import {
   type ColorValue,
 } from "react-native"
 
-import { APIError } from "../../core/apiClient"
-import { diffLines, type DiffLine } from "../../core/diffLines"
+import { APIError } from "@/core/apiClient"
+import {
+  diffLines,
+  gapRows,
+  headLines,
+  withTrailingGap,
+  type DiffLine,
+} from "@/core/diffLines"
 import {
   diffTotals,
   fileDirectory,
@@ -27,13 +57,27 @@ import {
   type DiffFile,
   type PullRequestHealth,
   type PullRequestState,
-} from "../../core/models"
-import { Card, ChangeCounts, FileIcon, Symbol } from "../../design/components"
-import { pullRequestBadge, Theme } from "../../design/theme"
-import { useAgentStore } from "../../state/appModel"
+} from "@/core/models"
+import {
+  pullRequestRef,
+  stepGroups,
+  type PullRequestRef,
+  type ReviewDetail,
+  type ReviewEvent,
+  type StepGroup,
+} from "@/core/review"
+import { Card, ChangeCounts, FileIcon, Symbol } from "@/design/components"
+import { MarkdownText } from "@/design/MarkdownText"
+import { PullRequestDiscussion } from "@/features/PullRequestDiscussion"
+import { pullRequestBadge, Theme, useSchemeColors } from "@/design/theme"
+import { showThread } from "@/navigation/routes"
+import { useAgentStore } from "@/state/appModel"
 
-type Tab = "Overview" | "Discussion" | "Commits"
-const TABS: Tab[] = ["Overview", "Discussion", "Commits"]
+type Tab = "Overview" | "Discussion"
+const TABS: Tab[] = ["Overview", "Discussion"]
+
+/** How the files read: the walkthrough's steps, as the dashboard opens a review, or every file in turn. */
+type Order = "steps" | "files"
 
 /** A thread's pull request, or its branch changes when it has none. */
 export default function ChangesScreen() {
@@ -47,6 +91,9 @@ export default function ChangesScreen() {
   const [healthLoaded, setHealthLoaded] = useState(false)
   const [tab, setTab] = useState<Tab>("Overview")
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  const [order, setOrder] = useState<Order>("steps")
+  const ref = pr ? pullRequestRef(pr.url) : null
+  const review = useReview(ref)
 
   const prURL = pr?.url
   useEffect(() => {
@@ -76,7 +123,30 @@ export default function ChangesScreen() {
     }
   }, [store, id, prURL])
 
+  const showTab = (next: Tab) => {
+    if (next === tab) return
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut)
+    setTab(next)
+  }
+  // A sideways swipe moves between the tabs; vertical scrolling and the diff's
+  // own sideways scrolling win over it.
+  const swipe = usePanGesture({
+    enabled: !!ref,
+    activeOffsetX: [-24, 24],
+    failOffsetY: [-14, 14],
+    runOnJS: true,
+    onDeactivate: (event) => {
+      if (event.canceled) return
+      const index = TABS.indexOf(tab)
+      if (event.translationX < -60 || event.velocityX < -600)
+        showTab(TABS[Math.min(TABS.length - 1, index + 1)])
+      else if (event.translationX > 60 || event.velocityX > 600)
+        showTab(TABS[Math.max(0, index - 1)])
+    },
+  })
+
   const toggle = (path: string) => {
+    void Haptics.selectionAsync()
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut)
     setExpanded((current) => {
       const next = new Set(current)
@@ -85,6 +155,24 @@ export default function ChangesScreen() {
       return next
     })
   }
+
+  const groups = useMemo(
+    () =>
+      diff && review?.steps.length
+        ? stepGroups(review.steps, diff.files, diffLines)
+        : [],
+    [diff, review]
+  )
+  const byPath = useMemo(
+    () => new Map((diff?.files ?? []).map((file) => [file.path, file])),
+    [diff]
+  )
+  const showSteps = order === "steps" && groups.length > 0
+  const entryKeys = showSteps
+    ? groups.flatMap((group) =>
+        group.files.map((file) => stepEntryKey(group.index, file.path))
+      )
+    : (diff?.files.map((file) => file.path) ?? [])
 
   const totals = diff ? diffTotals(diff) : null
   const head = pr?.headRef || diff?.headRef || thread?.branch
@@ -126,169 +214,232 @@ export default function ChangesScreen() {
           </Stack.Toolbar.Menu>
         </Stack.Toolbar>
       ) : null}
-      <ScrollView
-        contentInsetAdjustmentBehavior="automatic"
-        style={{ backgroundColor: Theme.background }}
-        contentContainerStyle={{ paddingTop: 8, paddingBottom: 40 }}
-      >
-        <View style={{ paddingHorizontal: 20, gap: 14 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-            {pr ? <StateBadge state={pr.state} /> : null}
-            {diff && totals ? (
+      <GestureDetector gesture={swipe}>
+        <ScrollView
+          contentInsetAdjustmentBehavior="automatic"
+          keyboardDismissMode="interactive"
+          style={{ backgroundColor: Theme.background }}
+          contentContainerStyle={{ paddingTop: 8, paddingBottom: 40 }}
+        >
+          <View style={{ paddingHorizontal: 20, gap: 14 }}>
+            <View
+              style={{ flexDirection: "row", alignItems: "center", gap: 10 }}
+            >
+              {pr ? <StateBadge state={pr.state} /> : null}
+              {diff && totals ? (
+                <View
+                  style={{ flexDirection: "row", alignItems: "center", gap: 6 }}
+                >
+                  <ChangeCounts
+                    additions={totals.additions}
+                    deletions={totals.deletions}
+                    size={17}
+                  />
+                  <Text style={{ fontSize: 17, color: Theme.textTertiary }}>
+                    ·
+                  </Text>
+                  <Text style={{ fontSize: 17, color: Theme.textSecondary }}>
+                    {diff.files.length}{" "}
+                    {diff.files.length === 1 ? "File" : "Files"}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+            <Text style={styles.prTitle}>
+              {pr?.title ?? thread?.title ?? "Changes"}
+              {pr ? (
+                <Text style={{ color: Theme.textTertiary }}> #{pr.number}</Text>
+              ) : null}
+            </Text>
+            {head ? (
               <View
-                style={{ flexDirection: "row", alignItems: "center", gap: 6 }}
+                style={{ flexDirection: "row", alignItems: "center", gap: 10 }}
               >
-                <ChangeCounts
-                  additions={totals.additions}
-                  deletions={totals.deletions}
-                  size={17}
-                />
-                <Text style={{ fontSize: 17, color: Theme.textTertiary }}>
-                  ·
+                <Text
+                  style={[styles.branch, { flexShrink: 1 }]}
+                  numberOfLines={1}
+                  ellipsizeMode="middle"
+                >
+                  {head}
                 </Text>
-                <Text style={{ fontSize: 17, color: Theme.textSecondary }}>
-                  {diff.files.length}{" "}
-                  {diff.files.length === 1 ? "File" : "Files"}
+                <Symbol
+                  name="arrow.right"
+                  size={13}
+                  color={Theme.textSecondary}
+                />
+                <Text style={styles.branch} numberOfLines={1}>
+                  {pr?.baseRef || diff?.baseRef || "main"}
                 </Text>
               </View>
             ) : null}
           </View>
-          <Text style={styles.prTitle}>
-            {pr?.title ?? thread?.title ?? "Changes"}
-            {pr ? (
-              <Text style={{ color: Theme.textTertiary }}> #{pr.number}</Text>
-            ) : null}
-          </Text>
-          {head ? (
-            <View
-              style={{ flexDirection: "row", alignItems: "center", gap: 10 }}
-            >
-              <Text
-                style={[styles.branch, { flexShrink: 1 }]}
-                numberOfLines={1}
-                ellipsizeMode="middle"
-              >
-                {head}
-              </Text>
-              <Symbol
-                name="arrow.right"
-                size={13}
-                color={Theme.textSecondary}
-              />
-              <Text style={styles.branch} numberOfLines={1}>
-                {pr?.baseRef || diff?.baseRef || "main"}
-              </Text>
+          {ref && pr?.state === "open" ? (
+            <PullRequestActions
+              pr={ref}
+              onReviewed={() => showTab("Discussion")}
+            />
+          ) : null}
+          {ref ? (
+            <View style={styles.tabs}>
+              <Host matchContents={{ vertical: true }} style={{ flex: 1 }}>
+                <Picker
+                  selection={tab}
+                  onSelectionChange={(next: Tab) => showTab(next)}
+                  modifiers={[pickerStyle("segmented"), controlSize("large")]}
+                >
+                  {TABS.map((option) => (
+                    <SwiftText key={option} modifiers={[tag(option)]}>
+                      {option}
+                    </SwiftText>
+                  ))}
+                </Picker>
+              </Host>
             </View>
           ) : null}
-        </View>
-        {pr ? (
-          <View style={styles.tabs}>
-            {TABS.map((option) => (
-              <Pressable
-                key={option}
-                onPress={() => setTab(option)}
-                style={[
-                  styles.tab,
-                  tab === option && { backgroundColor: Theme.surfaceRaised },
-                ]}
-              >
-                <Text
-                  style={{
-                    fontSize: 17,
-                    color:
-                      tab === option ? Theme.textPrimary : Theme.textSecondary,
-                  }}
-                >
-                  {option}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-        ) : null}
-        <View style={{ paddingTop: 18 }}>
-          {tab === "Overview" ? (
-            <>
-              {pr ? (
-                <View style={{ paddingHorizontal: 16, paddingBottom: 30 }}>
-                  <ChecksCard
-                    health={health}
-                    loaded={healthLoaded}
-                    baseRef={pr.baseRef}
-                  />
-                </View>
-              ) : null}
-              {failed ? (
-                <Text style={styles.note}>{failed}</Text>
-              ) : diff ? (
-                diff.files.length === 0 ? (
-                  <Text style={styles.note}>
-                    No changes on this branch yet.
-                  </Text>
-                ) : (
-                  <>
-                    <View style={styles.filesHeader}>
-                      <Text
-                        style={{ fontSize: 17, color: Theme.textSecondary }}
-                      >
-                        {diff.files.length}{" "}
-                        {diff.files.length === 1 ? "File" : "Files"}
-                      </Text>
-                      <Pressable
-                        onPress={() => {
-                          LayoutAnimation.configureNext(
-                            LayoutAnimation.Presets.easeInEaseOut
-                          )
-                          setExpanded(
-                            expanded.size === diff.files.length
-                              ? new Set()
-                              : new Set(diff.files.map((file) => file.path))
-                          )
-                        }}
-                      >
-                        <Text
-                          style={{ fontSize: 17, color: Theme.textSecondary }}
-                        >
-                          {expanded.size === diff.files.length
-                            ? "Collapse All"
-                            : "Expand All"}
-                        </Text>
-                      </Pressable>
-                    </View>
-                    {diff.files.map((file) => (
-                      <FileDiffSection
-                        key={file.path}
-                        file={file}
-                        expanded={expanded.has(file.path)}
-                        onToggle={() => toggle(file.path)}
-                        pullRequestURL={pr?.url}
-                      />
-                    ))}
-                    {diff.truncated ? (
-                      <Text
-                        style={[styles.note, { padding: 20, fontSize: 13 }]}
-                      >
-                        Some files are not shown.
-                      </Text>
+          <View style={{ paddingTop: 18 }}>
+            {tab === "Overview" ? (
+              <>
+                {pr ? (
+                  <View style={{ paddingHorizontal: 16, paddingBottom: 30 }}>
+                    <ChecksCard
+                      health={health}
+                      loaded={healthLoaded}
+                      baseRef={pr.baseRef}
+                    />
+                    {review?.body?.trim() ? (
+                      <Description body={review.body} />
                     ) : null}
-                  </>
-                )
-              ) : (
-                <ActivityIndicator style={{ marginTop: 30 }} />
-              )}
-            </>
-          ) : (
-            <GitHubCard
-              title={tab}
-              detail={
-                tab === "Discussion"
-                  ? "Read and reply to review comments on GitHub."
-                  : "Browse this branch's commits on GitHub."
-              }
-              url={pr ? pr.url + (tab === "Commits" ? "/commits" : "") : null}
-            />
-          )}
-        </View>
-      </ScrollView>
+                  </View>
+                ) : null}
+                {failed ? (
+                  <Text style={styles.note}>{failed}</Text>
+                ) : diff ? (
+                  diff.files.length === 0 ? (
+                    <Text style={styles.note}>
+                      No changes on this branch yet.
+                    </Text>
+                  ) : (
+                    <>
+                      {review?.walkthroughRunning && groups.length === 0 ? (
+                        <Text style={[styles.note, { paddingBottom: 14 }]}>
+                          Robin is ordering the changes into narrated steps.
+                        </Text>
+                      ) : null}
+                      <View style={styles.filesHeader}>
+                        {groups.length > 0 ? (
+                          <View style={styles.orderTabs}>
+                            {(["steps", "files"] as const).map((option) => (
+                              <Pressable
+                                key={option}
+                                onPress={() => setOrder(option)}
+                                style={[
+                                  styles.orderTab,
+                                  order === option && {
+                                    backgroundColor: Theme.surfaceRaised,
+                                  },
+                                ]}
+                              >
+                                <Text
+                                  style={{
+                                    fontSize: 15,
+                                    color:
+                                      order === option
+                                        ? Theme.textPrimary
+                                        : Theme.textSecondary,
+                                  }}
+                                >
+                                  {option === "steps"
+                                    ? `${groups.length} ${groups.length === 1 ? "Step" : "Steps"}`
+                                    : `${diff.files.length} ${diff.files.length === 1 ? "File" : "Files"}`}
+                                </Text>
+                              </Pressable>
+                            ))}
+                          </View>
+                        ) : (
+                          <Text
+                            style={{ fontSize: 17, color: Theme.textSecondary }}
+                          >
+                            {diff.files.length}{" "}
+                            {diff.files.length === 1 ? "File" : "Files"}
+                          </Text>
+                        )}
+                        <Pressable
+                          onPress={() => {
+                            LayoutAnimation.configureNext(
+                              LayoutAnimation.Presets.easeInEaseOut
+                            )
+                            setExpanded(
+                              entryKeys.every((key) => expanded.has(key))
+                                ? new Set()
+                                : new Set(entryKeys)
+                            )
+                          }}
+                        >
+                          <Text
+                            style={{ fontSize: 17, color: Theme.textSecondary }}
+                          >
+                            {entryKeys.every((key) => expanded.has(key))
+                              ? "Collapse All"
+                              : "Expand All"}
+                          </Text>
+                        </Pressable>
+                      </View>
+                      {showSteps
+                        ? groups.map((group) => (
+                            <View key={group.index}>
+                              <StepIntro group={group} />
+                              {group.files.map((entry) => {
+                                const file = byPath.get(entry.path)
+                                if (!file) return null
+                                const key = stepEntryKey(
+                                  group.index,
+                                  entry.path
+                                )
+                                return (
+                                  <FileDiffSection
+                                    key={key}
+                                    file={file}
+                                    lines={entry.lines ?? undefined}
+                                    additions={entry.additions}
+                                    deletions={entry.deletions}
+                                    expanded={expanded.has(key)}
+                                    onToggle={() => toggle(key)}
+                                    pullRequestURL={pr?.url}
+                                  />
+                                )
+                              })}
+                            </View>
+                          ))
+                        : diff.files.map((file) => (
+                            <FileDiffSection
+                              key={file.path}
+                              file={file}
+                              expanded={expanded.has(file.path)}
+                              onToggle={() => toggle(file.path)}
+                              pullRequestURL={pr?.url}
+                            />
+                          ))}
+                      {diff.truncated ? (
+                        <Text
+                          style={[styles.note, { padding: 20, fontSize: 13 }]}
+                        >
+                          Some files are not shown.
+                        </Text>
+                      ) : null}
+                    </>
+                  )
+                ) : (
+                  <ActivityIndicator style={{ marginTop: 30 }} />
+                )}
+              </>
+            ) : ref ? (
+              <View style={{ paddingHorizontal: 16 }}>
+                <PullRequestDiscussion pr={ref} review={review} />
+              </View>
+            ) : null}
+          </View>
+        </ScrollView>
+      </GestureDetector>
     </>
   )
 }
@@ -398,52 +549,83 @@ function checksSummary(
   ]
 }
 
-function GitHubCard({
-  title,
-  detail,
-  url,
-}: {
-  title: string
-  detail: string
-  url: string | null
-}) {
+/** The key of a file's entry under a step; a file can appear in several steps. */
+const stepEntryKey = (step: number, path: string) => `${step}:${path}`
+
+/** The pull request's review on the dashboard, for its walkthrough and findings. */
+function useReview(ref: PullRequestRef | null): ReviewDetail | null {
+  const store = useAgentStore()
+  const [review, setReview] = useState<ReviewDetail | null>(null)
+  const key = ref ? `${ref.owner}/${ref.repo}#${ref.number}` : null
+  useEffect(() => {
+    if (!ref) return
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const load = () =>
+      store.service.review(ref).then(
+        (value) => {
+          if (cancelled) return
+          setReview(value)
+          // The walkthrough arrives on its own while Robin writes it.
+          if (value.walkthroughRunning) timer = setTimeout(load, 15_000)
+        },
+        (error: unknown) => console.debug("Review unavailable", error)
+      )
+    load()
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+    // The ref is rebuilt each render; its key is what changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store, key])
+  return ref ? review : null
+}
+
+/** A step's bar and what it is about, above its files, as on the dashboard. */
+function StepIntro({ group }: { group: StepGroup }) {
+  const additions = group.files.reduce((sum, file) => sum + file.additions, 0)
+  const deletions = group.files.reduce((sum, file) => sum + file.deletions, 0)
   return (
-    <View style={{ paddingHorizontal: 16 }}>
-      <Card style={{ padding: 18, gap: 14 }}>
-        <Text style={{ fontSize: 18, color: Theme.textPrimary }}>{title}</Text>
-        <Text style={{ fontSize: 16, color: Theme.textSecondary }}>
-          {detail}
+    <View style={styles.step}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <View style={styles.stepBadge}>
+          <Text style={styles.stepBadgeText}>{group.index}</Text>
+        </View>
+        <Text
+          style={{ fontSize: 14, fontWeight: "500", color: Theme.brandText }}
+        >
+          Step {group.index} of {group.count}
         </Text>
-        {url ? (
-          <Pressable
-            onPress={() => Linking.openURL(url)}
-            style={styles.githubButton}
-          >
-            <Text
-              style={{ fontSize: 16, fontWeight: "500", color: Theme.onBrand }}
-            >
-              Open on GitHub
-            </Text>
-            <Symbol
-              name="arrow.up.right"
-              size={14}
-              color={Theme.onBrand}
-              weight="medium"
-            />
-          </Pressable>
-        ) : null}
-      </Card>
+        <Text style={{ fontSize: 14, color: Theme.textTertiary }}>·</Text>
+        <Text style={{ fontSize: 14, color: Theme.textSecondary }}>
+          {group.files.length} {group.files.length === 1 ? "file" : "files"}
+        </Text>
+        <ChangeCounts additions={additions} deletions={deletions} size={14} />
+      </View>
+      <Text style={styles.stepTitle}>{group.title}</Text>
+      {group.summary ? <MarkdownText source={group.summary} /> : null}
     </View>
   )
 }
 
+/**
+ * One file's header and, expanded, its diff. Under a walkthrough step, `lines`
+ * and the counts are the step's part of the file.
+ */
 function FileDiffSection({
   file,
+  lines,
+  additions = file.additions,
+  deletions = file.deletions,
   expanded,
   onToggle,
   pullRequestURL,
 }: {
   file: DiffFile
+  lines?: DiffLine[]
+  additions?: number
+  deletions?: number
   expanded: boolean
   onToggle: () => void
   pullRequestURL?: string
@@ -484,11 +666,7 @@ function FileDiffSection({
               {fileDirectory(file.path)}
             </Text>
           </View>
-          <ChangeCounts
-            additions={file.additions}
-            deletions={file.deletions}
-            size={16}
-          />
+          <ChangeCounts additions={additions} deletions={deletions} size={16} />
         </Pressable>
         {/* A sibling of the toggle, so opening the menu leaves the file as it is. */}
         <FileMenu path={file.path} pullRequestURL={pullRequestURL} />
@@ -496,7 +674,7 @@ function FileDiffSection({
       {expanded ? (
         <>
           <View style={styles.hairline} />
-          <DiffBody file={file} />
+          <DiffBody file={file} lines={lines} />
         </>
       ) : null}
     </View>
@@ -519,6 +697,9 @@ function FileMenu({
         modifiers={[
           labelStyle("iconOnly"),
           tint({ type: "hierarchical", style: "secondary" }),
+          // The whole 44pt square opens the menu, not just the glyph.
+          frame({ width: 44, height: 44 }),
+          contentShape(shapes.rectangle()),
         ]}
       >
         <Button
@@ -538,9 +719,32 @@ function FileMenu({
   )
 }
 
-/** The diff rows of one file, scrolling sideways as one block. */
-function DiffBody({ file }: { file: DiffFile }) {
-  const lines = diffLines(file)
+/** Unmodified lines a tap on a gap reveals; a shorter gap opens whole. */
+const REVEAL_STEP = 20
+
+/**
+ * The diff rows of one file, or of a step's part of it, scrolling sideways as
+ * one block. Gaps of unmodified lines open and close when the diff sent the
+ * file's head contents.
+ */
+function DiffBody({
+  file,
+  lines: part,
+}: {
+  file: DiffFile
+  lines?: DiffLine[]
+}) {
+  const head = useMemo(() => headLines(file), [file])
+  // After a step's part of a file come other steps' changes, so only the
+  // whole file gets a gap for the lines after its last change.
+  const lines = useMemo(
+    () => (part ? part : withTrailingGap(diffLines(file), head)),
+    [part, file, head]
+  )
+  // How many of each gap's lines are showing, by the gap's index in `lines`.
+  const [revealed, setRevealed] = useState<ReadonlyMap<number, number>>(
+    new Map()
+  )
   if (file.unrenderable || lines.length === 0) {
     return (
       <Text style={[styles.note, { padding: 16 }]}>
@@ -548,19 +752,310 @@ function DiffBody({ file }: { file: DiffFile }) {
       </Text>
     )
   }
+  const reveal = (index: number, count: number) => {
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut)
+    setRevealed((current) => new Map(current).set(index, count))
+  }
+
+  const rows: { key: string; node: ReactNode }[] = []
+  lines.forEach((line, index) => {
+    if (line.kind !== "gap" || line.start === undefined || !head) {
+      rows.push({ key: `${index}`, node: <DiffLineRow line={line} /> })
+      return
+    }
+    const start = line.start
+    const shown = revealed.get(index) ?? 0
+    const hidden = line.count - shown
+    // Lines above the first change open upward from it; the rest open down.
+    const upward = index === 0
+    const opened = upward
+      ? gapRows(lines, index, head, start + hidden, start + line.count - 1)
+      : gapRows(lines, index, head, start, start + shown - 1)
+    const gap = (
+      <GapRow
+        hidden={hidden}
+        shown={shown}
+        onReveal={() =>
+          reveal(
+            index,
+            hidden <= REVEAL_STEP * 2 ? line.count : shown + REVEAL_STEP
+          )
+        }
+        onRevealAll={() => reveal(index, line.count)}
+        onHide={() => reveal(index, 0)}
+      />
+    )
+    const openedRows = opened.map((row, offset) => ({
+      key: `${index}:${offset}`,
+      node: <DiffLineRow line={row} />,
+    }))
+    if (upward) rows.push({ key: `${index}`, node: gap }, ...openedRows)
+    else rows.push(...openedRows, { key: `${index}`, node: gap })
+  })
+
   return (
-    <ScrollView
+    <GestureScrollView
       horizontal
       showsHorizontalScrollIndicator={false}
       style={{ backgroundColor: Theme.background }}
       contentContainerStyle={{ minWidth: "100%", paddingVertical: 4 }}
     >
       <View style={{ minWidth: "100%" }}>
-        {lines.map((line, index) => (
-          <DiffLineRow key={index} line={line} />
+        {rows.map((row) => (
+          <View key={row.key}>{row.node}</View>
         ))}
       </View>
-    </ScrollView>
+    </GestureScrollView>
+  )
+}
+
+/** A run of unmodified lines: tap to show more of them, or hide the ones showing. */
+function GapRow({
+  hidden,
+  shown,
+  onReveal,
+  onRevealAll,
+  onHide,
+}: {
+  hidden: number
+  shown: number
+  onReveal: () => void
+  onRevealAll: () => void
+  onHide: () => void
+}) {
+  return (
+    <View style={[styles.gap, { flexDirection: "row", alignItems: "center" }]}>
+      {hidden > 0 ? (
+        <Pressable
+          onPress={onReveal}
+          onLongPress={onRevealAll}
+          style={styles.gapAction}
+          accessibilityRole="button"
+          accessibilityHint="Long press to show all of them"
+        >
+          <Symbol
+            name="arrow.up.and.down"
+            size={12}
+            color={Theme.textSecondary}
+          />
+          <Text style={[styles.mono, { color: Theme.textSecondary }]}>
+            {hidden > REVEAL_STEP * 2
+              ? `Show ${REVEAL_STEP} of ${hidden} unmodified lines`
+              : `${hidden} unmodified ${hidden === 1 ? "line" : "lines"}`}
+          </Text>
+        </Pressable>
+      ) : null}
+      {shown > 0 ? (
+        <Pressable
+          onPress={onHide}
+          style={styles.gapAction}
+          accessibilityRole="button"
+        >
+          <Symbol
+            name="arrow.down.and.line.horizontal.and.arrow.up"
+            size={12}
+            color={Theme.textSecondary}
+          />
+          <Text style={[styles.mono, { color: Theme.textSecondary }]}>
+            Hide {shown} {shown === 1 ? "line" : "lines"}
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
+  )
+}
+
+/** The pull request's description, folded under a fade until opened. */
+function Description({ body }: { body: string }) {
+  const colors = useSchemeColors()
+  const [open, setOpen] = useState(false)
+  const [tall, setTall] = useState(false)
+  const folded = tall && !open
+  return (
+    <View style={{ marginTop: 20, paddingHorizontal: 4 }}>
+      <View
+        style={[
+          { overflow: "hidden" },
+          folded && { maxHeight: DESCRIPTION_FOLD },
+        ]}
+      >
+        <View
+          onLayout={(event) =>
+            setTall(event.nativeEvent.layout.height > DESCRIPTION_FOLD)
+          }
+        >
+          <MarkdownText source={body} />
+        </View>
+        {folded ? (
+          <View
+            pointerEvents="none"
+            style={[
+              styles.fade,
+              {
+                backgroundImage: `linear-gradient(to bottom, ${colors.background}00, ${colors.background})`,
+              },
+            ]}
+          />
+        ) : null}
+      </View>
+      {tall ? (
+        <Pressable
+          onPress={() => {
+            LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut)
+            setOpen((value) => !value)
+          }}
+          hitSlop={10}
+          style={{ paddingTop: 8 }}
+        >
+          <Text style={{ fontSize: 16, color: Theme.link }}>
+            {open ? "Show less" : "Show more"}
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
+  )
+}
+
+const DESCRIPTION_FOLD = 220
+
+const REVIEW_PROMPTS: Record<
+  ReviewEvent,
+  { title: string; message: string; action: string; needsBody: boolean }
+> = {
+  APPROVE: {
+    title: "Approve",
+    message: "Add a comment to your approval, if you like.",
+    action: "Approve",
+    needsBody: false,
+  },
+  REQUEST_CHANGES: {
+    title: "Request Changes",
+    message: "Say what needs to change.",
+    action: "Request Changes",
+    needsBody: true,
+  },
+  COMMENT: {
+    title: "Comment",
+    message: "Leave a review comment on the pull request.",
+    action: "Comment",
+    needsBody: true,
+  },
+}
+
+/** Fix up and Review, as on the dashboard's pull request page. */
+function PullRequestActions({
+  pr,
+  onReviewed,
+}: {
+  pr: PullRequestRef
+  onReviewed: () => void
+}) {
+  const store = useAgentStore()
+  const [busy, setBusy] = useState<"fix-up" | "review" | null>(null)
+
+  const fixUp = async () => {
+    setBusy("fix-up")
+    try {
+      const { threadID, alreadyRunning } = await store.service.fixUp(pr)
+      void store.refresh()
+      Alert.alert(
+        alreadyRunning ? "Already fixing up" : "Fix up queued",
+        alreadyRunning
+          ? "Robin is already working on this pull request."
+          : "Robin will look the pull request over and fix what is clearly broken.",
+        threadID
+          ? [
+              { text: "OK", style: "cancel" },
+              {
+                text: "Open",
+                onPress: () => showThread(threadID),
+              },
+            ]
+          : undefined
+      )
+    } catch (error) {
+      Alert.alert("Couldn't queue a fix up", APIError.describe(error))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const submit = async (event: ReviewEvent, body: string) => {
+    setBusy("review")
+    try {
+      await store.service.submitReview(pr, event, body.trim())
+      onReviewed()
+    } catch (error) {
+      Alert.alert("Couldn't submit the review", APIError.describe(error))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const review = (event: ReviewEvent) => {
+    const prompt = REVIEW_PROMPTS[event]
+    Alert.prompt(
+      prompt.title,
+      prompt.message,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: prompt.action,
+          onPress: (body?: string) => {
+            if (prompt.needsBody && !body?.trim()) {
+              Alert.alert(prompt.title, "Write something first.")
+              return
+            }
+            void submit(event, body ?? "")
+          },
+        },
+      ],
+      "plain-text"
+    )
+  }
+
+  return (
+    <View style={styles.actions}>
+      <Host matchContents>
+        <Button
+          label={busy === "fix-up" ? "Fixing up…" : "Fix up"}
+          systemImage="wand.and.stars"
+          onPress={fixUp}
+          modifiers={[
+            buttonStyle("glass"),
+            controlSize("large"),
+            disabled(busy !== null),
+          ]}
+        />
+      </Host>
+      <Host matchContents>
+        <Menu
+          label={busy === "review" ? "Submitting…" : "Review"}
+          systemImage="checkmark.bubble"
+          modifiers={[
+            buttonStyle("glassProminent"),
+            controlSize("large"),
+            disabled(busy !== null),
+          ]}
+        >
+          <Button
+            label="Approve"
+            systemImage="checkmark.circle"
+            onPress={() => review("APPROVE")}
+          />
+          <Button
+            label="Request Changes"
+            systemImage="exclamationmark.bubble"
+            onPress={() => review("REQUEST_CHANGES")}
+          />
+          <Button
+            label="Comment"
+            systemImage="text.bubble"
+            onPress={() => review("COMMENT")}
+          />
+        </Menu>
+      </Host>
+    </View>
   )
 }
 
@@ -569,7 +1064,9 @@ function DiffLineRow({ line }: { line: DiffLine }) {
     return (
       <View style={styles.gap}>
         <Text style={[styles.mono, { color: Theme.textSecondary }]}>
-          {line.count} unmodified {line.count === 1 ? "line" : "lines"}
+          {line.count === 0
+            ? "⋯"
+            : `${line.count} unmodified ${line.count === 1 ? "line" : "lines"}`}
         </Text>
       </View>
     )
@@ -610,13 +1107,20 @@ function DiffLineRow({ line }: { line: DiffLine }) {
 const styles = StyleSheet.create({
   prTitle: { fontSize: 26, fontWeight: "600", color: Theme.textPrimary },
   branch: { fontSize: 15, color: Theme.textSecondary },
-  tabs: { flexDirection: "row", marginHorizontal: 16, marginTop: 26 },
-  tab: {
-    flex: 1,
-    height: 46,
-    borderRadius: 23,
+  tabs: { flexDirection: "row", marginHorizontal: 16, marginTop: 22 },
+  fade: { position: "absolute", left: 0, right: 0, bottom: 0, height: 72 },
+  actions: {
+    flexDirection: "row",
+    gap: 10,
+    paddingHorizontal: 16,
+    marginTop: 20,
+  },
+  gapAction: {
+    flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
+    gap: 6,
+    minHeight: 32,
+    paddingRight: 20,
   },
   badge: {
     paddingHorizontal: 14,
@@ -641,7 +1145,7 @@ const styles = StyleSheet.create({
     gap: 12,
     height: 60,
     paddingLeft: 20,
-    paddingRight: 12,
+    paddingRight: 4,
     backgroundColor: Theme.surface,
   },
   fileToggle: {
@@ -651,16 +1155,33 @@ const styles = StyleSheet.create({
     gap: 12,
     alignSelf: "stretch",
   },
-  githubButton: {
-    alignSelf: "flex-start",
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    height: 42,
-    paddingHorizontal: 18,
-    borderRadius: 21,
-    backgroundColor: Theme.brand,
+  orderTabs: { flexDirection: "row", gap: 4 },
+  orderTab: {
+    height: 32,
+    paddingHorizontal: 12,
+    borderRadius: 16,
+    justifyContent: "center",
   },
+  step: {
+    gap: 8,
+    paddingHorizontal: 20,
+    paddingTop: 22,
+    paddingBottom: 14,
+  },
+  stepBadge: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: Theme.surfaceRaised,
+  },
+  stepBadgeText: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: Theme.textSecondary,
+  },
+  stepTitle: { fontSize: 18, fontWeight: "600", color: Theme.textPrimary },
   mono: { fontFamily: "Menlo", fontSize: 14 },
   gap: {
     minHeight: 32,

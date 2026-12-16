@@ -1,10 +1,10 @@
 import { createContext, useContext } from "react"
 
-import { AccountStore } from "../core/accountStore"
-import { LiveAgentService, type AgentService } from "../core/agentService"
-import { APIClient, APIError } from "../core/apiClient"
-import { DemoAgentService } from "../core/demoAgentService"
-import { browserSignIn, devSignIn, SignInCancelled } from "../core/signIn"
+import { AccountStore } from "@/core/accountStore"
+import { LiveAgentService, type AgentService } from "@/core/agentService"
+import { APIClient, APIError } from "@/core/apiClient"
+import { DemoAgentService } from "@/core/demoAgentService"
+import { browserSignIn, devSignIn, SignInCancelled } from "@/core/signIn"
 import { AgentStore } from "./agentStore"
 import { Observable, useObserve } from "./observable"
 

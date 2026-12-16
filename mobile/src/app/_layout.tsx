@@ -1,5 +1,5 @@
 // Installs the TextDecoder the LangGraph SDK streams through, before anything streams.
-import "../core/textDecoder"
+import "@/core/textDecoder"
 
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from "expo-router"
 import { StatusBar } from "expo-status-bar"
@@ -7,9 +7,10 @@ import { useEffect, useState } from "react"
 import { Alert, AppState, useColorScheme } from "react-native"
 import { GestureHandlerRootView } from "react-native-gesture-handler"
 
-import { Theme, useHeaderTint } from "../design/theme"
-import { AppModel, AppModelContext, useAppModel } from "../state/appModel"
-import { useObserve } from "../state/observable"
+import { Theme } from "@/design/theme"
+import { useStackScreenOptions } from "@/navigation/stackOptions"
+import { AppModel, AppModelContext, useAppModel } from "@/state/appModel"
+import { useObserve } from "@/state/observable"
 
 export default function RootLayout() {
   const [model] = useState(() => new AppModel())
@@ -35,34 +36,29 @@ export default function RootLayout() {
 function Navigator() {
   const model = useAppModel()
   const store = useObserve(model.store)
-  useInboxRefresh()
+  useThreadsRefresh()
   useErrorAlert()
-  const headerTint = useHeaderTint()
+  const screenOptions = useStackScreenOptions()
   if (model.isRestoring) return null
   const signedIn = store !== null
   return (
-    <Stack
-      screenOptions={{
-        headerTintColor: headerTint,
-        headerTransparent: true,
-        headerShadowVisible: false,
-        headerLargeTitleShadowVisible: false,
-        headerLargeTitleStyle: { fontWeight: "500", color: headerTint },
-        headerTitleStyle: { color: headerTint },
-        headerBackButtonDisplayMode: "minimal",
-        contentStyle: { backgroundColor: Theme.background },
-      }}
-    >
+    <Stack screenOptions={screenOptions}>
       <Stack.Protected guard={!signedIn}>
         <Stack.Screen name="sign-in" options={{ headerShown: false }} />
       </Stack.Protected>
       <Stack.Protected guard={signedIn}>
+        {/* Threads, under the sidebar; what opens from a thread covers both. */}
+        <Stack.Screen name="(drawer)" options={{ headerShown: false }} />
         <Stack.Screen
-          name="index"
-          options={{ title: "Inbox", headerLargeTitle: true }}
+          name="repository"
+          options={{
+            presentation: "formSheet",
+            sheetAllowedDetents: [0.6, 1],
+            sheetGrabberVisible: true,
+            headerShown: false,
+            contentStyle: { backgroundColor: Theme.surface },
+          }}
         />
-        <Stack.Screen name="list" options={{ headerLargeTitle: true }} />
-        <Stack.Screen name="thread/[id]" />
         <Stack.Screen name="changes/[id]" options={{ title: "" }} />
         <Stack.Screen
           name="details/[id]"
@@ -74,21 +70,13 @@ function Navigator() {
             contentStyle: { backgroundColor: Theme.surface },
           }}
         />
-        <Stack.Screen
-          name="customize"
-          options={{ presentation: "modal", headerShown: false }}
-        />
-        <Stack.Screen
-          name="new-agent"
-          options={{ presentation: "modal", headerShown: false }}
-        />
       </Stack.Protected>
     </Stack>
   )
 }
 
-/** Keep the inbox current while the app is open, as the dashboard does. */
-function useInboxRefresh() {
+/** Keep the sidebar current while the app is open, as the dashboard does. */
+function useThreadsRefresh() {
   const store = useAppModel().store
   useEffect(() => {
     if (!store) return

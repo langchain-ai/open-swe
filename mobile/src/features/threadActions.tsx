@@ -4,8 +4,8 @@ import type { SFSymbol } from "expo-symbols"
 import type { ComponentType, ReactNode } from "react"
 import { Alert, Share } from "react-native"
 
-import type { AgentThread } from "../core/models"
-import type { AgentStore } from "../state/agentStore"
+import type { AgentThread } from "@/core/models"
+import type { AgentStore } from "@/state/agentStore"
 
 interface Action {
   title: string
@@ -39,11 +39,17 @@ export function promptRename(store: AgentStore, thread: AgentThread) {
   )
 }
 
-/** The actions every thread offers, in its context menu and its detail menu. */
+/** What the thread view's own menu adds to the actions every thread offers. */
+interface ViewActions {
+  newThread: () => void
+  showDetails: () => void
+}
+
+/** The actions every thread offers, in its context menu and its toolbar menu. */
 function threadSections(
   store: AgentStore,
   thread: AgentThread,
-  showDetails?: () => void
+  view?: ViewActions
 ): Section[] {
   const pinned = store.isPinned(thread.id)
   const link = store.service.threadPageBase
@@ -75,13 +81,24 @@ function threadSections(
     { title: "Agent ID", icon: "number", onPress: copy(thread.id) },
   ]
   return [
+    ...(view
+      ? [
+          [
+            {
+              title: "New Thread",
+              icon: "square.and.pencil" as SFSymbol,
+              onPress: view.newThread,
+            },
+          ],
+        ]
+      : []),
     [
-      ...(showDetails
+      ...(view
         ? [
             {
               title: "View Details",
               icon: "info.circle" as SFSymbol,
-              onPress: showDetails,
+              onPress: view.showDetails,
             },
           ]
         : []),
@@ -175,24 +192,21 @@ export function threadContextMenu(store: AgentStore, thread: AgentThread) {
   )
 }
 
-/** The `•••` menu in the thread view's toolbar. */
-export function ThreadToolbarMenu({
-  store,
-  thread,
-  showDetails,
-}: {
-  store: AgentStore
-  thread: AgentThread
-  showDetails: () => void
-}) {
+/**
+ * The `•••` menu in the thread view's toolbar, which also starts a new thread. The toolbar finds its items
+ * among its direct children by type, so this returns the menu element itself.
+ */
+export function threadToolbarMenu(
+  store: AgentStore,
+  thread: AgentThread,
+  view: ViewActions
+) {
   return (
-    <Stack.Toolbar placement="right">
-      <Stack.Toolbar.Menu icon="ellipsis" accessibilityLabel="More">
-        {renderSections(threadSections(store, thread, showDetails), {
-          Menu: Stack.Toolbar.Menu as MenuComponents["Menu"],
-          Action: Stack.Toolbar.MenuAction as MenuComponents["Action"],
-        })}
-      </Stack.Toolbar.Menu>
-    </Stack.Toolbar>
+    <Stack.Toolbar.Menu icon="ellipsis" accessibilityLabel="More">
+      {renderSections(threadSections(store, thread, view), {
+        Menu: Stack.Toolbar.Menu as MenuComponents["Menu"],
+        Action: Stack.Toolbar.MenuAction as MenuComponents["Action"],
+      })}
+    </Stack.Toolbar.Menu>
   )
 }

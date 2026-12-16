@@ -1,55 +1,11 @@
-import type { Href } from "expo-router"
+import { router, type Href } from "expo-router"
 
-import { CATEGORY_TITLES, type InboxCategory } from "../core/models"
+/** The thread route's id for a thread before its first message. */
+export const NEW_THREAD_ID = "new"
 
-/** Which agents a list shows. */
-export type AgentListScope =
-  | { scope: "all" }
-  | { scope: "search" }
-  | { scope: "category"; category: InboxCategory }
-  | { scope: "workspace"; key: string; name: string }
-
-export function listHref(scope: AgentListScope): Href {
-  return { pathname: "/list", params: scope }
-}
-
-/** The scope a list route's params describe. */
-export function parseListScope(
-  params: Record<string, string | string[] | undefined>
-): AgentListScope {
-  const value = (key: string) => {
-    const raw = params[key]
-    return Array.isArray(raw) ? raw[0] : raw
-  }
-  switch (value("scope")) {
-    case "search":
-      return { scope: "search" }
-    case "category":
-      return {
-        scope: "category",
-        category: (value("category") as InboxCategory) ?? "needsAttention",
-      }
-    case "workspace":
-      return {
-        scope: "workspace",
-        key: value("key") ?? "",
-        name: value("name") ?? "No Repo",
-      }
-    default:
-      return { scope: "all" }
-  }
-}
-
-export function scopeTitle(scope: AgentListScope): string {
-  switch (scope.scope) {
-    case "all":
-    case "search":
-      return "All Agents"
-    case "category":
-      return CATEGORY_TITLES[scope.category]
-    case "workspace":
-      return scope.name
-  }
+export const newThreadHref: Href = {
+  pathname: "/thread/[id]",
+  params: { id: NEW_THREAD_ID },
 }
 
 export const threadHref = (id: string): Href => ({
@@ -64,3 +20,18 @@ export const detailsHref = (id: string): Href => ({
   pathname: "/details/[id]",
   params: { id },
 })
+
+/**
+ * Show a thread, or a new one for null, from anywhere: whatever covers the
+ * sidebar and its thread closes, and the thread screen takes the thread in
+ * place, so the thread stack never grows.
+ */
+export function showThread(id: string | null) {
+  router.dismissTo(id ? threadHref(id) : newThreadHref)
+}
+
+/** Close a screen opened over the threads, or show a new thread if it was opened directly. */
+export function closeScreen() {
+  if (router.canGoBack()) router.back()
+  else showThread(null)
+}

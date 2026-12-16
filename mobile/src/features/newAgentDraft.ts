@@ -1,19 +1,27 @@
-import { createContext, useContext } from "react"
+import type {
+  AgentVisibility,
+  ModelChoice,
+  ModelChoices,
+} from "@/core/agentService"
+import { APIError } from "@/core/apiClient"
+import type { AgentStore } from "@/state/agentStore"
+import { useAgentStore } from "@/state/appModel"
+import { Observable, useObserve } from "@/state/observable"
 
-import type { AgentVisibility } from "../core/agentService"
-import { APIError } from "../core/apiClient"
-import type { AgentStore } from "../state/agentStore"
-import { Observable, useObserve } from "../state/observable"
-
-/** What the New Agent sheet is putting together, shared by its prompt and repository screens. */
+/**
+ * What a new thread starts with, besides its prompt: shared by the new thread
+ * page and its repository picker.
+ */
 export class NewAgentDraft extends Observable {
-  prompt = ""
   repo: string | null = null
   visibility: AgentVisibility = "private"
+  /**
+   * The model the person picked in the menu: null for Auto. Undefined until
+   * they pick, which runs the person's default model, as the dashboard does.
+   */
+  pickedModel: string | null | undefined = undefined
   repositories: string[] | null = null
   repositoriesError: string | null = null
-  isStarting = false
-  error: string | null = null
   /** Set once the person picks a visibility, so the saved default arriving later leaves it alone. */
   private visibilityChosen = false
 
@@ -25,6 +33,7 @@ export class NewAgentDraft extends Observable {
 
   private async load() {
     const preferred = this.store.service.defaultVisibility()
+    this.store.loadModelChoices()
     try {
       const list = await this.store.service.repositories()
       this.repositories = list
@@ -38,39 +47,62 @@ export class NewAgentDraft extends Observable {
     this.changed()
   }
 
-  set(patch: Partial<Pick<NewAgentDraft, "prompt" | "repo" | "visibility">>) {
+  set(patch: Partial<Pick<NewAgentDraft, "repo" | "visibility">>) {
     Object.assign(this, patch)
     if (patch.visibility !== undefined) this.visibilityChosen = true
     this.changed()
   }
 
-  get canStart(): boolean {
-    return !this.isStarting && this.prompt.trim().length > 0
+  /** What the model menu offers, when the workspace lets people pick. */
+  get modelChoices(): ModelChoices | null {
+    const choices = this.store.modelChoices
+    return choices?.enabled ? choices : null
   }
 
-  /** Start the agent; resolves with its id, or null when it failed. */
-  async start(): Promise<string | null> {
-    const text = this.prompt.trim()
-    if (!text) return null
-    this.isStarting = true
-    this.error = null
+  /** The model the menu shows as chosen: null for Auto. */
+  get selectedModel(): string | null {
+    if (this.pickedModel !== undefined) return this.pickedModel
+    return this.modelChoices?.preferred ?? null
+  }
+
+  pickModel(id: string | null) {
+    this.pickedModel = id
     this.changed()
-    try {
-      return await this.store.startAgent(text, this.repo, this.visibility)
-    } catch (error) {
-      this.error = APIError.describe(error)
-      return null
-    } finally {
-      this.isStarting = false
-      this.changed()
-    }
+  }
+
+  get model(): ModelChoice {
+    const choices = this.modelChoices
+    if (!choices) return { kind: "auto" }
+    if (this.pickedModel === undefined) return { kind: "personal" }
+    const model = choices.models.find(
+      (candidate) => candidate.id === this.pickedModel
+    )
+    return model ? { kind: "model", model } : { kind: "auto" }
+  }
+
+  /** Start the agent with `prompt`; returns its thread id at once. */
+  start(prompt: string): string {
+    return this.store.startAgent(
+      prompt.trim(),
+      this.repo,
+      this.visibility,
+      this.model
+    )
   }
 }
 
-export const NewAgentDraftContext = createContext<NewAgentDraft | null>(null)
+const drafts = new WeakMap<AgentStore, NewAgentDraft>()
+
+/** The signed-in person's new thread choices, kept for the next one, as the dashboard keeps them. */
+export function newAgentDraft(store: AgentStore): NewAgentDraft {
+  let draft = drafts.get(store)
+  if (!draft) {
+    draft = new NewAgentDraft(store)
+    drafts.set(store, draft)
+  }
+  return draft
+}
 
 export function useNewAgentDraft(): NewAgentDraft {
-  const draft = useContext(NewAgentDraftContext)
-  if (!draft) throw new Error("useNewAgentDraft outside the New Agent sheet")
-  return useObserve(draft)
+  return useObserve(newAgentDraft(useAgentStore()))
 }

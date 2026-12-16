@@ -226,6 +226,35 @@ export class APIClient {
     return text ? JSON.parse(text) : null
   }
 
+  /**
+   * An image the API serves behind the session, as a data URL, so the image
+   * view shows it without being handed the session itself.
+   */
+  async imageDataURL(path: string): Promise<string> {
+    let response: Response
+    try {
+      response = await fetch(this.url(path), {
+        headers: this.headers("image/*", false),
+        credentials: "omit",
+      })
+    } catch (error) {
+      throw new APIError(0, String((error as Error).message ?? error))
+    }
+    if (!response.ok)
+      throw APIError.fromResponse(await response.text(), response.status)
+    const blob = await response.blob()
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () =>
+        typeof reader.result === "string"
+          ? resolve(reader.result)
+          : reject(new Error("The image could not be read."))
+      reader.onerror = () =>
+        reject(reader.error ?? new Error("The image could not be read."))
+      reader.readAsDataURL(blob)
+    })
+  }
+
   /** Send a request and return its body text; throws `APIError` on a non-2xx answer. */
   async send(
     method: string,

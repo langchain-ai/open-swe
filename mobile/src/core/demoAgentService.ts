@@ -1,7 +1,14 @@
 import * as Crypto from "expo-crypto"
 
-import type { AgentService, AgentVisibility } from "./agentService"
+import type {
+  AgentService,
+  AgentVisibility,
+  FixUpResult,
+  ModelChoices,
+  AgentStart,
+} from "./agentService"
 import { APIError } from "./apiClient"
+import type { Conversation, ReviewDetail } from "./review"
 import {
   fileName,
   isEmptyDiff,
@@ -16,6 +23,7 @@ import {
   type PullRequestSummary,
 } from "./models"
 import { toolActivity, type TranscriptItem } from "./transcript"
+import type { SpendLimit } from "./usage"
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -45,8 +53,10 @@ export class DemoAgentService implements AgentService {
       .map((thread) => ({ ...thread }))
   }
 
-  async pinnedThreadIDs(): Promise<Set<string>> {
-    return new Set(this.pinned)
+  async pinnedThreads(): Promise<AgentThread[]> {
+    return this.stored
+      .filter((thread) => this.pinned.has(thread.id))
+      .map((thread) => ({ ...thread }))
   }
 
   async thread(id: string): Promise<AgentThread> {
@@ -86,6 +96,33 @@ export class DemoAgentService implements AgentService {
       : null
   }
 
+  async review(): Promise<ReviewDetail> {
+    return {
+      steps: [],
+      walkthroughRunning: false,
+      walkthroughError: null,
+      mirroredThreadIDs: new Set(),
+      author: null,
+      body: "",
+    }
+  }
+
+  async conversation(): Promise<Conversation> {
+    return { items: [], threads: [] }
+  }
+
+  async postComment(): Promise<void> {
+    throw new APIError(400, "The demo workspace can't comment on GitHub.")
+  }
+
+  async submitReview(): Promise<void> {
+    throw new APIError(400, "The demo workspace can't review on GitHub.")
+  }
+
+  async fixUp(): Promise<FixUpResult> {
+    throw new APIError(400, "The demo workspace can't fix up pull requests.")
+  }
+
   async repositories(): Promise<string[]> {
     return ["acme/api-gateway", "acme/billing-service", "acme/web"]
   }
@@ -94,9 +131,40 @@ export class DemoAgentService implements AgentService {
     return "private"
   }
 
-  async startAgent(prompt: string, repo: string | null): Promise<string> {
-    await sleep(400)
-    const id = `demo-${Crypto.randomUUID().slice(0, 8).toLowerCase()}`
+  async modelChoices(): Promise<ModelChoices> {
+    return {
+      enabled: true,
+      models: [
+        {
+          id: "anthropic:claude-opus",
+          label: "Claude Opus",
+          defaultEffort: "high",
+        },
+        {
+          id: "anthropic:claude-sonnet",
+          label: "Claude Sonnet",
+          defaultEffort: "medium",
+        },
+        { id: "openai:gpt", label: "GPT", defaultEffort: "medium" },
+      ],
+      preferred: null,
+    }
+  }
+
+  async spendLimits(): Promise<SpendLimit[]> {
+    const resetsAt = new Date()
+    resetsAt.setMonth(resetsAt.getMonth() + 1, 1)
+    return [{ name: "Robin", window: "monthly", used: 12.4, cap: 50, resetsAt }]
+  }
+
+  async startAgent({
+    threadID: id,
+    messageID,
+    prompt,
+    repo,
+  }: AgentStart): Promise<void> {
+    // Recorded before the pause, as a real start is listed before its run
+    // answers: the thread page opens on it at once.
     const title = prompt.split("\n")[0].slice(0, 80) || "New agent"
     this.startedIDs.add(id)
     this.stored.unshift(
@@ -111,10 +179,14 @@ export class DemoAgentService implements AgentService {
       })
     )
     this.extraMessages.set(id, [
-      { id: Crypto.randomUUID(), kind: "user", text: prompt },
+      { id: messageID, kind: "user", text: prompt },
       { id: Crypto.randomUUID(), kind: "assistant", text: DEMO_REPLY_START },
     ])
-    return id
+    await sleep(400)
+  }
+
+  async image(): Promise<string> {
+    throw new Error("The demo workspace has no stored images.")
   }
 
   async signOut(): Promise<void> {}
@@ -129,15 +201,26 @@ export class DemoAgentService implements AgentService {
     else this.pinned.delete(id)
   }
 
+  async cancel(id: string): Promise<AgentThread> {
+    const thread = this.stored.find((candidate) => candidate.id === id)
+    if (!thread) throw new APIError(404, "thread not found")
+    thread.status = "interrupted"
+    return thread
+  }
+
   async setResolved(id: string, resolved: boolean): Promise<void> {
     const thread = this.stored.find((candidate) => candidate.id === id)
     if (thread) thread.resolved = resolved
   }
 
-  async sendMessage(id: string, text: string): Promise<void> {
+  async sendMessage(
+    id: string,
+    messageID: string,
+    text: string
+  ): Promise<void> {
     await sleep(300)
     const items = this.extraMessages.get(id) ?? []
-    items.push({ id: Crypto.randomUUID(), kind: "user", text })
+    items.push({ id: messageID, kind: "user", text })
     items.push({
       id: Crypto.randomUUID(),
       kind: "assistant",
