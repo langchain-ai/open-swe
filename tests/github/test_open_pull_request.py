@@ -147,6 +147,81 @@ def _open(base: str = "main") -> dict[str, Any]:
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("origin", "advisory_thread", "expected_token"),
+    [
+        ("automation", True, "app-token"),
+        ("dashboard", True, "operator-token"),
+        ("automation", False, "operator-token"),
+    ],
+)
+async def test_pr_authorship_for_advisory_runs_and_followups(
+    monkeypatch: pytest.MonkeyPatch, origin: str, advisory_thread: bool, expected_token: str
+) -> None:
+    from uuid import uuid4
+
+    from openswe.merge_queue.advisory import AdvisoryCaseRef, AdvisoryTriage
+
+    wake = AdvisoryCaseRef(routing_id=uuid4(), run_id=49703432477, run_attempt=1)
+    _set_config(
+        monkeypatch,
+        {
+            "thread_id": wake.thread_id,
+            "source": "dashboard",
+            "origin": origin,
+            "started_by_id": wake.key,
+            "github_login": "operator",
+        },
+        metadata={
+            "visibility": "private",
+            "owner_login": "operator",
+            "merge_queue_advisory": advisory_thread,
+        },
+    )
+    case = AdvisoryTriage(MagicMock(), wake, MagicMock(), None)
+    load = AsyncMock(return_value=case)
+    monkeypatch.setattr(AdvisoryTriage, "load", load)
+    monkeypatch.setattr(
+        "openswe.dashboard.profiles.get_valid_access_token",
+        AsyncMock(return_value="operator-token"),
+    )
+
+    async def installation_token(*, repositories: list[str]) -> str:
+        assert repositories == ["langchainplus"]
+        return "app-token"
+
+    monkeypatch.setattr(opr, "get_github_app_installation_token", installation_token)
+    monkeypatch.setattr(opr, "_record_pr_telemetry", AsyncMock())
+    monkeypatch.setattr(opr, "get_plan_content", AsyncMock(return_value=None))
+    url = "https://github.com/langchain-ai/langchainplus/pull/123"
+    client = _FakeClient(post=_FakeResponse(201, {"number": 123, "html_url": url}))
+    _install_client(monkeypatch, client)
+    request = {
+        "owner": "langchain-ai",
+        "repo": "langchainplus",
+        "head": wake.fix_branch(),
+        "base": "main",
+        "title": "fix: test teardown",
+        "body": "Fix test teardown on main.",
+        "draft": True,
+    }
+    if expected_token == "app-token":
+        for mismatch in ({"repo": "open-swe"}, {"base": "staging"}, {"head": wake.fix_branch(42)}):
+            with pytest.raises(PermissionError, match="outside this advisory run"):
+                await opr._open_pull_request(**(request | mismatch))
+        load.return_value = None
+        with pytest.raises(PermissionError, match="Could not verify the failed advisory"):
+            await opr._open_pull_request(**request)
+        assert not client.post_calls
+        load.return_value = case
+
+    result = await opr._open_pull_request(**request)
+    assert result["success"] and result["url"] == url
+    assert len(client.post_calls) == 1
+    assert client.post_calls[0]["headers"]["Authorization"] == f"Bearer {expected_token}"
+
+
 @pytest.mark.parametrize(
     "installation_access", ["allowed", "other_account", "unavailable", "no_token"]
 )

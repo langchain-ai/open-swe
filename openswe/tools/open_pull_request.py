@@ -27,6 +27,7 @@ from openswe.github.comments import derive_pr_state
 from openswe.github.http import GitHubClient
 from openswe.github.pull_requests import AGENT_OPENED_LINK_SOURCE, PullRequest, ThreadLink
 from openswe.github.token import GitHubUserAuthRequired
+from openswe.merge_queue.advisory import AdvisoryTriage
 from openswe.prompts import prompt
 from openswe.run_auth import PRRequesterRequired
 from openswe.run_config import RunConfig
@@ -1060,7 +1061,8 @@ async def _open_pull_request(
     retitle_thread: bool = True,
     state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    handoff = RunConfig.from_runtime().slack_pr_handoff
+    cfg = RunConfig.from_runtime()
+    handoff = cfg.slack_pr_handoff
     if handoff is not None and not handoff.allows(owner=owner, repo=repo, head=head, base=base):
         return _failure_payload(
             code="pr_handoff_target_mismatch",
@@ -1080,7 +1082,12 @@ async def _open_pull_request(
         )
     ask_channel = await GitHubCredentialScope.is_public_listening_channel()
     try:
-        token, kind = await _resolve_pr_author_token()
+        if (case := await AdvisoryTriage.for_fix_pr(cfg)) is not None:
+            case.require_fix_pr_target(f"{owner}/{repo}", head, base)
+            token = await get_github_app_installation_token(repositories=[repo])
+            kind = "bot"
+        else:
+            token, kind = await _resolve_pr_author_token()
     except PRRequesterRequired:
         if not await PrHandoff.offer(owner=owner, repo=repo, head=head, base=base):
             raise

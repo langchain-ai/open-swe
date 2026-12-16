@@ -72,6 +72,9 @@ class AdvisoryCaseRef(BaseModel):
     def run_url(self) -> str:
         return f"https://github.com/{REPOSITORY}/actions/runs/{self.run_id}/attempts/{self.run_attempt}"
 
+    def fix_branch(self, culprit_number: int | None = None) -> str:
+        return f"robin/advisory-{self.run_id}-{culprit_number or 'main'}"
+
     @staticmethod
     def matches(run: ValidationRun, actor_id: int) -> bool:
         return (
@@ -267,13 +270,29 @@ class AdvisoryTriage:
             return None
         return cls(recovery, wake, workflow, await wake.work(recovery, workflow))
 
+    @staticmethod
+    def is_advisory_automation(cfg: RunConfig) -> bool:
+        return (
+            cfg.origin == RunOrigin.AUTOMATION
+            and cfg.slack_thread is None
+            and (cfg.started_by_id or "").startswith(f"{JOB}:")
+        )
+
+    @classmethod
+    async def for_fix_pr(cls, cfg: RunConfig) -> Self | None:
+        if not cls.is_advisory_automation(cfg) or not cfg.thread_id:
+            return None
+        thread = await THREADS.get(cfg.thread_id)
+        if thread is None or thread.metadata.get("merge_queue_advisory") is not True:
+            return None
+        return await cls.current()
+
     @classmethod
     async def current(cls) -> Self:
         cfg = RunConfig.from_runtime()
-        kind, _, key = (cfg.started_by_id or "").partition(":")
-        if kind != JOB or cfg.origin != RunOrigin.AUTOMATION or cfg.slack_thread is not None:
+        if not cls.is_advisory_automation(cfg):
             raise PermissionError("Advisory triage requires its system-bound run")
-        routing, run_id, attempt, *_ = key.split(":")
+        _, routing, run_id, attempt, *_ = (cfg.started_by_id or "").split(":")
         wake = AdvisoryCaseRef(
             routing_id=UUID(routing), run_id=int(run_id), run_attempt=int(attempt)
         )
@@ -283,6 +302,15 @@ class AdvisoryTriage:
         if case is None:
             raise PermissionError("Could not verify the failed advisory workflow attempt")
         return case
+
+    def require_fix_pr_target(self, repository: str, head: str, base: str) -> None:
+        members = self.work.members if self.work is not None else ()
+        branches = {
+            self.wake.fix_branch(),
+            *(self.wake.fix_branch(member.number) for member in members),
+        }
+        if repository != REPOSITORY or base != "main" or head not in branches:
+            raise PermissionError("PR target is outside this advisory run's fix branches")
 
     def alert_text(self, cause: str, next_step: str) -> str:
         return (
@@ -382,9 +410,10 @@ class AdvisoryTriage:
     ) -> dict[str, JsonValue]:
         settings = self.recovery.config.recovery
         assert settings is not None
-        if self.work is None:
-            raise PermissionError("Author notification requires verified batch evidence")
-        member = next((row for row in self.work.members if row.number == culprit_number), None)
+        if culprit_number is not None and self.work is None:
+            raise PermissionError("Culprit notification requires verified batch evidence")
+        members = self.work.members if self.work is not None else ()
+        member = next((row for row in members if row.number == culprit_number), None)
         if culprit_number is not None and (member is None or culprit_number == fix_number):
             raise ValueError("Notification must identify a culprit from the tested batch")
         thread = await THREADS.get(self.wake.thread_id)
@@ -405,7 +434,7 @@ class AdvisoryTriage:
                 fix.get("state") != "open"
                 or (fix.get("base") or {}).get("ref") != "main"
                 or (head.get("repo") or {}).get("full_name") != REPOSITORY
-                or head.get("ref") != f"robin/advisory-{self.wake.run_id}-{target}"
+                or head.get("ref") != self.wake.fix_branch(culprit_number)
             ):
                 raise ValueError("Could not verify the open advisory fix PR")
             if member is None:
@@ -413,7 +442,7 @@ class AdvisoryTriage:
                     repo, await fix_pr.files(), fix.get("changed_files")
                 )
                 context = (
-                    "found a pre-existing issue on main. You most recently edited an affected file."
+                    "opened a fix for an issue on main. You most recently edited an affected file."
                 )
             else:
                 culprit = await repo.pull_request(member.number).pull()

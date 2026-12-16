@@ -337,6 +337,7 @@ class TestRecoveryDelivery:
         )
         monkeypatch.setattr(advisory.SlackChannel, "has_member", AsyncMock(return_value=True))
         if culprit is None:
+            case.work = None
             with pytest.raises(ValueError, match="No verified latest editor"):
                 await case.notify(None, 43, "Fix")
             assert slack.posts == 2
@@ -348,7 +349,7 @@ class TestRecoveryDelivery:
         assert (reply["thread_ts"], reply["ts"]) == (root["ts"], receipt["message_ts"])
         text = str(reply["text"])
         if culprit is None:
-            assert "<@UEDITOR>" in text and "pre-existing issue" in text
+            assert "<@UEDITOR>" in text and "most recently edited" in text
             assert "found a regression from" not in text
             repo.commits.assert_any_await(path="affected.py", ref="b" * 40, limit=1)
             assert repo.commits.await_count == 6
