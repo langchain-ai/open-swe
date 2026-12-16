@@ -242,6 +242,19 @@ ENV.var(
     "overridden organization skills repository as read-only outside production.",
 )
 ENV.var(
+    "ROBIN_MEMORY_HUB_REPO",
+    "Context Hub repository of the deployment at MDA_RUNTIME_URL, which keeps Robin's shared "
+    "memory under memories/agent/ (the deployment's name, such as open-swe-mda-prod), in "
+    "MDA_WORKSPACE_ID, read and written with MDA_RUNTIME_API_KEY. Unset: memory maintenance "
+    "does nothing.",
+)
+ENV.var(
+    "ROBIN_MEMORY_MAINTENANCE",
+    "What the daily memory maintenance job does with Robin's shared /memories/agent/AGENTS.md "
+    "in ROBIN_MEMORY_HUB_REPO: `off` (the default) nothing, `propose` logs the cleanup it "
+    "would save, `edit` saves it.",
+)
+ENV.var(
     "MDA_DEPLOYMENT_ID",
     "LangSmith deployment id of the deployment at MDA_RUNTIME_URL (its "
     "LANGSMITH_HOST_PROJECT_ID, shown as Deployment ID in the Deploy MDA workflow summary). "

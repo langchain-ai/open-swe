@@ -12,7 +12,7 @@ from uuid import UUID
 
 from pydantic import JsonValue
 
-from openswe import event_claims
+from openswe import event_claims, memory_maintenance
 from openswe.agent_api.report_receipts import PURGE_JOB as REPORT_RECEIPT_PURGE
 from openswe.agent_api.report_receipts import PURGE_SCHEDULE as REPORT_RECEIPT_SCHEDULE
 from openswe.agent_api.report_receipts import purge_report_receipts
@@ -364,6 +364,9 @@ async def _slack_channel_directory(_job: Job) -> None:
     await sync_directory()
 
 
+WORKER.register(memory_maintenance.JOB)(memory_maintenance.run)
+
+
 @WORKER.register(REPORT_RECEIPT_PURGE)
 async def _report_receipt_purge(_job: Job) -> None:
     logger.info("Report receipts purged", extra={"purged": await purge_report_receipts()})
@@ -423,6 +426,9 @@ async def start_jobs() -> None:
         import_agent_server_threads,
         start_queue,
         lambda: queue.schedule(PreviewReady.RECOVER, cron="17 * * * *", key=PreviewReady.RECOVER),
+        lambda: queue.schedule(
+            memory_maintenance.JOB, cron=memory_maintenance.SCHEDULE, key=memory_maintenance.JOB
+        ),
         ensure_directory_sync,
         lambda: queue.schedule(
             THREAD_STATUS_RECONCILE, cron=RECONCILE_SCHEDULE, key=THREAD_STATUS_RECONCILE
