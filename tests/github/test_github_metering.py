@@ -346,7 +346,9 @@ async def test_stopping_mid_flush_still_posts_every_total(monkeypatch: pytest.Mo
     monkeypatch.setenv("LANGSMITH_API_KEY", "key")
     started, posted = asyncio.Event(), {}
 
-    async def post(run_id: str, _key: str, *, score: int, identity: str) -> bool:
+    async def post(
+        run_id: str, _key: str, *, score: int, identity: str, thread_id: str | None = None
+    ) -> bool:
         if not posted and not started.is_set():
             started.set()
             await asyncio.Event().wait()  # cancelled by ``stop``
