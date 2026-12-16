@@ -621,11 +621,13 @@ async def test_a_message_answered_with_someone_elses_run_never_gets_its_token(
         pytest.param({"__event_streaming_v2": True}, [], id="v3 run, whole"),
     ],
 )
+@pytest.mark.parametrize("on_sandbox", [False, True], ids=["agent server", "poorwill"])
 async def test_a_page_opening_a_thread_joins_its_running_run_as_the_page_would(
     mda: Mda,
     dashboard: Dashboard,
     configurable: dict[str, JsonValue],
     namespaces: list[tuple[str, str]],
+    on_sandbox: bool,
 ) -> None:
     await _thread(SHARED, status="busy")
     kwargs = {
@@ -633,11 +635,24 @@ async def test_a_page_opening_a_thread_joins_its_running_run_as_the_page_would(
         "subgraphs": True,
         "config": {"configurable": {**configurable, "__run_token": "ada-run-token"}},
     }
-    mda.answers[("GET", f"/threads/{THREAD}/runs")] = lambda _: httpx2.Response(
-        200, json=[{"run_id": RUN, "kwargs": kwargs}]
+    flags = {"stream_lifecycle": True, "stream_namespaces": True}
+    mda.answers[("GET", "/info")] = lambda _: httpx2.Response(
+        200, json={"flags": flags, **({"host": {"kind": "sandbox"}} if on_sandbox else {})}
     )
-    mda.answers[("GET", f"/threads/{THREAD}/state")] = lambda _: httpx2.Response(
-        200, json={"checkpoint": {"thread_id": THREAD, "checkpoint_id": "c-9"}}
+    # poorwill names its one checkpoint after the thread's newest run, here one queued
+    # behind the running one; an Agent Server's state read names its head.
+    mda.answers[("GET", f"/threads/{THREAD}/runs")] = lambda request: httpx2.Response(
+        200,
+        json=[{"run_id": RUN, "kwargs": kwargs}]
+        if request.url.params.get("status") == "running"
+        else [{"run_id": "c-9"}],
+    )
+    mda.answers[("GET", f"/threads/{THREAD}/state")] = lambda request: (
+        httpx2.Response(422, json={"detail": "select is not supported."})
+        if on_sandbox
+        else httpx2.Response(
+            200, json={"checkpoint": {"thread_id": THREAD, "checkpoint_id": "c-9"}}
+        )
     )
     dashboard.login = "bob"
 
@@ -645,20 +660,23 @@ async def test_a_page_opening_a_thread_joins_its_running_run_as_the_page_would(
         "GET", f"/threads/{THREAD}/runs/running/stream", headers={"last-event-id": "-1"}
     )
 
+    # The same join, from the same head, as the page asks for once its state read answers.
     assert response.status_code == 200
     query = [("cancel_on_disconnect", "0"), *namespaces, ("checkpoint_id", "c-9")]
     assert response.headers["x-robin-join"] == (
         f"/threads/{THREAD}/runs/{RUN}/stream?{httpx2.QueryParams(query)}"
     )
-    [(_, lookup)] = mda.sent("GET", f"/threads/{THREAD}/runs")
-    assert list(lookup.url.params.multi_items()) == [
-        ("status", "running"),
-        ("limit", "1"),
-        ("select", "run_id"),
-        ("select", "kwargs"),
+    lookups = [
+        list(request.url.params.multi_items())
+        for _, request in mda.sent("GET", f"/threads/{THREAD}/runs")
     ]
-    [(_, head)] = mda.sent("GET", f"/threads/{THREAD}/state")
-    assert head.url.params.get_list("select") == ["checkpoint"]
+    running = [("status", "running"), ("limit", "1"), ("select", "run_id"), ("select", "kwargs")]
+    newest = [("limit", "1"), ("select", "run_id")]
+    assert lookups == ([running, newest] if on_sandbox else [running])
+    heads = [request for _, request in mda.sent("GET", f"/threads/{THREAD}/state")]
+    assert [head.url.params.get_list("select") for head in heads] == (
+        [] if on_sandbox else [["checkpoint"]]
+    )
     [(pool, joined)] = mda.sent("GET", f"/threads/{THREAD}/runs/{RUN}/stream")
     assert pool == "stream_http"
     assert joined.headers["last-event-id"] == "-1"

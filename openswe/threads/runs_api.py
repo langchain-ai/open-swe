@@ -66,6 +66,8 @@ _RUNNING_RUN: Final = (
     ("select", "run_id"),
     ("select", "kwargs"),
 )
+# A sandbox deployment (poorwill) names its one checkpoint after the thread's newest run.
+_NEWEST_RUN: Final = (("limit", "1"), ("select", "run_id"))
 _runs: Final = TypeAdapter(list[dict[str, JsonValue]])
 
 
@@ -211,6 +213,25 @@ class _Head(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     checkpoint: _HeadCheckpoint | None = None
+
+
+class _NewestRun(BaseModel):
+    """A thread's newest run, whose id names a sandbox deployment's head checkpoint."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    run_id: str
+
+
+def _head_checkpoint_id(head: bytes, *, on_sandbox: bool) -> str | None:
+    """The thread's head checkpoint, as the thread page's state read names it, from
+    ``head``: a sandbox deployment's newest-run lookup, or an Agent Server's
+    ``select=checkpoint`` state read. ``None`` for a thread with no runs."""
+    if on_sandbox:
+        newest = _runs.validate_json(head)
+        return _NewestRun.model_validate(newest[0]).run_id if newest else None
+    checkpoint = _Head.model_validate_json(head).checkpoint
+    return checkpoint.checkpoint_id if checkpoint else None
 
 
 class _ServerInfo(BaseModel):
@@ -598,12 +619,18 @@ class ThreadOnRuntime:
         if self.thread.runtime != "mda":
             return Response(status_code=204)
         thread_path = f"/threads/{self.thread.thread_id}"
+        runtime = RUNTIMES.mda_runtime_for(self.thread.metadata)
         async with self._client(held=False) as client:
             try:
+                # A sandbox deployment refuses `select` on a state read, and its head is
+                # named after the thread's newest run, which a run lookup reads as fast.
+                on_sandbox = await runtime.on_sandbox()
                 running, head, (info_status, info, _) = await asyncio.gather(
                     client.get(f"{thread_path}/runs", params=_RUNNING_RUN),
-                    client.get(f"{thread_path}/state", params=[("select", "checkpoint")]),
-                    RUNTIMES.mda_runtime_for(self.thread.metadata).info(),
+                    client.get(f"{thread_path}/runs", params=_NEWEST_RUN)
+                    if on_sandbox
+                    else client.get(f"{thread_path}/state", params=[("select", "checkpoint")]),
+                    runtime.info(),
                 )
             except httpx2.TransportError as exc:
                 raise HTTPException(502, _UNREACHABLE) from exc
@@ -614,7 +641,7 @@ class ThreadOnRuntime:
                 _RunningRun.model_validate(MdaRun.client_view(run))
                 for run in _runs.validate_json(running.content)
             ]
-            checkpoint = _Head.model_validate_json(head.content).checkpoint
+            checkpoint_id = _head_checkpoint_id(head.content, on_sandbox=on_sandbox)
             server = _ServerInfo.model_validate_json(info) if info_status == 200 else _ServerInfo()
         except ValidationError:
             # Without the error: it quotes the run's kwargs, whose context holds the run token.
@@ -626,7 +653,7 @@ class ThreadOnRuntime:
         if not runs:
             return Response(status_code=204)
         path = f"{thread_path}/runs/{runs[0].run_id}/stream"
-        query = runs[0].join_query(server, checkpoint.checkpoint_id if checkpoint else None)
+        query = runs[0].join_query(server, checkpoint_id)
         joined = await self.stream(
             path, query=query, last_event_id=request.headers.get("last-event-id")
         )
