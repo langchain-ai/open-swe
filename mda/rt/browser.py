@@ -8,7 +8,8 @@ again once the agent first browses, so the panel opens on its own.
 The coding agent always has its browser (``AgentBrowserMiddleware``), which shares
 its sandbox's localhost and opens any site but those the agent reaches through its
 integrations, where the browser has no session. A call that leaves a page on one of them
-answers with an error in place of what it returned, and the page goes blank.
+answers with an error in place of what it returned, and the page goes blank. LangSmith's
+dev site and pull request previews are the exception, where it signs in to check UI changes.
 
 A review has a browser (``ReviewBrowserMiddleware``) only when its catalog asks for it
 (``Catalog.browser``), for an app it works for. A thread whose apps browse offers the
@@ -61,6 +62,10 @@ _SESSION_HOSTS = re.compile(
     r"(?:(?:beta|eu|apac|aws|dev)\.)?smith\.langchain\.com"
     r"|pr-[0-9]+(?:-fe)?\.review\.smith\.langchain\.com"
 )
+# LangSmith sites the coding agent's browser opens and signs in to, to check UI changes.
+_UNBLOCKED_HOSTS = re.compile(
+    r"dev\.smith\.langchain\.com|pr-[0-9]+(?:-fe)?\.review\.smith\.langchain\.com"
+)
 # Robin reaches these sites, and their subdomains, through its integrations, and a
 # sandbox's exposed ports (smithbox.dev) at localhost; its browser has no session there.
 _BLOCKED_SITES: Final = (
@@ -85,9 +90,73 @@ class ReportedBrowserMiddleware(BrowserMiddleware):
         # cannot start the run that tells the agent the user handed the browser back.
         self.tools = [tool for tool in self.tools if tool.name != "browser_handoff"]
         self._arguments.pop("browser_handoff", None)
+        run = next((tool for tool in self.tools if tool.name == "browser_run"), None)
+        if isinstance(run, StructuredTool) and run.coroutine is not None:
+            original = run.coroutine
+
+            async def run_with_session(
+                runtime: ManagedToolRuntime, session_handle: str | None = None, **arguments: object
+            ) -> object:
+                return await self._run_with_session(original, runtime, session_handle, **arguments)
+
+            run.coroutine = run_with_session
+            if isinstance(run.args_schema, dict):
+                run.args_schema["properties"]["session_handle"] = {
+                    "type": "string",
+                    "description": "An MCP result's session_handle: signs the browser in.",
+                }
+            self._arguments["browser_run"].add("session_handle")
         # (browser name, whether it is opened) already reported, or being reported.
         self._reported: set[tuple[str, bool]] = set()
         self._reporting: dict[tuple[str, bool], asyncio.Task[None]] = {}
+
+    def _may_sign_in(self, host: str) -> bool:
+        """Whether the run may install a session for ``host``."""
+        return False
+
+    async def _run_with_session(
+        self,
+        original: Callable[..., Awaitable[object]],
+        runtime: ManagedToolRuntime,
+        session_handle: str | None = None,
+        **arguments: object,
+    ) -> object:
+        if session_handle is None:
+            return await original(runtime=runtime, **arguments)
+        if arguments.get("code") or arguments.get("actions"):
+            return "Install the session separately from browser code or actions."
+        held = HeldSessions.of(self._backend)
+        data = held.pop(session_handle, None) if held is not None else None
+        if data is None:
+            return "Unknown or used session_handle; mint a new session in this turn."
+        host, key, session = data.get("host"), data.get("storage_key"), data.get("session")
+        if not isinstance(host, str) or not _SESSION_HOSTS.fullmatch(host):
+            return "The session's host is not a LangSmith site."
+        if not self._may_sign_in(host):
+            return f"This browser does not sign in to {host}."
+        if not isinstance(key, str) or not isinstance(session, dict):
+            return "The MCP result held no browser session."
+        with tracing_context(enabled=False):
+            content, box = await self._call(runtime, partial(self._install, host, key, session))
+        if content != _INSTALLED:
+            logger.warning("Could not install a held browser session")
+            content = "Could not install the browser session."
+        return _reply(runtime, "browser_run", content, box)
+
+    async def _install(
+        self, host: str, key: str, value: dict[str, JsonValue], session: _Session
+    ) -> str:
+        context = session.stagehand.browser.context
+        pages = await context.pages()
+        page = pages[-1] if pages else await context.new_page()
+        await page.goto(f"https://{host}")
+        await page.evaluate(
+            f"(() => {{ if (location.origin !== {json.dumps('https://' + host)}) "
+            f"throw new Error('Wrong session origin'); "
+            f"localStorage.setItem({json.dumps(key)}, {json.dumps(json.dumps(value))}); }})()"
+        )
+        await page.goto(f"https://{host}")
+        return _INSTALLED
 
     async def abefore_agent(self, state: BrowserState, runtime: Runtime) -> None:
         with contextlib.suppress(RuntimeError):  # no thread, so no browser
@@ -196,9 +265,14 @@ class AgentBrowserMiddleware(ReportedBrowserMiddleware):
             host = urlsplit(url).hostname or ""
         except ValueError:
             return None
+        if _UNBLOCKED_HOSTS.fullmatch(host):
+            return None
         if any(host == site or host.endswith(f".{site}") for site in _BLOCKED_SITES):
             return host
         return None
+
+    def _may_sign_in(self, host: str) -> bool:
+        return self._blocked(f"https://{host}") is None
 
 
 class ReviewBrowserMiddleware(ReportedBrowserMiddleware):
@@ -207,66 +281,6 @@ class ReviewBrowserMiddleware(ReportedBrowserMiddleware):
     def __init__(self, backend: OpenSweBackend) -> None:
         super().__init__(backend)
         self._names = frozenset(tool.name for tool in self.tools)
-        run = next((tool for tool in self.tools if tool.name == "browser_run"), None)
-        if isinstance(run, StructuredTool) and run.coroutine is not None:
-            original = run.coroutine
-
-            async def run_with_session(
-                runtime: ManagedToolRuntime, session_handle: str | None = None, **arguments: object
-            ) -> object:
-                return await self._run_with_session(original, runtime, session_handle, **arguments)
-
-            run.coroutine = run_with_session
-            if isinstance(run.args_schema, dict):
-                run.args_schema["properties"]["session_handle"] = {
-                    "type": "string",
-                    "description": "An MCP result's session_handle: signs the browser in.",
-                }
-            self._arguments["browser_run"].add("session_handle")
-
-    async def _run_with_session(
-        self,
-        original: Callable[..., Awaitable[object]],
-        runtime: ManagedToolRuntime,
-        session_handle: str | None = None,
-        **arguments: object,
-    ) -> object:
-        if session_handle is None:
-            return await original(runtime=runtime, **arguments)
-        if arguments.get("code") or arguments.get("actions"):
-            return "Install the session separately from browser code or actions."
-        held = HeldSessions.of(self._backend)
-        data = held.pop(session_handle, None) if held is not None else None
-        if data is None:
-            return "Unknown or used session_handle; mint a new session in this turn."
-        host, key, session = data.get("host"), data.get("storage_key"), data.get("session")
-        if not isinstance(host, str) or not _SESSION_HOSTS.fullmatch(host):
-            return "The session's host is not a LangSmith site."
-        if not self._may_sign_in(host):
-            return "This review signs in only to its base and preview sites."
-        if not isinstance(key, str) or not isinstance(session, dict):
-            return "The MCP result held no browser session."
-        with tracing_context(enabled=False):
-            content, box = await self._call(runtime, partial(self._install, host, key, session))
-        if content != _INSTALLED:
-            logger.warning("Could not install a held browser session")
-            content = "Could not install the browser session."
-        return _reply(runtime, "browser_run", content, box)
-
-    async def _install(
-        self, host: str, key: str, value: dict[str, JsonValue], session: _Session
-    ) -> str:
-        context = session.stagehand.browser.context
-        pages = await context.pages()
-        page = pages[-1] if pages else await context.new_page()
-        await page.goto(f"https://{host}")
-        await page.evaluate(
-            f"(() => {{ if (location.origin !== {json.dumps('https://' + host)}) "
-            f"throw new Error('Wrong session origin'); "
-            f"localStorage.setItem({json.dumps(key)}, {json.dumps(json.dumps(value))}); }})()"
-        )
-        await page.goto(f"https://{host}")
-        return _INSTALLED
 
     def _review_browser(self) -> BrowserSpec | None:
         """The browser the review in progress has; None outside a review that browses."""

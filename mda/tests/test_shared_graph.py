@@ -2906,8 +2906,8 @@ async def test_the_coding_agent_and_a_review_that_asks_browse_but_never_hand_the
     assert not {name for name in offered["reviewer"] if name.startswith("browser_")}
     assert instructed == {"agent": True, "capturing": True, "offering": True, "reviewer": False}
     assert refused == {"offering"}
-    assert "session_handle" in offered["capturing"]["browser_run"].args
-    assert "session_handle" not in offered["agent"]["browser_run"].args
+    for run in ("agent", "capturing"):
+        assert "session_handle" in offered[run]["browser_run"].args
     browsed = mda_browser._browser_name("thread:browsed")
     captured = mda_browser._browser_name("thread:captured")
     assert sorted(browsers) == sorted(
@@ -3039,7 +3039,9 @@ async def test_the_coding_agents_browser_refuses_the_sites_it_reaches_through_it
     [
         ("https://smith.langchain.com/o/1/projects?token=s3cret", "smith.langchain.com"),
         ("https://eu.smith.langchain.com/o/1", "eu.smith.langchain.com"),
-        ("https://pr-123-fe.review.smith.langchain.com/", "pr-123-fe.review.smith.langchain.com"),
+        # The agent signs in to LangSmith's dev site and pull request previews.
+        ("https://dev.smith.langchain.com/o/1", None),
+        ("https://pr-123-fe.review.smith.langchain.com/", None),
         ("https://robin.langchain.dev/agents/thread-1", "robin.langchain.dev"),
         ("https://preview.robin.langchain.dev/", "preview.robin.langchain.dev"),
         ("https://openswe.langchain.dev/agents/1", "openswe.langchain.dev"),
@@ -3073,10 +3075,18 @@ def test_the_coding_agents_browser_blocks_only_the_listed_sites_and_their_subdom
     assert AgentBrowserMiddleware._blocked(url) == blocked
 
 
-async def test_a_review_installs_sign_in_sessions_only_for_its_own_domains(
-    monkeypatch: pytest.MonkeyPatch, backend_calls: BackendCalls, browsers: Browsers
+@pytest.mark.parametrize(
+    ("graph", "browser"),
+    [("reviewer", BrowserSpec(session_domains=["review.smith.langchain.com"])), ("agent", None)],
+)
+async def test_a_browser_installs_sign_in_sessions_only_for_its_own_domains(
+    monkeypatch: pytest.MonkeyPatch,
+    backend_calls: BackendCalls,
+    browsers: Browsers,
+    graph: str,
+    browser: BrowserSpec | None,
 ) -> None:
-    """A preview page can ask a review to sign in elsewhere; its browser refuses the session."""
+    """A page can ask the browser to sign in to production; it refuses the session."""
     from rt.session_handoff import _HELD
 
     answers: list[str] = []
@@ -3106,12 +3116,11 @@ async def test_a_review_installs_sign_in_sessions_only_for_its_own_domains(
     monkeypatch.setattr(GenericFakeChatModel, "_agenerate", generate)
     monkeypatch.setattr(agent, "_DEFAULT_MODEL", _calling())
     monkeypatch.setattr(mda_browser, "_open", no_browser)
-    review_browser = BrowserSpec(session_domains=["review.smith.langchain.com"])
-    catalog = _catalog("lookup", "grant").model_copy(update={"browser": review_browser})
+    catalog = _catalog("lookup", "grant").model_copy(update={"browser": browser})
 
-    await _run(InMemoryStore(), "signed", _context("reviewer", "signing", catalog))
+    await _run(InMemoryStore(), "signed", _context(graph, "signing", catalog))
 
-    assert any("signs in only to its base and preview" in answer for answer in answers)
+    assert "This browser does not sign in to smith.langchain.com." in answers
 
 
 @pytest.mark.parametrize("empty_window", [False, True])

@@ -1,4 +1,4 @@
-The browser does not open LangSmith, Robin or Datadog pages: get those through your integrations.
+The browser does not open LangSmith, Robin or Datadog pages, except LangSmith's dev site and PR previews (`pr-<number>[-fe].review.smith.langchain.com`): sign in there with the LangSmith browser session tool, then `browser_run` with its `session_handle`.
 For links to services such as GitHub, Linear, Slack, or Notion, prefer an authenticated tool when one is available for this run (for GitHub, use `gh`).
 Use the browser for public pages when there is no suitable tool.
 If you land on a sign-in page, check for an available integration before reporting that you cannot read the content.
