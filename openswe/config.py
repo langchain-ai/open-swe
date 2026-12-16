@@ -315,8 +315,10 @@ ENV.var(
 )
 ENV.var(
     "LANGCHAIN_API_KEY",
-    "Legacy SDK alias.",
-    deprecated="Robin reads LANGSMITH_API_KEY; this legacy alias is ignored.",
+    "Legacy SDK alias; LangGraph Platform injects the deployment's own key here, which "
+    "ROBIN_AGENT_AUTH_API_KEY defaults to.",
+    deprecated="Robin reads LANGSMITH_API_KEY for the SDK; only ROBIN_AGENT_AUTH_API_KEY "
+    "falls back to this legacy alias.",
     replaced_by="LANGSMITH_API_KEY",
 )
 ENV.var(
@@ -492,6 +494,24 @@ ENV.var(
     "LMT_TENANT_ID",
     "Optional LangSmith workspace to pin Managed Tools to. Unset uses the workspace each "
     "person chose when connecting LangSmith.",
+)
+ENV.var(
+    "ROBIN_AGENT_ACCESS_TOKENS",
+    "Name people to LangSmith with agent access tokens Agent Auth mints for this "
+    "deployment (ROBIN_AGENT_AUTH_API_KEY) instead of their stored LangSmith login. Needs a "
+    "deployment LangSmith lets act for the members of Robin's workspace. Off by default.",
+)
+ENV.var(
+    "ROBIN_AGENT_AUTH_API_KEY",
+    "This deployment's own LangSmith key, which Agent Auth takes as its proof when minting "
+    "agent access tokens. Defaults to the key LangGraph Platform injects as LANGCHAIN_API_KEY.",
+    aliases=("LANGCHAIN_API_KEY",),
+    secret=True,
+)
+ENV.var(
+    "LANGSMITH_AGENT_ACCESS_TOKEN_GATEWAY_AUDIENCE",
+    "Audience of the agent access tokens Robin sends the LLM Gateway: the gateway endpoint "
+    "Agent Auth issues them for. Defaults to LANGSMITH_GATEWAY_BASE_URL.",
 )
 ENV.var("RUN_COMPLETE_WEBHOOK_SECRET", "Token authenticating /webhooks/run-complete.", secret=True)
 ENV.var("COMPLETION_WEBHOOK_URL", "Where LangGraph posts run-completion webhooks.")
