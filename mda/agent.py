@@ -48,6 +48,7 @@ from rt.tracing import (
     trace_run_in,
 )
 from runtime_api.catalog import Catalog, ModelSpec
+from runtime_api.model_errors import set_model_failure_replies
 from runtime_api.models import DEFAULT_ANTHROPIC_MODEL
 
 if TYPE_CHECKING:
@@ -56,6 +57,18 @@ if TYPE_CHECKING:
 # Middleware that sets no trace policy of its own, such as the SDK's channel middleware,
 # would otherwise trace every model request's full payload on each wrapper span.
 configure_trace_policy(MIDDLEWARE_TRACE_POLICY)
+set_model_failure_replies(
+    {
+        "agent_credential_rejected": (
+            "The model gateway did not accept your LangSmith login. Sign in to Robin again."
+        ),
+        "credential_rejected": (
+            "The model gateway could not validate the credentials for this model. "
+            "Ask a LangSmith workspace admin to check the workspace's provider API key "
+            "and gateway credentials. If your LangSmith login expired, sign in to Robin again."
+        ),
+    }
+)
 keep_span_bookkeeping_on_the_loop()
 
 # What a graph built for no run's models, such as a read's, is declared with.

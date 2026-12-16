@@ -375,7 +375,7 @@ def test_gateway_failure_classifies_vertex_missing_credentials_400() -> None:
     ):
         failure = GatewayFailure.of(_StatusError(400, msg))
         assert failure is not None
-        assert "(VERTEX_SERVICE_ACCOUNT_JSON)" in failure.access_message
+        assert "VERTEX_SERVICE_ACCOUNT_JSON" in failure.access_message
 
     assert (
         GatewayFailure.of(

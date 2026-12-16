@@ -8,7 +8,7 @@ failed, while the exception is intact, and left on the thread for the reply to r
 
 import json
 from collections.abc import Mapping
-from typing import Any, Final
+from typing import Any, Final, Literal, TypedDict, cast
 
 _MAX_BODY_CHARS: Final = 2000
 
@@ -152,3 +152,90 @@ def _bounded(body: Any) -> Any:
     if len(rendered) <= _MAX_BODY_CHARS:
         return body
     return rendered[:_MAX_BODY_CHARS]
+
+
+ModelFailureCause = Literal[
+    "provider_key_invalid",
+    "provider_key_missing",
+    "agent_credential_rejected",
+    "credential_rejected",
+    "model_access_denied",
+    "spend_limit_reached",
+    "billing_policy_blocked",
+]
+
+
+class ModelFailureReplies(TypedDict, total=False):
+    """What the agent replies when a model call fails, by cause; a cause left out keeps
+    the default. ``{provider}`` names the model provider and ``{key_name}`` the missing key.
+    """
+
+    provider_key_invalid: str
+    provider_key_missing: str
+    agent_credential_rejected: str
+    credential_rejected: str
+    model_access_denied: str
+    spend_limit_reached: str
+    billing_policy_blocked: str
+
+
+DEFAULT_MODEL_FAILURE_REPLIES: Final[dict[ModelFailureCause, str]] = {
+    "provider_key_invalid": (
+        "{provider} rejected this workspace's API key. "
+        "Ask a LangSmith workspace admin to update it in LLM Gateway."
+    ),
+    "provider_key_missing": (
+        "The model gateway has no {key_name} for this workspace. "
+        "Ask a LangSmith workspace admin to add it in workspace secrets."
+    ),
+    "agent_credential_rejected": (
+        "The model gateway did not accept this agent's LangSmith credential. "
+        "Ask a LangSmith workspace admin to check the agent's deployment and access, "
+        "or sign in again if it runs as you."
+    ),
+    "credential_rejected": (
+        "The model provider or the model gateway rejected this request's credentials. "
+        "Ask a LangSmith workspace admin to check the provider key in LLM Gateway."
+    ),
+    "model_access_denied": (
+        "The model gateway denied access to this model. Ask a LangSmith organization "
+        "admin to review gateway access policies and the workspace's provider permissions."
+    ),
+    "spend_limit_reached": (
+        "The model gateway blocked this request because a spending limit was reached. "
+        "Ask a LangSmith organization admin to review the gateway's cost policies "
+        "and usage before retrying. Sending the same request again will not "
+        "resolve the limit."
+    ),
+    "billing_policy_blocked": (
+        "The model gateway blocked this request under a billing or usage policy. "
+        "Ask a LangSmith organization admin to review gateway policies and billing before retrying."
+    ),
+}
+_custom_replies: dict[str, str] = {}
+
+
+def set_model_failure_replies(replies: ModelFailureReplies) -> None:
+    """Replace what the agent replies when a model call fails, for the causes in ``replies``."""
+    unknown = sorted(set(replies) - set(DEFAULT_MODEL_FAILURE_REPLIES))
+    if unknown:
+        known = ", ".join(DEFAULT_MODEL_FAILURE_REPLIES)
+        raise ValueError(
+            f"Unknown model failure causes: {', '.join(unknown)}. Known causes: {known}."
+        )
+    _custom_replies.update(cast("Mapping[str, str]", replies))
+
+
+def custom_model_failure_reply(cause: ModelFailureCause) -> str | None:
+    """The reply a product set for ``cause`` with ``set_model_failure_replies``, if any."""
+    return _custom_replies.get(cause)
+
+
+def model_failure_reply(
+    cause: ModelFailureCause, *, provider: str | None = None, key_name: str | None = None
+) -> str:
+    """What the agent replies when a model call fails for ``cause``."""
+    reply = custom_model_failure_reply(cause) or DEFAULT_MODEL_FAILURE_REPLIES[cause]
+    return reply.replace("{provider}", provider or "The model provider").replace(
+        "{key_name}", key_name or "provider API key"
+    )

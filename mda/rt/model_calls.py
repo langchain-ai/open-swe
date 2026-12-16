@@ -63,7 +63,12 @@ from langchain_openai import ChatOpenAI
 from langgraph.runtime import Runtime
 from pydantic import BaseModel, Field, ValidationError
 from runtime_api.gateway_auth import GatewayFailure
-from runtime_api.model_errors import MODEL_FAILURE_REPLY_KEY, classify_exception, exception_fields
+from runtime_api.model_errors import (
+    MODEL_FAILURE_REPLY_KEY,
+    classify_exception,
+    custom_model_failure_reply,
+    exception_fields,
+)
 from runtime_api.models import MODEL_CALL_BUDGET, GatewayModelRoute
 from runtime_api.provenance import Provenance
 
@@ -478,7 +483,7 @@ def model_access_message(exc: BaseException, *, route: GatewayModelRoute) -> str
         visited.add(id(seen))
         seen = seen.__cause__ or seen.__context__
     if (block := GatewayPolicyBlock.of(exc)) is not None:
-        return block.message(route)
+        return custom_model_failure_reply("spend_limit_reached") or block.message(route)
     if (failure := GatewayFailure.of(exc)) is not None:
         return failure.access_message
     if isinstance(exc, anthropic.BadRequestError):

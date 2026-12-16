@@ -22,7 +22,9 @@ from rt.middleware import with_summary_failures
 from rt.models import build_model
 from rt.tracing import MIDDLEWARE_TRACE_POLICY, keep_span_bookkeeping_on_the_loop
 from runtime_api.catalog import RunModels
+from runtime_api.model_errors import set_model_failure_replies
 from standalone.backend import StandaloneBackend
+from standalone.model_failure_replies import MODEL_FAILURE_REPLIES
 from standalone.sandbox import with_github
 from tools.schedules import cancel_schedule, list_schedules, schedule
 
@@ -31,6 +33,7 @@ keep_span_bookkeeping_on_the_loop()
 
 _BACKEND: Final = StandaloneBackend.from_files()
 OpenSweBackend.serve_in_process(_BACKEND)
+set_model_failure_replies(MODEL_FAILURE_REPLIES)
 # Only its own skills, not Robin's hosted ones or a Hub's; and no browser, which reports
 # to Robin's backend.
 _PARTS: Final = build_parts(

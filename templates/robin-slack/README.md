@@ -22,6 +22,21 @@ Mention it in Slack, it works in a sandbox, and it answers in the thread.
   Robin uses them as that person, and asks them to connect a tool that is missing.
 - **Schedules:** ask Robin to follow up later or to repeat a task.
 
+## Replies when the model can't be reached
+
+When a model call fails, Robin tells the person why in the thread.
+To change what it says, add your own reply by cause to `standalone/model_failure_replies.py`; causes you leave out keep the default reply.
+
+| Cause | When |
+| --- | --- |
+| `provider_key_invalid` | The model provider rejected the workspace's API key. Use `{provider}` to name it. |
+| `provider_key_missing` | The workspace has no key for the model's provider. Use `{key_name}` to name it. |
+| `agent_credential_rejected` | The model gateway rejected the agent's LangSmith credential. |
+| `credential_rejected` | A credential was rejected, and the gateway did not say which one. |
+| `model_access_denied` | A gateway policy does not allow this model. |
+| `spend_limit_reached` | A gateway spending limit was reached. |
+| `billing_policy_blocked` | A gateway billing or usage policy blocked the call. |
+
 ## Test
 
 ```bash

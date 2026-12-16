@@ -80,6 +80,7 @@ from rt.run_tools import RunModelCallLimit, RunToolsMiddleware
 from rt.search_tools import RobinToolSearchMiddleware
 from rt.tools import STATE_KEY
 from rt.tracing import TurnTrace
+from runtime_api import model_errors
 from runtime_api.catalog import (
     Catalog,
     LoopRules,
@@ -1913,6 +1914,21 @@ async def test_a_gateway_spend_limit_names_the_blocking_policies(
 
     assert expected in answer.result[0].text
     assert attempts.models == [_ANTHROPIC]
+
+
+async def test_a_gateway_spend_limit_uses_the_products_own_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(model_errors, "_custom_replies", {"spend_limit_reached": "Ask #help-ai."})
+    body = {"error": {"message": "request blocked by gateway policies: Team cap"}}
+    response = httpx2.Response(
+        402, request=httpx2.Request("POST", "https://gateway.example.com"), json=body
+    )
+    attempts = _Attempts(openai.APIStatusError("request rejected", response=response, body=body))
+
+    answer = await _fallback_call(attempts)
+
+    assert answer.result[0].text == "Ask #help-ai."
 
 
 def _gateway_spend_block(

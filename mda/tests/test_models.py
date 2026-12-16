@@ -1,5 +1,7 @@
 import asyncio
+import json
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
@@ -21,6 +23,7 @@ from rt.loop import RunLoop
 from rt.middleware import BackendRunMiddleware, RunState
 from rt.models import _SDK_RETRY_DISABLE, _build, build_model
 from rt.run_tools import RunSubagentMiddleware, RunToolsets
+from runtime_api import gateway_auth, model_errors
 from runtime_api.agent_access_tokens import AGENT_ACCESS_TOKEN_HEADER, AgentAccessTokens
 from runtime_api.catalog import Catalog, LoopRules, ModelSpec, RoutingRules, RunModels
 from runtime_api.gateway_auth import (
@@ -284,6 +287,79 @@ async def test_a_shared_model_calls_the_gateway_as_each_run_acts_for(
         "Bearer lsv2-deployment-key"
     ] * 3
     assert asked == ([] if local else [GATEWAY_CREDENTIAL.name] * 2)
+
+
+class _GatewayError(Exception):
+    def __init__(self, status: int, message: str, metadata: dict[str, str] | None) -> None:
+        super().__init__(message)
+        self.status_code = status
+        headers = {gateway_auth.GATEWAY_METADATA_HEADER: json.dumps(metadata)} if metadata else {}
+        self.response = SimpleNamespace(headers=headers)
+
+
+@pytest.mark.parametrize(
+    ("status", "message", "metadata", "want"),
+    [
+        pytest.param(
+            401,
+            "invalid x-api-key",
+            {"outcome": "upstream_error", "error_source": "upstream", "provider": "anthropic"},
+            "Anthropic rejected this workspace's API key.",
+            id="provider rejected the workspace key",
+        ),
+        pytest.param(
+            401,
+            "unauthorized",
+            {"error_source": "request"},
+            "The model gateway did not accept this agent's LangSmith credential.",
+            id="gateway rejected the login",
+        ),
+        pytest.param(
+            401,
+            "unauthorized",
+            None,
+            "The model provider or the model gateway rejected this request's credentials.",
+            id="no gateway metadata",
+        ),
+        pytest.param(
+            424,
+            'Required workspace secret "OPENAI_API_KEY" is missing.',
+            None,
+            "The model gateway has no OPENAI_API_KEY for this workspace.",
+            id="missing provider key",
+        ),
+        pytest.param(403, "forbidden", None, "denied access to this model.", id="access denied"),
+    ],
+)
+def test_a_gateway_failure_tells_the_person_its_cause(
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    message: str,
+    metadata: dict[str, str] | None,
+    want: str,
+) -> None:
+    monkeypatch.setattr(model_errors, "_custom_replies", {})
+    failure = GatewayFailure.of(_GatewayError(status, message, metadata))
+    assert failure is not None
+    assert want in failure.access_message
+    assert "Robin" not in failure.access_message
+
+
+def test_a_product_replaces_the_reply_for_a_model_failure_cause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(model_errors, "_custom_replies", {})
+    model_errors.set_model_failure_replies(
+        {"provider_key_invalid": "{provider} said no; ping #help-ai."}
+    )
+    failure = GatewayFailure(401, "", outcome="upstream_error", provider="openai")
+    assert failure.access_message == "OpenAI said no; ping #help-ai."
+    assert (
+        GatewayFailure(403, "").access_message
+        == model_errors.DEFAULT_MODEL_FAILURE_REPLIES["model_access_denied"]
+    )
+    with pytest.raises(ValueError, match="Known causes: provider_key_invalid"):
+        model_errors.set_model_failure_replies(cast("Any", {"no_such_cause": "x"}))
 
 
 @pytest.mark.parametrize("use_httpx2", [False, True])
