@@ -293,6 +293,39 @@ async def test_blocked_merge_names_required_checks_the_head_never_reported(
     assert result.required_checks_passing is required_passing
 
 
+@pytest.mark.parametrize(
+    ("rest_app_id", "conclusion", "required_passing", "missing"),
+    [
+        (4438805, "success", True, []),
+        (15368, "success", False, ["merge-queue"]),
+        (None, "success", None, []),
+        (None, "failure", False, []),
+        (None, None, False, []),
+    ],
+)
+async def test_app_pinned_merge_queue_check_uses_rest_when_graphql_omits_app(
+    monkeypatch, rest_app_id, conclusion, required_passing, missing
+):
+    run = {
+        "name": "merge-queue",
+        "status": "completed" if conclusion else "in_progress",
+        "conclusion": conclusion,
+    }
+    serve_status(monkeypatch, status_answer(runs=[run], reviewDecision="REVIEW_REQUIRED"))
+    rules = BranchRules({RequiredCheck("merge-queue", app_id=4438805)}, True)
+    monkeypatch.setattr(prs.BranchConfig, "read", AsyncMock(return_value=rules))
+    rest = github_http.CommitCI([{**run, "app": {"id": rest_app_id}}], [])
+    lookup = AsyncMock(return_value=rest if rest_app_id else None)
+    monkeypatch.setattr(prs.PullRequestClient, "_rest_checks", lookup)
+
+    result = await _client(1).load(wanted={"open"})
+    lookup.assert_awaited_once_with("a" * 40)
+    assert result is not None
+    assert result.missing_checks == missing
+    assert result.required_checks_passing is required_passing
+    assert result.review_required
+
+
 @pytest.mark.parametrize(("state", "review_required"), [("commented", True), ("approved", False)])
 async def test_ruleset_approval_is_required_when_github_omits_the_review_decision(
     monkeypatch, state, review_required

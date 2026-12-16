@@ -28,7 +28,7 @@ from tenacity import retry, retry_if_exception_type, stop_after_delay, wait_fixe
 from openswe.github.branch_config import BranchConfig
 from openswe.github.changed_files import CHANGED_FILES, FileList, PullRequestTips
 from openswe.github.checks import APPROVAL_CHECK_RUN_NAME
-from openswe.github.ci import unreported_required_checks
+from openswe.github.ci import CommitChecks, unreported_required_checks
 from openswe.github.http import (
     COMMIT_CI_FRAGMENT,
     GITHUB_API_BASE,
@@ -2248,7 +2248,6 @@ class PullRequestClient:
             checks, reviewers, review_threads = await asyncio.gather(
                 self._head_checks(read, sha), self._reviewers(read), self._unresolved_threads(read)
             )
-        runs, statuses = (checks.runs, checks.statuses) if checks is not None else (None, None)
         result.reviewers = reviewers
         result.review_decision = (
             None if reviewers is None else PullRequestReviewer.decision(reviewers)
@@ -2265,10 +2264,17 @@ class PullRequestClient:
                 if reviewers is not None and config.required_approving_reviews:
                     approvals = sum(reviewer.state == "approved" for reviewer in reviewers)
                     result.review_required |= approvals < config.required_approving_reviews
-        if config is not None and runs is not None and result.merge_state != "clean":
-            approval_checks = {
-                check for check in config.checks if check.name == APPROVAL_CHECK_RUN_NAME
-            }
+        if checks is None:
+            return result, None
+        required = config.checks if config is not None and result.merge_state != "clean" else None
+        runs, statuses = checks.runs, checks.statuses
+        if required is not None:
+            unverified = CommitChecks(runs, statuses).unverified_required_apps(required)
+            if unverified and (rest := await self._rest_checks(sha)) is not None:
+                checks = rest
+                runs, statuses = rest.runs, rest.statuses
+                unverified = CommitChecks(runs, statuses).unverified_required_apps(required)
+            approval_checks = {check for check in required if check.name == APPROVAL_CHECK_RUN_NAME}
             passing_approvals = [
                 run
                 for run in runs
@@ -2279,8 +2285,6 @@ class PullRequestClient:
             result.review_required |= any(
                 not check.reported_by(passing_approvals, []) for check in approval_checks
             )
-        if runs is None or statuses is None:
-            return result, checks
         ci_runs = [run for run in runs if run.get("name") != APPROVAL_CHECK_RUN_NAME]
         failed, _, _ = _normalize_checks(ci_runs, statuses)
         failures = [_as_str(check["name"], "Unnamed check") for check in failed]
@@ -2310,8 +2314,7 @@ class PullRequestClient:
             if ci_runs or statuses
             else "none"
         )
-        if config is not None and result.merge_state != "clean":
-            required = config.checks
+        if required is not None:
             passing_runs = [
                 run
                 for run in runs
@@ -2319,14 +2322,19 @@ class PullRequestClient:
                 and run.get("conclusion") in {"success", "neutral", "skipped"}
             ]
             passing_statuses = [status for status in statuses if status.get("state") == "success"]
-            result.required_checks_passing = all(
-                check.reported_by(passing_runs, passing_statuses) for check in required
-            )
+            unsatisfied = {
+                check for check in required if not check.reported_by(passing_runs, passing_statuses)
+            }
+            unverified_passes = CommitChecks(
+                passing_runs, passing_statuses
+            ).unverified_required_apps(unverified)
+            if unsatisfied - unverified_passes:
+                result.required_checks_passing = False
+            elif not unsatisfied:
+                result.required_checks_passing = True
             if not pending:
                 result.missing_checks = unreported_required_checks(
-                    {check for check in required if check.name != APPROVAL_CHECK_RUN_NAME},
-                    runs,
-                    statuses,
+                    required - unverified - approval_checks, runs, statuses
                 )
         return result, checks
 
