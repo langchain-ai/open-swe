@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, Mock
 
@@ -9,7 +10,26 @@ from fastapi import FastAPI, HTTPException
 from openswe.analytics import gateway, routes
 from openswe.dashboard import oauth
 from openswe.dashboard.langsmith_login import LangSmithLogin
+from openswe.dashboard.principal import LangSmithCaller
 from openswe.users import User
+
+# A dashboard request's own credential, a personal API key here, and what each request
+# to LangSmith must carry for it or for the person's stored login grant.
+REQUEST_CALLER = LangSmithCaller({"x-api-key": "lsv2_pt_personal"}, "ls-alice", "ws-1")
+CARRIED = {
+    "stored": {"authorization": "Bearer langsmith-test-token"},
+    "request": {"x-api-key": "lsv2_pt_personal", "x-tenant-id": "ws-1"},
+}
+
+
+def _principal(monkeypatch, user: User, credential: str) -> gateway.DashboardPrincipal:
+    principal = gateway.DashboardPrincipal("github", "alice", user.id)
+    if credential == "stored":
+        return principal
+    monkeypatch.setattr(
+        LangSmithLogin, "authorize_user", AsyncMock(side_effect=AssertionError("stored grant"))
+    )
+    return replace(principal, request_caller=REQUEST_CALLER)
 
 
 @pytest.mark.asyncio
@@ -140,8 +160,9 @@ def _policy(policy_id: str, matchers: dict[str, str], *, limit: int, spend: floa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("credential", ["stored", "request"])
 async def test_gateway_spend_shows_robins_budget_before_the_persons_own(
-    monkeypatch, langsmith_users, production
+    monkeypatch, langsmith_users, production, credential
 ):
     user = langsmith_users.add("alice")
     robin = {"agent_uuid": ROBIN, "model_route": "auto", "obo_user_id": "ls-alice"}
@@ -154,22 +175,28 @@ async def test_gateway_spend_shows_robins_budget_before_the_persons_own(
             _policy("someone else", {**robin, "obo_user_id": "ls-bob"}, limit=1, spend=0),
         ],
     }
-    monkeypatch.setattr(
-        gateway,
-        "pooled_transport",
-        lambda: httpx2.MockTransport(
-            lambda request: httpx2.Response(
-                200, json=by_key[request.url.params.get("subject_matcher_key", "default")]
-            )
-        ),
-    )
-    principal = gateway.DashboardPrincipal("github", "alice", user.id)
+    sent: list[httpx2.Headers] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        sent.append(request.headers)
+        return httpx2.Response(
+            200, json=by_key[request.url.params.get("subject_matcher_key", "default")]
+        )
+
+    monkeypatch.setattr(gateway, "pooled_transport", lambda: httpx2.MockTransport(respond))
+    principal = _principal(monkeypatch, user, credential)
     result = await gateway.GatewaySpend.for_person(principal)
     assert result.status == "ready"
     assert [(limit.budget, limit.policy_id, limit.spend_usd) for limit in result.limits] == [
         ("robin", "robin", 40),
         ("personal", "personal", gateway.Decimal("12.5")),
     ]
+    assert len(sent) == 2
+    for headers in sent:
+        carried = {
+            name: headers.get(name) for name in ("authorization", "x-api-key", "x-tenant-id")
+        }
+        assert {name: value for name, value in carried.items() if value} == CARRIED[credential]
 
 
 @pytest.mark.asyncio
@@ -272,12 +299,13 @@ async def test_an_unreadable_robin_budget_still_shows_the_persons_own_caps(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("credential", ["stored", "request"])
 @pytest.mark.parametrize(
     ("status", "expected"),
     [(401, "sign_in_required"), (403, "forbidden"), (500, "unavailable")],
 )
 async def test_gateway_spend_distinguishes_upstream_failures(
-    monkeypatch, langsmith_users, status, expected
+    monkeypatch, langsmith_users, status, expected, credential
 ):
     user = langsmith_users.add("alice")
     monkeypatch.setattr(
@@ -285,7 +313,7 @@ async def test_gateway_spend_distinguishes_upstream_failures(
         "pooled_transport",
         lambda: httpx2.MockTransport(lambda request: httpx2.Response(status)),
     )
-    principal = gateway.DashboardPrincipal("github", "alice", user.id)
+    principal = _principal(monkeypatch, user, credential)
     assert (await gateway.GatewaySpend.for_person(principal)).status == expected
 
 

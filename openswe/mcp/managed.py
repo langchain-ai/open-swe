@@ -32,9 +32,9 @@ import logging
 import re
 from abc import ABC, abstractmethod
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import timedelta
-from typing import Literal
+from typing import Literal, Self
 from urllib.parse import quote
 
 import httpx2
@@ -50,6 +50,7 @@ from openswe.dashboard.langsmith_oauth import (
     langsmith_issuer,
     langsmith_oauth_configured,
 )
+from openswe.dashboard.principal import LangSmithCaller
 from openswe.encryption import EncryptionKeyMissingError
 from openswe.mcp.models import MCPConnection, MCPScope
 from openswe.mcp.runtime import (
@@ -743,9 +744,18 @@ class PersonalTools(ManagedTools):
     hidden_builtins = PERSONAL_HIDDEN_BUILTINS
     personal_servers = True
 
-    def __init__(self, login: str) -> None:
+    def __init__(self, login: str, caller: LangSmithCaller | None = None) -> None:
         self.login = login.strip().lower()
         self.namespace = ("managed_tools", self.login)
+        self.caller = caller
+        """The LangSmith credential of the dashboard request acting for this person; runs,
+        jobs and Robin cookie sessions carry none and use their stored login grant."""
+
+    @classmethod
+    def for_request(cls, session: Mapping[str, object]) -> Self:
+        """The person a dashboard request authenticated, acting with that request's own
+        LangSmith credential."""
+        return cls(str(session["sub"]), LangSmithCaller.of_request(session))
 
     def configured(self) -> bool:
         return managed_tools_configured()
@@ -754,12 +764,24 @@ class PersonalTools(ManagedTools):
         return ENV.LMT_KIT_ID.optional() or ME_KIT
 
     async def headers(self) -> dict[str, str]:
+        if self.caller is not None:
+            return {**self.caller.headers(), **self._tenant()}
+        return await self._stored_grant_headers()
+
+    async def _stored_grant_headers(self) -> dict[str, str]:
         if not langsmith_oauth_configured():
             raise ManagedToolsError("Managed tools are not configured on this Robin instance")
         token = await langsmith_access_token(self.login)
         if token is None:
             raise LangSmithNotConnected
         return {"Authorization": f"Bearer {token}", **self._tenant()}
+
+    async def _ensure_background_credential(self) -> None:
+        """Raise :class:`LangSmithNotConnected` unless jobs can act for this person without
+        a request credential. An OAuth consent is waited on by a job that has no request,
+        so a link minted with only the request's credential would never be followed up."""
+        if self.caller is not None:
+            await self._stored_grant_headers()
 
     async def _authorize(self) -> None:
         owner = await private_credential_login()
@@ -805,6 +827,8 @@ class PersonalTools(ManagedTools):
             # Its status lives elsewhere in Agent Auth, so nothing waits on it; the cached
             # listing, read again once a minute old, shows the service connected.
             return ConsentLink(url=link.url)
+
+        await self._ensure_background_credential()
 
         async def ping(client: Client[StreamableHttpTransport]) -> None:
             await client.list_tools_mcp()
@@ -917,8 +941,8 @@ class BotKitViewer(PersonalTools):
     hidden_builtins = ()
     personal_servers = False
 
-    def __init__(self, login: str) -> None:
-        super().__init__(login)
+    def __init__(self, login: str, caller: LangSmithCaller | None = None) -> None:
+        super().__init__(login, caller)
         self.bot = BotTools()
         self.namespace = ("managed_tools", "bot-viewer", self.login)
 

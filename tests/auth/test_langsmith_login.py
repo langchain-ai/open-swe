@@ -24,7 +24,7 @@ from openswe.dashboard import auth_routes, authentication, langsmith_login, lang
 from openswe.dashboard.langsmith_login import LangSmithAccount
 from openswe.dashboard.login_lost import login_lost
 from openswe.dashboard.oauth_credentials import load_credential, save_credential
-from openswe.dashboard.principal import DashboardPrincipal
+from openswe.dashboard.principal import DashboardPrincipal, LangSmithCaller
 from openswe.dashboard.profiles import PROFILES, get_profile
 from openswe.dashboard.profiles import router as profiles_router
 from openswe.dashboard.user_preferences import USER_PREFERENCES
@@ -331,6 +331,27 @@ async def test_langsmith_credentials_authenticate_without_a_robin_cookie(
     assert forwarded["x-tenant-id"] == server.deployment_workspace
     for key, value in headers.items():
         assert forwarded[key] == ("_ls_oauth_user=langsmith-session" if key == "Cookie" else value)
+    # The request's own calls to LangSmith carry the credential LangSmith just verified,
+    # and no stored grant was made for them.
+    caller = LangSmithCaller.of_request(session)
+    assert caller is not None and caller.subject == server.subject
+    assert httpx2.Headers(caller.headers()) == httpx2.Headers(
+        {**{key: forwarded[key] for key in headers}, "X-Tenant-Id": server.deployment_workspace}
+    )
+
+
+@pytest.mark.parametrize(
+    "headers", [{"X-Api-Key": "deployment-key"}, {"Authorization": "Bearer deployment-key"}]
+)
+async def test_robins_own_key_never_authenticates_a_dashboard_request(
+    langsmith_client, headers: dict[str, str]
+) -> None:
+    """A request's credential is forwarded to LangSmith as the person, so Robin's own key
+    must never pass as one."""
+    server, client = langsmith_client
+    response = await client.get("/dashboard/api/me", headers=headers)
+    assert response.status_code == 403
+    assert not server.request_headers
 
 
 @pytest.mark.parametrize("cookie", ["analytics_id=abc", '_ls_oauth_user=" "'])

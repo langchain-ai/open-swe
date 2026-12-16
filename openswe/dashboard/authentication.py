@@ -24,7 +24,7 @@ from openswe.dashboard.langsmith_login import (
     LangSmithLogin,
 )
 from openswe.dashboard.oauth import COOKIE_NAME, decode_session
-from openswe.dashboard.principal import AuthorizedClaims, DashboardPrincipal
+from openswe.dashboard.principal import AuthorizedClaims, DashboardPrincipal, LangSmithCaller
 from openswe.database import postgres
 from openswe.users import User
 from openswe.utils.http_pool import pooled_transport
@@ -172,7 +172,8 @@ class DashboardAuthentication:
         self.request = request
 
     async def langsmith_claims(self) -> AuthorizedClaims:
-        """Authenticate credentials through the trusted LangSmith endpoint."""
+        """Authenticate credentials through the trusted LangSmith endpoint. The claims
+        carry the verified credential, so the request's own calls to LangSmith act as it."""
         headers = {
             name: value
             for name in ("authorization", "x-api-key", "x-service-key")
@@ -220,6 +221,7 @@ class DashboardAuthentication:
                 "avatar_url": user.avatar_url,
             },
             user,
+            LangSmithCaller(headers, identity.ls_user_id, identity.tenant_id),
         )
 
     @asynccontextmanager

@@ -13,6 +13,7 @@ import pytest
 from fastapi import HTTPException
 from mcp.types import Tool
 
+from openswe.dashboard.principal import AuthorizedClaims, LangSmithCaller
 from openswe.encryption import decrypt_token
 from openswe.mcp import cards, managed, routes, runtime
 from openswe.mcp.transport import MCPCredentialMissing, MCPDiscoveryError
@@ -28,6 +29,8 @@ from tests.lmt_fake import (  # noqa: F401
     PROFILE_ID,
     server,
 )
+
+ORIGINAL_REQUEST = managed.ManagedTools._request
 
 
 def private_thread(monkeypatch, owner: str) -> dict[str, str]:
@@ -1007,6 +1010,84 @@ async def test_personal_tools_view_preserves_optional_lmt_icons(lmt):
     assert by_id[exa["id"]]["icon_url"] is None
 
 
+async def test_a_dashboard_request_manages_tools_with_its_own_langsmith_credential(
+    monkeypatch, lmt
+):
+    """LMT's catalog routes take only a user's credential. A request that authenticated
+    with one calls LMT with exactly it, never the person's stored grant or Robin's key.
+    An OAuth connect is the exception: its consent is waited on by a job with no request,
+    so without a stored grant to poll with it is refused before any link is minted."""
+    monkeypatch.setattr(managed.ManagedTools, "_pages", ORIGINAL_PAGES)
+    monkeypatch.setattr(managed.ManagedTools, "_request", ORIGINAL_REQUEST)
+    monkeypatch.setattr(managed.ManagedTools, "refresh", AsyncMock())
+    monkeypatch.setattr(
+        managed.ManagedTools, "_mcp", AsyncMock(side_effect=AssertionError("minted a link"))
+    )
+    monkeypatch.setattr(cards.queue, "schedule", scheduled := AsyncMock())
+    monkeypatch.setattr(
+        managed, "langsmith_access_token", stored_grant := AsyncMock(return_value=None)
+    )
+    own = server("own-1", "Docs", connected=False, kind="secret") | {"scope": "personal"}
+    sent: list[tuple[str, str, httpx2.Headers]] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        sent.append((request.method, request.url.path, request.headers))
+        if request.method == "GET":
+            return httpx2.Response(200, json={"items": [*lmt.servers["alice"], own]})
+        if request.url.path.endswith("/credential-sessions"):
+            return httpx2.Response(
+                201, json={"verification_url": "https://smith.langchain.com/secret/exa"}
+            )
+        if request.method == "POST":
+            return httpx2.Response(201, json=own)
+        return httpx2.Response(204)
+
+    monkeypatch.setattr(
+        managed.ManagedTools,
+        "_client",
+        lambda self: httpx2.AsyncClient(transport=httpx2.MockTransport(respond)),
+    )
+    caller = LangSmithCaller({"authorization": "Bearer request-token"}, "ls-alice", "ws-1")
+    session = AuthorizedClaims({"sub": "alice"}, User(), caller)
+
+    view = await routes.api_my_managed_tools(session)
+    assert view.langsmith_connected is True
+    await routes.api_add_managed_server(
+        managed.NewServer(name="Docs", url="https://docs.example.com/mcp", kind="secret"),
+        session=session,
+    )
+    connected = await routes.api_connect_managed_tool("exa", session=session)
+    assert connected.url == "https://smith.langchain.com/secret/exa"
+    stored_grant.assert_not_awaited()
+    with pytest.raises(HTTPException) as refused:
+        await routes.api_connect_managed_tool(NOTION_ID, session=session)
+    assert (refused.value.status_code, refused.value.detail) == (
+        400,
+        "Sign in with LangSmith again first",
+    )
+    scheduled.assert_not_awaited()
+    await routes.api_disconnect_managed_tool(LINEAR_ID, session=session)
+    await routes.api_remove_managed_server("own-1", session=session)
+
+    writes = [(method, path) for method, path, _ in sent if method != "GET"]
+    assert writes == [
+        ("POST", managed.SERVERS_PATH),
+        ("POST", f"{managed.SERVERS_PATH}/exa/credential-sessions"),
+        ("DELETE", f"{managed.SERVERS_PATH}/{LINEAR_ID}/credential"),
+        ("DELETE", f"{managed.SERVERS_PATH}/own-1"),
+    ]
+    for _, _, headers in sent:
+        assert headers["authorization"] == "Bearer request-token"
+        assert headers["x-tenant-id"] == "ws-1"
+        assert "x-api-key" not in headers and "openswe-key" not in str(headers)
+
+    # A pinned LMT workspace still wins over the one the request was verified for.
+    monkeypatch.setenv("LMT_TENANT_ID", "pinned")
+    sent.clear()
+    await routes.api_my_managed_tools(session)
+    assert [headers["x-tenant-id"] for _, _, headers in sent] == ["pinned"]
+
+
 async def test_discovery_denies_shared_threads_before_reading_integrations(monkeypatch):
     tool = importlib.import_module("openswe.tools.discover_managed_tools")
     monkeypatch.setattr(tool, "private_credential_login", AsyncMock(return_value=None))
@@ -1075,6 +1156,16 @@ async def test_admins_read_the_bot_kit_as_themselves_and_its_state_as_the_bot(lm
     # An admin who has not signed in with LangSmith is asked to, not shown an error.
     signed_out = await routes.api_bot_managed_tools({"sub": "bob"})
     assert (signed_out.configured, signed_out.langsmith_connected) == (True, False)
+
+    # A request that authenticated with LangSmith reads the kit with that credential, with
+    # no stored grant needed.
+    lmt.bot_listing_status = None
+    lmt.kit_headers.clear()
+    caller = LangSmithCaller({"authorization": "Bearer bob-request"}, "ls-bob", "ws-1")
+    view = await routes.api_bot_managed_tools(AuthorizedClaims({"sub": "bob"}, User(), caller))
+    assert view.langsmith_connected is True
+    [kit_headers] = lmt.kit_headers
+    assert kit_headers["authorization"] == "Bearer bob-request"
 
 
 async def test_the_bot_kit_view_shows_servers_the_kit_links_whole(lmt):

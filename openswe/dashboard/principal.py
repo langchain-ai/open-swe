@@ -11,12 +11,40 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from openswe.users import User
 
 
-class AuthorizedClaims(dict[str, object]):
-    """Verified request claims carrying the resolved person."""
+@dataclass(frozen=True)
+class LangSmithCaller:
+    """Whom Robin calls LangSmith as: a person's LangSmith credential, held in memory for
+    one request or call and never stored or logged, and their LangSmith user ID."""
 
-    def __init__(self, claims: Mapping[str, object], user: User) -> None:
+    credential: Mapping[str, str] = field(repr=False)
+    """The headers carrying the credential (``authorization``, ``x-api-key``,
+    ``x-service-key`` or the ``_ls_oauth_user`` cookie), as LangSmith accepts them."""
+    subject: str
+    tenant_id: str | None = None
+    """The workspace LangSmith verified the credential for; without one, LangSmith uses
+    the workspace the credential carries."""
+
+    def headers(self, *, tenant_id: str | None = None) -> dict[str, str]:
+        tenant = tenant_id or self.tenant_id
+        return {**self.credential, **({"X-Tenant-Id": tenant} if tenant else {})}
+
+    @staticmethod
+    def of_request(session: Mapping[str, object]) -> LangSmithCaller | None:
+        """The LangSmith credential the request authenticated with; None for a Robin
+        cookie session, which carries none."""
+        return session.langsmith if isinstance(session, AuthorizedClaims) else None
+
+
+class AuthorizedClaims(dict[str, object]):
+    """Verified request claims carrying the resolved person, and the LangSmith credential
+    the request authenticated with, when it carried one."""
+
+    def __init__(
+        self, claims: Mapping[str, object], user: User, langsmith: LangSmithCaller | None = None
+    ) -> None:
         super().__init__(claims)
         self.user = user
+        self.langsmith = langsmith
 
 
 @dataclass(frozen=True)
@@ -27,6 +55,8 @@ class DashboardPrincipal:
     langsmith_subject: str | None = None
     tenant_id: str | None = None
     resolved_user: User | None = field(default=None, repr=False, compare=False)
+    request_caller: LangSmithCaller | None = field(default=None, repr=False, compare=False)
+    """The LangSmith credential the request authenticated with, when it carried one."""
 
     @classmethod
     def from_session(cls, session: Mapping[str, object]) -> DashboardPrincipal:
@@ -61,6 +91,7 @@ class DashboardPrincipal:
             external_id if isinstance(external_id, str) else None,
             tenant_id if isinstance(tenant_id, str) else None,
             session.user if isinstance(session, AuthorizedClaims) else None,
+            LangSmithCaller.of_request(session),
         )
 
     @property
@@ -153,9 +184,17 @@ class DashboardPrincipal:
             raise HTTPException(401, "Sign in with LangSmith to use Robin")
         await LangSmithLogin().authorize_user(user)
 
-    async def langsmith_caller(self) -> tuple[str, str] | None:
-        """The person's current LangSmith token and LangSmith user ID, or None when they have
-        not signed in with LangSmith. Raises HTTPException when their login can't authorize."""
+    async def langsmith_caller(self) -> LangSmithCaller | None:
+        """Whom to call LangSmith as for this person: the credential the request carried,
+        else their stored login grant. None when they have not signed in with LangSmith;
+        raises HTTPException when their stored login can't authorize."""
+        if self.request_caller is not None:
+            return self.request_caller
+        return await self.stored_langsmith_caller()
+
+    async def stored_langsmith_caller(self) -> LangSmithCaller | None:
+        """The person's stored LangSmith login grant, for a Robin cookie session (the
+        desktop app) and runs, which carry no LangSmith credential of their own."""
         from openswe.dashboard.langsmith_login import LangSmithLogin
 
         user = await self.user()
@@ -164,4 +203,5 @@ class DashboardPrincipal:
         identity = next((item for item in user.identities if item.provider == "langsmith"), None)
         if identity is None:
             return None
-        return await LangSmithLogin().authorize_user(user), identity.external_id
+        token = await LangSmithLogin().authorize_user(user)
+        return LangSmithCaller({"Authorization": f"Bearer {token}"}, identity.external_id)

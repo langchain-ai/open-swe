@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from openswe.audit_logs.middleware import audit_endpoint
 from openswe.dashboard.deps import ADMIN_DEP, SESSION_DEP
+from openswe.dashboard.principal import LangSmithCaller
 from openswe.mcp.cards import ConnectCard, connect_service
 from openswe.mcp.managed import (
     BotKitViewer,
@@ -58,7 +59,7 @@ async def api_my_managed_tools(session: dict[str, Any] = SESSION_DEP) -> Managed
         return ManagedToolsView(configured=False)
     try:
         # A page a person looks at asks LangSmith now, not the runs' cached copy.
-        servers = await PersonalTools(session["sub"]).kit_servers(fresh=True)
+        servers = await PersonalTools.for_request(session).kit_servers(fresh=True)
     except LangSmithNotConnected:
         return ManagedToolsView(configured=True)
     except ManagedToolsError as exc:
@@ -74,7 +75,7 @@ async def api_my_managed_tools(session: dict[str, Any] = SESSION_DEP) -> Managed
 async def api_bot_managed_tools(session: dict[str, Any] = ADMIN_DEP) -> BotToolsView:
     """What the bot kit offers runs outside private threads; credentials are managed in
     LangSmith, so this only reports them."""
-    viewer = BotKitViewer(session["sub"])
+    viewer = BotKitViewer.for_request(session)
     if not viewer.configured():
         return BotToolsView(configured=False)
     try:
@@ -90,9 +91,11 @@ async def api_bot_managed_tools(session: dict[str, Any] = ADMIN_DEP) -> BotTools
     )
 
 
-async def _card(thread_id: str, card_id: str, login: str) -> ConnectCard:
+async def _card(thread_id: str, card_id: str, session: dict[str, Any]) -> ConnectCard:
     """The connect card the agent offered this person in their thread."""
-    card = await ConnectCard.load(thread_id, card_id, login)
+    card = await ConnectCard.load(
+        thread_id, card_id, session["sub"], LangSmithCaller.of_request(session)
+    )
     if card is None:
         raise HTTPException(404, "Unknown connect card")
     return card
@@ -109,9 +112,11 @@ async def api_connect_managed_tool(
     """A consent link for one service; from a thread's card, the thread resumes once connected."""
     try:
         if thread_id and card:
-            link = await (await _card(thread_id, card, session["sub"])).connect(server)
+            link = await (await _card(thread_id, card, session)).connect(server)
         else:
-            link = await connect_service(session["sub"], server)
+            link = await connect_service(
+                session["sub"], server, LangSmithCaller.of_request(session)
+            )
     except ManagedToolsError as exc:
         raise HTTPException(400, str(exc)) from None
     return ManagedConnectResponse(connected=link is None, url=link.url if link else None)
@@ -122,7 +127,7 @@ async def api_connect_managed_tool(
 async def api_disconnect_managed_tool(server: str, session: dict[str, Any] = SESSION_DEP) -> None:
     """Remove the caller's own LangSmith connection to one service."""
     try:
-        await PersonalTools(session["sub"]).disconnect(server)
+        await PersonalTools.for_request(session).disconnect(server)
     except ManagedToolsError as exc:
         raise HTTPException(400, str(exc)) from None
 
@@ -134,7 +139,7 @@ async def api_add_managed_server(
 ) -> ManagedServer:
     """Register an MCP server in LangSmith that only the caller sees and uses."""
     try:
-        return await PersonalTools(session["sub"]).add_server(new)
+        return await PersonalTools.for_request(session).add_server(new)
     except ManagedToolsError as exc:
         raise HTTPException(400, str(exc)) from None
 
@@ -145,7 +150,7 @@ async def api_get_proposed_managed_server(
 ) -> ManagedServer | None:
     """The server a thread's card added once its owner confirmed it; null while unconfirmed."""
     try:
-        return await (await _card(thread_id, card, session["sub"])).added()
+        return await (await _card(thread_id, card, session)).added()
     except ManagedToolsError as exc:
         raise _managed_error(exc) from None
 
@@ -158,7 +163,7 @@ async def api_add_proposed_managed_server(
     """Confirm the server a thread's card proposed. What is registered comes from the
     stored card, so the request chooses no name or URL."""
     try:
-        return await (await _card(thread_id, card, session["sub"])).add_proposed()
+        return await (await _card(thread_id, card, session)).add_proposed()
     except ManagedToolsError as exc:
         raise HTTPException(400, str(exc)) from None
 
@@ -168,7 +173,7 @@ async def api_add_proposed_managed_server(
 async def api_remove_managed_server(server: str, session: dict[str, Any] = SESSION_DEP) -> None:
     """Delete a server the caller registered for themselves."""
     try:
-        await PersonalTools(session["sub"]).remove_server(server)
+        await PersonalTools.for_request(session).remove_server(server)
     except ManagedToolsError as exc:
         raise HTTPException(400, str(exc)) from None
 

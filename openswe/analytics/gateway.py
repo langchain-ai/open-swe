@@ -1,4 +1,4 @@
-"""Read a person's gateway spend counters using their own LangSmith grant."""
+"""Read a person's gateway spend counters with their own LangSmith credential."""
 
 import logging
 from datetime import UTC, datetime, timedelta
@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from openswe.config import ENV
 from openswe.dashboard.langsmith_oauth import langsmith_issuer
-from openswe.dashboard.principal import DashboardPrincipal
+from openswe.dashboard.principal import DashboardPrincipal, LangSmithCaller
 from openswe.utils.http_pool import pooled_transport
 
 logger = logging.getLogger(__name__)
@@ -163,13 +163,13 @@ class GatewaySpend(BaseModel):
             caller = await principal.langsmith_caller()
             if caller is None:
                 return cls(status="sign_in_required")
-            token, subject = caller
+            subject = caller.subject
             async with httpx2.AsyncClient(
                 timeout=httpx2.Timeout(15.0, connect=5.0), transport=pooled_transport()
             ) as client:
                 response = await client.get(
                     langsmith_issuer() + "/v1/platform/gateway-policies",
-                    headers={"Authorization": f"Bearer {token}"},
+                    headers=caller.headers(),
                     params={
                         "policy_type": "spend_cap",
                         "subject_matcher_key": "user_id",
@@ -188,7 +188,7 @@ class GatewaySpend(BaseModel):
                     if await policy.personal(subject)
                     for window in await policy.usage()
                 ]
-                return cls(status="ready", limits=await cls._robin(client, token, subject) + limits)
+                return cls(status="ready", limits=await cls._robin(client, caller) + limits)
         except HTTPException as exc:
             logger.warning(
                 "Gateway spend authorization failed", extra={"status_code": exc.status_code}
@@ -202,7 +202,7 @@ class GatewaySpend(BaseModel):
 
     @staticmethod
     async def _robin(
-        client: httpx2.AsyncClient, token: str, subject: str
+        client: httpx2.AsyncClient, caller: LangSmithCaller
     ) -> list[GatewaySpendWindow]:
         """Robin's budget for the person, or none when the gateway has none to show.
 
@@ -214,10 +214,11 @@ class GatewaySpend(BaseModel):
         agent = robin_agent()
         if agent is None:
             return []
+        subject, headers = caller.subject, caller.headers()
         try:
             response = await client.get(
                 langsmith_issuer() + "/v1/platform/gateway-policies",
-                headers={"Authorization": f"Bearer {token}"},
+                headers=headers,
                 params={
                     "policy_type": "spend_cap",
                     "subject_matcher_key": "obo_user_id",
@@ -236,7 +237,7 @@ class GatewaySpend(BaseModel):
                 return windows
             response = await client.get(
                 langsmith_issuer() + "/v1/platform/gateway-policies",
-                headers={"Authorization": f"Bearer {token}"},
+                headers=headers,
                 params={"policy_type": "default_spend_cap"},
             )
             response.raise_for_status()

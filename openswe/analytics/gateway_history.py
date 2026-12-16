@@ -2,7 +2,7 @@
 
 The gateway traces every call into its workspace's ``gateway`` project with the cost
 it priced and who the call was for: the same calls and prices its spend caps count.
-It is read with the person's own LangSmith login, so they see what LangSmith lets them.
+It is read with the person's own LangSmith credential, so they see what LangSmith lets them.
 """
 
 import asyncio
@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from openswe.analytics.queries import period_start
 from openswe.dashboard.langsmith_oauth import langsmith_issuer
-from openswe.dashboard.principal import DashboardPrincipal
+from openswe.dashboard.principal import DashboardPrincipal, LangSmithCaller
 from openswe.utils.http_pool import pooled_transport
 from openswe.utils.langsmith import resolve_tenant_id
 
@@ -104,12 +104,11 @@ class GatewaySpendHistory(BaseModel):
             caller = await principal.langsmith_caller()
             if caller is None:
                 return cls(status="sign_in_required")
-            token, subject = caller
             workspace = await resolve_tenant_id()
             if workspace is None:
                 logger.warning("Gateway spend history has no LangSmith workspace to read")
                 return cls(status="unavailable")
-            return await cls._read(token, subject, workspace, period)
+            return await cls._read(caller, workspace, period)
         except HTTPException as exc:
             logger.warning(
                 "Gateway spend history authorization failed",
@@ -126,9 +125,9 @@ class GatewaySpendHistory(BaseModel):
 
     @classmethod
     async def _read(
-        cls, token: str, subject: str, workspace: str, period: SpendPeriod | None
+        cls, caller: LangSmithCaller, workspace: str, period: SpendPeriod | None
     ) -> GatewaySpendHistory:
-        headers = {"Authorization": f"Bearer {token}", "X-Tenant-Id": workspace}
+        subject, headers = caller.subject, caller.headers(tenant_id=workspace)
         async with httpx2.AsyncClient(
             timeout=httpx2.Timeout(15.0, connect=5.0), transport=pooled_transport()
         ) as client:

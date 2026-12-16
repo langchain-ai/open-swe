@@ -1,7 +1,8 @@
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import httpx2
@@ -11,6 +12,8 @@ from fastapi import FastAPI
 from openswe.analytics import gateway, gateway_history, routes
 from openswe.analytics.gateway_history import GatewaySpendHistory
 from openswe.dashboard import oauth
+from openswe.dashboard.langsmith_login import LangSmithLogin
+from openswe.dashboard.principal import LangSmithCaller
 
 TOTAL = gateway_history._TOTAL
 ROUTES = gateway_history._ROUTES
@@ -195,19 +198,34 @@ async def test_langsmith_only_session_does_not_report_zero_for_an_unlisted_proje
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("credential", ["stored", "request"])
 @pytest.mark.parametrize(
     ("status", "expected"), [(401, "sign_in_required"), (403, "forbidden"), (500, "unavailable")]
 )
 async def test_a_login_langsmith_refuses_says_why_and_is_not_kept(
-    monkeypatch, langsmith_users, history, status, expected
+    monkeypatch, langsmith_users, history, status, expected, credential
 ):
     user = langsmith_users.add("alice")
     _serve(monkeypatch, history, status=status)
     principal = gateway.DashboardPrincipal("github", "alice", user.id)
+    if credential == "request":
+        # A dashboard request reads with the credential it authenticated with.
+        monkeypatch.setattr(
+            LangSmithLogin, "authorize_user", AsyncMock(side_effect=AssertionError("stored grant"))
+        )
+        principal = replace(
+            principal,
+            request_caller=LangSmithCaller({"authorization": "Bearer request"}, "ls-alice", "ws"),
+        )
 
     assert (await GatewaySpendHistory.for_person(principal)).status == expected
     await GatewaySpendHistory.for_person(principal)
     assert len(history) == 2
+    assert {request.headers["authorization"] for request in history} == {
+        "Bearer request" if credential == "request" else "Bearer langsmith-test-token"
+    }
+    # The gateway project's workspace, whichever credential reads it.
+    assert {request.headers["x-tenant-id"] for request in history} == {"workspace-1"}
 
 
 @pytest.mark.asyncio

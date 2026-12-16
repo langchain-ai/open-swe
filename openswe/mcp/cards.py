@@ -13,11 +13,12 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode
 from uuid import UUID
 
-from pydantic import BaseModel, Field, JsonValue
+from pydantic import BaseModel, Field, JsonValue, PrivateAttr
 from sqlalchemy import ForeignKey, Text, select
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, insert
 from sqlalchemy.orm import Mapped, mapped_column
 
+from openswe.dashboard.principal import LangSmithCaller
 from openswe.database import postgres
 from openswe.database.orm import NOW, Base
 from openswe.dispatch import dispatch_agent_run, follow_up_configurable
@@ -147,9 +148,12 @@ class ConsentWait(BaseModel):
             await card.resume_if_ready()
 
 
-async def connect_service(login: str, server_id: str) -> ConsentLink | None:
-    """A consent link for one of a person's services outside any thread."""
-    link = await PersonalTools(login).connect_link(server_id)
+async def connect_service(
+    login: str, server_id: str, caller: LangSmithCaller | None = None
+) -> ConsentLink | None:
+    """A consent link for one of a person's services outside any thread, minted with
+    ``caller``'s LangSmith credential when a dashboard request carried one."""
+    link = await PersonalTools(login, caller).connect_link(server_id)
     if link is not None and link.auth_id:
         await ConsentWait.start(login, link.auth_id, server_id)
     return link
@@ -184,10 +188,14 @@ class ConnectCard(BaseModel):
     slack_footer: str | None = None
     proposed: NewServer | None = None
     """A personal server the agent proposed, registered only when the owner confirms."""
+    _caller: LangSmithCaller | None = PrivateAttr(default=None)
 
     @classmethod
-    async def load(cls, thread_id: str, card_id: str, login: str) -> ConnectCard | None:
-        """The card if the agent offered it to ``login``, else ``None``."""
+    async def load(
+        cls, thread_id: str, card_id: str, login: str, caller: LangSmithCaller | None = None
+    ) -> ConnectCard | None:
+        """The card if the agent offered it to ``login``, else ``None``. A card loaded for a
+        dashboard request calls LangSmith with ``caller``, the request's own credential."""
         async with postgres.session() as session:
             row = await session.scalar(
                 select(ConnectCardRow).where(
@@ -198,7 +206,7 @@ class ConnectCard(BaseModel):
             )
         if row is None:
             return None
-        return cls(
+        card = cls(
             thread_id=row.thread_id,
             card_id=row.card_id,
             login=login.strip().lower(),
@@ -210,6 +218,8 @@ class ConnectCard(BaseModel):
                 NewServer.model_validate(row.proposed_server) if row.proposed_server else None
             ),
         )
+        card._caller = caller
+        return card
 
     def slack_blocks(self, offered: list[ManagedServer]) -> list[Block]:
         connected = [server for server in offered if server.usable]
@@ -246,7 +256,7 @@ class ConnectCard(BaseModel):
 
     @property
     def tools(self) -> PersonalTools:
-        return PersonalTools(self.login)
+        return PersonalTools(self.login, self._caller)
 
     async def save(self) -> None:
         async with postgres.session() as session:
