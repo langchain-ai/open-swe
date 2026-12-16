@@ -1,12 +1,13 @@
 """Wake a scoped agent for failed advisory runs, without touching queue decisions."""
 
 import logging
+import re
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Final, Self
 from uuid import UUID, uuid5, uuid7
 
-from pydantic import AwareDatetime, BaseModel, Field, JsonValue
+from pydantic import AwareDatetime, BaseModel, Field, JsonValue, TypeAdapter
 
 from openswe.dispatch import dispatch_agent_run
 from openswe.github.changed_files import FileList
@@ -35,6 +36,7 @@ from openswe.trace_metadata import RunOrigin
 from openswe.users.models import User
 
 JOB: Final = "merge_queue_advisory"
+POLL_JOB: Final = "merge_queue_advisory_poll"
 WATCH_JOB: Final = "merge_queue_advisory_watch"
 REPOSITORY: Final = "langchain-ai/langchainplus"
 WORKFLOW: Final = "merge_queue_advisory.yml"
@@ -76,16 +78,21 @@ class AdvisoryCaseRef(BaseModel):
         return f"robin/advisory-{self.run_id}-{culprit_number or 'main'}"
 
     @staticmethod
-    def matches(run: ValidationRun, actor_id: int) -> bool:
+    def matches(run: ValidationRun, actor_id: int | None) -> bool:
         return (
             run.repository == run.head_repository == REPOSITORY
             and run.path.split("@", 1)[0] == PATH
-            and run.event == "workflow_dispatch"
             and run.head_branch == "main"
-            and run.actor_id == run.triggering_actor_id == actor_id
+            and (
+                (run.event == "schedule" and run.run_attempt == 1)
+                or (
+                    run.event == "workflow_dispatch"
+                    and run.actor_id == run.triggering_actor_id == actor_id
+                )
+            )
         )
 
-    def verifies(self, run: ValidationRun, actor_id: int) -> bool:
+    def verifies(self, run: ValidationRun, actor_id: int | None) -> bool:
         return (
             run.id == self.run_id
             and run.run_attempt == self.run_attempt
@@ -94,7 +101,31 @@ class AdvisoryCaseRef(BaseModel):
             and self.matches(run, actor_id)
         )
 
+    @classmethod
+    async def poll(cls, job: Job) -> None:
+        config = await QueueConfiguration.load(UUID(str(job.payload["routing_id"])))
+        if config is None or not cls.enabled(config):
+            return
+        recovery = await QueueRecovery.current(config)
+        async with QueueController(config).open_repo(recovery.queue) as repo:
+            runs = await repo.validation_runs(
+                WORKFLOW, datetime.now(UTC) - timedelta(days=1), event="schedule"
+            )
+        seen = set(TypeAdapter(list[int]).validate_python(job.payload.get("seen", [])))
+        processed: list[JsonValue] = []
+        for run in runs:
+            wake = cls(routing_id=config.routing_id, run_id=run.id, run_attempt=1)
+            if run.event == "schedule" and wake.verifies(run, None):
+                if run.id not in seen:
+                    await jobs.schedule(
+                        JOB, wake.model_dump(mode="json"), key=wake.key, replace=False
+                    )
+                processed.append(run.id)
+        await job.reschedule({**job.payload, "seen": processed}, due_at=job.due_at)
+
     async def work(self, recovery: QueueRecovery, run: ValidationRun) -> NativeWork | None:
+        if run.event != "workflow_dispatch":
+            return None
         try:
             batch_id, attempt_id = map(UUID, run.display_title.split()[2:4])
             history = await recovery.queue.history(batch_id)
@@ -129,21 +160,6 @@ class AdvisoryWatch(BaseModel):
     @property
     def key(self) -> str:
         return f"{WATCH_JOB}:{self.routing_id}:{self.request.attempt_id}"
-
-    @classmethod
-    async def schedule(
-        cls, config: QueueConfiguration, request: ValidationRequest, *, dispatch_deferred: bool
-    ) -> None:
-        if not AdvisoryCaseRef.enabled(config) or request.version != 2:
-            return
-        watch = cls(routing_id=config.routing_id, request=request, started_at=datetime.now(UTC))
-        await jobs.schedule(
-            WATCH_JOB,
-            watch.model_dump(mode="json"),
-            key=watch.key,
-            due_at=watch.started_at + _POLL_INTERVAL,
-            replace=dispatch_deferred,
-        )
 
     @classmethod
     async def run(cls, job: Job) -> None:
@@ -345,7 +361,7 @@ class AdvisoryTriage:
         )
         return {"reported": True, "message_ts": ts}
 
-    async def failed_jobs(self) -> tuple[ValidationJob, ...]:
+    async def completed_jobs(self, conclusion: str | None = None) -> tuple[ValidationJob, ...]:
         async with QueueController(self.recovery.config).open_repo(self.recovery.queue) as repo:
             rows = await repo.validation_jobs(self.wake.run_id)
         return tuple(
@@ -354,7 +370,7 @@ class AdvisoryTriage:
             if row.run_id == self.wake.run_id
             and row.run_attempt == self.wake.run_attempt
             and row.status == "completed"
-            and row.conclusion == "failure"
+            and (conclusion is None or row.conclusion == conclusion)
         )
 
     async def status(self) -> dict[str, JsonValue]:
@@ -369,7 +385,19 @@ class AdvisoryTriage:
                 )
             )
             status["members"] = [member.model_dump(mode="json") for member in self.work.members]
-        status["failed_jobs"] = [job.model_dump(mode="json") for job in await self.failed_jobs()]
+        rows = await self.completed_jobs()
+        if self.workflow.event == "schedule":
+            bases = [
+                match[1]
+                for row in rows
+                if row.conclusion == "success"
+                and (match := re.fullmatch(r"advisory-base ([0-9a-f]{40})", row.name))
+            ]
+            if len(bases) == 1 and bases[0] != self.workflow.head_sha:
+                status.update(base_sha=bases[0], candidate_sha=self.workflow.head_sha)
+        status["failed_jobs"] = [
+            row.model_dump(mode="json") for row in rows if row.conclusion == "failure"
+        ]
         return status
 
     async def quarantine(
@@ -386,7 +414,7 @@ class AdvisoryTriage:
             failed_run.ci_run_id.partition("-")[0] != str(self.wake.run_id)
             or failed_run.ci_run_attempt != self.wake.run_attempt
             or failed_run.commit_sha != request.candidate_sha
-            or failed_run.ci_job_id not in {job.id for job in await self.failed_jobs()}
+            or failed_run.ci_job_id not in {job.id for job in await self.completed_jobs("failure")}
         ):
             raise ValueError(
                 "Quarantine evidence must identify a failed job from this advisory run"

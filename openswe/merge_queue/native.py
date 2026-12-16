@@ -186,11 +186,6 @@ class NativeQueueRuntime:
                 )
             await queue.renew(lease, timedelta(seconds=60))
             if not work.rerun:
-                from openswe.merge_queue.advisory import AdvisoryWatch
-
-                await AdvisoryWatch.schedule(
-                    config, work.request, dispatch_deferred=work.dispatch_deferred
-                )
                 await queue.record_native_dispatch(work, lease)
             try:
                 # The saved intent authorizes tests, not merging. Do not hold database

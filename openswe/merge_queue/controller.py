@@ -141,6 +141,16 @@ class QueueController:
             key=f"merge-queue:{queue.id}:{queue.bound_routing_id}",
             replace=False,
         )
+        from openswe.merge_queue.advisory import POLL_JOB, AdvisoryCaseRef
+
+        if AdvisoryCaseRef.enabled(self.config):
+            await jobs.schedule(
+                POLL_JOB,
+                {"routing_id": str(self.config.routing_id)},
+                cron="*/10 * * * *",
+                key=f"{POLL_JOB}:{self.config.routing_id}",
+                replace=False,
+            )
         runtime.RUNTIME = controller
 
 

@@ -166,11 +166,13 @@ The bound recovery tool uses Robin's bot credential for production Homebase, not
 It checks the current failed candidate and both retry budgets before writing.
 Set the workflow quarantine endpoint to production Homebase and verify in a controlled queue run that a retry picks up only the intended new identity.
 
-Advisory triage runs for the LangChainPlus native queue with recovery and validation configured.
-Robin polls GitHub only for advisory runs tied to new native validation dispatches.
+GitHub schedules non-blocking LangChainPlus advisory CI hourly at minute 7 (UTC), independently of queue recovery.
+The run compares its `main` SHA with the previous scheduled run’s SHA regardless of outcome, skipping the suites if `main` has not moved.
+With recovery and validation configured, Robin polls for failed scheduled runs and investigates PRs and direct commits in the recorded range.
 The GitHub App needs Actions read access, not `workflow_run` subscriptions.
-The recovery operator needs permission to open fixes.
-Each verified failure gets one internal alert and a private investigation; without verified batch evidence, Robin diagnoses and reports only.
+Each verified failure gets one internal alert and a private investigation.
+Robin opens a focused fix PR as the GitHub App only after verifying the defect still affects current `main` and checking for an existing fix.
+An hourly run's recorded range helps triage, but does not authorize quarantine or culprit attribution.
 
 For an approved retry whose candidate, base and queue members are unchanged, the controller reopens the failed attempt once and asks the gateway to rerun the failed suite in the same GitHub run.
 The gateway accepts it only for its own failed service-validation dispatch when every failed job belongs to one suite, and reruns that suite's trusted setup job.

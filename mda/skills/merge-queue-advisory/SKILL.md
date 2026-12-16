@@ -12,7 +12,10 @@ Keep triage non-blocking: don’t change the queue, rerun CI, or merge the fix.
 Inspect the originating job failures, not aggregate failures.
 Compare the tested candidate, base results, and recorded batch diffs to isolate a regression, or independently reproduce or establish the same failure from code on current `main`.
 A touched file, flake rate, timeout, or green retry alone is not proof.
-Without verified batch evidence, treat recently landed PRs as leads only and never use the workflow SHA as the tested commit.
+For an hourly run with a recorded `base_sha` and `candidate_sha`, inspect the PRs and direct commits in that range on `main`.
+The range identifies what was tested, not what caused the failure, and is not verified batch evidence.
+Without verified batch evidence, independently verify the defect on current `main` before opening a fix PR.
+If no tested range was recorded, treat recently landed changes as leads only; don't infer the tested commit from the workflow SHA alone.
 
 On resumption, reconcile the exact run attempt and check existing alerts, PRs, and quarantine receipts before repeating any write.
 Once the run is verified, call `merge_queue_advisory_report(cause, next_step)` before remediation, even if the cause is unknown or no action is warranted.

@@ -2378,14 +2378,16 @@ class RepoClient:
                 raise ValueError("Unexpected artifact contents")
             return TypeAdapter(dict[str, JsonValue]).validate_json(archive.read(files[0]))
 
-    async def validation_runs(self, workflow: str, since: datetime) -> tuple[ValidationRun, ...]:
+    async def validation_runs(
+        self, workflow: str, since: datetime, *, event: str = "workflow_dispatch"
+    ) -> tuple[ValidationRun, ...]:
         runs: list[ValidationRun] = []
         for page in range(1, 11):
             result = ValidationRuns.model_validate(
                 await self.get(
                     f"actions/workflows/{quote(workflow, safe='')}/runs",
                     {
-                        "event": "workflow_dispatch",
+                        "event": event,
                         "created": since.strftime(">=%Y-%m-%dT%H:%M:%SZ"),
                         "per_page": "100",
                         "page": str(page),
