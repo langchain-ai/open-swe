@@ -2,10 +2,13 @@
 
 import asyncio
 from datetime import UTC, datetime
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+from uuid import UUID
 
 import pytest
 
+from openswe.threads.identity import ThreadIdentity
 from openswe.threads.index import IndexedThread, ThreadSearch
 from openswe.threads.recent_context import (
     RecentContextAudience,
@@ -16,6 +19,11 @@ from openswe.threads.recent_context import (
 )
 from openswe.utils.json_types import JsonObject
 from openswe.utils.thread_participants import PARTICIPANT_EMAILS_KEY
+
+
+@pytest.fixture(autouse=True)
+def no_robin_account(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ThreadIdentity, "user", AsyncMock(return_value=None))
 
 
 class FakeThreads:
@@ -121,6 +129,16 @@ async def test_deduplicates_identity_matches_and_ties_are_deterministic() -> Non
     tie_b = thread("tie-b", updated_at=2_000)
     selected = await selector([[tie_a, tie_b], [tie_a]], email="alice@example.com").select()
     assert [context.thread_id for context in selected] == ["tie-b", "tie-a"]
+
+
+async def test_finds_threads_made_before_the_person_linked_github(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    person = UUID(int=1)
+    monkeypatch.setattr(ThreadIdentity, "user", AsyncMock(return_value=SimpleNamespace(id=person)))
+    store = FakeThreads([[thread("t", updated_at=2_000)]])
+    await selector([], store=store).select()
+    assert {"participant_logins": {f"user:{person}": True}} in [c[0] for c in store.calls]
 
 
 @pytest.mark.parametrize("resolved", [None, False, True])

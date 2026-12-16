@@ -50,7 +50,28 @@ INDEXED_FIELDS: Final[list[ThreadSelectField]] = [
     "created_at",
     "updated_at",
 ]
-_COLUMNS: Final = "thread_id, runtime, metadata, status, created_at, updated_at"
+# A thread made before its owner linked GitHub names them ``user:<owner_user_id>``, while
+# their session and every later thread name them by their GitHub login. The thread's owner
+# is ``owner_user_id``, so it reads as that person's GitHub login once they link one, unless
+# another person's GitHub identity carries the same login, as after a rename and reuse.
+_METADATA: Final = """(CASE
+    WHEN metadata->>'owner_login' = 'user:' || (metadata->>'owner_user_id') THEN metadata
+        || coalesce((
+            SELECT jsonb_build_object('owner_login', github.login) FROM user_identity AS github
+            WHERE github.user_id = CAST(metadata->>'owner_user_id' AS uuid)
+              AND github.provider = 'github' AND github.login <> ''
+              AND NOT EXISTS (
+                  SELECT 1 FROM user_identity AS other
+                  WHERE other.provider = 'github'
+                    AND lower(other.login) = lower(github.login)
+                    AND other.user_id <> github.user_id
+              )
+            ORDER BY github.external_id
+            LIMIT 1
+        ), '{}'::jsonb)
+    ELSE metadata
+END) AS metadata"""
+_COLUMNS: Final = f"thread_id, runtime, {_METADATA}, status, created_at, updated_at"
 # The thread's sidebar title, derived as ``summary.metadata_title`` does.
 _TITLE: Final = """(CASE
     WHEN jsonb_typeof(metadata->'title') = 'string' AND btrim(metadata->>'title') <> ''

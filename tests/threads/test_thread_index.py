@@ -100,6 +100,63 @@ async def test_an_update_merges_top_level_keys_as_the_agent_server_does() -> Non
     assert await index.update("missing", {"a": 1}) is None
 
 
+async def test_threads_made_before_their_owner_linked_github_stay_theirs() -> None:
+    from uuid import uuid7
+
+    from openswe.database import postgres
+    from openswe.threads.listing import list_unresolved_dashboard_threads
+    from openswe.threads.summary import thread_is_readable
+
+    person = uuid7()
+    unlinked = f"user:{person}"
+    async with postgres.transaction() as conn:
+        await conn.execute(text("INSERT INTO users (id) VALUES (:id)"), {"id": person})
+    mine = {
+        "owner_login": unlinked,
+        "owner_user_id": str(person),
+        "visibility": "private",
+        "source": "dashboard",
+        "participant_logins": {unlinked: True},
+    }
+    await index.create("mine", runtime="mda", metadata=mine)
+    await index.create("handed-off", runtime="mda", metadata={**mine, "owner_login": "bob"})
+    before = await index.get("mine")
+    assert before is not None and before.metadata["owner_login"] == unlinked
+
+    async with postgres.transaction() as conn:
+        await conn.execute(
+            text(
+                "INSERT INTO user_identity (user_id, provider, external_id, login) "
+                "VALUES (:id, 'github', '1', 'ada')"
+            ),
+            {"id": person},
+        )
+
+    linked = await index.get("mine", fresh=True)
+    assert linked is not None and linked.metadata["owner_login"] == "ada"
+    assert thread_is_readable(linked.metadata, "ada")
+    updated = await index.update("mine", {"title": "Renamed"})
+    assert updated is not None and updated.metadata["owner_login"] == "ada"
+    handed_off = await index.get("handed-off", fresh=True)
+    assert handed_off is not None and handed_off.metadata["owner_login"] == "bob"
+    listed = await list_unresolved_dashboard_threads("ada")
+    assert [thread["thread_id"] for thread in listed] == ["mine"]
+
+    async with postgres.transaction() as conn:
+        await conn.execute(
+            text("INSERT INTO users (id) VALUES (:id)"), {"id": (renamed := uuid7())}
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO user_identity (user_id, provider, external_id, login) "
+                "VALUES (:id, 'github', '2', 'Ada')"
+            ),
+            {"id": renamed},
+        )
+    reused = await index.get("mine", fresh=True)
+    assert reused is not None and reused.metadata["owner_login"] == unlinked
+
+
 async def test_an_update_unless_title_locked_skips_a_thread_a_person_renamed() -> None:
     await index.create("auto", runtime="mda", metadata={"title": "Untitled"})
     await index.create("mine", runtime="mda", metadata={"title": "Mine", TITLE_LOCKED_KEY: True})

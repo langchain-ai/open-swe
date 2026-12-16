@@ -16,6 +16,7 @@ from typing import Literal
 from openswe.github.comments import sanitize_github_comment_body
 from openswe.prompts import prompt
 from openswe.source_context import SourceContext
+from openswe.threads.identity import ThreadIdentity
 from openswe.threads.index import IndexedThread, ThreadSearch
 from openswe.threads.store import THREADS
 from openswe.threads.summary import (
@@ -28,7 +29,6 @@ from openswe.threads.summary import (
     thread_source,
 )
 from openswe.utils.json_types import JsonObject
-from openswe.utils.thread_participants import participant_search_filters
 
 logger = logging.getLogger(__name__)
 
@@ -155,7 +155,7 @@ class RecentContextSelector:
         login = self._login
         if not login:
             return []
-        metadata_filters = participant_search_filters(login, self._email)
+        metadata_filters = await ThreadIdentity(login).participant_search_filters(self._email)
         filter_cap = max(self._scan_cap // len(metadata_filters), RECENT_CONTEXT_THREAD_COUNT)
         # Each identity filter is an independent search; run them together so the
         # lookup costs one round trip per page rather than one per filter.

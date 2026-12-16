@@ -1,12 +1,13 @@
 """Provider-independent identity carried by a person's thread operations."""
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Self
+from typing import TYPE_CHECKING, Any, Self
 from uuid import UUID
 
 from openswe.dashboard.options import available_requested_models
 from openswe.input_messages import PersonIdentity
 from openswe.users import User
+from openswe.utils.thread_participants import PARTICIPANT_LOGINS_KEY, participant_search_filters
 
 if TYPE_CHECKING:
     from openswe.dashboard.settings import Settings
@@ -66,6 +67,14 @@ class ThreadIdentity:
         if self.user_id is not None:
             return await User.get(self.user_id)
         return await User.for_login("github", self.subject)
+
+    async def participant_search_filters(self, email: str | None = None) -> list[dict[str, Any]]:
+        """Metadata filters matching threads this person has participated in, including as
+        the ``user:<id>`` that named them before they linked their GitHub login."""
+        filters = participant_search_filters(self.subject, email)
+        if self.user_id is None and (user := await self.user()) is not None:
+            filters.append({PARTICIPANT_LOGINS_KEY: {f"user:{user.id}": True}})
+        return filters
 
     async def personal_model_choice(self, settings: Settings) -> tuple[str | None, str | None]:
         if settings.get("model_selection_enabled") is not True:

@@ -28,6 +28,7 @@ from openswe.proactivity.proactivity_engine import ProactivityEngine, check_in_i
 from openswe.proactivity.signals import CheckInSignals
 from openswe.prompts import prompt
 from openswe.slack.availability import ReviewerAvailability, WorkHours
+from openswe.threads.identity import ThreadIdentity
 from openswe.threads.index import IndexedThread, ThreadSearch
 from openswe.threads.runs import start_dashboard_thread
 from openswe.threads.store import THREADS
@@ -38,7 +39,6 @@ from openswe.threads.summary import (
     thread_source,
 )
 from openswe.users import User, UserPreferences, UserPreferencesPatch
-from openswe.utils.thread_participants import participant_search_filters
 
 logger = logging.getLogger(__name__)
 
@@ -267,7 +267,10 @@ class ProactiveHeartbeat:
         """The person's own threads active within ``LOOKBACK``, newest activity first."""
         login, threads = self.engine.login, dict[str, IndexedThread]()
         check_in_thread_id = self.engine.user.typed_preferences.proactive_thread_id
-        for metadata in participant_search_filters(login, self.engine.user.email or None):
+        searches = await ThreadIdentity(login).participant_search_filters(
+            self.engine.user.email or None
+        )
+        for metadata in searches:
             # Exclusions can't be expressed as a metadata filter, so page until enough pass.
             found = 0
             for offset in range(0, _SEARCH_SCAN_CAP, _SEARCH_PAGE):

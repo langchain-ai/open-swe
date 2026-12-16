@@ -20,6 +20,7 @@ from openswe.run_config import RunConfig
 from openswe.schedules.store import ScheduleTrigger
 from openswe.slack.availability import ReviewerAvailability, WorkHours
 from openswe.slack.thread_mentions import SlackThreadMention
+from openswe.threads.identity import ThreadIdentity
 from openswe.threads.index import IndexedThread, ThreadSearch
 from openswe.threads.read_state import THREAD_READ_STATES
 from openswe.threads.store import THREADS
@@ -531,6 +532,7 @@ async def test_heartbeat_reads_past_a_page_of_automation_runs(
         return rows[query.offset : query.offset + query.limit]
 
     monkeypatch.setattr(THREADS, "search", search)
+    monkeypatch.setattr(ThreadIdentity, "user", AsyncMock(return_value=None))
     heartbeat = ProactiveHeartbeat(ProactivityEngine(User(id=uuid7()), "alice"), NOW)
 
     threads = await heartbeat._recent_threads()

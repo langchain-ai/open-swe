@@ -342,7 +342,8 @@ class RunAuth(BaseModel):
         elif self.person.github_linked:
             by_login = owner.strip().lower() == subject.lower()
         else:
-            by_login = owner == subject
+            # A thread they made before linking GitHub reads as their login once they have.
+            by_login = owner == subject or metadata.get("owner_user_id") == self.person.user_id
         if (signed := self.signed()) is not None:
             signed.compare_owner_rules(by_login)
         return by_login

@@ -584,17 +584,27 @@ async def test_private_merge_queue_watchdog_uses_bot_scope(thread_metadata):
 
 
 @pytest.mark.asyncio
-async def test_unlinked_owner_of_a_private_thread_uses_their_own_integrations(thread_metadata):
-    thread_metadata.update(visibility="private", owner_login="user:user-1")
+@pytest.mark.parametrize(
+    "owner",
+    [{"owner_login": "user:user-1"}, {"owner_login": "alice", "owner_user_id": "user-1"}],
+    ids=["unlinked", "linked-since-the-run-started"],
+)
+async def test_unlinked_owner_of_a_private_thread_uses_their_own_integrations(
+    thread_metadata, owner
+):
+    thread_metadata.update(visibility="private", **owner)
     assert await credential_scope.private_credential_login(unlinked()) == "user:user-1"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("owner", "user_id"), [("user:user-2", "user-1"), ("user:user-1", None)])
+@pytest.mark.parametrize(
+    ("owner", "user_id"),
+    [("user:user-2", "user-1"), ("user:user-1", None), ("alice", "user-1")],
+)
 async def test_unlinked_person_cannot_use_someone_elses_private_thread(
     thread_metadata, owner, user_id
 ):
-    thread_metadata.update(visibility="private", owner_login=owner)
+    thread_metadata.update(visibility="private", owner_login=owner, owner_user_id="user-2")
     with pytest.raises(PermissionError, match="private thread owner"):
         await credential_scope.private_credential_login(unlinked(user_id))
 
