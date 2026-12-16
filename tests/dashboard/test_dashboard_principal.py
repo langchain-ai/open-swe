@@ -1,8 +1,10 @@
 from unittest.mock import AsyncMock
 from uuid import UUID
 
+import httpx2
 import pytest
 from fastapi import HTTPException
+from runtime_api.agent_access_tokens import AgentAccessTokens
 
 from openswe.dashboard.deps import session_is_admin
 from openswe.dashboard.langsmith_login import LangSmithLogin
@@ -164,3 +166,67 @@ async def test_linked_langsmith_identity_still_requires_valid_authorization(monk
     with pytest.raises(HTTPException) as exc:
         await LangSmithLogin().authorize_user(user)
     assert exc.value.status_code == status
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("answer", "status"),
+    [
+        ((200, {"access_token": "t", "expires_in": 300}), None),
+        ((400, {"ls_error": "user_not_in_workspace"}), 403),
+        ((400, {"ls_error": "workspace_not_allowed"}), 403),
+        ((400, {"ls_error": "agent_not_registered"}), 403),
+        ((400, {"ls_error": "agent_disabled"}), 403),
+        ((400, {"ls_error": "workload_unverified"}), 403),
+        ((503, {"ls_error": "dependency_down"}), 503),
+    ],
+)
+async def test_agent_auth_decides_membership_without_the_stored_login(monkeypatch, answer, status):
+    """With agent access tokens on, a person may use Robin exactly while Agent Auth mints a
+    token naming them in Robin's workspace; their stored login is never read."""
+    from openswe.dashboard import langsmith_login
+    from openswe.dashboard.agent_access_tokens import PERSON_TOKENS
+    from openswe.threads.identity import ThreadIdentity
+
+    monkeypatch.setenv("ROBIN_AGENT_ACCESS_TOKENS", "true")
+    monkeypatch.setattr(
+        langsmith_login.LANGSMITH_ORG_DISCOVERY, "resolve", AsyncMock(return_value=("org", "ws"))
+    )
+    stored = AsyncMock(side_effect=AssertionError("stored grant"))
+    monkeypatch.setattr(LangSmithLogin, "authorize_user", stored)
+    forms: list[bytes] = []
+
+    def agent_auth(request: httpx2.Request) -> httpx2.Response:
+        forms.append(request.content)
+        return httpx2.Response(answer[0], json=answer[1])
+
+    tokens = AgentAccessTokens(
+        token_url="https://langsmith.test/token",
+        deployment_key="deployment-key",
+        transport=httpx2.MockTransport(agent_auth),
+    )
+    monkeypatch.setattr(PERSON_TOKENS, "client", lambda: tokens)
+    user_id = UUID("00000000-0000-0000-0000-000000000001")
+    user = User(id=user_id, identities=[UserIdentity(provider="langsmith", external_id="ls-1")])
+    monkeypatch.setattr(User, "get", AsyncMock(return_value=user))
+
+    for check in (
+        ThreadIdentity(f"user:{user_id}").authorize,
+        DashboardPrincipal("langsmith", f"user:{user_id}", user_id, "ls-1").authorize,
+    ):
+        if status is None:
+            await check()
+        else:
+            with pytest.raises(HTTPException) as exc:
+                await check()
+            assert exc.value.status_code == status
+    assert b"ls_user_id=ls-1" in forms[0] and b"ls_workspace_id=ws" in forms[0]
+
+
+@pytest.mark.asyncio
+async def test_agent_auth_membership_still_needs_a_langsmith_sign_in(monkeypatch):
+    monkeypatch.setenv("ROBIN_AGENT_ACCESS_TOKENS", "true")
+    user = User(identities=[UserIdentity(provider="github", external_id="42", login="alice")])
+    with pytest.raises(HTTPException) as exc:
+        await LangSmithLogin().authorize_member(user)
+    assert exc.value.status_code == 401

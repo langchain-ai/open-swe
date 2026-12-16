@@ -6,18 +6,38 @@ person's stored LangSmith login. Each names the person's LangSmith user in Robin
 workspace, and Agent Auth checks on every mint that they are still a member of it.
 """
 
+import logging
+
+from fastapi import HTTPException
 from managed_deepagents._connections import (  # noqa: PLC2701
     PLATFORM_API_URL_ENV,
     resolve_agent_auth_base_url,
 )
 from managed_deepagents._langsmith_urls import agent_auth_token_url  # noqa: PLC2701
-from runtime_api.agent_access_tokens import ActingFor, AgentAccessTokens
+from runtime_api.agent_access_tokens import (
+    ActingFor,
+    AgentAccessTokenRefused,
+    AgentAccessTokens,
+    AgentAuthUnavailable,
+    NotAMember,
+)
 from runtime_api.models import gateway_base_url
 
 from openswe.config import ENV
 from openswe.dashboard.langsmith_oauth import langsmith_issuer
 from openswe.users.models import User
 from openswe.utils.http_pool import pooled_transport
+
+logger = logging.getLogger(__name__)
+
+
+class RobinNotAvailable(HTTPException):
+    """Agent Auth refused Robin itself in its workspace (not installed, disabled, not
+    allowed there, or asked wrongly). It refuses everyone alike, so it is not one person's
+    revoked access and signing in again won't fix it."""
+
+    def __init__(self) -> None:
+        super().__init__(403, "Robin is not available in your LangSmith workspace")
 
 
 class PersonTokens:
@@ -69,6 +89,41 @@ class PersonTokens:
             return None
         _, workspace_id = await LANGSMITH_ORG_DISCOVERY.resolve()
         return ActingFor(identity.external_id, workspace_id, cron_id)
+
+    async def authorize(self, user: User) -> None:
+        """Let ``user`` use Robin only while they are a member of Robin's workspace, which
+        Agent Auth checks on minting a token that names them. Raises ``HTTPException``: 401
+        for someone who never signed in with LangSmith, 403 for a refusal, 503 when Agent
+        Auth can't tell. A refusal of Robin itself raises :class:`RobinNotAvailable`, which
+        signing in again can't fix.
+
+        Admission reuses a kept token, so removal from the workspace takes effect once that
+        token is renewed: at most about four minutes after Agent Auth minted it."""
+        acting_for = await self.acting_for(user)
+        if acting_for is None:
+            raise HTTPException(401, "Sign in with LangSmith to use Robin")
+        log = {"robin_user_id": str(user.id)}
+        try:
+            await self.client().token(self.gateway_audience(), acting_for)
+        except NotAMember as exc:
+            logger.info("LangSmith user is not a member of Robin's workspace", extra=log)
+            raise HTTPException(403, "You are not a member of Robin's LangSmith workspace") from exc
+        except AgentAuthUnavailable as exc:
+            logger.warning(
+                "Agent Auth could not check a person's access",
+                extra={**log, "reason": exc.reason, "status_code": exc.status},
+            )
+            raise HTTPException(
+                503, "Could not check your LangSmith access; retry shortly"
+            ) from exc
+        except AgentAccessTokenRefused as exc:
+            # Robin isn't installed in or allowed in its workspace, or asked wrongly: the
+            # same for everyone, so an operator has to act.
+            logger.error(
+                "Agent Auth refused to name a person for Robin",
+                extra={**log, "ls_error": exc.ls_error, "status_code": exc.status},
+            )
+            raise RobinNotAvailable from exc
 
 
 PERSON_TOKENS = PersonTokens()

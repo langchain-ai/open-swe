@@ -907,7 +907,9 @@ async def get_thread_model_choice(thread_id: str) -> tuple[str, str] | None:
     return record.model_choice
 
 
-AccountLinkReason = Literal["revoked", "unlinked"]
+AccountLinkReason = Literal["revoked", "unlinked", "unavailable"]
+"""Why a person can't run: ``"unavailable"`` is Robin refused in its LangSmith workspace,
+which no sign-in fixes."""
 
 
 async def account_link_reason(login: str | None) -> AccountLinkReason | None:
@@ -955,7 +957,12 @@ async def post_account_link_prompt(
             "Dashboard settings URL unavailable (DASHBOARD_BASE_URL unset); skipping prompt"
         )
         return
-    if langsmith:
+    if reason == "unavailable":
+        text = (
+            "⚠️ Robin isn't available in your LangSmith workspace right now, so I can't act "
+            "as you. A workspace admin needs to check Robin's access; signing in again won't help."
+        )
+    elif langsmith:
         sign_in = (
             f"<{settings_url}|Sign in with LangSmith> and follow the prompts to link Slack, "
             "then tag me again."

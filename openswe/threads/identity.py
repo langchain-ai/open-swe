@@ -60,7 +60,7 @@ class ThreadIdentity:
         user = await self.user()
         if user is None:
             raise HTTPException(401, "Sign in with LangSmith to use Robin")
-        await LangSmithLogin().authorize_user(user)
+        await LangSmithLogin().authorize_member(user)
 
     async def user(self) -> User | None:
         if self.user_id is not None:

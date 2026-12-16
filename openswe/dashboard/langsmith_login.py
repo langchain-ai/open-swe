@@ -506,6 +506,17 @@ class LangSmithLogin:
             return None
         return await self.authorize_user(user)
 
+    async def authorize_member(self, user: User) -> None:
+        """Let ``user`` use Robin only while LangSmith says they may: with
+        ``ROBIN_AGENT_ACCESS_TOKENS`` on, as Agent Auth's membership check on a token that
+        names them (``PERSON_TOKENS.authorize``); otherwise through their stored login."""
+        from openswe.dashboard.agent_access_tokens import PERSON_TOKENS
+
+        if PERSON_TOKENS.enabled():
+            await PERSON_TOKENS.authorize(user)
+        else:
+            await self.authorize_user(user)
+
     async def authorize_user(self, user: User) -> str:
         """Authorize a Robin person through their own linked LangSmith login."""
         from openswe.dashboard.principal import DashboardPrincipal

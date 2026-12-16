@@ -182,7 +182,7 @@ class DashboardPrincipal:
         user = await self.user()
         if user is None:
             raise HTTPException(401, "Sign in with LangSmith to use Robin")
-        await LangSmithLogin().authorize_user(user)
+        await LangSmithLogin().authorize_member(user)
 
     async def langsmith_caller(self) -> LangSmithCaller | None:
         """Whom to call LangSmith as for this person: the credential the request carried,

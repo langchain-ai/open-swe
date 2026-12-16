@@ -361,6 +361,24 @@ async def test_a_question_quotes_only_what_its_thread_never_got(
 
 
 @pytest.mark.asyncio
+async def test_robin_refused_in_its_workspace_is_not_a_senders_revoked_access(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openswe.dashboard.agent_access_tokens import RobinNotAvailable
+
+    user = User(identities=[UserIdentity(provider="github", external_id="1", login="ada")])
+    monkeypatch.setattr(User, "for_identity", AsyncMock(return_value=user))
+    monkeypatch.setattr(
+        slack_service.LangSmithLogin, "authorize_member", AsyncMock(side_effect=RobinNotAvailable())
+    )
+
+    authorization = await slack_service.SlackAuthorization.resolve("U1")
+
+    assert authorization.identity is None
+    assert authorization.reason == "unavailable"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("linked", "langsmith_status", "github_reason", "needed"),
     [

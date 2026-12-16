@@ -15,6 +15,7 @@ from runtime_api.provenance import PROVENANCE_KEY, Provenance
 from runtime_api.slack import SlackMessageOrigin
 
 from openswe.agent_api.connections import SENDER_USER_KEY
+from openswe.dashboard.agent_access_tokens import RobinNotAvailable
 from openswe.dashboard.langsmith_login import LangSmithAccessToken
 from openswe.github.token_scope import GITHUB_TOKEN_REPOSITORIES_KEY
 from openswe.routing.store import INTEGRATIONS
@@ -1182,7 +1183,7 @@ def bot_run(monkeypatch, allowed_bot):
     return request, client.threads, captured
 
 
-@pytest.mark.parametrize("reason", ["unlinked", "revoked"])
+@pytest.mark.parametrize("reason", ["unlinked", "revoked", "unavailable"])
 @pytest.mark.parametrize("opening", ["new", "placeholder", "public-user", "public-system"])
 async def test_signed_out_ask_answers_without_borrowing_an_account(
     monkeypatch, bot_run, opening, reason
@@ -1206,6 +1207,15 @@ async def test_signed_out_ask_answers_without_borrowing_an_account(
         authorization = slack_webhooks.SlackAuthorization("U123", None, None, "revoked")
         monkeypatch.setattr(
             slack_webhooks.SlackAuthorization, "resolve", AsyncMock(return_value=authorization)
+        )
+    elif reason == "unavailable":
+        # A linked sender while Agent Auth refuses Robin in its workspace.
+        linked = User(identities=[UserIdentity(provider="github", external_id="1", login="ada")])
+        monkeypatch.setattr(User, "for_identity", AsyncMock(return_value=linked))
+        monkeypatch.setattr(
+            slack_webhooks.LangSmithLogin,
+            "authorize_member",
+            AsyncMock(side_effect=RobinNotAvailable()),
         )
     if opening == "placeholder":
         threads.metadata = {

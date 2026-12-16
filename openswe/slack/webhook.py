@@ -21,6 +21,7 @@ from runtime_api.loop import VISIBLE_FROM
 from runtime_api.slack import SlackMessageOrigin, SlackNotice, SlackTurnPrompt
 from runtime_api.slack_content import SlackContent
 
+from openswe.dashboard.agent_access_tokens import RobinNotAvailable
 from openswe.dashboard.langsmith_login import LangSmithLogin
 from openswe.dashboard.settings_cache import cached_settings
 from openswe.human_review.requests import HumanReviewRequest
@@ -700,7 +701,11 @@ class SlackAuthorization:
         if user is None:
             return cls(slack_user_id, None, None, "unlinked")
         try:
-            await LangSmithLogin().authorize_user(user)
+            await LangSmithLogin().authorize_member(user)
+        except RobinNotAvailable:
+            # Robin refused in its workspace is the same for every sender: they get no
+            # personal identity, as if unlinked, but aren't asked to sign in again.
+            return cls(slack_user_id, user, None, "unavailable")
         except HTTPException as exc:
             if exc.status_code not in {401, 403}:
                 raise
