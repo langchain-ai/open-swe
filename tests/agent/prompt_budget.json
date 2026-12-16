@@ -3,12 +3,12 @@
   "headroom_chars": 200,
   "scenarios": {
     "non_admin": {
-      "total": 91197,
+      "total": 92545,
       "groups": {
-        "system": 52412,
+        "system": 52985,
         "context": 9364,
         "code_tools": 20238,
-        "native_tools": 9183
+        "native_tools": 9958
       },
       "sections": {
         "system": {
@@ -35,7 +35,7 @@
           "Task Execution": 7965,
           "This Thread": 1403,
           "Thread Participants and Attribution": 2591,
-          "Working in the Sandbox": 9346,
+          "Working in the Sandbox": 9919,
           "Working with Code": 1038
         },
         "context": {
@@ -117,7 +117,7 @@
           "control_worker": 959,
           "message_task_thread": 1335,
           "record_dictation_transcript": 545,
-          "request_terminal_command": 725,
+          "request_terminal_command": 1500,
           "slack_no_reply_needed": 999,
           "slack_reply": 2297,
           "switch_to_performance_model": 1038
@@ -125,12 +125,12 @@
       }
     },
     "admin": {
-      "total": 100298,
+      "total": 101646,
       "groups": {
-        "system": 55791,
+        "system": 56364,
         "context": 9364,
         "code_tools": 25960,
-        "native_tools": 9183
+        "native_tools": 9958
       },
       "sections": {
         "system": {
@@ -158,7 +158,7 @@
           "Task Execution": 7965,
           "This Thread": 820,
           "Thread Participants and Attribution": 2591,
-          "Working in the Sandbox": 9346,
+          "Working in the Sandbox": 9919,
           "Working with Code": 1038
         },
         "context": {
@@ -268,7 +268,7 @@
           "control_worker": 959,
           "message_task_thread": 1335,
           "record_dictation_transcript": 545,
-          "request_terminal_command": 725,
+          "request_terminal_command": 1500,
           "slack_no_reply_needed": 999,
           "slack_reply": 2297,
           "switch_to_performance_model": 1038

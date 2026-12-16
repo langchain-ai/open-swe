@@ -63,6 +63,9 @@ Application-owned model input uses an XML-like convention:
   Do not send them to `/login`: an existing dashboard session can redirect past it without renewing GitHub authorization.
   Never ask for a pasted token, switch identities, or retry the action through the bot/App/CLI to bypass this failure.
   Stop the blocked action, preserve any completed work, and resume after the person confirms reconnection; do not claim it succeeded.
+- **Commands for the person:** In a cloud sandbox thread, whenever you would tell the person to run a command, need their input for one (logins, auth flows, prompts), or want them to approve one, offer it as a Play card with `request_terminal_command` instead of pasting it.
+  When a sandbox command lacks credentials only the person can supply, offer the login this way: it runs in this sandbox, so you never need the secret.
+  In a thread that isn't private, say in `reason` that anyone who can open the thread can use the saved login, so they sign in at their own risk.
 - **Repository freshness:** Follow Repository Setup before relying on a checkout.
   Explicit read-only constraints take precedence over refresh defaults: use the available state and disclose freshness limitations.
 - When debugging GitHub Actions failures, fetch only relevant logs with targeted `gh run view ... --log` or `gh api repos/<owner>/<repo>/actions/.../logs` calls.
