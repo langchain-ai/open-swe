@@ -78,16 +78,19 @@ class PersonTokens:
         return self._client
 
     @staticmethod
-    async def acting_for(user: User, *, cron_id: str | None = None) -> ActingFor | None:
-        """Whom a token for ``user`` names: their LangSmith user in Robin's workspace,
-        through ``cron_id`` when their automation started the work. ``None`` for someone
-        who never signed in with LangSmith."""
+    async def acting_for(
+        user: User, *, cron_id: str | None = None, workspace_id: str | None = None
+    ) -> ActingFor | None:
+        """Whom a token for ``user`` names: their LangSmith user in ``workspace_id``, else
+        Robin's workspace, through ``cron_id`` when their automation started the work.
+        ``None`` for someone who never signed in with LangSmith."""
         from openswe.dashboard.langsmith_login import LANGSMITH_ORG_DISCOVERY
 
         identity = next((i for i in user.identities if i.provider == "langsmith"), None)
         if identity is None:
             return None
-        _, workspace_id = await LANGSMITH_ORG_DISCOVERY.resolve()
+        if workspace_id is None:
+            _, workspace_id = await LANGSMITH_ORG_DISCOVERY.resolve()
         return ActingFor(identity.external_id, workspace_id, cron_id)
 
     async def authorize(self, user: User) -> None:

@@ -12,12 +12,14 @@ import httpx2
 import pytest
 from fastapi import HTTPException
 from mcp.types import Tool
+from runtime_api.agent_access_tokens import AGENT_ACCESS_TOKEN_HEADER, AgentAccessTokens
 
+from openswe.dashboard.agent_access_tokens import PERSON_TOKENS
 from openswe.dashboard.principal import AuthorizedClaims, LangSmithCaller
 from openswe.encryption import decrypt_token
 from openswe.mcp import cards, managed, routes, runtime
 from openswe.mcp.transport import MCPCredentialMissing, MCPDiscoveryError
-from openswe.users.models import User
+from openswe.users.models import User, UserIdentity
 from tests.conftest import serve_threads_from
 from tests.lmt_fake import (  # noqa: F401
     BOT_KIT_ID,
@@ -1086,6 +1088,78 @@ async def test_a_dashboard_request_manages_tools_with_its_own_langsmith_credenti
     sent.clear()
     await routes.api_my_managed_tools(session)
     assert [headers["x-tenant-id"] for _, _, headers in sent] == ["pinned"]
+
+
+@pytest.mark.parametrize("answer", ["minted", "user_not_in_workspace", "agent_not_registered"])
+async def test_with_agent_access_tokens_a_run_calls_managed_tools_as_its_owner(
+    monkeypatch, remote, answer
+):
+    """A run's managed tools carry only a token naming their owner in the pinned managed
+    tools workspace, minted with Robin's deployment key; the stored grant is never read.
+    Agent Auth refusing to name them leaves the run without managed tools."""
+    monkeypatch.setenv("ROBIN_AGENT_ACCESS_TOKENS", "true")
+    monkeypatch.setenv("LMT_TENANT_ID", "pinned")
+    monkeypatch.setattr(
+        managed, "langsmith_access_token", AsyncMock(side_effect=AssertionError("stored grant"))
+    )
+    alice = User(identities=[UserIdentity(provider="langsmith", external_id="ls-alice")])
+    monkeypatch.setattr(
+        User,
+        "for_login",
+        AsyncMock(side_effect=lambda _p, login: alice if login == "alice" else None),
+    )
+    forms: list[dict[str, list[str]]] = []
+
+    def agent_auth(request: httpx2.Request) -> httpx2.Response:
+        forms.append(parse_qs(request.content.decode()))
+        if answer != "minted":
+            return httpx2.Response(400, json={"ls_error": answer})
+        return httpx2.Response(200, json={"access_token": "alice-minted", "expires_in": 300})
+
+    tokens = AgentAccessTokens(
+        token_url="https://langsmith.test/token",
+        deployment_key="robin-deployment-key",
+        transport=httpx2.MockTransport(agent_auth),
+    )
+    monkeypatch.setattr(PERSON_TOKENS, "client", lambda: tokens)
+
+    connections = await managed.PersonalTools("alice").connections()
+
+    assert forms[0]["ls_user_id"] == ["ls-alice"]
+    assert forms[0]["ls_workspace_id"] == ["pinned"]
+    assert forms[0]["resource"] == [PERSON_TOKENS.managed_tools_audience()]
+    if answer == "minted":
+        assert [c.connection_headers() for c in connections] == [
+            {AGENT_ACCESS_TOKEN_HEADER: "alice-minted"}
+        ]
+    else:
+        assert connections == []
+    assert await managed.PersonalTools("bob").connections() == []
+
+
+async def test_with_agent_access_tokens_consent_shows_as_the_service_working(monkeypatch, lmt):
+    """Agent Auth's consent sessions take no agent access token, so a pending consent
+    waits for the service to work for its owner in managed tools instead."""
+    monkeypatch.setenv("ROBIN_AGENT_ACCESS_TOKENS", "true")
+    monkeypatch.setattr(
+        managed.PersonalTools,
+        "consent_status",
+        AsyncMock(side_effect=AssertionError("consent session")),
+    )
+    monkeypatch.setattr(managed.PersonalTools, "refresh", AsyncMock())
+    scheduled = AsyncMock()
+    monkeypatch.setattr(cards.queue, "schedule", scheduled)
+    until = datetime.now(UTC) + timedelta(minutes=5)
+
+    await cards.ConsentWait(login="alice", auth_id="a", until=until, server_id=NOTION_ID).poll()
+    assert scheduled.await_args.kwargs["due_at"] >= datetime.now(UTC) + timedelta(seconds=4)
+    managed.PersonalTools.refresh.assert_not_awaited()
+
+    scheduled.reset_mock()
+    lmt.servers["alice"][1]["connected"] = True
+    await cards.ConsentWait(login="alice", auth_id="a", until=until, server_id=NOTION_ID).poll()
+    scheduled.assert_not_awaited()
+    managed.PersonalTools.refresh.assert_awaited_once_with(needed=[NOTION_ID])
 
 
 async def test_discovery_denies_shared_threads_before_reading_integrations(monkeypatch):

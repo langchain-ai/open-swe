@@ -41,9 +41,15 @@ import httpx2
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from pydantic import BaseModel, Field
+from runtime_api.agent_access_tokens import (
+    AgentAccessTokenRefused,
+    AgentAuthUnavailable,
+    NotAMember,
+)
 
 from openswe.config import ENV
 from openswe.credential_scope import private_credential_login
+from openswe.dashboard.agent_access_tokens import PERSON_TOKENS
 from openswe.dashboard.langsmith_oauth import (
     LangSmithOAuthError,
     langsmith_access_token,
@@ -766,7 +772,41 @@ class PersonalTools(ManagedTools):
     async def headers(self) -> dict[str, str]:
         if self.caller is not None:
             return {**self.caller.headers(), **self._tenant()}
+        if PERSON_TOKENS.enabled():
+            return await self._agent_token_headers()
         return await self._stored_grant_headers()
+
+    async def _agent_token_headers(self) -> dict[str, str]:
+        """An agent access token naming this person in the workspace managed tools are
+        pinned to, else Robin's: the whole credential, so no tenant header goes with it."""
+        from openswe.users import User
+
+        user = await User.for_login("github", self.login)
+        acting_for = (
+            await PERSON_TOKENS.acting_for(user, workspace_id=ENV.LMT_TENANT_ID.optional())
+            if user is not None
+            else None
+        )
+        if acting_for is None:
+            raise LangSmithNotConnected
+        try:
+            return await PERSON_TOKENS.client().headers(
+                PERSON_TOKENS.managed_tools_audience(), acting_for
+            )
+        except NotAMember:
+            raise ManagedToolsError(
+                "You are no longer a member of Robin's LangSmith workspace", 403
+            ) from None
+        except AgentAccessTokenRefused as exc:
+            logger.error(
+                "Agent Auth refused to name a person for managed tools",
+                extra={"ls_error": exc.ls_error, "status_code": exc.status},
+            )
+            raise ManagedToolsError(
+                "Managed tools are not available in Robin's LangSmith workspace", 403
+            ) from None
+        except AgentAuthUnavailable as exc:
+            raise _unreachable(exc) from None
 
     async def _stored_grant_headers(self) -> dict[str, str]:
         if not langsmith_oauth_configured():

@@ -18,6 +18,7 @@ from sqlalchemy import ForeignKey, Text, select
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, insert
 from sqlalchemy.orm import Mapped, mapped_column
 
+from openswe.dashboard.agent_access_tokens import PERSON_TOKENS
 from openswe.dashboard.principal import LangSmithCaller
 from openswe.database import postgres
 from openswe.database.orm import NOW, Base
@@ -28,6 +29,7 @@ from openswe.jobs import queue
 from openswe.jobs.queue import Job
 from openswe.mcp.managed import (
     ConsentLink,
+    ConsentStatus,
     ManagedServer,
     ManagedToolsError,
     NewServer,
@@ -63,6 +65,8 @@ RESUME_JOB = "managed_tools_card_resume"
 _CONSENT_DEADLINE = timedelta(minutes=11)
 # LangSmith's long poll sometimes returns early; never ask it again sooner than this.
 _CONSENT_POLL_FLOOR = timedelta(seconds=1)
+# How often a service's state is read while consent is pending, with no long poll.
+_SERVER_POLL_INTERVAL = timedelta(seconds=5)
 _REFRESH_RETRY = timedelta(seconds=5)
 
 
@@ -111,6 +115,16 @@ class ConsentWait(BaseModel):
     async def run(cls, job: Job) -> None:
         await cls.model_validate(job.payload).poll()
 
+    async def _status(self, tools: PersonalTools) -> tuple[ConsentStatus, timedelta]:
+        """Where the consent stands, and how long to wait before asking again. With agent
+        access tokens, which Agent Auth's consent sessions don't take, consent shows as the
+        service working for the person in managed tools, read every few seconds; otherwise
+        LangSmith long polls the session."""
+        if PERSON_TOKENS.enabled() and self.server_id is not None:
+            server = await tools.server(self.server_id, fresh=True)
+            return ("completed" if server.usable else "pending"), _SERVER_POLL_INTERVAL
+        return await tools.consent_status(self.auth_id), _CONSENT_POLL_FLOOR
+
     async def poll(self) -> None:
         login = self.login
         if login.startswith("user:"):
@@ -122,10 +136,10 @@ class ConsentWait(BaseModel):
             login = user.github_login or login
         tools = PersonalTools(login)
         if not self.consented:
-            status = await tools.consent_status(self.auth_id)
+            status, wait = await self._status(tools)
             if status == "pending":
                 if datetime.now(UTC) < self.until:
-                    await self.schedule(datetime.now(UTC) + _CONSENT_POLL_FLOOR)
+                    await self.schedule(datetime.now(UTC) + wait)
                 else:
                     logger.info("Stopped waiting for managed tools consent")
                 return
