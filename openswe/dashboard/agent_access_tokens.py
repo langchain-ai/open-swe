@@ -8,6 +8,7 @@ workspace, and Agent Auth checks on every mint that they are still a member of i
 
 import logging
 
+import httpx2
 from fastapi import HTTPException
 from managed_deepagents._connections import (  # noqa: PLC2701
     PLATFORM_API_URL_ENV,
@@ -15,6 +16,7 @@ from managed_deepagents._connections import (  # noqa: PLC2701
 )
 from managed_deepagents._langsmith_urls import agent_auth_token_url  # noqa: PLC2701
 from runtime_api.agent_access_tokens import (
+    AGENT_ACCESS_TOKEN_HEADER,
     ActingFor,
     AgentAccessTokenRefused,
     AgentAccessTokens,
@@ -44,6 +46,8 @@ class PersonTokens:
     """This deployment's agent access tokens for Robin's people, one client per key."""
 
     MANAGED_TOOLS_PATH = "/v1/managed-tools"
+    # The gateway's answer to whom a token naming a user authenticated as.
+    GATEWAY_CALLER_PATH = "/v1/agent-access-token/caller"
 
     def __init__(self) -> None:
         self._client: AgentAccessTokens | None = None
@@ -127,6 +131,47 @@ class PersonTokens:
                 extra={**log, "ls_error": exc.ls_error, "status_code": exc.status},
             )
             raise RobinNotAvailable from exc
+
+    async def user_group_ids(self, user: User) -> frozenset[str]:
+        """``user``'s LangSmith User Groups in Robin's workspace and its organization, as the
+        gateway loads them for a token naming them; kept like the stored login's answer
+        (``LANGSMITH_USER_GROUPS``). Raises ``ValueError`` for someone who never signed in
+        with LangSmith, and ``AgentAccessTokenError`` or ``httpx2.HTTPError`` when the
+        groups can't be read."""
+        from openswe.dashboard.langsmith_login import LANGSMITH_USER_GROUPS
+
+        acting_for = await self.acting_for(user)
+        if acting_for is None:
+            raise ValueError("Missing a linked LangSmith identity")
+        return await LANGSMITH_USER_GROUPS.get(
+            (str(user.id), acting_for.ls_user_id, acting_for.workspace_id),
+            lambda: self._fetch_user_group_ids(acting_for),
+        )
+
+    async def _fetch_user_group_ids(self, acting_for: ActingFor) -> frozenset[str]:
+        token = await self.client().token(self.gateway_audience(), acting_for)
+        async with httpx2.AsyncClient(
+            timeout=httpx2.Timeout(5.0, connect=2.0), transport=pooled_transport()
+        ) as client:
+            response = await client.get(
+                gateway_base_url() + self.GATEWAY_CALLER_PATH,
+                headers={AGENT_ACCESS_TOKEN_HEADER: token, "Accept": "application/json"},
+                follow_redirects=False,
+            )
+            response.raise_for_status()
+            data = response.json()
+        if (
+            not isinstance(data, dict)
+            or data.get("workspace_id") != acting_for.workspace_id
+            or data.get("ls_user_id") != acting_for.ls_user_id
+        ):
+            raise ValueError("The gateway named someone else for a person's token")
+        group_ids: set[str] = set()
+        for field in ("user_group_ids", "organization_user_group_ids"):
+            groups = data.get(field)
+            if isinstance(groups, list):
+                group_ids.update(group for group in groups if isinstance(group, str))
+        return frozenset(group_ids)
 
 
 PERSON_TOKENS = PersonTokens()

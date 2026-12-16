@@ -419,8 +419,8 @@ class MdaRuntime:
 
     @staticmethod
     async def user_routed_project(user: User) -> str | None:
-        """The separate project ``user``'s runs trace into, from their current groups as
-        their stored LangSmith login reads them, or ``None`` for the default project."""
+        """The separate project ``user``'s runs trace into, from their current LangSmith
+        User Groups, or ``None`` for the default project."""
         from openswe.dashboard.langsmith_login import LangSmithLogin
 
         identities = [item for item in user.identities if item.provider == "langsmith"]

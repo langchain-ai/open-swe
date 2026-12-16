@@ -531,7 +531,13 @@ class LangSmithLogin:
 
     async def user_group_ids(self, user: User, ls_user_id: str) -> set[str]:
         """The linked user's workspace and organization group IDs, as of at most
-        ``LANGSMITH_AUTHORIZATION_TTL`` ago."""
+        ``LANGSMITH_AUTHORIZATION_TTL`` ago: with ``ROBIN_AGENT_ACCESS_TOKENS`` on, as the
+        gateway reads them for a token naming the user; otherwise through their stored
+        login."""
+        from openswe.dashboard.agent_access_tokens import PERSON_TOKENS
+
+        if PERSON_TOKENS.enabled():
+            return set(await PERSON_TOKENS.user_group_ids(user))
         organization_id, workspace_id = await LANGSMITH_ORG_DISCOVERY.resolve()
         groups = await LANGSMITH_USER_GROUPS.get(
             (str(user.id), ls_user_id, workspace_id),

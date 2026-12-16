@@ -187,9 +187,15 @@ class DashboardPrincipal:
     async def langsmith_caller(self) -> LangSmithCaller | None:
         """Whom to call LangSmith as for this person: the credential the request carried,
         else their stored login grant. None when they have not signed in with LangSmith;
-        raises HTTPException when their stored login can't authorize."""
+        raises HTTPException when their stored login can't authorize, and with
+        ``ROBIN_AGENT_ACCESS_TOKENS`` on, when the request carried no credential: an agent
+        access token reaches only the gateway and managed tools."""
+        from openswe.dashboard.agent_access_tokens import PERSON_TOKENS
+
         if self.request_caller is not None:
             return self.request_caller
+        if PERSON_TOKENS.enabled():
+            raise HTTPException(503, "This request carries no LangSmith credential")
         return await self.stored_langsmith_caller()
 
     async def stored_langsmith_caller(self) -> LangSmithCaller | None:

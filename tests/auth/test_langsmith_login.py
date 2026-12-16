@@ -1571,3 +1571,63 @@ async def test_with_agent_access_tokens_unresolved_billing_cannot_use_the_deploy
     assert credential.unavailable is not None
     assert "rather than call models on another account" in credential.unavailable
     assert credential.person is None and credential.token is None
+
+
+async def test_with_agent_access_tokens_user_groups_come_from_the_gateway(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Trace routing reads a person's groups from the gateway with a token naming them,
+    never their stored login, and keeps the answer like the stored login's; a gateway
+    answer about someone else is not used."""
+    from openswe.dashboard import agent_access_tokens
+
+    monkeypatch.setenv("ROBIN_AGENT_ACCESS_TOKENS", "true")
+    monkeypatch.setenv("LANGSMITH_GATEWAY_BASE_URL", "https://gateway.test")
+    monkeypatch.setattr(
+        langsmith_login.LangSmithLogin,
+        "authorize_user",
+        AsyncMock(side_effect=AssertionError("stored login")),
+    )
+    monkeypatch.setattr(
+        langsmith_login.LANGSMITH_ORG_DISCOVERY, "resolve", AsyncMock(return_value=("org", "ws"))
+    )
+    tokens = AgentAccessTokens(
+        token_url="https://langsmith.test/token",
+        deployment_key="backend-key",
+        transport=httpx2.MockTransport(
+            lambda _: httpx2.Response(200, json={"access_token": "minted", "expires_in": 300})
+        ),
+    )
+    monkeypatch.setattr(PERSON_TOKENS, "client", lambda: tokens)
+    answer = {"workspace_id": "ws", "ls_user_id": "ls-1"}
+    seen: list[httpx2.Request] = []
+
+    def gateway(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return httpx2.Response(
+            200,
+            json={
+                **answer,
+                "organization_id": "org",
+                "user_group_ids": ["workspace-group"],
+                "organization_user_group_ids": ["org-group"],
+            },
+        )
+
+    monkeypatch.setattr(
+        agent_access_tokens, "pooled_transport", lambda: httpx2.MockTransport(gateway)
+    )
+    person = Mock(id=uuid4(), identities=[UserIdentity(provider="langsmith", external_id="ls-1")])
+    login = langsmith_login.LangSmithLogin()
+
+    assert await login.user_group_ids(person, "ls-1") == {"workspace-group", "org-group"}
+    assert await login.user_group_ids(person, "ls-1") == {"workspace-group", "org-group"}
+    assert len(seen) == 1
+    assert str(seen[0].url) == "https://gateway.test/v1/agent-access-token/caller"
+    assert seen[0].headers["X-LangSmith-Agent-Access-Token"] == "minted"
+    assert "authorization" not in seen[0].headers
+
+    langsmith_login.LANGSMITH_USER_GROUPS.clear()
+    answer["ls_user_id"] = "someone-else"
+    with pytest.raises(ValueError, match="someone else"):
+        await login.user_group_ids(person, "ls-1")

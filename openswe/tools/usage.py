@@ -6,6 +6,7 @@ from uuid import UUID
 from openswe.analytics.gateway import GatewaySpend
 from openswe.analytics.identity import opaque_person
 from openswe.analytics.queries import usage_leaderboard
+from openswe.dashboard.agent_access_tokens import PERSON_TOKENS
 from openswe.dashboard.principal import DashboardPrincipal
 from openswe.tools.access import Policy, access, resolve_access
 from openswe.tools.admin_gate import actor_is_admin, configurable
@@ -62,7 +63,14 @@ async def read_usage(
     )
     gateway: dict[str, object] = {"status": "not_requested"}
     if include_gateway_spend:
-        if selected_id == person.id:
+        if PERSON_TOKENS.enabled():
+            # A run carries no LangSmith credential of the person's, and the gateway's
+            # policy reads take none of the tokens Robin mints.
+            gateway = {
+                "status": "unsupported_scope",
+                "note": "Live gateway counters are shown only on the Robin dashboard. Recorded Robin costs are below.",
+            }
+        elif selected_id == person.id:
             principal = DashboardPrincipal(
                 "github", f"user:{person.id}", person.id, resolved_user=person
             )
