@@ -3,6 +3,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from langchain_core.tools import StructuredTool
 
 from openswe.run_config import RunConfig
 from openswe.tools import automations
@@ -70,6 +71,31 @@ async def test_sole_writer_sees_only_an_acknowledgement(
     result = await automations.update_automation("schedule-1", prompt="New prompt")
 
     assert result == {"ok": True, "automation": {"id": "schedule-1"}}
+
+
+async def test_update_automation_tool_distinguishes_omitted_icon_from_null(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    icon: str | None = "icon:alarm"
+
+    async def update(
+        automation_id: str, _login: str, body: automations.schedules.ScheduleUpdateBody, **_: object
+    ) -> dict[str, object]:
+        nonlocal icon
+        if "icon" in body.model_fields_set:
+            icon = body.icon
+        return {"id": automation_id, "icon": icon}
+
+    monkeypatch.setattr(automations.schedules, "update_agent_schedule", update)
+    tool = StructuredTool.from_function(coroutine=automations.update_automation)
+    assert await tool.ainvoke({"automation_id": "schedule-1", "name": "Report"}) == {
+        "ok": True,
+        "automation": {"id": "schedule-1", "icon": "icon:alarm"},
+    }
+    assert await tool.ainvoke({"automation_id": "schedule-1", "icon": None}) == {
+        "ok": True,
+        "automation": {"id": "schedule-1", "icon": None},
+    }
 
 
 @pytest.mark.parametrize("scheduled", [False, True])

@@ -30,6 +30,8 @@ Args:
     Optional filters: ``labels`` (names; the issue must carry, or for "issue.labeled" gain, one of them), ``project`` (a project name), and ``max_runs_per_hour``.
     A GitHub trigger's ``repo`` must be one the configuring user can access.
 - name: Short display name.
+- icon: Optional appearance, a dashboard picker key like `icon:sparkle` or one emoji like `emoji:🚀`.
+  Omit for the default.
 - model_id: Optional supported model ID.
   With no model selected, personal automations use Auto and system automations use the workspace default.
 - effort: Reasoning effort supported by the selected model.

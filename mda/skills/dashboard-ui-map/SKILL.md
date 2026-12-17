@@ -67,6 +67,8 @@ Publication does not stop the source sandbox.
 - **Code review** (`/review`): configure auto-review repositories.
   **Review styles** (`/review/styles`) and **Repository instructions** (`/agents/instructions`) manage per-repository review and agent guidance.
 - **Automations** (`/agents/automations`): every user can create personal automations and manage their own; admins can manage any.
+  Pick a named icon or emoji in the automation editor, or pass `icon` to `create_automation` or `update_automation` (`icon:<key>` or `emoji:<one emoji>`).
+  Pass `icon: null` in an update to restore the default.
   In the web or desktop editor, the **Skills** section lets the creator of a personal, non-admin automation review and pin one personal SKILL.md revision.
   The attachment does not grant access to other skill files.
   Detaching on save pauses the automation.

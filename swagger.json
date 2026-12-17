@@ -8789,6 +8789,43 @@
             ],
             "title": "Effort"
           },
+          "icon": {
+            "anyOf": [
+              {
+                "enum": [
+                  "icon:alarm",
+                  "icon:article",
+                  "icon:chart-bar",
+                  "icon:chart-line",
+                  "icon:chats",
+                  "icon:check-circle",
+                  "icon:code",
+                  "icon:database",
+                  "icon:envelope",
+                  "icon:flask",
+                  "icon:grid",
+                  "icon:lightbulb",
+                  "icon:puzzle",
+                  "icon:shield",
+                  "icon:sparkle",
+                  "icon:star",
+                  "icon:warning",
+                  "icon:wrench"
+                ],
+                "type": "string"
+              },
+              {
+                "maxLength": 64,
+                "pattern": "^emoji:",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A dashboard picker icon (icon:<key>) or emoji (emoji:<sequence>), or null for the default.",
+            "title": "Icon"
+          },
           "model_id": {
             "anyOf": [
               {
@@ -8932,6 +8969,43 @@
               }
             ],
             "title": "Enabled"
+          },
+          "icon": {
+            "anyOf": [
+              {
+                "enum": [
+                  "icon:alarm",
+                  "icon:article",
+                  "icon:chart-bar",
+                  "icon:chart-line",
+                  "icon:chats",
+                  "icon:check-circle",
+                  "icon:code",
+                  "icon:database",
+                  "icon:envelope",
+                  "icon:flask",
+                  "icon:grid",
+                  "icon:lightbulb",
+                  "icon:puzzle",
+                  "icon:shield",
+                  "icon:sparkle",
+                  "icon:star",
+                  "icon:warning",
+                  "icon:wrench"
+                ],
+                "type": "string"
+              },
+              {
+                "maxLength": 64,
+                "pattern": "^emoji:",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A dashboard picker icon (icon:<key>) or emoji (emoji:<sequence>), or null for the default.",
+            "title": "Icon"
           },
           "model_id": {
             "anyOf": [

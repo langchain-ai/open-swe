@@ -4,6 +4,7 @@ import logging
 from typing import Any
 
 from fastapi import HTTPException
+from pydantic.experimental.missing_sentinel import MISSING
 
 from openswe.audit_logs.tools import audit_tool
 from openswe.schedules import store as schedules
@@ -63,6 +64,7 @@ async def create_automation(
     effort: str | None = None,
     admin_thread: bool = False,
     system: bool = False,
+    icon: str | None = None,
 ) -> dict[str, Any]:
     """Implement the `create_automation` tool."""
     identity = await _identity()
@@ -76,6 +78,7 @@ async def create_automation(
                 prompt=prompt,
                 triggers=triggers,
                 name=name,
+                icon=icon,
                 model_id=model_id,
                 effort=effort,
                 admin_thread=admin_thread,
@@ -107,6 +110,7 @@ async def update_automation(
     enabled: bool | None = None,
     admin_thread: bool | None = None,
     system: bool | None = None,
+    icon: str | None | MISSING = MISSING,
 ) -> dict[str, Any]:
     """Implement the `update_automation` tool."""
     identity = await _identity()
@@ -123,6 +127,8 @@ async def update_automation(
         "system": system,
     }
     values = {key: value for key, value in values.items() if value is not None}
+    if icon is not MISSING:
+        values["icon"] = icon
     try:
         record = await schedules.update_agent_schedule(
             automation_id,

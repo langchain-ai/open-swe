@@ -334,6 +334,62 @@ async def test_create_agent_schedule_registers_a_cron_job(
     assert created.metadata["kind"] == "agent_schedule"
 
 
+async def test_automation_icon_persists_until_reset(fake_client: _FakeClient, auth: None) -> None:
+    created = await schedules.create_agent_schedule(
+        "alice",
+        ScheduleCreateBody(prompt="Report", triggers=[ScheduleTrigger()], icon="icon:chart-bar"),
+    )
+    schedule_id = created["id"]
+    assert created["icon"] == "icon:chart-bar"
+
+    with pytest.raises(HTTPException) as denied:
+        await schedules.update_agent_schedule(schedule_id, "bob", ScheduleUpdateBody(icon=None))
+    assert denied.value.status_code == 403
+
+    with pytest.raises(ValidationError, match="icon"):
+        await schedules.update_agent_schedule(
+            schedule_id, "alice", ScheduleUpdateBody(icon="icon:clock")
+        )
+    [listed] = await schedules.list_agent_schedules("alice")
+    assert listed["icon"] == "icon:chart-bar"
+
+    updated = await schedules.update_agent_schedule(
+        schedule_id, "alice", ScheduleUpdateBody(icon="emoji:👩🏽‍💻")
+    )
+    assert updated["icon"] == "emoji:👩🏽‍💻"
+    assert updated["cronId"] == created["cronId"]
+    await schedules.update_agent_schedule(schedule_id, "alice", ScheduleUpdateBody(name="Report"))
+    [listed] = await schedules.list_agent_schedules("alice")
+    assert listed["icon"] == "emoji:👩🏽‍💻"
+
+    reset = await schedules.update_agent_schedule(
+        schedule_id, "alice", ScheduleUpdateBody(icon=None)
+    )
+    assert reset["icon"] is None
+    [listed] = await schedules.list_agent_schedules("alice")
+    assert listed["icon"] is None
+
+
+@pytest.mark.parametrize(
+    "icon",
+    [
+        "https://example.com",
+        "icon:Uppercase",
+        "icon:clock",
+        "emoji:plain text",
+        "emoji:🜀",
+        "emoji:🌱🌱",
+        "emoji:\u200d",
+        "icon:" + "a" * 64,
+    ],
+)
+def test_automation_rejects_invalid_icon(icon: str) -> None:
+    with pytest.raises(ValidationError, match="icon"):
+        ScheduleCreateBody(prompt="Report", triggers=[ScheduleTrigger()], icon=icon)
+    with pytest.raises(ValidationError, match="icon"):
+        ScheduleUpdateBody(icon=icon)
+
+
 async def test_schedule_timezone_survives_updates_and_reenabling(
     fake_client: _FakeClient, auth: None
 ) -> None:

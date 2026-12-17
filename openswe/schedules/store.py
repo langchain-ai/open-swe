@@ -25,6 +25,7 @@ from pydantic import (
     JsonValue,
     StringConstraints,
     TypeAdapter,
+    ValidationError,
     field_validator,
 )
 from runtime_api.github import (
@@ -291,7 +292,58 @@ _THREAD_MESSAGE_WARNING = (
 )
 
 
-class ScheduleCreateBody(BaseModel):
+_ICON_DESCRIPTION = (
+    "A dashboard picker icon (icon:<key>) or emoji (emoji:<sequence>), or null for the default."
+)
+_NamedAutomationIcon = Literal[
+    "icon:alarm",
+    "icon:article",
+    "icon:chart-bar",
+    "icon:chart-line",
+    "icon:chats",
+    "icon:check-circle",
+    "icon:code",
+    "icon:database",
+    "icon:envelope",
+    "icon:flask",
+    "icon:grid",
+    "icon:lightbulb",
+    "icon:puzzle",
+    "icon:shield",
+    "icon:sparkle",
+    "icon:star",
+    "icon:warning",
+    "icon:wrench",
+]
+_EmojiAutomationIcon = Annotated[str, StringConstraints(max_length=64, pattern=r"^emoji:")]
+_AutomationIcon = _NamedAutomationIcon | _EmojiAutomationIcon
+_EMOJI_COMPONENT = r"[\p{Emoji}&&\p{Extended_Pictographic}]\ufe0f?\p{Emoji_Modifier}?"
+_EMOJI_SEQUENCE_PATTERN = (
+    rf"\A(?:{_EMOJI_COMPONENT}(?:\u200d{_EMOJI_COMPONENT})*"
+    r"|\p{Regional_Indicator}{2}"
+    r"|[#*0-9]\ufe0f?\u20e3"
+    r"|\U0001f3f4[\U000e0061-\U000e007a]+\U000e007f)\z"
+)
+_EMOJI_SEQUENCE = TypeAdapter(Annotated[str, StringConstraints(pattern=_EMOJI_SEQUENCE_PATTERN)])
+
+
+class _ScheduleIconBody(BaseModel):
+    icon: _AutomationIcon | None = Field(default=None, description=_ICON_DESCRIPTION)
+
+    @field_validator("icon")
+    @classmethod
+    def _valid_icon(cls, value: _AutomationIcon | None) -> _AutomationIcon | None:
+        if value is None or not value.startswith("emoji:"):
+            return value
+        payload = value.removeprefix("emoji:")
+        try:
+            _EMOJI_SEQUENCE.validate_python(payload)
+        except ValidationError as exc:
+            raise ValueError("Use emoji:<one emoji>, or null for the default") from exc
+        return value
+
+
+class ScheduleCreateBody(_ScheduleIconBody):
     prompt: str = Field(min_length=1, max_length=20_000)
     # Every trigger, any of which fires the automation, each with its own filters.
     triggers: list[TriggerConfig] = Field(min_length=1)
@@ -311,7 +363,7 @@ class ScheduleCreateBody(BaseModel):
         return {"warnings": [_THREAD_MESSAGE_WARNING]}
 
 
-class ScheduleUpdateBody(BaseModel):
+class ScheduleUpdateBody(_ScheduleIconBody):
     prompt: str | None = Field(default=None, min_length=1, max_length=20_000)
     # Replaces every trigger.
     triggers: list[TriggerConfig] | None = Field(default=None, min_length=1)
@@ -377,6 +429,7 @@ def _schedule_summary(record: dict[str, Any], policy: AutomationPolicy) -> dict[
     return {
         "id": record.get("id"),
         "name": record.get("name"),
+        "icon": record.get("icon"),
         "prompt": record.get("prompt"),
         "attachedSkill": SkillAttachment.model_validate(attachment).revision.model_dump()
         if attachment is not None
@@ -447,6 +500,7 @@ async def _load_records(
             {
                 "id": str(row["id"]),
                 "name": row["name"],
+                "icon": row["icon"],
                 "prompt": row["prompt"],
                 "attached_skill": row.get("attached_skill"),
                 "admin_thread": row["admin_thread"],
@@ -900,16 +954,17 @@ async def create_agent_schedule(
             policy.check_creation()
             await conn.execute(
                 text(
-                    "INSERT INTO automation (id, name, prompt, admin_thread, "
+                    "INSERT INTO automation (id, name, icon, prompt, admin_thread, "
                     "model, effort, base_branch, branch_prefix, enabled, created_by, "
                     "updated_by, user_email, created_by_user_id, system, attached_skill) VALUES (:id, "
-                    ":name, :prompt, :admin_thread, :model, :effort, "
+                    ":name, :icon, :prompt, :admin_thread, :model, :effort, "
                     ":base_branch, :branch_prefix, true, :login, :login, :user_email, "
                     ":creator_id, :system, CAST(:attached_skill AS jsonb))"
                 ),
                 {
                     "id": uuid.UUID(automation_id),
                     "name": (body.name or _derive_name(body.prompt)).strip(),
+                    "icon": body.icon,
                     "prompt": body.prompt.strip(),
                     "admin_thread": body.admin_thread,
                     "model": chosen_model or "Default",
@@ -968,6 +1023,8 @@ async def update_agent_schedule(
         )
 
     columns: dict[str, object] = {"updated_by": login}
+    if "icon" in body.model_fields_set:
+        columns["icon"] = body.icon
     if body.prompt is not None:
         columns["prompt"] = body.prompt.strip()
     if body.name is not None:

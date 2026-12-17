@@ -1,5 +1,7 @@
 Update an automation you created, or any automation as an admin, preserving omitted fields.
 Pass ``enabled: false`` to pause it.
+Set `icon` to a dashboard picker key like `icon:sparkle` or one emoji like `emoji:🚀`.
+Pass `icon: null` to restore the default.
 Only admins edit system automations, and pass ``system`` to make one personal or system.
 A personal automation runs as its creator and is billed to them.
 Set `model_id` and a supported `effort` to select a model.
