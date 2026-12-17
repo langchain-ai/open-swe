@@ -496,6 +496,12 @@ ENV.var(
     secret=True,
 )
 ENV.var(
+    "LANGSMITH_DESKTOP_OAUTH_CLIENT_ID",
+    "Public OAuth application (PKCE, no secret) registered in the LangSmith organization "
+    "(Settings > OAuth applications) with the redirect URI http://localhost, which the desktop "
+    "app signs in to LangSmith with itself. Unset keeps the desktop on Robin's own session.",
+)
+ENV.var(
     "LMT_KIT_ID",
     "LangSmith Managed Tools kit a private thread loads as the MCP connection lmt, called with "
     "its owner's LangSmith sign-in, alongside each MCP server the owner added for themselves. "

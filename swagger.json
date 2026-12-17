@@ -2705,6 +2705,16 @@
             },
             "title": "Environments",
             "type": "array"
+          },
+          "langsmith_sign_in": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DesktopLangSmithSignIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -2757,6 +2767,35 @@
           "headers"
         ],
         "title": "DesktopLangSmithAccess",
+        "type": "object"
+      },
+      "DesktopLangSmithSignIn": {
+        "description": "The public LangSmith OAuth application the desktop app signs in with itself.\n\nThe app runs the authorization code flow with PKCE against ``issuer`` and calls this\nbackend with the token it gets, scoped to this deployment's organization and workspace.",
+        "properties": {
+          "client_id": {
+            "title": "Client Id",
+            "type": "string"
+          },
+          "issuer": {
+            "title": "Issuer",
+            "type": "string"
+          },
+          "organization_id": {
+            "title": "Organization Id",
+            "type": "string"
+          },
+          "workspace_id": {
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "issuer",
+          "client_id",
+          "organization_id",
+          "workspace_id"
+        ],
+        "title": "DesktopLangSmithSignIn",
         "type": "object"
       },
       "DisableAutoMergeAction": {

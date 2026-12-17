@@ -7,10 +7,12 @@ serve this dashboard, and the frontend its links point at, whose links it opens 
 import logging
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from openswe.config import ENV
+from openswe.dashboard.langsmith_login import LANGSMITH_ORG_DISCOVERY
+from openswe.dashboard.langsmith_oauth import langsmith_issuer
 from openswe.utils.dashboard_links import DashboardLinks, PublicOrigin, dashboard_base_url
 
 logger = logging.getLogger(__name__)
@@ -32,6 +34,36 @@ class DesktopEnvironment(BaseModel):
         return cls(name=name, url=url)
 
 
+class DesktopLangSmithSignIn(BaseModel):
+    """The public LangSmith OAuth application the desktop app signs in with itself.
+
+    The app runs the authorization code flow with PKCE against ``issuer`` and calls this
+    backend with the token it gets, scoped to this deployment's organization and workspace.
+    """
+
+    issuer: str
+    client_id: str
+    organization_id: str
+    workspace_id: str
+
+    @classmethod
+    async def configured(cls) -> DesktopLangSmithSignIn | None:
+        client_id = ENV.LANGSMITH_DESKTOP_OAUTH_CLIENT_ID.get()
+        if not client_id:
+            return None
+        try:
+            organization_id, workspace_id = await LANGSMITH_ORG_DISCOVERY.resolve()
+        except HTTPException as exc:
+            logger.warning("Desktop LangSmith sign-in is unavailable", extra={"detail": exc.detail})
+            return None
+        return cls(
+            issuer=langsmith_issuer(),
+            client_id=client_id,
+            organization_id=organization_id,
+            workspace_id=workspace_id,
+        )
+
+
 class DesktopEnvironments(BaseModel):
     environments: list[DesktopEnvironment]
     # The dashboard's own origin first, then its aliases (``DASHBOARD_ALIAS_URLS``).
@@ -41,6 +73,9 @@ class DesktopEnvironments(BaseModel):
     # Base URL of the links this deployment sends, path prefix included, such as Robin
     # mounted in LangSmith. Only paths under it are Robin's; the rest of that origin is not.
     dashboard_link_base_url: str | None = None
+    # None while this deployment has no public application for the desktop app, which
+    # then signs in through Robin's own session.
+    langsmith_sign_in: DesktopLangSmithSignIn | None = None
 
 
 def alternative_environments() -> list[DesktopEnvironment]:
@@ -63,4 +98,5 @@ async def api_desktop_environments() -> DesktopEnvironments:
         dashboard_origins=PublicOrigin.all(),
         dashboard_base_url=dashboard_base_url() or None,
         dashboard_link_base_url=DashboardLinks.base_url() or None,
+        langsmith_sign_in=await DesktopLangSmithSignIn.configured(),
     )
