@@ -377,3 +377,46 @@ async def test_trace_project_reads_again_after_a_failed_read(
 
     assert await THREADS.trace_project("thread-1", reuse=True) == default_trace_project()
     assert await THREADS.trace_project("thread-1", reuse=True) == "restricted"
+
+
+@pytest.mark.parametrize(
+    ("run", "expected_session"),
+    [
+        ({"metadata": {TRACE_PROJECT_KEY: "routed"}}, "routed-id"),
+        ({"metadata": {}}, "default-id"),
+        (None, None),
+        ("unreachable", None),
+    ],
+)
+async def test_feedback_names_the_project_of_the_run_on_its_thread(
+    monkeypatch: pytest.MonkeyPatch,
+    run: dict[str, object] | str | None,
+    expected_session: str | None,
+) -> None:
+    from openswe.threads import runtimes
+
+    async def get_run(thread_id: str, run_id: str) -> SimpleNamespace | None:
+        assert (thread_id, run_id) == ("thread-1", "run-1")
+        if run == "unreachable":
+            raise LangSmithError("MDA is unreachable")
+        return None if run is None else SimpleNamespace(**run)
+
+    async def runtime_of(_self: object, thread_id: str) -> SimpleNamespace:
+        assert thread_id == "thread-1"
+        return SimpleNamespace(run=get_run)
+
+    created = AsyncMock()
+    monkeypatch.setattr(runtimes.Runtimes, "mda_runtime_of", runtime_of)
+    monkeypatch.setattr(ls_utils, "_build_langsmith_feedback_clients", lambda: (("key", "url"),))
+    monkeypatch.setattr(
+        ls_utils,
+        "async_langsmith_client",
+        lambda *_: SimpleNamespace(create_feedback=created),
+    )
+    monkeypatch.setattr(ls_utils, "resolve_project_id_by_name", _resolver({"routed": "routed-id"}))
+    monkeypatch.setattr(ls_utils, "default_trace_project_id", AsyncMock(return_value="default-id"))
+
+    assert await ls_utils.create_langsmith_feedback("run-1", "key", thread_id="thread-1", score=1)
+
+    assert created.await_args is not None
+    assert created.await_args.kwargs["session_id"] == expected_session

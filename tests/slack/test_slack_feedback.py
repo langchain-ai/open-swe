@@ -70,6 +70,7 @@ async def test_any_reaction_is_recorded_as_reactions_feedback_without_a_score(
     created.assert_awaited_once_with(
         "run-1",
         "reactions",
+        thread_id=None,
         value={"reactions": ["bufo-hype", "thumbsup"]},
         comment="Slack reactions from user U123",
         source_info={
@@ -171,6 +172,7 @@ async def test_automation_reply_feedback_uses_its_own_run_and_triggering_user(
     created.assert_awaited_with(
         "run-1",
         key,
+        thread_id="automation-thread",
         score=1.0,
         comment=f"Slack reaction feedback from user {reactor}",
         source_info={

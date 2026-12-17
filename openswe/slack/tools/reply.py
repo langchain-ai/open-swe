@@ -729,6 +729,7 @@ async def _post_and_store_mapping(
             message_ts,
             run_id=run_id,
             triggering_user_id=triggering_user_id,
+            agent_thread_id=agent_thread_id,
             inherit_current_run=inherit_current_run,
         )
     return message_ts

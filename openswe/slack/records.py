@@ -790,9 +790,13 @@ async def store_slack_message_run_mapping(
     *,
     run_id: str | None = None,
     triggering_user_id: str | None = None,
+    agent_thread_id: str | None = None,
     inherit_current_run: bool = True,
 ) -> None:
-    """Map a bot message to its run, optionally inheriting the Slack thread's current run."""
+    """Map a bot message to its run, optionally inheriting the Slack thread's current run.
+
+    ``agent_thread_id`` is the thread that posted it, which wins over any inherited one.
+    """
     try:
         async with postgres.session() as session:
             await SlackChannel.ensure(session, channel_id)
@@ -807,8 +811,9 @@ async def store_slack_message_run_mapping(
                     extra={"slack_channel": channel_id, "slack_thread_ts": thread_ts},
                 )
                 return
-            # The run's own fields win; a run that never started here borrows the thread's.
-            agent_thread_id = _inherited("agent_thread_id", run, current)
+            # The posting thread wins, then the run's own fields; a run that never started
+            # here borrows the thread's.
+            agent_thread_id = agent_thread_id or _inherited("agent_thread_id", run, current)
             triggering_user_id = triggering_user_id or _inherited(
                 "triggering_user_id", run, current
             )

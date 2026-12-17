@@ -271,6 +271,27 @@ async def test_message_mapping_uses_executing_run_without_replacing_thread_mappi
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("registry_db")
+async def test_automation_reply_mapping_names_its_posting_thread() -> None:
+    await store_slack_run_mapping("C1", "1.0", "owner-run", agent_thread_id="owner-thread")
+
+    await store_slack_message_run_mapping(
+        "C1",
+        "1.0",
+        "1.1",
+        run_id="automation-run",
+        agent_thread_id="automation-thread",
+        inherit_current_run=False,
+    )
+
+    message = await lookup_slack_run_mapping("C1", "1.1")
+    assert message is not None
+    assert (message.run_id, message.agent_thread_id) == ("automation-run", "automation-thread")
+    current = await lookup_slack_thread_run_mapping("C1", "1.0")
+    assert current is not None and current.run_id == "owner-run"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("registry_db")
 async def test_delete_does_not_remove_a_location_reassigned_to_another_thread() -> None:
     await bind_slack_thread_id("C1", "1.0", "new-thread")
     await store_slack_run_mapping("C1", "1.0", "new-run", message_ts="1.1")

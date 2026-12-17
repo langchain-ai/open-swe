@@ -133,6 +133,7 @@ async def process_slack_reaction(
         success = await create_langsmith_feedback(
             run_id,
             REACTIONS_FEEDBACK_KEY,
+            thread_id=mapping.agent_thread_id,
             value={"reactions": sorted(active_reactions)},
             comment=f"Slack reactions from user {user_id}",
             source_info=source_info,
@@ -154,6 +155,7 @@ async def process_slack_reaction(
         scored = await create_langsmith_feedback(
             run_id,
             key,
+            thread_id=mapping.agent_thread_id,
             score=score,
             comment=f"Slack reaction feedback from user {user_id}",
             source_info={**source_info, "reactions": sorted(feedback_reactions)},

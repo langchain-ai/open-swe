@@ -53,6 +53,7 @@ async def switch_to_performance_model(
         await create_langsmith_feedback(
             cfg.run_id,
             "performance_model_switch_tool",
+            thread_id=cfg.thread_id,
             score=1,
             source_info={"model_id": model_id, "effort": effort},
         )

@@ -71,6 +71,7 @@ async def process_feedback(interaction: SlackInteraction, action: SlackBlockActi
             saved = await create_langsmith_feedback(
                 selection.run_id,
                 key,
+                thread_id=mapping.agent_thread_id,
                 score=1.0 if selection.rating == "up" else 0.0,
                 source_info={
                     "source": "slack_reply",

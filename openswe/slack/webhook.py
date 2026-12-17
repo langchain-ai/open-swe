@@ -1694,6 +1694,7 @@ async def _process_slack_mention_impl(
         await create_langsmith_feedback(
             run_id,
             "performance_model_switch_slack",
+            thread_id=thread_id,
             score=1,
             source_info={"model_id": selected_model[0], "effort": selected_model[1]},
         )

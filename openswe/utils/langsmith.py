@@ -244,6 +244,24 @@ async def trace_project_id(project_name: str | None) -> str | None:
     return await default_trace_project_id()
 
 
+async def run_trace_project_id(thread_id: str, run_id: str) -> str | None:
+    """The id of the project ``run_id`` traced into, or None when MDA can't return the run."""
+    from openswe.threads.runtimes import RUNTIMES
+    from openswe.trace_metadata import TRACE_PROJECT_KEY
+
+    try:
+        # The Studio read client of the thread's own deployment sees channel-owned threads too.
+        runtime = await RUNTIMES.mda_runtime_of(thread_id)
+        run = await runtime.run(thread_id, run_id)
+    except Exception:  # noqa: BLE001
+        logger.warning("Could not read a run's tracing project", exc_info=True)
+        return None
+    if run is None:
+        return None
+    project = run.metadata.get(TRACE_PROJECT_KEY)
+    return await trace_project_id(project if isinstance(project, str) else None)
+
+
 async def _compose_langsmith_project_url(project_name: str | None = None) -> str | None:
     """URL base of a LangSmith project, or None when tracing isn't configured.
 
@@ -829,6 +847,7 @@ async def create_langsmith_feedback(
     key: str,
     *,
     session_id: str | None = None,
+    thread_id: str | None = None,
     score: float | None = None,
     value: dict[str, list[str]] | None = None,
     comment: str | None = None,
@@ -838,11 +857,15 @@ async def create_langsmith_feedback(
     """Create or update deterministic feedback on all configured LangSmith tenants.
 
     ``identity`` replaces ``key`` in the feedback's ID, so one key can hold several rows.
+    Without ``session_id``, the project is read from the run on ``thread_id``, since
+    LangSmith finds a run by its id alone only for a few hours after it ran.
     """
     configs = _build_langsmith_feedback_clients()
     if not configs:
         logger.warning("No LangSmith API key configured, skipping feedback")
         return False
+    if session_id is None and thread_id:
+        session_id = await run_trace_project_id(thread_id, run_id)
 
     feedback_id = _feedback_id(run_id, identity or key)
     any_success = False

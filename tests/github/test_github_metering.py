@@ -291,19 +291,22 @@ async def test_each_process_posts_its_own_running_total_per_run(
     monkeypatch.setenv("LANGSMITH_API_KEY", "key")
     calls = RunGitHubCalls(process="process-a")
 
-    calls.record("run-a")
-    calls.record("run-a")
+    calls.record("run-a", "thread-a")
+    calls.record("run-a", "thread-a")
     await calls.flush()
-    calls.record("run-a")
+    calls.record("run-a", "thread-a")
     await calls.flush()  # LangSmith refuses; the total stays queued
     await calls.flush()
     await calls.flush()  # nothing new: nothing posted
 
     identity = f"{FEEDBACK_KEY}:process-a"
-    assert [(c.args, c.kwargs["score"], c.kwargs["identity"]) for c in posted.await_args_list] == [
-        (("run-a", FEEDBACK_KEY), 2, identity),
-        (("run-a", FEEDBACK_KEY), 3, identity),
-        (("run-a", FEEDBACK_KEY), 3, identity),
+    assert [
+        (c.args, c.kwargs["score"], c.kwargs["identity"], c.kwargs["thread_id"])
+        for c in posted.await_args_list
+    ] == [
+        (("run-a", FEEDBACK_KEY), 2, identity, "thread-a"),
+        (("run-a", FEEDBACK_KEY), 3, identity, "thread-a"),
+        (("run-a", FEEDBACK_KEY), 3, identity, "thread-a"),
     ]
 
 
@@ -321,9 +324,9 @@ async def test_totals_that_cannot_be_posted_are_not_kept(monkeypatch: pytest.Mon
 
     # Without a LangSmith key there is nowhere to post, so nothing is kept.
     monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
-    calls.record("run-a")
+    calls.record("run-a", "thread-a")
     await calls.flush()
-    assert (calls._counts, calls._unposted) == ({}, set())
+    assert (calls._counts, calls._unposted, calls._threads) == ({}, set(), {})
     refused.assert_not_awaited()
 
     # A total LangSmith keeps refusing is dropped once the run has gone quiet.
@@ -333,7 +336,7 @@ async def test_totals_that_cannot_be_posted_are_not_kept(monkeypatch: pytest.Mon
     assert calls._unposted == {"run-a"}
     monkeypatch.setattr(run_calls, "_FORGET_SECONDS", -1.0)
     await calls.flush()
-    assert (calls._counts, calls._unposted) == ({}, set())
+    assert (calls._counts, calls._unposted, calls._threads) == ({}, set(), {})
 
 
 @pytest.mark.asyncio

@@ -958,6 +958,7 @@ async def _publish_review_async(
                 approved=approved,
                 dry_run=dry_run,
                 run_id=langgraph_run_id,
+                thread_id=thread_id,
                 policy_sha256=PublishedAssessment.policy_digest(
                     policy if isinstance(policy, str) else None
                 ),

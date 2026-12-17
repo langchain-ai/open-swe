@@ -64,6 +64,8 @@ class PublishedAssessment(ReviewAssessment):
     approved: bool = False
     dry_run: bool = False
     run_id: str | None = None
+    # The reviewer thread the run is on, so feedback can name the run's project.
+    thread_id: str | None = None
     policy_sha256: str | None = None
     skills_unavailable: bool = False
 
@@ -267,6 +269,7 @@ class PublishedAssessment(ReviewAssessment):
                 saved = await create_langsmith_feedback(
                     self.run_id,
                     f"review_assessment:{self.review_id}:{feedback.login}",
+                    thread_id=self.thread_id,
                     score=1.0 if feedback.rating == "helpful" else 0.0,
                     comment=feedback.comment or None,
                     source_info={

@@ -42,11 +42,15 @@ class RunGitHubCalls:
     process: str = field(default_factory=lambda: f"{socket.gethostname()}:{uuid.uuid4().hex[:12]}")
     _counts: dict[str, int] = field(default_factory=dict)
     _seen: dict[str, float] = field(default_factory=dict)
+    # The agent thread each run is on, so its feedback can name the run's project.
+    _threads: dict[str, str] = field(default_factory=dict)
     _unposted: set[str] = field(default_factory=set)
     _task: asyncio.Task[None] | None = None
 
-    def record(self, run_id: str) -> None:
-        """Count one call ``run_id`` made against the installation's quota."""
+    def record(self, run_id: str, thread_id: str | None = None) -> None:
+        """Count one call ``run_id``, on ``thread_id``, made against the installation's quota."""
+        if thread_id:
+            self._threads[run_id] = thread_id
         self._counts[run_id] = self._counts.get(run_id, 0) + 1
         self._seen[run_id] = time.monotonic()
         self._unposted.add(run_id)
@@ -61,6 +65,7 @@ class RunGitHubCalls:
             # Nowhere to post: keep nothing.
             self._counts.clear()
             self._seen.clear()
+            self._threads.clear()
             self._unposted.clear()
             return
         pending, self._unposted = self._unposted, set()
@@ -75,6 +80,7 @@ class RunGitHubCalls:
                             run_id,
                             FEEDBACK_KEY,
                             score=count,
+                            thread_id=self._threads.get(run_id),
                             identity=f"{FEEDBACK_KEY}:{self.process}",
                         )
                     except Exception:
@@ -89,6 +95,7 @@ class RunGitHubCalls:
         for run_id in [r for r, seen in self._seen.items() if seen < cutoff]:
             self._counts.pop(run_id, None)
             self._seen.pop(run_id, None)
+            self._threads.pop(run_id, None)
             self._unposted.discard(run_id)
 
     def start(self) -> None:

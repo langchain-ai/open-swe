@@ -22,6 +22,7 @@ async def test_feedback_is_per_person_and_published_assessment(
         decision="would_approve",
         explanation="Docs only.",
         run_id="c" * 36,
+        thread_id="reviewer-thread",
     )
     await assessment.save()
     await assessment.model_copy(update={"review_id": 124, "head_sha": "b" * 40}).save()
@@ -72,6 +73,7 @@ async def test_feedback_is_per_person_and_published_assessment(
         )
         assert trace_feedback.await_args_list[0].kwargs["score"] == 1.0
         assert trace_feedback.await_args_list[0].kwargs["comment"] == "Clear rationale"
+        assert trace_feedback.await_args_list[0].kwargs["thread_id"] == "reviewer-thread"
         assert trace_feedback.await_args_list[1].kwargs["score"] == 0.0
         assert trace_feedback.await_args_list[2].args == trace_feedback.await_args_list[0].args
         assert trace_feedback.await_args_list[2].kwargs["score"] == 0.0

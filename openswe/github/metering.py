@@ -287,7 +287,7 @@ class MeteredTransport(httpx2.AsyncBaseTransport):
             and str(fields["github_installation_id"]) == ENV.GITHUB_APP_INSTALLATION_ID.get()
             and not (revalidated or held or cls._rate_limited(response))
         ):
-            RUN_GITHUB_CALLS.record(str(run_id))
+            RUN_GITHUB_CALLS.record(str(run_id), str(fields.get("thread_id") or "") or None)
         logger.info(
             "GitHub API request",
             extra={

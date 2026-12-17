@@ -823,6 +823,7 @@ async def test_automation_reply_is_pinned_to_the_verified_event(
             "171.2",
             run_id="automation-run",
             triggering_user_id=None if triggering_user_id == "legacy" else triggering_user_id,
+            agent_thread_id="automation-thread",
             inherit_current_run=False,
         )
         assert post.await_args.args == ("C0ALERTS01", "171.1", "Answer")
