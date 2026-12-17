@@ -239,8 +239,11 @@ class TestRecoveryDelivery:
         monkeypatch.setenv("SLACK_BOT_USER_ID", "UROBIN")
         return service, state, slack
 
-    @pytest.mark.parametrize("culprit", [42, None])
-    async def test_advisory_slack_delivery(self, monkeypatch, culprit):
+    @pytest.mark.parametrize(
+        ("culprit", "existing_fix"), [(42, False), (None, False), (None, True)]
+    )
+    @pytest.mark.parametrize("draft", [True, False])
+    async def test_advisory_slack_delivery(self, monkeypatch, culprit, existing_fix, draft):
         from openswe.merge_queue import advisory
 
         service, state, slack = await self.setup(monkeypatch)
@@ -283,7 +286,18 @@ class TestRecoveryDelivery:
         assert "&lt;@U123&gt;" in str(root["text"])
 
         repository = advisory.REPOSITORY
-        thread = Mock(metadata={"pull_requests": [{"number": 43, "repo_full_name": repository}]})
+        url = f"https://github.com/{repository}/pull/43"
+        thread = Mock(
+            metadata={
+                "visibility": "private",
+                "owner_login": "operator",
+                "merge_queue_advisory": True,
+                "pull_requests": []
+                if existing_fix
+                else [{"number": 43, "repo_full_name": repository}],
+            }
+        )
+        thread.as_langgraph.return_value = {"metadata": thread.metadata}
         monkeypatch.setattr(advisory.THREADS, "get", AsyncMock(return_value=thread))
         branch = {"ref": "main"}
         pulls = {
@@ -294,10 +308,14 @@ class TestRecoveryDelivery:
                 "user": {"login": "author"},
             },
             43: {
+                "number": 43,
+                "html_url": url,
                 "state": "open",
-                "base": branch,
+                "draft": draft,
+                "base": {"ref": "main", "repo": {"full_name": repository}},
+                "user": {"login": "fixer", "type": "User"},
                 "head": {
-                    "ref": f"robin/advisory-123-{culprit or 'main'}",
+                    "ref": "fix/test-failure" if existing_fix else wake.fix_branch(culprit),
                     "repo": {"full_name": repository},
                 },
                 "changed_files": 3,
@@ -331,36 +349,99 @@ class TestRecoveryDelivery:
             "for_login",
             AsyncMock(
                 side_effect=lambda _, login: Mock(
-                    slack_user_id={"author": "UAUTHOR", "editor": "UEDITOR"}[login]
+                    slack_user_id={"author": "UAUTHOR", "editor": "UEDITOR", "fixer": "UFIXER"}[
+                        login
+                    ]
                 )
             ),
         )
         monkeypatch.setattr(advisory.SlackChannel, "has_member", AsyncMock(return_value=True))
-        if culprit is None:
+        if existing_fix:
+            from importlib import import_module
+
+            opr = import_module("openswe.tools.open_pull_request")
+            config = {
+                "configurable": {
+                    "thread_id": wake.thread_id,
+                    "source": "dashboard",
+                    "origin": "dashboard",
+                    "started_by_id": wake.key,
+                    "github_login": "operator",
+                    "user_id": str(state.settings.operator_id),
+                }
+            }
+            monkeypatch.setattr("openswe.run_config.get_config", lambda: config)
+            monkeypatch.setattr(opr, "get_config", lambda: config)
+            oauth = AsyncMock(return_value=None)
+            monkeypatch.setattr("openswe.dashboard.profiles.get_valid_access_token", oauth)
+            monkeypatch.setattr(opr, "record_agent_pr_usage", AsyncMock())
+            monkeypatch.setattr(opr, "_thread_pull_requests", AsyncMock(return_value=[]))
+            monkeypatch.setattr(opr.PullRequest, "save", AsyncMock())
+            monkeypatch.setattr(
+                advisory.THREADS,
+                "update",
+                AsyncMock(side_effect=lambda _, metadata: thread.metadata.update(metadata)),
+            )
+            with pytest.raises(opr.GitHubUserAuthRequired):
+                await opr.link_pull_request(url)
+            oauth.reset_mock()
+            config["configurable"]["origin"] = "automation"
+            with pytest.raises(PermissionError, match="outside this advisory"):
+                await opr.link_pull_request("https://github.com/other/langchainplus/pull/43")
+            fix = pulls[43]
+            for invalid in (
+                {"state": "closed"},
+                {"base": {**fix["base"], "ref": "staging"}},
+                {"base": {"ref": "main"}},
+            ):
+                pulls[43] = fix | invalid
+                with pytest.raises(ValueError, match="Could not verify the open advisory fix PR"):
+                    await opr.link_pull_request(url)
+            pulls[43] = fix
+            with pytest.raises(ValueError, match="not linked"):
+                await case.notify(None, 43, "Fix", existing_fix=True)
+            assert (await opr.link_pull_request(url))["success"]
+            oauth.assert_not_awaited()
+            with pytest.raises(ValueError, match="Could not verify the open advisory fix PR"):
+                await case.notify(None, 43, "Fix")
+            pulls[43]["user"] = {"login": "robin-agent[bot]", "type": "Bot"}
+            with pytest.raises(ValueError, match="No verified human author"):
+                await case.notify(None, 43, "Fix", existing_fix=True)
+            pulls[43]["user"] = {"login": "fixer", "type": "User"}
+            assert slack.posts == 2
+        elif culprit is None:
             case.work = None
             with pytest.raises(ValueError, match="No verified latest editor"):
                 await case.notify(None, 43, "Fix")
             assert slack.posts == 2
             latest["author"] = {"login": "editor"}
+        reason = "Unexpected value <@U123>"
         with pytest.raises(TimeoutError):
-            await case.notify(culprit, 43, "Fix")
-        receipt = await case.notify(culprit, 43, "Fix")
+            await case.notify(culprit, 43, reason, existing_fix=existing_fix)
+        receipt = await case.notify(culprit, 43, reason, existing_fix=existing_fix)
         _, _, reply = slack.messages
         assert (reply["thread_ts"], reply["ts"]) == (root["ts"], receipt["message_ts"])
         text = str(reply["text"])
-        if culprit is None:
-            assert "<@UEDITOR>" in text and "most recently edited" in text
-            assert "found a regression from" not in text
+        assert "Unexpected value &lt;@U123&gt;" in text
+        assert f"<{url}|fix PR #43>" in text
+        assert "review" not in text.lower() and "merge it" not in text.lower()
+        assert text.count("<@") == 1
+        if existing_fix:
+            assert text.endswith("\ncc <@UFIXER>")
+        elif culprit is None:
+            assert text.endswith("\ncc <@UEDITOR>")
+            assert "most recently edited" in text and "regression" not in text
             repo.commits.assert_any_await(path="affected.py", ref="b" * 40, limit=1)
             assert repo.commits.await_count == 6
         else:
-            assert "<@UAUTHOR>" in text and "found a regression from" in text
+            assert text.endswith("\ncc <@UAUTHOR>")
+            assert f"regression from <https://github.com/{repository}/pull/42|PR #42>" in text
 
         channel.payload["is_ext_shared"] = True
         with pytest.raises(PermissionError, match="Recovery channel"):
             await case.report("New diagnosis", "Open a fix.")
         with pytest.raises(PermissionError, match="Recovery channel"):
-            await case.notify(culprit, 43, "Fix")
+            await case.notify(culprit, 43, "Fix", existing_fix=existing_fix)
         assert slack.posts == 3 and "No quarantine or fix PR." in str(root["text"])
 
     @pytest.mark.usefixtures("registry_db")

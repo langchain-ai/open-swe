@@ -433,17 +433,28 @@ class AdvisoryTriage:
             nullcontext((await self.recovery.quarantine_tool(), uuid7())),
         )
 
-    async def notify(
-        self, culprit_number: int | None, fix_number: int, reason: str
-    ) -> dict[str, JsonValue]:
-        settings = self.recovery.config.recovery
-        assert settings is not None
-        if culprit_number is not None and self.work is None:
-            raise PermissionError("Culprit notification requires verified batch evidence")
-        members = self.work.members if self.work is not None else ()
-        member = next((row for row in members if row.number == culprit_number), None)
-        if culprit_number is not None and (member is None or culprit_number == fix_number):
-            raise ValueError("Notification must identify a culprit from the tested batch")
+    async def existing_fix(self, repository: str, number: int) -> dict[str, JsonValue]:
+        if repository != REPOSITORY:
+            raise PermissionError("PR target is outside this advisory repository")
+        async with QueueController(self.recovery.config).open_repo(self.recovery.queue) as repo:
+            fix = await repo.pull_request(number).pull()
+        self.require_open_fix(fix, number)
+        return fix
+
+    @staticmethod
+    def require_open_fix(fix: dict[str, JsonValue], number: int) -> None:
+        base = fix.get("base")
+        if (
+            fix.get("number") != number
+            or fix.get("state") != "open"
+            or not isinstance(base, dict)
+            or base.get("ref") != "main"
+            or not isinstance(repository := base.get("repo"), dict)
+            or repository.get("full_name") != REPOSITORY
+        ):
+            raise ValueError("Could not verify the open advisory fix PR")
+
+    async def require_linked_fix(self, fix_number: int) -> None:
         thread = await THREADS.get(self.wake.thread_id)
         pulls = thread.metadata.get("pull_requests") if thread else None
         if not isinstance(pulls, list) or not any(
@@ -452,25 +463,52 @@ class AdvisoryTriage:
             for row in pulls
         ):
             raise ValueError("The fix PR is not linked to this advisory thread")
-        target = culprit_number if culprit_number is not None else "main"
+
+    async def notify(
+        self,
+        culprit_number: int | None,
+        fix_number: int,
+        reason: str,
+        *,
+        existing_fix: bool = False,
+    ) -> dict[str, JsonValue]:
+        settings = self.recovery.config.recovery
+        assert settings is not None
+        if existing_fix and culprit_number is not None:
+            raise ValueError("Omit the culprit PR when notifying the existing fix author")
+        if culprit_number is not None and self.work is None:
+            raise PermissionError("Culprit notification requires verified batch evidence")
+        members = self.work.members if self.work is not None else ()
+        member = next((row for row in members if row.number == culprit_number), None)
+        if culprit_number is not None and (member is None or culprit_number == fix_number):
+            raise ValueError("Notification must identify a culprit from the tested batch")
+        await self.require_linked_fix(fix_number)
+        target = f"existing:{fix_number}" if existing_fix else culprit_number or "main"
         url = f"https://github.com/{REPOSITORY}"
+        fix_link = f"<{url}/pull/{fix_number}|fix PR #{fix_number}>"
         async with QueueController(self.recovery.config).open_repo(self.recovery.queue) as repo:
             fix_pr = repo.pull_request(fix_number)
             fix = await fix_pr.pull()
+            self.require_open_fix(fix, fix_number)
             head = fix.get("head") or {}
-            if (
-                fix.get("state") != "open"
-                or (fix.get("base") or {}).get("ref") != "main"
-                or (head.get("repo") or {}).get("full_name") != REPOSITORY
+            if not existing_fix and (
+                (head.get("repo") or {}).get("full_name") != REPOSITORY
                 or head.get("ref") != self.wake.fix_branch(culprit_number)
             ):
                 raise ValueError("Could not verify the open advisory fix PR")
-            if member is None:
+            if existing_fix:
+                author = fix.get("user") or {}
+                login = author.get("login")
+                if author.get("type") != "User" or not isinstance(login, str) or not login:
+                    raise ValueError("No verified human author for the existing fix PR")
+                context = f"Your {fix_link} addresses this failure."
+            elif member is None:
                 login = await self.latest_editor(
                     repo, await fix_pr.files(), fix.get("changed_files")
                 )
                 context = (
-                    "opened a fix for an issue on main. You most recently edited an affected file."
+                    f"I opened {fix_link} for an issue on main. "
+                    "You most recently edited an affected file."
                 )
             else:
                 culprit = await repo.pull_request(member.number).pull()
@@ -483,7 +521,8 @@ class AdvisoryTriage:
                 ):
                     raise ValueError("Could not verify the landed culprit")
                 context = (
-                    f"found a regression from <{url}/pull/{member.number}|PR #{member.number}>."
+                    f"I opened {fix_link} for a regression from "
+                    f"<{url}/pull/{member.number}|PR #{member.number}>."
                 )
         user = await User.for_login("github", login)
         slack_id = user.slack_user_id if user else None
@@ -494,8 +533,8 @@ class AdvisoryTriage:
         ts = await self.recovery.post_once(
             None,
             f"{self.wake.key}:author:{target}",
-            f"<@{slack_id}> <{self.wake.run_url}|Merge queue advisory tests> {context} "
-            f"{escape(reason)}\nPlease review <{url}/pull/{fix_number}|the fix PR> and merge it once it is ready.",
+            f"<{self.wake.run_url}|Merge queue advisory tests>: {escape(reason)}\n"
+            f"{context}\ncc <@{slack_id}>",
             thread_ts=thread_ts,
         )
         return {"notified": True, "message_ts": ts}

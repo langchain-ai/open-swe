@@ -678,8 +678,7 @@ def _run_model(
 
 async def _record_pr_telemetry(
     *,
-    client: httpx2.AsyncClient,
-    token: str,
+    refresh: tuple[httpx2.AsyncClient, str] | None = None,
     owner: str,
     repo: str,
     head: str,
@@ -724,7 +723,7 @@ async def _record_pr_telemetry(
                 exc_info=True,
             )
     try:
-        details = await _fetch_pr_details(client, token, owner, repo, pr_number)
+        details = await _fetch_pr_details(*refresh, owner, repo, pr_number) if refresh else pr
         pr_head = details.get("head") or pr.get("head")
         if isinstance(pr_head, dict) and isinstance(pr_head.get("ref"), str):
             record_pr_target(f"{owner}/{repo}", pr_head["ref"])
@@ -1197,8 +1196,7 @@ async def _open_pull_request(
             pr = resp.json()
             if isinstance(pr, dict):
                 await _record_pr_telemetry(
-                    client=client,
-                    token=token,
+                    refresh=(client, token),
                     owner=owner,
                     repo=repo,
                     head=head,
@@ -1256,8 +1254,7 @@ async def _open_pull_request(
             existing = await _find_existing_pr(client, token, owner, repo, head)
             if existing is not None:
                 await _record_pr_telemetry(
-                    client=client,
-                    token=token,
+                    refresh=(client, token),
                     owner=owner,
                     repo=repo,
                     head=head,
@@ -1391,30 +1388,34 @@ async def link_pull_request(pr_url: str) -> dict[str, Any]:
     ref = parse_github_pr_url(pr_url)
     if ref is None:
         return {"success": False, "error": f"Not a GitHub pull request URL: {pr_url}"}
-    token, kind = await _resolve_pr_author_token(for_creation=False)
-    if not token:
-        return {"success": False, "error": "No GitHub token was available to read the PR"}
-    async with httpx2.AsyncClient(transport=pooled_transport(), timeout=30.0) as client:
-        if (
-            kind == "user"
-            and await private_credential_login() is None
-            and not await _installation_has_repository(client, ref.owner, ref.repo)
-        ):
-            return {
-                "success": False,
-                "error": f"{ref.owner}/{ref.repo} is not accessible to the deployment's GitHub App installation",
-            }
-        pr = await _fetch_pr_details(client, token, ref.owner, ref.repo, ref.number)
-        if not pr:
-            return {"success": False, "error": f"Could not read {pr_url}"}
-        await _record_pr_telemetry(
-            client=client,
-            token=token,
-            owner=ref.owner,
-            repo=ref.repo,
-            head=_ref_name(pr, "head"),
-            base=_ref_name(pr, "base"),
-            pr=pr,
-            record_opening=False,
-        )
+    case = await AdvisoryTriage.for_fix_pr(cfg)
+    if case is not None:
+        pr = await case.existing_fix(f"{ref.owner}/{ref.repo}", ref.number)
+    else:
+        token, kind = await _resolve_pr_author_token(for_creation=False)
+        if not token:
+            return {"success": False, "error": "No GitHub token was available to read the PR"}
+        async with httpx2.AsyncClient(transport=pooled_transport(), timeout=30.0) as client:
+            if (
+                kind == "user"
+                and await private_credential_login() is None
+                and not await _installation_has_repository(client, ref.owner, ref.repo)
+            ):
+                return {
+                    "success": False,
+                    "error": f"{ref.owner}/{ref.repo} is not accessible to the deployment's GitHub App installation",
+                }
+            pr = await _fetch_pr_details(client, token, ref.owner, ref.repo, ref.number)
+            if not pr:
+                return {"success": False, "error": f"Could not read {pr_url}"}
+    await _record_pr_telemetry(
+        owner=ref.owner,
+        repo=ref.repo,
+        head=_ref_name(pr, "head"),
+        base=_ref_name(pr, "base"),
+        pr=pr,
+        record_opening=False,
+    )
+    if case is not None:
+        await case.require_linked_fix(ref.number)
     return {"success": True, "url": pr.get("html_url"), "number": ref.number}

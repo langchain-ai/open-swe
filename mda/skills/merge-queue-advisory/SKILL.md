@@ -27,12 +27,19 @@ For a batch regression, also verify that the causal change landed.
 A verified failure on an unlanded candidate is not enough to quarantine a test.
 
 - **Fixable problem:** Search open PRs targeting `main` for a fix for the same defect, including fixes from earlier advisory runs.
-  If one exists, report it instead of opening another.
-  Otherwise use `open_pull_request` for a focused fix targeting `main` from `robin/advisory-<run_id>-<culprit_number>` for a proven batch regression or `robin/advisory-<run_id>-main` otherwise.
+  If one exists, verify from its diff that it addresses the diagnosed failure, then report it instead of opening another.
+  If no fix is open, use `open_pull_request` for a focused fix targeting `main` from `robin/advisory-<run_id>-<culprit_number>` for a proven batch regression or `robin/advisory-<run_id>-main` otherwise.
+- **Slack notification:** For both new and existing fixes, `merge_queue_advisory_notify` posts the diagnosis and fix link with a trailing cc, even for drafts.
+  Put only the diagnosis in `reason`, without mentions or requests to review or merge.
+- **Who to tag for an existing fix:** If another run or a human opened the fix, link it with `link_pull_request` and call `merge_queue_advisory_notify` with `existing_fix=True` and no `culprit_number` to tag its author.
+  If there is no verified Slack recipient, report the fix without tagging someone else.
+  On resumption, use the new-fix tagging rules for a fix this run already opened.
 - **Test problem:** With verified batch evidence, use `merge_queue_advisory_quarantine` only for one exact existing tracked test identity; never create or broaden an identity.
   Keep pytest case suffixes in the diagnosis and strip only the final `[case]` when matching the tracked selector.
   Withhold quarantine if that selector covers any unexplained failure or any failure that correctly caught a product defect.
-- **Who to tag:** Once this run’s fix PR is linked and confirmed open, use `merge_queue_advisory_notify`.
-  Pass `culprit_number` only for a proven batch regression.
-  Otherwise, omit it to ask the most recent editor of the affected files to review, without attributing the defect to them.
+- **Who to tag for a new fix:** As soon as this run’s fix PR is linked and confirmed open, call `merge_queue_advisory_notify` even if the PR is a draft.
+  Updating the alert alone doesn’t tag anyone.
+  Pass `culprit_number` to tag the author of a proven batch regression.
+  Otherwise omit it to tag the latest editor of the affected files without blaming them.
+  If the tool can’t confirm delivery, report the blocker instead of claiming someone was tagged.
 - **Infrastructure failure or no proven defect:** Report the outcome without opening a fix PR, quarantining a test, or tagging anyone.

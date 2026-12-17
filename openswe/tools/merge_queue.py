@@ -115,6 +115,13 @@ async def merge_queue_advisory_notify(
     fix_number: Annotated[int, Field(gt=0, strict=True)],
     reason: Annotated[str, Field(min_length=1, max_length=1000)],
     culprit_number: Annotated[int, Field(gt=0, strict=True)] | None = None,
+    existing_fix: bool = False,
 ) -> dict[str, JsonValue]:
-    """Ask the landed culprit author, or for a pre-existing issue the latest editor of the fix’s affected files, to review."""
-    return await (await AdvisoryTriage.current()).notify(culprit_number, fix_number, reason)
+    """Tag the author of a linked existing fix, or for a new fix the culprit author or latest editor.
+
+    This is an informational Slack cc, even for drafts. Put only the diagnosis in reason.
+    Pass existing_fix=True only for a verified existing fix, and omit culprit_number.
+    """
+    return await (await AdvisoryTriage.current()).notify(
+        culprit_number, fix_number, reason, existing_fix=existing_fix
+    )

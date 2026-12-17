@@ -964,12 +964,8 @@ async def test_record_pr_telemetry_retitles_only_new_prs_when_enabled(
         "user": {"login": "octo"},
         "head": {"ref": "Actual/PR-head"},
     }
-    client = _FakeClient(post=_FakeResponse(201, {}), get=_FakeResponse(200, details))
-
     with collect_pr_targets() as targets:
         await opr._record_pr_telemetry(
-            client=client,  # type: ignore[arg-type]
-            token="tok",
             owner="langchain-ai",
             repo="open-swe",
             head="open-swe/feature",
