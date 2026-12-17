@@ -31,7 +31,7 @@ from openswe.merge_queue.recovery import (
 from openswe.merge_queue.store import BatchHistory, MergeQueue
 from openswe.run_config import RunConfig
 from openswe.source_context import SlackThreadRef
-from openswe.tools.merge_queue import merge_queue_recovery_status
+from openswe.tools.merge_queue import merge_queue_recovery_status, merge_queue_repair_progress
 from openswe.trace_metadata import RunOrigin
 
 
@@ -63,6 +63,7 @@ class SlackDelivery:
                 "metadata": kwargs["metadata"],
                 "text": kwargs["text"],
                 "channel": kwargs["channel"],
+                "blocks": kwargs.get("blocks"),
                 **({"thread_ts": kwargs["thread_ts"]} if "thread_ts" in kwargs else {}),
             }
         )
@@ -738,16 +739,86 @@ class TestRecoveryDelivery:
                 repo.pull_request.return_value.dequeue_state.return_value = pull
                 await service.run_conflict_repair(initial)
                 dispatch.assert_awaited_once()
+                operator = service.operator.return_value
+                operator.github_login = "queue-operator"
+                thread.metadata.update(
+                    merge_queue_repair=report.event_key("outcome"), visibility="private"
+                )
+                current = RunConfig(
+                    thread_id=repair.thread_id,
+                    github_login=operator.github_login,
+                    source="dashboard",
+                    origin=RunOrigin.AUTOMATION,
+                )
+                monkeypatch.setattr(RunConfig, "from_runtime", lambda: current)
+                monkeypatch.setattr(diagnosis.THREADS, "get", AsyncMock(return_value=thread))
+                outcome_job = Mock(
+                    kind=diagnosis.REPAIR_JOB, payload=report.model_dump(mode="json")
+                )
+                monkeypatch.setattr(diagnosis.jobs, "get", AsyncMock(return_value=outcome_job))
+                run_now = AsyncMock()
+                monkeypatch.setattr(diagnosis.jobs, "run_now", run_now)
+                thread.metadata["merge_queue_repair"] = report.event_key("different-event")
+                with pytest.raises(PermissionError, match="binding changed"):
+                    await merge_queue_repair_progress("conflict_in_queue")
+                thread.metadata["merge_queue_repair"] = report.event_key("outcome")
+                current.origin = RunOrigin.DASHBOARD
+                with pytest.raises(PermissionError, match="automated conflict repair"):
+                    await merge_queue_repair_progress("conflict_in_queue")
+                current.origin = RunOrigin.AUTOMATION
+                with pytest.raises(TimeoutError):
+                    await merge_queue_repair_progress("conflict_in_queue")
+                await merge_queue_repair_progress("conflict_in_queue")
+                assert slack.posts == 2
+                assert "blocking prefix includes" in slack.messages[-1]["text"]
+                with pytest.raises(ValueError, match="blocking prefix"):
+                    await merge_queue_repair_progress("updating", predecessor=99)
+                with pytest.raises(ValueError, match="not confirmed"):
+                    await merge_queue_repair_progress("updating", predecessor=5)
+                repo.pull_request.side_effect = lambda pr: Mock(
+                    dequeue_state=AsyncMock(
+                        return_value=pull.model_copy(update={"state": "MERGED"})
+                        if pr == 5
+                        else pull
+                    )
+                )
+                with pytest.raises(TimeoutError):
+                    await merge_queue_repair_progress("updating", predecessor=5)
+                await merge_queue_repair_progress("updating", predecessor=5)
+                assert slack.posts == 3
+                assert "pull/5|#5>" in slack.messages[-1]["text"]
+                assert "merged into main" in slack.messages[-1]["text"]
+                assert "starting to update" in slack.messages[-1]["text"]
+                await merge_queue_repair_progress("check_queue")
+                run_now.assert_awaited_once_with(report.event_key("outcome"))
+                repo.pull_request.side_effect = None
                 repo.pull_request.return_value.dequeue_state.return_value = pull.model_copy(
                     update={"is_in_merge_queue": True}
                 )
-            job = Mock(payload=report.model_dump(mode="json"))
+            previous_posts = slack.posts
+            job = Mock(payload=report.model_dump(mode="json"), reschedule=AsyncMock())
             with pytest.raises(TimeoutError):
                 await service.run_conflict_repair(job)
             await service.run_conflict_repair(job)
-            assert slack.posts == 2
-            assert slack.messages[-1]["thread_ts"] == slack.messages[0]["ts"]
+            assert slack.posts == previous_posts + 1
             assert "back in the merge queue" in slack.messages[-1]["text"]
+            job.reschedule.assert_awaited_once()
+            job.payload = job.reschedule.call_args.args[0]
+            assert job.payload["requeue_seen"] is True
+            job.reschedule.reset_mock()
+            repo.pull_request.return_value.dequeue_state.return_value = pull.model_copy(
+                update={"state": "MERGED", "is_in_merge_queue": False}
+            )
+            with pytest.raises(TimeoutError):
+                await service.run_conflict_repair(job)
+            await service.run_conflict_repair(job)
+            assert slack.posts == previous_posts + 2
+            assert "GitHub confirmed this PR merged" in slack.messages[-1]["text"]
+            job.reschedule.assert_not_awaited()
+            for message in slack.messages[1:]:
+                assert message["channel"] == slack.messages[0]["channel"]
+                assert message["thread_ts"] == slack.messages[0]["ts"]
+                assert diagnosis.SlackNotice.block_ids(message)
         else:
             assert not repair_jobs
         if outcome == "uncertain":

@@ -291,6 +291,7 @@ from openswe.tools.merge_queue import (
     merge_queue_quarantine_test,
     merge_queue_recover,
     merge_queue_recovery_status,
+    merge_queue_repair_progress,
     merge_queue_resume,
 )
 from openswe.tools.page_commands import PageTools
@@ -310,6 +311,7 @@ from openswe.tools.task_threads import (
     task_status,
 )
 from openswe.tools.upgrade_app_installs import upgrade_app_installs
+from openswe.trace_metadata import RunOrigin
 from openswe.users import User
 from openswe.utils import ttl_cache
 from openswe.utils.authorship import (
@@ -759,6 +761,7 @@ AGENT_TOOLS: Final = (
     *MERGE_QUEUE_WATCHDOG_TOOLS,
     *MERGE_QUEUE_RECOVERY_TOOLS,
     *MERGE_QUEUE_ADVISORY_TOOLS,
+    merge_queue_repair_progress,
     merge_queue_dequeue,
     merge_queue_escalate_watchdog,
     http_request,
@@ -2588,7 +2591,14 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
         indexed_metadata is not None and indexed_metadata.get("merge_queue_advisory") is True
     )
     advisory_run = advisory_thread and (cfg.started_by_id or "").startswith("merge_queue_advisory:")
+    repair_run = (
+        cfg.origin == RunOrigin.AUTOMATION
+        and cfg.source == "dashboard"
+        and indexed_metadata is not None
+        and isinstance(indexed_metadata.get("merge_queue_repair"), str)
+    )
     withheld = [
+        *(() if repair_run else (merge_queue_repair_progress,)),
         *(() if advisory_run else MERGE_QUEUE_ADVISORY_TOOLS),
         *((schedule_thread_wakeup,) if advisory_thread else ()),
         *(() if recovery_thread else MERGE_QUEUE_RECOVERY_TOOLS),
