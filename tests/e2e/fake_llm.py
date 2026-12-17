@@ -496,10 +496,18 @@ def _is_reply_nudge(message: BaseMessage) -> bool:
     return isinstance(message, HumanMessage) and _REPLY_GUARD_SENDER_ID in _text(message.content)
 
 
-def _is_dynamic_context(message: BaseMessage) -> bool:
-    """Context the backend adds to a turn, such as the task a watch joined: never a turn itself."""
+def _is_memory_context(message: BaseMessage) -> bool:
+    """The run's memory mounts and the caller's memory, which MDA adds after the conversation."""
     return isinstance(message, HumanMessage) and _text(message.content).lstrip().startswith(
-        "<dynamic-context "
+        "<memory_mounts>"
+    )
+
+
+def _is_dynamic_context(message: BaseMessage) -> bool:
+    """Context the backend or runtime adds to a turn: never a turn itself."""
+    return _is_memory_context(message) or (
+        isinstance(message, HumanMessage)
+        and _text(message.content).lstrip().startswith("<dynamic-context ")
     )
 
 
@@ -524,7 +532,14 @@ def _envelope_follows(messages: list[BaseMessage], index: int) -> bool:
 
 def _latest_turn_text(messages: list[BaseMessage]) -> str:
     """The human messages that arrived together before the model's latest replies."""
-    last_human = max((i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), default=-1)
+    last_human = max(
+        (
+            i
+            for i, m in enumerate(messages)
+            if isinstance(m, HumanMessage) and not _is_memory_context(m)
+        ),
+        default=-1,
+    )
     replied = max(
         (i for i, m in enumerate(messages[:last_human]) if isinstance(m, AIMessage)), default=-1
     )
@@ -2003,7 +2018,9 @@ class FakeScriptedChatModel(BaseChatModel):
                 and provenance.kind == "human"
             ), "Recall must not receive the original conversation"
             prompt = "\n".join(
-                _text(message.content) for message in messages if isinstance(message, SystemMessage)
+                _text(message.content)
+                for message in messages
+                if isinstance(message, SystemMessage) or _is_memory_context(message)
             )
             number = re.search(r"Remembered number: (\d+)", prompt)
             answer = (

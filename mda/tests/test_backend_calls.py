@@ -1338,11 +1338,19 @@ async def test_the_anthropic_model_the_backend_names_caches_for_an_hour(
     hour = {"type": "ephemeral", "ttl": "1h"}
     system = cast(list[dict[str, object]], payload["system"])
     tools = cast(list[dict[str, object]], payload["tools"])
+    messages = cast(list[dict[str, object]], payload["messages"])
     # The graph's prompt, the run's, the thread's and the conversation's end: Anthropic
-    # rejects a request with more than four breakpoints, so the memory after them has none.
-    assert "Prefers tabs." in cast(str, system[-1]["text"])
+    # rejects a request with more than four breakpoints, so the policy after them has none.
     assert [block.get("cache_control") for block in system] == [hour, hour, hour, None]
-    assert payload["cache_control"] == hour
+    assert "Prefers tabs." not in json.dumps(system)
+    # The person's memory follows the conversation, after its breakpoint, so a run for
+    # someone else, or for no one, still reads this one's conversation from the cache.
+    [message] = messages
+    asked, context = cast(list[dict[str, object]], message["content"])
+    assert asked == {"type": "text", "text": "hi", "cache_control": hour}
+    assert "Prefers tabs." in cast(str, context["text"])
+    assert "cache_control" not in context
+    assert "cache_control" not in payload
     assert all("cache_control" not in tool for tool in tools)
     assert json.dumps(payload).count('"cache_control"') == 4
     assert '"5m"' not in json.dumps(payload)
