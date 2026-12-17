@@ -709,16 +709,19 @@ class PullRequest(Base):
         """Persist this instance's pending (transient) links and reviews onto the stored row."""
         threads = [link for link in self.threads if inspect(link).transient]
         reviews = [review for review in self.reviews if inspect(review).transient]
+        if not (overwrite or legacy_discovered or threads or reviews):
+            stored = await type(self).get(self.owner, self.repo, self.number)
+            if stored is not None:
+                return stored
+
+        # Commit repository metadata before waiting on one PR. Other PRs in
+        # the same repository must remain writable while this one is busy.
+        repository = await Repository(
+            full_name=self.repo_full_name, private=repository_private
+        ).save()
         async with postgres.session() as session:
-            if not (overwrite or legacy_discovered or threads or reviews):
-                stored = await self.fetch(session)
-                if stored is not None:
-                    return stored
             if overwrite and self.author_user_id is None:
                 self.author_user_id = await self._author_user_id(session)
-            repository = await Repository(
-                full_name=self.repo_full_name, private=repository_private
-            ).save(session)
             row = await self._upsert(
                 session, repository.id, overwrite=overwrite, legacy_discovered=legacy_discovered
             )

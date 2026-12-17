@@ -166,6 +166,28 @@ async def test_ensure_reads_an_existing_pull_request_while_a_writer_holds_the_ro
     assert existing.thread_ids == ["opener"]
 
 
+async def test_blocked_pr_write_releases_repository_for_other_writers() -> None:
+    created = await _pr().save(repository_private=False)
+    async with asyncio.TaskGroup() as tasks, postgres.session() as blocker:
+        await blocker.execute(
+            text("SELECT id FROM pull_request WHERE id = :id FOR UPDATE"), {"id": created.id}
+        )
+        saving = tasks.create_task(_pr().save(repository_private=True))
+        async with asyncio.timeout(2):
+            while not await blocker.scalar(
+                text(
+                    "SELECT EXISTS (SELECT FROM pg_locks "
+                    "WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))"
+                )
+            ):
+                await asyncio.sleep(0.01)
+            repository = await Repository.get("lc/repo")
+            assert repository is not None and repository.private is True
+            await PullRequest(owner="lc", repo="repo", number=8).save(repository_private=False)
+            assert not saving.done()
+    assert saving.result().id == created.id
+
+
 async def test_review_queue_recency_tracks_approval_changes_and_new_requesters() -> None:
     first = await _pr().link_review(reviewer_thread_id="first")
     second = await PullRequest(owner="lc", repo="repo", number=8).link_review(
