@@ -651,6 +651,50 @@ async def test_a_thread_given_a_repository_later_keeps_its_prompt_and_is_told_on
     assert fifth["rendered_system_prompt"] == unbound_prompt
 
 
+@pytest.mark.parametrize(
+    ("github_linked", "event_triggered", "requires_full_url"),
+    [(True, False, False), (False, False, True), (True, True, True)],
+)
+async def test_repository_url_guard_follows_sandbox_github_authorization(
+    prepare_harness: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    github_linked: bool,
+    event_triggered: bool,
+    requires_full_url: bool,
+) -> None:
+    monkeypatch.setenv("ALLOWED_GITHUB_ORGS", "langchain-ai")
+    login = "mason-gh" if github_linked else "user:00000000-0000-0000-0000-000000000001"
+    metadata = {"visibility": "private", "owner_type": "user", "owner_login": login}
+    if event_triggered:
+        metadata["thread_category"] = "automation"
+    prepare_harness["thread_metadata"] = metadata
+    prepare_harness["github_token"] = "oauth-token" if github_linked else ""
+    monkeypatch.setattr(server, "get_sandbox_metadata", AsyncMock(return_value=metadata))
+    config: RunnableConfig = {
+        "configurable": {
+            "thread_id": "thread-1",
+            "source": "schedule" if event_triggered else "dashboard",
+            "github_login": login,
+            "github_linked": github_linked,
+            "invocation_id": "i1",
+        }
+    }
+    turn = AgentTurnSettings(
+        profile_login=login, credential_login=login, title_model_id="openai:gpt-5"
+    )
+    middleware = server.PrepareAgentRunMiddleware(config, turn, repo_instructions=None)
+    prepared = await middleware._prepare({"messages": []}, MagicMock())
+    source = next(
+        m["content"]
+        for m in cast(list[dict[str, str]], prepared["messages"])
+        if AnyContext("source", "") == m["content"]
+    )
+
+    assert (
+        "includes its full `https://github.com/<owner>/<repo>` URL" in source
+    ) is requires_full_url
+
+
 async def test_a_thread_rendered_with_a_repository_gets_no_appended_workflows(
     prepare_harness: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

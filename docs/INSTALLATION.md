@@ -736,6 +736,8 @@ When both are configured, they form a union: dashboard login accepts an explicit
 Organization membership is verified server-side with the installation token and fails closed on any API error; install the App in every listed organization and grant **Organization → Members: Read-only**.
 A GitHub or Linear webhook is accepted if the repo's org is in `ALLOWED_GITHUB_ORGS` **or** the `owner/repo` is in `ALLOWED_GITHUB_REPOS`; both repository allowlists empty allows every installed repository.
 For Slack and dashboard requests, `ALLOWED_GITHUB_ORGS` also adds a prompt-level guard: editing a repository outside those orgs requires the user to name it with its full `https://github.com/<owner>/<repo>` URL.
+The guard is lifted for private owner-run threads whose Robin-managed sandbox uses the owner's linked GitHub account.
+Shared threads, event-triggered automations, and threads without a linked GitHub account keep the guard.
 When team LangSmith credentials are connected, every active member of a listed organization can use the read-only LangSmith trace tools, so only list organizations whose full membership may see team-level trace data.
 
 **Users.**

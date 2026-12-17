@@ -43,19 +43,6 @@ def _load_default_prompt() -> str:
     return ""
 
 
-def _render_repository_scope_section() -> str:
-    """Render the configured organization boundary for repository edits."""
-    orgs = dict.fromkeys(
-        org.strip().lower() for org in ENV.ALLOWED_GITHUB_ORGS.get().split(",") if org.strip()
-    )
-    if not orgs:
-        return ""
-    return prompt(
-        "system/repository-scope",
-        allowed_orgs=", ".join(f"`{org}`" for org in orgs),
-    )
-
-
 def _render_repo_instructions_section(instructions: str | None) -> str:
     if not instructions or not instructions.strip():
         return ""
@@ -226,6 +213,7 @@ class TurnContext:
     # The thread's system prompt was rendered without the repository workflows and the
     # thread works in a repository now, so they reach the model as a context block instead.
     repo_guidance_context: bool = False
+    personal_github: bool = False
     # MDA mounts no memory on this run, so the system prompt's memory guidance does not apply.
     memory_unavailable: bool = False
 
@@ -254,9 +242,22 @@ class TurnContext:
 
     def source_guidance(self) -> str:
         sections = [prompt("system/source-context", source_guidance=self._source_guidance())]
-        if scope := _render_repository_scope_section():
+        if scope := self._repository_scope():
             sections.append(scope)
         return "\n\n".join(sections)
+
+    def _repository_scope(self) -> str:
+        """The configured organization boundary for repository edits."""
+        orgs = dict.fromkeys(
+            org.strip().lower() for org in ENV.ALLOWED_GITHUB_ORGS.get().split(",") if org.strip()
+        )
+        if not orgs:
+            return ""
+        return prompt(
+            "system/repository-scope",
+            allowed_orgs=", ".join(f"`{org}`" for org in orgs),
+            personal_github=self.personal_github,
+        )
 
     def _source_guidance(self) -> str:
         if self.source == "background_task":

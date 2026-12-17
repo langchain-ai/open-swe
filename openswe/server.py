@@ -146,6 +146,7 @@ from openswe.sandboxes.lifecycle import (
     take_stale_boot,
 )
 from openswe.sandboxes.paths import resolve_sandbox_work_dir
+from openswe.sandboxes.personal_access import personal_thread
 from openswe.sandboxes.providers.langsmith import TimeoutLangSmithSandbox, service_identity_jwks_url
 from openswe.sandboxes.retry import SANDBOX_ATTACH_MAX_ELAPSED, retry_transient_sandbox_errors
 from openswe.sandboxes.state import get_or_create_sandbox_backend_proxy, get_sandbox_metadata
@@ -1745,6 +1746,10 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
             recent_threads=await recent_threads,
             repo_guidance=prompt_repo_guidance or appended_repo_guidance,
             repo_guidance_context=appended_repo_guidance,
+            personal_github=bool(self._credential_login)
+            and cfg.github_linked
+            and not external_sandbox
+            and personal_thread(sandbox_meta),
             memory_unavailable=not self._memory_guidance,
         )
         added = [*sender_messages, *turn.messages(visible_dynamic_context_hashes(state))]
@@ -2049,6 +2054,10 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
             recent_threads=recent_threads,
             repo_guidance=True,
             repo_guidance_context=False,
+            personal_github=bool(turn.credential_login)
+            and cfg.github_linked
+            and bound.get("sandbox_owner") != "external"
+            and personal_thread(bound),
         )
         added = [*sender_messages, *turn_context.messages(set())]
         update: dict[str, JsonValue] = {
