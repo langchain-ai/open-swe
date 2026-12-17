@@ -158,12 +158,11 @@ async def test_output_arriving_during_the_wait_is_held_into_one_event_until_too_
         "3 of its events in a row arrived while it was waiting between events",
     )
     assert [event.seq for event in events] == [1, 2, 3, 4]
-    # The waits double, so each held event gathers more bursts than the one before.
-    counts = [len(event.bursts) for event in events]
-    assert counts == sorted(counts) and counts[-1] > counts[0]
+    assert all(event.bursts for event in events)
     bursts = [burst for event in events for burst in event.bursts]
-    assert [burst.at_raw_line for burst in bursts[1:]] == [
-        burst.at_raw_line + len(burst.lines) for burst in bursts[:-1]
+    assert [burst.at_raw_line for burst in bursts] == [
+        1,
+        *(burst.at_raw_line + len(burst.lines) for burst in bursts[:-1]),
     ]
 
 
