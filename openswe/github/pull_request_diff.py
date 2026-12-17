@@ -23,8 +23,8 @@ from openswe.github.pull_request_status import PullRequestClient
 
 logger = logging.getLogger(__name__)
 
-# GitHub lists at most this many files for a pull request or comparison.
 GITHUB_MAX_LISTED_FILES = 3000
+_GITHUB_COMPARE_FILE_LIMIT = 300
 PR_DIFF_MAX_FILE_BYTES = 1_000_000
 PR_DIFF_FETCH_CONCURRENCY = 10
 _FILES_PAGE_SIZE = 100
@@ -132,12 +132,18 @@ def _file_entry(raw: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def _patches(raw_files: list[dict[str, Any]], base_sha: str, head_sha: str) -> dict[str, Any]:
+def _patches(
+    raw_files: list[dict[str, Any]],
+    base_sha: str,
+    head_sha: str,
+    *,
+    file_limit: int = GITHUB_MAX_LISTED_FILES,
+) -> dict[str, Any]:
     entries = (_file_entry(raw) for raw in raw_files)
     return {
         "base_sha": base_sha,
         "head_sha": head_sha,
-        "truncated": len(raw_files) >= GITHUB_MAX_LISTED_FILES,
+        "truncated": len(raw_files) >= file_limit,
         "files": [entry for entry in entries if entry is not None],
     }
 
@@ -220,4 +226,9 @@ async def build_compare_diff_files(
     """
     with _github_answers("branch not found on GitHub"):
         comparison = await repo.compare(base_ref, head_ref)
-    return await _with_contents(repo, _patches(comparison.files, comparison.merge_base, head_ref))
+    return await _with_contents(
+        repo,
+        _patches(
+            comparison.files, comparison.merge_base, head_ref, file_limit=_GITHUB_COMPARE_FILE_LIMIT
+        ),
+    )

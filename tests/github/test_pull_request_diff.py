@@ -16,6 +16,7 @@ from fastapi import HTTPException
 
 from openswe.github.http import GitHubClient
 from openswe.github.pull_request_diff import (
+    build_compare_diff_files,
     build_pr_diff_files,
     fetch_file_versions,
     pull_request_patches,
@@ -187,6 +188,33 @@ async def test_every_page_of_a_large_pr_is_loaded_even_past_a_stale_count() -> N
 
     assert [file["path"] for file in diff["files"]] == names
     assert diff["truncated"] is False
+
+
+@pytest.mark.parametrize("file_count,truncated", [(299, False), (300, True)])
+async def test_compare_at_github_file_cap_is_potentially_truncated(
+    file_count: int, truncated: bool
+) -> None:
+    def github(request: httpx2.Request) -> httpx2.Response:
+        if "/compare/" in request.url.path:
+            return httpx2.Response(
+                200,
+                json={
+                    "merge_base_commit": {"sha": "b" * 40},
+                    "files": [
+                        {"filename": f"src/file_{index}.py", "status": "added", "additions": 1}
+                        for index in range(file_count)
+                    ],
+                },
+            )
+        return httpx2.Response(200, content=b"x = 1\n")
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(github)) as client:
+        diff = await build_compare_diff_files(
+            GitHubClient(client).repo("acme", "app"), "main", "feature"
+        )
+
+    assert len(diff["files"]) == file_count
+    assert diff["truncated"] is truncated
 
 
 @pytest.mark.asyncio

@@ -191,10 +191,7 @@ function ThreadView({
         </View>
       ) : null}
       {id && diff && diff.files.length > 0 ? (
-        <ChangesCard
-          files={diff.files}
-          onPress={() => router.push(changesHref(id))}
-        />
+        <ChangesCard diff={diff} onPress={() => router.push(changesHref(id))} />
       ) : null}
     </View>
   )

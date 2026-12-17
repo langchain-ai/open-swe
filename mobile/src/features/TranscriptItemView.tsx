@@ -12,7 +12,7 @@ import {
   View,
 } from "react-native"
 
-import { fileName, type DiffFile } from "@/core/models"
+import { diffTotals, type BranchDiff } from "@/core/models"
 import {
   activitySummary,
   activityVerb,
@@ -26,7 +26,6 @@ import {
 import {
   Card,
   ChangeCounts,
-  FileIcon,
   Separator,
   Symbol,
   usePulse,
@@ -445,16 +444,22 @@ export function WorkingIndicator() {
   )
 }
 
-/** "Changes 2" with each file and its counts; opens the full diff. */
 export function ChangesCard({
-  files,
+  diff,
   onPress,
 }: {
-  files: DiffFile[]
+  diff: BranchDiff
   onPress: () => void
 }) {
+  const totals = diff.truncated ? null : diffTotals(diff)
   return (
     <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={
+        totals
+          ? `Changes, ${totals.additions} additions, ${totals.deletions} deletions`
+          : "Changes, totals unavailable"
+      }
       onPress={onPress}
       style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
     >
@@ -468,12 +473,10 @@ export function ChangesCard({
             paddingVertical: 16,
           }}
         >
-          <Text style={{ fontSize: 17, color: Theme.textPrimary }}>
+          <Text style={{ fontSize: 17, color: Theme.textPrimary, flex: 1 }}>
             Changes
           </Text>
-          <Text style={{ fontSize: 17, color: Theme.textTertiary, flex: 1 }}>
-            {files.length}
-          </Text>
+          {totals ? <ChangeCounts {...totals} /> : null}
           <Symbol
             name="chevron.right"
             size={13}
@@ -481,48 +484,6 @@ export function ChangesCard({
             weight="semibold"
           />
         </View>
-        {files.slice(0, 8).map((file) => (
-          <View key={file.path}>
-            <Separator />
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 12,
-                paddingHorizontal: 18,
-                paddingVertical: 14,
-              }}
-            >
-              <FileIcon path={file.path} />
-              <Text
-                style={{ fontSize: 16, color: Theme.textPrimary, flex: 1 }}
-                numberOfLines={1}
-              >
-                {fileName(file.path)}
-              </Text>
-              <ChangeCounts
-                additions={file.additions}
-                deletions={file.deletions}
-                size={16}
-              />
-            </View>
-          </View>
-        ))}
-        {files.length > 8 ? (
-          <>
-            <Separator />
-            <Text
-              style={{
-                fontSize: 15,
-                color: Theme.textTertiary,
-                paddingHorizontal: 18,
-                paddingVertical: 12,
-              }}
-            >
-              {files.length - 8} more files
-            </Text>
-          </>
-        ) : null}
       </Card>
     </Pressable>
   )
