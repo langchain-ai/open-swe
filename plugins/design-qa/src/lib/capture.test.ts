@@ -92,7 +92,7 @@ describe("StoredCapture.read", () => {
     })
   })
 
-  it("shows a scenario's dark pair only when both sides have one", () => {
+  it("falls back to a complete pair in the available theme", () => {
     const scenarios = StoredCapture.read({
       key: "pulls/7/latest",
       updatedAt: null,
@@ -112,13 +112,26 @@ describe("StoredCapture.read", () => {
               after_url: "menu-after.png",
               before_dark_url: "menu-before-dark.png",
             },
+            {
+              id: "first-use",
+              title: "First use",
+              stubbed: true,
+              before_dark_url: "empty-base.png",
+              after_dark_url: "empty-head.png",
+            },
           ],
         },
       },
     }).report?.scenarios
-    const [home, menu] = scenarios ?? []
-    if (!home || !menu) throw new Error("Both scenarios should read")
+    const [home, menu, empty] = scenarios ?? []
+    if (!home || !menu || !empty) throw new Error("All scenarios should read")
 
+    expect(empty.title).toBe("First use (stubbed empty response)")
+    expect(StoredCapture.shots(empty, "light")).toEqual({
+      before: "empty-base.png",
+      after: "empty-head.png",
+      theme: "dark",
+    })
     expect(StoredCapture.shots(home, "dark")).toEqual({
       before: "home-before-dark.png",
       after: "home-after-dark.png",
@@ -248,6 +261,7 @@ describe("StoredCapture.read assessment", () => {
     expect(
       report?.scenarios[0]?.annotations.map(({ severity }) => severity)
     ).toEqual(["error", "info"])
+    expect(report?.surfaces).toEqual(["Filters", "App header on home"])
     expect(report?.missed).toEqual([
       {
         title: "App header on home",
@@ -284,6 +298,7 @@ describe("StoredCapture.read assessment", () => {
     const report = read({ risk: { score: 9 } })
     expect(report?.risk).toBeNull()
     expect(report?.design_system).toBeNull()
+    expect(report?.surfaces).toEqual([])
     expect(report?.missed).toEqual([])
   })
 })

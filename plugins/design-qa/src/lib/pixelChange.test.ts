@@ -79,6 +79,11 @@ it("filters cards, counts and covers only after every captured theme compares be
         scenarios: [
           { id: "light-only", before_url: "base", after_url: "head" },
           {
+            id: "dark-only",
+            before_dark_url: "base-dark",
+            after_dark_url: "head-dark",
+          },
+          {
             id: "both-low",
             before_url: "base",
             after_url: "head",
@@ -151,9 +156,9 @@ it("filters cards, counts and covers only after every captured theme compares be
   ])
   expect(runOverview(filtered)).toMatchObject({ total: 6, paired: 4 })
   expect(runOverview(filtered).cover?.id).toBe("dark-changed")
-  expect(run.report?.scenarios).toHaveLength(8)
+  expect(run.report?.scenarios).toHaveLength(9)
   const onlyLow = PixelChange.filter(
-    { ...run, report: { ...report, scenarios: scenarios.slice(0, 2) } },
+    { ...run, report: { ...report, scenarios: scenarios.slice(0, 3) } },
     changes
   )
   const captures = {

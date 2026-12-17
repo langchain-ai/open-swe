@@ -1,7 +1,7 @@
 {
   "name": "design-qa",
   "displayName": "Design QA",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Compare the saved before and after screenshots of your pull requests, and ask the agent about a change.",
   "sidebar": {
     "label": "Design QA",
@@ -22,6 +22,7 @@
       "captures"
     ],
     "browser": true,
+    "comparisons": true,
     "repositories": ["langchain-ai/langchainplus"],
     "path": "/{repository}/{number}",
     "paths": [

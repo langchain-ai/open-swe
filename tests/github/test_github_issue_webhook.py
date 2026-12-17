@@ -517,6 +517,9 @@ def test_trigger_pr_review_from_ref_refuses_draft(monkeypatch) -> None:
 def test_trigger_pr_review_from_ref_creates_reviewer_run(monkeypatch, review_source: str) -> None:
     monkeypatch.setattr(github_webhooks.index, "get", AsyncMock(return_value=None))
     dashboard_draft = review_source == "dashboard"
+    monkeypatch.setattr(
+        webhook_common, "draft_review_enabled_for_author", AsyncMock(return_value=False)
+    )
     captured: dict[str, object] = {}
     metadata: dict[str, object] = {
         "slack_thread": {"channel_id": "COLD", "thread_ts": "1700000000.000001"}
@@ -631,6 +634,7 @@ def test_trigger_pr_review_from_ref_creates_reviewer_run(monkeypatch, review_sou
     assert config["repo"] == {"owner": "langchain-ai", "name": "open-swe"}
     assert config["pr_number"] == 1244
     assert config["review_requested"] is True
+    assert config.get("review_apps_inline", False) is dashboard_draft
     if dashboard_draft:
         assert "slack_thread" not in config
         assert get_thread_slack_ref(metadata) is None

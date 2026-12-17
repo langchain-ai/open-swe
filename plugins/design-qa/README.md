@@ -89,11 +89,22 @@ When it does change them, the review step's `triage` ([`triage.md`](triage.md)) 
 The review reserves `skipped` for genuinely nonvisual changes.
 A missing preview/base is a blocked comparison, a known build in progress is **Preview pending**, and a failed build or sign-in keeps its concrete actionable error.
 Shared library components are traced to running consumers or their real Storybook stories, not dismissed because they lack an app route; unavailable evidence is never replaced by fabricated screenshots.
-When the diff changes what people see and a preview is up, the review works as a design system engineer: it reads the repository's `DESIGN.md` files, the UI guidance in its `AGENTS.md` files, its design system skills, and the docs and tokens of the component library the app uses (Macaw's from its installed package or `langchain-ai/macaw-design-system`), then checks every frontend line the diff changes against them: components, tokens, icons, states, themes, accessibility, layout patterns and copy.
-It records each departure as an error or warning finding, scores the change's risk from 1 to 5, and keeps the recap to at most four points.
-Before it opens a browser, it maps every surface the diff reaches from the code: it follows each changed component, hook, style and asset through its importers to the routes, layouts and shared chrome (headers, top bars, sidebars) that render it, notes what gates each one (feature flags, permissions, data), and puts the places the pull request's description targets first; a placement in shared chrome is shot once, on the app's home page.
-It reaches gated surfaces by picking an organization or workspace where they show, or with the app's own client-side flag override, never by changing server data, and lists each surface it couldn't reach, with the gate that hid it, in **Capture Details** on the pull request's page.
-It then signs its browser in, screenshots up to fifteen of those surfaces on the base and on the preview at one viewport size, in light mode and again in dark (switching the page with `prefers-color-scheme`, or the app's own theme setting when it ignores that, and leaving dark out when a side has none), records up to three interactions whose motion matters (a popover, menu or dialog opening, a hover, a transition) on both sides with its browser's recorder, looks at each pair, and saves one capture with `save_app_document`: a document under `pulls/<number>/` with the screenshots as attachments.
+Before browsing, the reviewer and a read-only subagent independently map the original PR and full diff to affected pages, tabs and states.
+The reviewer reconciles their lists, counting shared chrome once on the home page, then registers the targets with `plan_app_comparisons`.
+The reviewer updates the run's checklist after every attempt and rechecks it against the original sources before saving.
+The platform checks registered titles, not whether the reviewers found every target in the PR.
+It tries filters, other workspaces and client-side flag overrides before `design-qa-fixture-*` resources.
+For first use it looks for a `design-qa-fixture-empty-*` organization or workspace.
+Only as a last resort does it stub that list response in both browsers, labelling the scenario `(stubbed empty response)`.
+It never changes server data.
+The first pass covers as many targets as possible in the changed theme (otherwise light), matching the viewport on base and preview.
+With 72 files, 25 targets leave 11 pairs for alternate themes and up to three recordings.
+A dark-only pair counts once, just like a light or dual-theme comparison.
+The reviewer inspects each pair and the changed UI against the repository's design foundations and relevant component, style and token references.
+It records violations and inconsistencies, scores risk from 1 to 5 and summarizes the change in at most four points.
+`save_app_document` builds the capture from the checklist and its files.
+**Capture Details** shows **Covered N of M**.
+Completion requires at least one screenshot pair and a specific reason and attempt for each unpaired target, unless 36 primary pairs have exhausted the budget.
 Before screenshots and recordings, the review removes unrelated environment- or account-dependent banners (such as deprecation countdowns, announcements, promotions and billing reminders) in its browser on both sides, including their empty layout space, and records the excluded notices and selectors in each scenario's layout warnings.
 It keeps banners the PR adds, removes or changes, their affected conditions or layout, and validation, permission or error messages relevant to the state being reviewed; it never blanket-hides all banners or ARIA alerts.
 Uncertain exclusions stay visible with a warning, not a finding or higher risk score for unrelated notice content or its page offset; any comparison they prevent is listed in **Capture Details**.
@@ -111,9 +122,13 @@ For implementation PRs, Robin's canonical pre-PR instructions organize screensho
 A PR description does not claim a capture exists just because the app is installed.
 
 Previews usually deploy after the review finishes, so name the check that passes once a preview is deployed under **Preview checks**; when it passes, Robin captures against that preview.
-With a preview check named, a push's re-review leaves Design QA to that run entirely, and a review that ends while the preview check is still deploying records **Preview pending** rather than a failure; a failed or skipped deploy stays a failure you can retry.
+When the PR qualifies for automatic preview capture, Robin runs Design QA separately at high effort where supported, without reusing earlier evidence.
+Otherwise it captures inline, including on explicitly requested drafts the author excludes from automatic review.
+A deploying preview shows **Preview pending**.
+A failed or skipped deployment can be retried.
 A later run of that check on the same commit that is skipped or cancelled, as when editing or labelling the pull request starts the preview's workflow again, leaves the deploy standing.
-Robin has no Design QA code of its own: the instructions, and the capture document they describe, are [`review.md`](review.md), which the build puts in the manifest.
+The build puts [`review.md`](review.md) in the manifest.
+The app opts into Robin's shared comparison checklist, screenshot helper and save checks.
 Design QA fills in what a review leaves out: a capture's id and times come from its key and the store (`StoredCapture.read`).
 A capture still unfinished 15 minutes after its last write reads as failed.
 Robin keeps a PNG screenshot as a lossless WebP, in its PostgreSQL or, over 256 KiB, in [object storage](../../docs/INSTALLATION.md#object-storage) where it is set up.
@@ -144,7 +159,8 @@ It does not renew that watch indefinitely and starts at most five recovery revie
 Drafts follow the author's existing draft-review preference, falling back to the instance default.
 
 Publishing and merging are separate steps.
-Build version 0.8.0 from this directory, publish `bundle/index.html` as a new release of the existing app, update the installed app in Settings → Apps, and have an instance admin approve that same release globally under Defaults → Apps in reviews.
+Deploy Robin's backend with `review.comparisons` support and its MDA runtime with `steadyScreenshot` first.
+Then build version 0.9.0 from this directory, publish `bundle/index.html` as a new release of the existing app, update the installed app in Settings → Apps, and have an instance admin approve that same release globally under Defaults → Apps in reviews.
 Reviews follow `review.md` and `paths` from the approved release only, so the design system check, recordings and the frontend-file filter start once that release is approved, and the filter once the backend that reads `paths` is deployed; an earlier backend ignores them.
 The cheap triage starts once 0.8.0 is approved and the backend that reads `review.triage` is deployed; an earlier backend ignores it, and the inbox's saved-pair filter works on any backend.
 Dark captures start once 0.5.0 is approved, and surface mapping and **Not captured** once 0.6.0 is; 0.6.0's review instructions exceed 8,000 characters, so publish it only once the backend that accepts up to 16,000 is deployed; the **People** tab needs a web UI and backend with `people.search` and `pulls.search`'s `author`, and fails to search on an earlier one; reading the inbox's search a page at a time and **Robin PR view** need a web UI and backend with the paged search and `nav.openReview`, and an earlier web UI reads every page at once.

@@ -28,7 +28,7 @@ import {
   type ScenarioShots,
   type ShotTheme,
 } from "../lib/capture"
-import { pairedScenarios } from "../lib/coverage"
+import { pairedScenarios, surfaceCoverage } from "../lib/coverage"
 import { scenarioLinks } from "../lib/links"
 import { useNearViewport } from "../lib/media"
 import { repositoryOf, type PullRequestRef } from "../lib/pullRequest"
@@ -257,14 +257,14 @@ function CaptureDetails({
   const report = run.report
   const scenarios = report?.scenarios ?? []
   const paired = pairedScenarios(scenarios)
-  const routes = paired.filter((item) => !item.interaction).length
   const interactions = scenarios.filter((item) => item.interaction).length
   const pairedInteractions = paired.filter((item) => item.interaction).length
-  const missed = report?.missed ?? []
+  const { covered, mapped, missed } = surfaceCoverage(report, paired)
   return (
     <details className="text-xs text-secondary">
       <summary className="w-fit cursor-pointer">
         Capture Details
+        {mapped > 0 && ` · Covered ${covered} of ${mapped}`}
         {(missed.length > 0 || withoutScreenshots.length > 0) &&
           " · Coverage Gaps"}
       </summary>
@@ -276,7 +276,7 @@ function CaptureDetails({
             ? "Verified"
             : "Unverified"}
         </p>
-        <p>Changed routes captured: {routes}</p>
+        <p>Changed routes captured: {paired.length - pairedInteractions}</p>
         <p>
           Interactions: {pairedInteractions}/{interactions} states paired
         </p>

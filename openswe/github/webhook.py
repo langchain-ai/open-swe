@@ -310,6 +310,10 @@ async def trigger_pr_review_from_ref(
         slack_channel_id=slack_channel_id,
         slack_thread_ts=slack_thread_ts,
     )
+    if pr_metadata.get("draft") and not await common.draft_review_enabled_for_author(
+        pr_meta.get("author", ""), repo_config
+    ):
+        configurable["review_apps_inline"] = True
 
     common.logger.info(
         "Dispatching reviewer run for thread %s from %s PR review request", thread_id, source

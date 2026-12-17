@@ -8104,6 +8104,11 @@
             "title": "Browser",
             "type": "boolean"
           },
+          "comparisons": {
+            "default": false,
+            "title": "Comparisons",
+            "type": "boolean"
+          },
           "instructions": {
             "maxLength": 16000,
             "minLength": 1,

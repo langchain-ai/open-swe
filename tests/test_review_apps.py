@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 import httpx2
 import pytest
-from deepagents.backends.protocol import FileDownloadResponse
+from deepagents.backends.protocol import FileDownloadResponse, FileUploadResponse
 from langchain_core.tools import BaseTool, StructuredTool
 from PIL import Image
 from pydantic import JsonValue, ValidationError
@@ -31,6 +31,7 @@ from openswe.prompts import prompt
 from openswe.review.diff import review_diff_range
 from openswe.review_apps import apps as review_apps_module
 from openswe.review_apps import browser as review_browser_module
+from openswe.review_apps import comparisons as comparisons_module
 from openswe.review_apps import outcomes as review_outcomes_module
 from openswe.review_apps import triage as triage_module
 from openswe.review_apps.apps import ReviewApp, ReviewApps, SandboxFile
@@ -87,8 +88,12 @@ def _review(**overrides: object) -> RunConfig:
     )
 
 
-def _apps(*, browser: bool = True, writes: tuple[str, ...] = ("captures",)) -> ReviewApps:
-    step = ReviewStep(instructions="Capture.", writes=list(writes), browser=browser)
+def _apps(
+    *, browser: bool = True, writes: tuple[str, ...] = ("captures",), comparisons: bool = False
+) -> ReviewApps:
+    step = ReviewStep(
+        instructions="Capture.", writes=list(writes), browser=browser, comparisons=comparisons
+    )
     app = ReviewApp(uuid4(), uuid4(), "design-qa", "Design QA", step)
     return ReviewApps((app,), "acme/widgets", 7)
 
@@ -97,14 +102,15 @@ class _Sandbox:
     """The run's sandbox files, by path."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, files: dict[str, bytes]) -> None:
-        self.files = dict(files)
-        backend = Mock()
-        backend.adownload_files = AsyncMock(side_effect=self._download)
-        monkeypatch.setattr(
-            review_apps_module, "get_sandbox_backend", AsyncMock(return_value=backend)
-        )
+        self.files = files
+        for module in (review_apps_module, comparisons_module):
+            monkeypatch.setattr(module, "get_sandbox_backend", AsyncMock(return_value=self))
 
-    async def _download(self, paths: list[str]) -> list[FileDownloadResponse]:
+    async def aupload_files(self, files: list[tuple[str, bytes]]) -> list[FileUploadResponse]:
+        self.files.update(files)
+        return [FileUploadResponse(path=path) for path, _ in files]
+
+    async def adownload_files(self, paths: list[str]) -> list[FileDownloadResponse]:
         return [
             FileDownloadResponse(path=path, content=self.files[path])
             if path in self.files
@@ -117,6 +123,10 @@ def test_a_review_step_writes_only_app_written_collections_and_stays_in_its_bloc
     review = {"instructions": "Capture.", "writes": ["captures"], "browser": True}
     manifest = PluginManifest.model_validate(_manifest(review, {"captures": {"write": "app"}}))
     assert manifest.review is not None and manifest.review.browser
+    assert not manifest.review.comparisons
+    for browser, writes in ((True, []), (False, ["captures"])):
+        with pytest.raises(ValidationError, match="comparisons"):
+            ReviewStep(instructions="Compare.", browser=browser, writes=writes, comparisons=True)
     for path in (
         "//evil.test",
         "/../outside",
@@ -162,7 +172,7 @@ def test_design_qa_declares_a_review_step_the_platform_accepts() -> None:
     assert manifest.review is not None
     assert manifest.review.supports_repository("LangChain-AI/LangchainPlus")
     assert not manifest.review.supports_repository("acme/widgets")
-    assert (manifest.review.writes, manifest.review.browser) == (["captures"], True)
+    assert manifest.review.writes == ["captures"] and manifest.review.comparisons
     # Reviews leave Design QA out of pull requests that change no frontend.
     assert manifest.review.covers(["smith-frontend/src/Settings.tsx", "README.md"])
     assert not manifest.review.covers(["docs/guide.md", "smith-go/main.go"])
@@ -512,28 +522,24 @@ def _configure(
 
 
 @pytest.mark.parametrize(
-    ("checks", "event", "browses"),
+    ("checks", "cfg", "browses"),
     [
-        ((_PREVIEW_CHECK,), None, False),
-        ((_PREVIEW_CHECK,), "preview_ready", True),
-        ((), None, True),
+        ((_PREVIEW_CHECK,), _review(source="github"), False),
+        ((_PREVIEW_CHECK,), _review(source="github_push", re_review=True), False),
+        ((_PREVIEW_CHECK,), _review(source="dashboard", review_apps_inline=True), True),
+        ((_PREVIEW_CHECK,), _review(source="github_preview", reviewer_event="preview_ready"), True),
+        ((), _review(source="github_push", re_review=True), True),
     ],
 )
 async def test_only_the_run_for_a_deployed_preview_takes_on_apps_that_browse(
-    monkeypatch: pytest.MonkeyPatch, checks: tuple[str, ...], event: str | None, browses: bool
+    monkeypatch: pytest.MonkeyPatch, checks: tuple[str, ...], cfg: RunConfig, browses: bool
 ) -> None:
     capture = {"instructions": "Capture.", "writes": ["captures"], "browser": True}
     browser, reader = _configure(
         monkeypatch, capture, {"instructions": "Check copy."}, checks=checks
     )
 
-    found = await ReviewApps.triaged(
-        _review(
-            source="github_push" if event is None else "github_preview",
-            re_review=event is None,
-            reviewer_event=event,
-        )
-    )
+    found = await ReviewApps.triaged(cfg)
 
     assert found is not None
     assert [app.id for app in found.apps] == ([browser, reader] if browses else [reader])
@@ -892,6 +898,13 @@ async def test_a_deployed_preview_has_the_review_do_its_apps_work_once_per_commi
     args, kwargs = preview.dispatch.await_args
     cfg = RunConfig.parse(args[2])
     assert cfg.reviewer_event == "preview_ready"
+    assert preview.settings is not None
+    with preview.settings.bind():
+        models = await reviewer.resolve_reviewer_models(cfg)
+        regular = await reviewer.resolve_reviewer_models(_review())
+    assert models.main.model_id == regular.main.model_id
+    assert models.main.effort == "high"
+    assert models.subagent == regular.subagent
     # The pull request's own diff, from its merge base.
     assert review_diff_range(
         base_sha=cfg.base_sha or "",
@@ -1582,7 +1595,11 @@ async def _published(
 
 
 async def _reviewing(
-    monkeypatch: pytest.MonkeyPatch, files: dict[str, bytes], *, writes: list[str] | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    files: dict[str, bytes],
+    *,
+    writes: list[str] | None = None,
+    comparisons: bool = False,
 ) -> UUID:
     """A review of acme/widgets#7 working for a published Design QA; returns the app's id."""
     monkeypatch.setenv("ALLOWED_GITHUB_USERS", "ada")
@@ -1592,6 +1609,7 @@ async def _reviewing(
             "instructions": "Capture.",
             "writes": ["captures"] if writes is None else writes,
             "browser": True,
+            "comparisons": comparisons,
             "path": "/{repository}/{number}",
         }
     )
@@ -1697,6 +1715,105 @@ async def test_a_review_saves_a_document_and_its_files_to_an_app(
 
 
 @pytest.mark.usefixtures("registry_db")
+async def test_a_comparison_plan_reserves_primary_pairs_and_cannot_shrink(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    files: dict[str, bytes] = {}
+    app = str(await _reviewing(monkeypatch, files, comparisons=True))
+    titles = [f"Settings tab {i}" for i in range(25)]
+    plan = await review_app_tools.plan_app_comparisons(app, titles)
+    assert (plan["primary_pairs"], plan["extra_pairs"]) == (25, 11)
+    checklist = str(plan["checklist"])
+    rows = [json.loads(line) for line in files[checklist].splitlines()]
+    assert [row["title"] for row in rows] == titles
+    for i, row in enumerate(rows):
+        row.update(
+            id=f"tab-{i}", path=f"/settings/{i}", before_url=f"b{i}.png", after_url=f"a{i}.png"
+        )
+        if i < 12:
+            row.update(before_dark_url=f"bd{i}.png", after_dark_url=f"ad{i}.png")
+
+    files[checklist] = b"\n".join(json.dumps(row).encode() for row in rows[:5])
+    assert not (await review_app_tools.plan_app_comparisons(app, titles[:5]))["success"]
+    save = review_app_tools.save_app_document
+    rejected = await save(app, "captures", "pulls/7/", {})
+    assert not rejected["success"] and titles[-1] in str(rejected["error"])
+
+    files[checklist] = b"\n".join(json.dumps(row).encode() for row in rows)
+    too_many = await save(app, "captures", "pulls/7/", {})
+    assert not too_many["success"] and "72" in str(too_many["error"])
+    del rows[11]["before_dark_url"], rows[11]["after_dark_url"]
+    files[checklist] = b"\n".join(json.dumps(row).encode() for row in rows)
+    resumed = await review_app_tools.plan_app_comparisons(app)
+    assert resumed["checklist"] == checklist
+    assert (resumed["primary_pairs"], resumed["extra_pairs"]) == (0, 0)
+    for row in rows:
+        for field, name in row.items():
+            if field.endswith("_url"):
+                files[f"/workspace/{plan['directory']}/{name}"] = _png((4, 3))
+    assert (await save(app, "captures", "pulls/7/", {}))["success"]
+
+    monkeypatch.setattr(RunConfig, "from_runtime", lambda: _review(run_id="next-run"))
+    assert not (await save(app, "captures", "pulls/7/", {}))["success"]
+    next_plan = await review_app_tools.plan_app_comparisons(app, titles)
+    assert next_plan["directory"] != plan["directory"]
+
+
+@pytest.mark.usefixtures("registry_db")
+async def test_comparisons_need_matched_files_or_individually_attempted_gaps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    files: dict[str, bytes] = {}
+    app = await _reviewing(monkeypatch, files, comparisons=True)
+    plan = await review_app_tools.plan_app_comparisons(str(app), ["Members", "Audit logs"])
+    checklist = str(plan["checklist"])
+    prefix = f"/workspace/{plan['directory']}/"
+    files[prefix + "a.png"] = _png((4, 3))
+    files[prefix + "b.png"] = _png((4, 3))
+    pair = {
+        "title": "Members",
+        "id": "members",
+        "path": "/members",
+        "stubbed": True,
+        "before_dark_url": "a.png",
+        "after_dark_url": "b.png",
+    }
+    gap = {"title": "Audit logs", "path": "/audit", "reason": "Requires admin access."}
+    missed = {**gap, "tried": "Opened /audit in both workspaces."}
+    save = review_app_tools.save_app_document
+    for rows in (
+        [pair, gap],
+        [pair, {**gap, "budget": True}],
+        [pair, missed, missed],
+        [{**pair, "after_dark_url": None}, missed],
+        [{**pair, "after_dark_url": "a.png"}, missed],
+    ):
+        files[checklist] = b"\n".join(json.dumps(row).encode() for row in rows)
+        assert not (await save(str(app), "captures", "pulls/7/", {}))["success"]
+    files[prefix + "b.png"] = _png((3, 4))
+    files[checklist] = b"\n".join(json.dumps(row).encode() for row in [pair, missed])
+    mismatch = await save(str(app), "captures", "pulls/7/", {})
+    assert not mismatch["success"] and "dimensions" in str(mismatch["error"])
+    finish = review_app_tools.record_app_review_outcome
+    assert not (await finish(str(app), "complete"))["success"]
+
+    files[prefix + "b.png"] = _png((4, 3))
+    files[checklist] += b"\n" + json.dumps({**missed, "title": "Audit logs: empty"}).encode()
+    supplied = await save(str(app), "captures", "pulls/7/", {"report": {"coverage": {}}})
+    assert not supplied["success"]
+    result = await save(str(app), "captures", "pulls/7/", {"report": {"summary": "Partial"}})
+    assert result["success"] and (await finish(str(app), "complete"))["success"]
+    stored = await PluginDocuments(app).get(
+        "captures", DocumentScope(repository="acme/widgets"), str(result["key"])
+    )
+    assert stored is not None and stored.document["head_sha"] == _HEAD
+    report = stored.document["report"]
+    assert report["summary"] == "Partial" and report["scenarios"] == [pair]
+    assert report["coverage"]["surfaces"] == ["Members", "Audit logs", "Audit logs: empty"]
+    assert missed["tried"] in report["coverage"]["missed"][0]["reason"]
+
+
+@pytest.mark.usefixtures("registry_db")
 @pytest.mark.parametrize("failure", ["attachment", "closed"])
 async def test_a_save_that_cannot_finish_keeps_nothing(
     monkeypatch: pytest.MonkeyPatch, failure: str
@@ -1732,12 +1849,14 @@ async def test_a_save_that_cannot_finish_keeps_nothing(
 
 
 @pytest.mark.usefixtures("registry_db", "saved_thread_scope")
-@pytest.mark.parametrize("works", [True, False])
+@pytest.mark.parametrize(("works", "comparisons"), [(True, True), (True, False), (False, True)])
 async def test_only_a_review_that_works_for_apps_gets_their_tools_and_browser(
-    monkeypatch: pytest.MonkeyPatch, works: bool
+    monkeypatch: pytest.MonkeyPatch, works: bool, comparisons: bool
 ) -> None:
     _instance_settings(monkeypatch, review_browser_session_tool="hub_mint_session")
-    monkeypatch.setattr(ReviewApps, "of", AsyncMock(return_value=_apps() if works else None))
+    monkeypatch.setattr(
+        ReviewApps, "of", AsyncMock(return_value=_apps(comparisons=comparisons) if works else None)
+    )
     monkeypatch.setattr(reviewer, "cached_settings", AsyncMock(return_value=Settings({})))
     loaded = MCPTools(
         [
@@ -1757,11 +1876,13 @@ async def test_only_a_review_that_works_for_apps_gets_their_tools_and_browser(
     names = {getattr(tool, "name", "") for tool in surface.base_tools}
     assert (surface.browser is not None) is works
     assert ("save_app_document" in names) is works
+    assert ("plan_app_comparisons" in names) is (works and comparisons)
     assert ("mcp_lmt_hub_mint_session" in names) is works
     assert "mcp_lmt_hub_query" not in names
     # The run's calls find the tools its catalog offered, and no other tool of the kit.
     kind = ReviewerKind()
     assert (await kind.tool(config, "save_app_document") is not None) is works
+    assert (await kind.tool(config, "plan_app_comparisons") is not None) is (works and comparisons)
     assert (await kind.tool(config, "mcp_lmt_hub_mint_session") is not None) is works
     assert await kind.tool(config, "mcp_lmt_hub_query") is None
     assert await kind.tool(config, "add_finding") is not None
@@ -1773,7 +1894,7 @@ async def test_every_run_of_a_review_thread_offers_its_apps_tools_and_browser(
 ) -> None:
     """A run whose apps do no work offers the same tools, disabled, so the prompt cache holds."""
     _instance_settings(monkeypatch, review_browser_session_tool="hub_mint_session")
-    configured = _apps()
+    configured = _apps(comparisons=True)
     monkeypatch.setattr(ReviewApps, "configured", AsyncMock(return_value=configured))
     monkeypatch.setattr(reviewer, "cached_settings", AsyncMock(return_value=Settings({})))
     loaded = MCPTools([_mcp_tool("mcp_lmt_hub_mint_session", "hub_mint_session")])
@@ -1782,7 +1903,12 @@ async def test_every_run_of_a_review_thread_offers_its_apps_tools_and_browser(
     config["configurable"].update(
         {"repo": {"owner": "acme", "name": "widgets"}, "pr_number": 7, "head_sha": "b" * 40}
     )
-    app_tools = {"record_app_review_outcome", "save_app_document", "mcp_lmt_hub_mint_session"}
+    app_tools = {
+        "record_app_review_outcome",
+        "save_app_document",
+        "plan_app_comparisons",
+        "mcp_lmt_hub_mint_session",
+    }
     surfaces: dict[bool, ToolSurface] = {}
     for works in (True, False):
         monkeypatch.setattr(ReviewApps, "of", AsyncMock(return_value=configured if works else None))

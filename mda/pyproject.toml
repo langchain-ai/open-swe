@@ -59,6 +59,7 @@ namespaces = true
 
 [tool.setuptools.package-data]
 "*" = ["*.jinja"]
+rt = ["steady_screenshot.js"]
 
 # Its own type-check root: checked against this project's environment alone, an
 # import of the backend (`openswe`) or a database driver fails to resolve.

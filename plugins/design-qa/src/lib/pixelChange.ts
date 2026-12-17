@@ -35,22 +35,19 @@ export class PixelChange {
   }
 
   static shots(scenario: FrontendScenario): ScenarioShots[] {
-    return [
+    const shots: ScenarioShots[] = [
       {
         before: scenario.before_url,
         after: scenario.after_url,
         theme: "light",
       },
-      ...(scenario.before_dark_url !== null || scenario.after_dark_url !== null
-        ? [
-            {
-              before: scenario.before_dark_url,
-              after: scenario.after_dark_url,
-              theme: "dark" as const,
-            },
-          ]
-        : []),
+      {
+        before: scenario.before_dark_url,
+        after: scenario.after_dark_url,
+        theme: "dark",
+      },
     ]
+    return shots.filter(({ before, after }) => before || after)
   }
 
   static filter(

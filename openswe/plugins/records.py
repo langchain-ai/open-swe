@@ -1363,7 +1363,9 @@ class PluginDocuments:
     A write's ``by`` is the person who made it, or ``None`` for the app's own writes.
     """
 
-    REVIEW_RECORDS: ClassVar[frozenset[str]] = frozenset({"review_outcomes", "review_triage"})
+    REVIEW_RECORDS: ClassVar[frozenset[str]] = frozenset(
+        {"review_outcomes", "review_triage", "review_comparisons"}
+    )
 
     def __init__(self, plugin: UUID) -> None:
         self.plugin = plugin

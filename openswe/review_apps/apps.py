@@ -106,6 +106,17 @@ class SandboxFile:
             found[path] = cls.of(path, download.content)
         return found
 
+    def dimensions(self) -> tuple[int, int]:
+        """The size of a verified screenshot."""
+        try:
+            with Image.open(BytesIO(self.content)) as image:
+                if image.width * image.height > MAX_RECODED_PIXELS:
+                    raise ValueError("A screenshot is at most 16 megapixels")
+                image.verify()
+                return image.size
+        except (OSError, SyntaxError, Image.DecompressionBombError) as exc:
+            raise ValueError("A screenshot pair needs two valid images") from exc
+
     def kept(self) -> Self:
         """This file as an app keeps it: a PNG becomes a lossless WebP, often a quarter of the
         size with every pixel unchanged, unless that is no smaller or would lose something."""
@@ -289,9 +300,7 @@ class ReviewApps:
 
     @classmethod
     async def triaged(cls, cfg: RunConfig) -> Self | None:
-        """The global review apps split by changed paths and each app's triage; None when
-        none are configured. A push's re-review leaves apps that browse to the run for the
-        commit's deployed preview when one will start."""
+        """Split apps by path and triage, leaving browser work to an eligible preview run."""
         if (
             cfg.repo is None
             or cfg.pr_number is None
@@ -299,13 +308,11 @@ class ReviewApps:
             or (configured := await cls.configured(cfg)) is None
         ):
             return None
-        settings = await cached_settings()
         apps = configured.apps
         if (
-            cfg.source == "github_push"
-            and cfg.re_review
-            and settings.review_app_preview_checks
-            and any(app.step.browser for app in apps)
+            cfg.reviewer_event != "preview_ready"
+            and not cfg.review_apps_inline
+            and configured.browses
             and await cls.previews_browse(cfg.repo.owner, cfg.repo.name)
         ):
             apps = tuple(app for app in apps if not app.step.browser)

@@ -1,4 +1,4 @@
-"""Tool: ``save_app_document``, for reviews that do work for apps.
+"""Tools for reviews that do work for apps.
 
 The run's own repository and pull request bind every write; no argument can name another.
 Files are read from the run's sandbox under ``/workspace/``.
@@ -12,6 +12,7 @@ from pydantic import JsonValue, ValidationError
 from openswe.prompts import apply_tool_descriptions
 from openswe.review_apps.apps import ReviewApps, SandboxFile
 from openswe.review_apps.browser import ReviewBrowser
+from openswe.review_apps.comparisons import ComparisonPlan
 from openswe.review_apps.outcomes import ReviewOutcomes
 from openswe.run_config import RunConfig
 from openswe.sandboxes.tool_runtime import ToolSurface
@@ -19,14 +20,16 @@ from openswe.utils.json_types import JsonObject
 
 
 class ReviewAppTools:
-    """The tools a review that works for apps gets, for its catalog to offer and its calls to
-    find: ``save_app_document`` when an app writes, and when one browses, the one MCP tool
-    that signs the browser in."""
+    """The outcome, storage, comparison and sign-in tools enabled by a review's apps."""
 
     def __init__(self, apps: ReviewApps) -> None:
         self.apps = apps
         self.tools: list[BaseTool] = apply_tool_descriptions(
-            [record_app_review_outcome, *([save_app_document] if apps.writes else [])]
+            [
+                record_app_review_outcome,
+                *([save_app_document] if apps.writes else []),
+                *([plan_app_comparisons] if any(app.step.comparisons for app in apps.apps) else []),
+            ]
         )
 
     @staticmethod
@@ -71,6 +74,19 @@ class ReviewAppTools:
         return next((tool for tool in session_tools if tool.name == name), None)
 
 
+async def plan_app_comparisons(app: str, surfaces: list[str] | None = None) -> dict[str, JsonValue]:
+    """Start or recover the current review's comparison checklist."""
+    cfg = RunConfig.from_runtime()
+    try:
+        apps = await ReviewApps.of(cfg)
+        if apps is None or cfg.thread_id is None:
+            raise ValueError("this review does no work for apps")
+        plan = await ComparisonPlan.of(cfg, apps, apps.app(app), surfaces)
+        return await plan.details(cfg.thread_id)
+    except ValueError as exc:
+        return {"success": False, "error": str(exc)}
+
+
 async def save_app_document(
     app: str,
     collection: str,
@@ -84,19 +100,25 @@ async def save_app_document(
         apps = await ReviewApps.of(cfg)
         if apps is None or cfg.thread_id is None:
             raise ValueError("this review does no work for apps")
-        named = files or {}
-        found = await SandboxFile.read(str(cfg.thread_id), list(named.values()))
-        stored = await apps.save(
-            app, collection, key, document, {name: found[path] for name, path in named.items()}
-        )
+        approved = apps.app(app)
+        if approved.step.comparisons:
+            if files or not key.endswith("/"):
+                raise ValueError("Comparisons use the checklist's files and a key ending in /")
+            plan = await ComparisonPlan.of(cfg, apps, approved)
+            document, attachments = await plan.collect(cfg.thread_id, document)
+        else:
+            named = files or {}
+            found = await SandboxFile.read(cfg.thread_id, list(named.values()))
+            attachments = {name: found[path] for name, path in named.items()}
+        stored = await apps.save(app, collection, key, document, attachments)
         if cfg.run_id and cfg.head_sha:
-            await ReviewOutcomes(apps.app(app).id, apps.repository, apps.number).saved(
+            await ReviewOutcomes(approved.id, apps.repository, apps.number).saved(
                 cfg.run_id, cfg.head_sha, collection, stored
             )
     except (ValueError, ValidationError) as exc:
         return {"success": False, "error": str(exc)}
     result: dict[str, JsonValue] = {"success": True, "key": stored}
-    if url := apps.app(app).result_url(apps.repository, apps.number):
+    if url := approved.result_url(apps.repository, apps.number):
         result["url"] = url
     return result
 

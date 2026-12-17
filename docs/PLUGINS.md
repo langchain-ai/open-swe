@@ -378,6 +378,8 @@ An app can have pull request reviews do work for it, such as screenshotting a fr
   The page still requires an installation, repository sharing and GitHub access.
 - `browser` gives the review the thread's LangSmith browser.
   The browser never reaches the review's sandbox, and signs in only to the domains an instance admin lists under **Defaults → Review browser**, with the one MCP tool named there; sessions install only on LangSmith sites.
+- `comparisons`, optional, requires `browser` and `writes`.
+  Opt in to the [comparison checklist](#comparison-checklist) instead of supplying attachments directly.
 - `paths`, optional, at most 64 glob patterns, limits the step to pull requests that change a matching file: `**` spans folders, and a pattern starting with `!` excludes what it matches, whatever else matches it.
   A review of any other pull request leaves the app out, records its outcome as `skipped` without running its instructions, and starts no run for its preview.
   Robin reads the changed files as the GitHub App and judges the first 3,000, all GitHub lists.
@@ -394,13 +396,42 @@ A review usually finishes before its pull request's preview is up.
 Under **Preview checks** there, or with `manage_review_apps`, the admin names the checks whose success means a pull request's preview serves its head commit, such as a deploy workflow's last job.
 Name a check that is skipped when no preview is built, so pull requests without one start nothing.
 When one of them passes for an open pull request whose head is still that commit, in a private repository Robin reviews automatically, and the review works for an app whose step browses, Robin runs its review again to do only the apps' review steps against the preview.
-A push's re-review then leaves apps that browse to that run entirely, and a review that took one on but ends without its outcome while a check is still deploying its commit records it `blocked` with `Preview pending: waiting for <check> on <commit>`, not `failed`.
+Code reviews leave browser work to the preview run when the pull request qualifies.
+An explicit review of a draft excluded from automatic reviews keeps it inline.
+If a review takes on a browser app but ends without its outcome while a check is still deploying, Robin records it as `blocked` with `Preview pending: waiting for <check> on <commit>`, not `failed`.
 A preview can deploy before Robin has reviewed the pull request, or while it's a draft, so Robin looks again every five minutes for an hour.
 An explicitly blocked temporary prerequisite can request `retryable: true` when recording its outcome; it uses this existing three-run budget, without another webhook.
 Missing access, failed deployments and unsupported previews should remain terminal blocked outcomes.
 Each named check starts one such run per commit, so a pull request with several previews gets a run once each is up; when another reviewer run on the pull request cancels one, Robin starts it again, up to three times, and closing the pull request cancels it.
-That run reviews no code and can't edit the code review's existing findings.
+The preview run inspects the diff for its apps without repeating the code review or changing its existing findings.
 A problem its apps' work turns up that it can point at in the diff, such as a visual bug, it records and publishes as a comment of those findings, optionally alongside verified links to completed saved app results; a clean capture can publish its result link without inventing a finding; the code review's verdict, Robin's approval and the Robin Review check stay as the review left them.
+
+#### Comparison checklist
+
+For a step with `"comparisons": true`, call `plan_app_comparisons` with `app` and a priority-ordered list of distinct `surfaces` before browsing.
+Robin keeps the inventory per app, repository, pull request and run, bound to the approved release and head.
+The tool returns an editable JSONL `checklist`, a relative screenshot `directory` and pair budgets.
+Omit `surfaces` to recover it and recalculate remaining budgets from completed pairs and documented blockers without resetting progress.
+
+Update each line in the sandbox, keeping the original `title` and adding a `path`.
+Append newly discovered states.
+
+- For a comparison add a unique `id` and filenames `before_url` and `after_url`, or `before_dark_url` and `after_dark_url`, or both pairs.
+  Add optional `before_video_url` and `after_video_url` together.
+  Additional scenario metadata is preserved.
+- Capture with `return await steadyScreenshot(page, '<directory>/base.png', '<loader selector>')` in `browser_run`.
+  The helper waits for readiness and matching frames.
+  A fourth argument of `true` instead requires a visible loader.
+  Use only successful returns, with a unique filename per side, and store just the filename in the row.
+- For a miss add `reason` and `tried` (what the reviewer attempted).
+  Only after 36 primary pairs may `budget: true` replace `tried`.
+
+Save with a key ending in `/`, omitting `files`, `report.scenarios` and `report.coverage`.
+Robin checks all registered targets, reads the named files under `/workspace/<directory>/`, and fills in those fields, `status` and `head_sha`.
+Coverage contains all surface titles in `surfaces` and individual gaps in `missed`.
+A save requires at least one same-size screenshot pair, at most 72 files and at most three recording pairs.
+Correct rejected rows before retrying.
+Steps that omit `comparisons` keep the original save contract.
 
 ### GitHub
 

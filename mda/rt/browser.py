@@ -27,6 +27,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from functools import partial
+from pathlib import Path
 from typing import Final
 from urllib.parse import urlsplit
 
@@ -278,6 +279,13 @@ class AgentBrowserMiddleware(ReportedBrowserMiddleware):
 class ReviewBrowserMiddleware(ReportedBrowserMiddleware):
     """A review's browser, in a run whose catalog asks for one."""
 
+    _screenshot = (
+        Path(__file__)
+        .with_name("steady_screenshot.js")
+        .read_text(encoding="utf-8")
+        .removeprefix("export ")
+    )
+
     def __init__(self, backend: OpenSweBackend) -> None:
         super().__init__(backend)
         self._names = frozenset(tool.name for tool in self.tools)
@@ -349,6 +357,10 @@ class ReviewBrowserMiddleware(ReportedBrowserMiddleware):
                 name=call["name"],
                 status="error",
             )
+        code = call["args"].get("code")
+        if call["name"] == "browser_run" and isinstance(code, str) and "steadyScreenshot" in code:
+            args = {**call["args"], "code": f"{self._screenshot}\n{code}"}
+            request = request.override(tool_call={**call, "args": args})
         return await super().awrap_tool_call(request, handler)
 
     async def _share(

@@ -44,7 +44,7 @@ from runtime_api.models import (
 from runtime_api.provenance import Provenance
 
 from openswe.analytics.usage import record_agent_invocation_usage
-from openswe.dashboard.options import gate_fable_model
+from openswe.dashboard.options import gate_fable_model, model_supports_effort
 from openswe.dashboard.settings_cache import cached_settings
 from openswe.execution import ExecutionProfile
 from openswe.github.app import get_github_app_installation_token_with_expiry
@@ -983,6 +983,7 @@ async def prepare_reviewer_run(
                 repo_name=repo_name,
                 pr_number=pr_number,
                 pr_url=pr_url,
+                base_sha=base_sha,
                 head_sha=head_sha,
                 overview=_format_pr_overview(pr_title, pr_body),
             )
@@ -1098,6 +1099,7 @@ class ReviewerModels(NamedTuple):
 
 async def resolve_reviewer_models(cfg: RunConfig) -> ReviewerModels:
     """Pick the reviewer and subagent models for a run, per run config then global defaults."""
+    settings = await cached_settings()
     if cfg.reviewer_model_id:
         model_id = cfg.reviewer_model_id
         reasoning_effort = cfg.reviewer_reasoning_effort
@@ -1107,7 +1109,9 @@ async def resolve_reviewer_models(cfg: RunConfig) -> ReviewerModels:
         (
             (model_id, reasoning_effort),
             (subagent_model_id, subagent_effort),
-        ) = (await cached_settings()).default_model_pair("reviewer")
+        ) = settings.default_model_pair("reviewer")
+        if cfg.reviewer_event == "preview_ready" and model_supports_effort(model_id, "high"):
+            reasoning_effort = "high"
         logger.info(
             "Using global default reviewer model: model=%s effort=%s",
             model_id,
@@ -1121,7 +1125,6 @@ async def resolve_reviewer_models(cfg: RunConfig) -> ReviewerModels:
     if cfg.reviewer_subagent_model_id:
         subagent_model_id = cfg.reviewer_subagent_model_id
         subagent_effort = cfg.reviewer_subagent_reasoning_effort
-    settings = await cached_settings()
     fable_enabled = settings.fable_enabled
     model_id, reasoning_effort = gate_fable_model(
         model_id, reasoning_effort, fable_enabled=fable_enabled

@@ -3,6 +3,7 @@ Save a document, with files from the sandbox as its attachments, to an app this 
 Writes go to the app's storage shared for this pull request's repository, only into collections the app's review step names, and only under keys starting `pulls/<this pull request's number>/`.
 A key ending in `/` gets a time-ordered id appended, so the newest of a prefix reads first; the result returns the full key.
 Saving the same key again replaces the document and any file of the same name.
+For apps using `plan_app_comparisons`, give a key ending in `/` and omit `files`, `report.scenarios` and `report.coverage`: the save reads them from this run's checklist and screenshot directory.
 
 Args:
 - app: The app's id, as this review's instructions give it.

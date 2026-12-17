@@ -204,6 +204,8 @@ class RunConfig(BaseModel):
 
     # Reviewer run shape
     reviewer_event: str | None = None
+    # A draft the preview run won't capture keeps apps that browse in its code review.
+    review_apps_inline: StrictBool = False
     reviewer_thread_id: str | None = None
     finding_reply_id: str | None = None
     finding_reply_body: str | None = None

@@ -141,6 +141,8 @@ export interface FrontendReport {
   assessment_error: string | null
   build_verification: "unverified" | "verified"
   video_status: "unavailable" | "recorded"
+  /** Every surface the review mapped from the diff; empty for captures saved before it listed them. */
+  surfaces: string[]
   /** The surfaces the review mapped from the diff but couldn't capture. */
   missed: MissedSurface[]
   scenarios: FrontendScenario[]
@@ -354,7 +356,7 @@ export class StoredCapture {
                 ["unavailable", "recorded"],
                 "unavailable"
               ),
-              missed: StoredCapture.missed(reported.fields("coverage")),
+              ...StoredCapture.coverage(reported.fields("coverage")),
               scenarios,
             },
     }
@@ -378,18 +380,19 @@ export class StoredCapture {
     }
   }
 
-  /** Whether `scenario` was also shot in dark mode on both sides. */
+  /** Whether `scenario` was shot in dark mode on both sides. */
   static hasDark(scenario: FrontendScenario): boolean {
-    return scenario.before_dark_url !== null && scenario.after_dark_url !== null
+    return Boolean(scenario.before_dark_url && scenario.after_dark_url)
   }
 
-  /** `scenario`'s screenshots in `theme`, or its light ones when it has no dark pair. */
+  /** Prefer `theme`, falling back to the available pair. */
   static shots(scenario: FrontendScenario, theme: ShotTheme): ScenarioShots {
-    return theme === "dark" && StoredCapture.hasDark(scenario)
+    return StoredCapture.hasDark(scenario) &&
+      (theme === "dark" || !scenario.before_url || !scenario.after_url)
       ? {
           before: scenario.before_dark_url,
           after: scenario.after_dark_url,
-          theme,
+          theme: "dark",
         }
       : {
           before: scenario.before_url,
@@ -452,8 +455,10 @@ export class StoredCapture {
     }
   }
 
-  private static missed(found: Fields): MissedSurface[] {
-    return found.list("missed").flatMap((value) => {
+  private static coverage(
+    found: Fields
+  ): Pick<FrontendReport, "surfaces" | "missed"> {
+    const missed = found.list("missed").flatMap((value) => {
       const surface = Fields.of(value)
       const path = surface.text("path")
       const title = surface.text("title") ?? path
@@ -467,15 +472,21 @@ export class StoredCapture {
             },
           ]
     })
+    return { surfaces: found.texts("surfaces"), missed }
   }
 
   private static scenario(value: JsonValue, index: number): FrontendScenario {
     const found = Fields.of(value)
     const path = found.text("path") ?? "/"
     const actions = found.texts("actions")
+    const scenarioTitle = found.text("title") ?? path
+    const label = " (stubbed empty response)"
     return {
       id: found.text("id") ?? `scenario-${index + 1}`,
-      title: found.text("title") ?? path,
+      title:
+        found.isTrue("stubbed") && !scenarioTitle.endsWith(label)
+          ? scenarioTitle + label
+          : scenarioTitle,
       path,
       status: found.oneOf(
         "status",

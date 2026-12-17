@@ -1,158 +1,126 @@
-Design QA saves before/after screenshots of a pull request's frontend and checks every visual change against the repository's design system, as a design system engineer would.
+**Your primary objective is complete visual coverage of the PR.**
 
-## Outcome
+1. **Map before browsing.**
+   Start with every affected page, tab and distinct state in the original PR title, description, test plan and screenshots.
+   Trace the full diff through imports, exports and routes to rendered consumers and stories.
+   Count shared chrome once on home.
+   A first-use empty state is not a no-match search.
+   Ask a `reviewer` subagent via `task` for an independent inventory from the original PR and full diff.
+   Give it PR coordinates, SHAs and the diff path, not your list.
+   If `fetch_review_diff` is incremental, use base...head for mapping only.
+   Reconcile both inventories and register the union with `plan_app_comparisons` (`surfaces`: distinct titles, PR targets first).
+   Don't group misses.
+1. **Plan.**
+   Read the returned `checklist`.
+   Note the route, gates and replay steps for each row.
+   Reserve one matched pair per target, in the theme the PR changes, otherwise light.
+   After the primary pass, call the planner without `surfaces` for remaining `extra_pairs`.
+   With 72 files, 25 targets leave 11 pairs for other themes or motion.
+1. **Capture.**
+   Work down the checklist.
+   Get fresh evidence on both sides, retrying even previously unreachable states.
+   Update the corresponding JSON line after every attempt.
+   Preserve titles; append discoveries.
+   After compaction recover the plan without `surfaces` and resume from the file.
+1. **Inspect.**
+   Open every base and PR screenshot with `read_file`.
+   Compare each pair and check the changed UI and code against the applicable design rules below.
+1. **Verify.**
+   Re-read the original affected-pages list and diff, not just your notes.
+   Match them and the independent inventory against the finished rows, one by one.
+   Add and attempt omissions before saving.
+   Every target needs its own pair or a specific blocker.
 
-Always record one with `record_app_review_outcome`:
+Do not finish while any target remains unattempted within the available budget.
 
-- `skipped`: genuinely no visual changes after tracing the diff to rendered surfaces.
-  Start the reason with `No visual changes:` and explain what makes the change nonvisual.
-  A shared component, tab, token, style, or layout change is not nonvisual just because it has no page of its own.
-- `blocked`: a visual change cannot be compared yet.
-  For a preview known to be building or deploying, start the reason with `Preview pending:`; name the check and current head when known.
-  Set `retryable: true` only when a known build/deployment or preview propagation is temporary; preview follow-up runs retry at most three times.
-  Do not call a failed deployment pending or retry sign-in/permission failures automatically.
-  When a preview is not deployed yet, say so, not that capture failed.
-  For no supported preview or comparison base, start with `Comparison unavailable:` and identify the missing prerequisite; this is not evidence of no visual changes.
-  For sign-in, permissions, failed builds, or other gates, give the concrete blocker and remedy.
-- `failed`: an attempted capture or save failed; preserve the actual error.
-- `complete`: only after saving at least one matched pair from the running UI.
+## Reaching difficult states
 
-## Steps
+- Use the head's latest successful preview from deployments or the newest deployment-bot comment and the base named in review guidelines.
+  Sign in once per side; reuse the pages.
+  Use a real running consumer containing the changed version or its actual Storybook build.
+  Never recreate UI or fabricate evidence.
+- Try no-match filters, empty date ranges, tabs, route handles, other authorized workspaces or projects and client flags.
+  On LangSmith local/dev/preview only, `instance_flag_overrides` (JSON booleans/numbers) and `env_overrides` (JSON strings) persist; reset each with `{}`.
+  Try existing `design-qa-fixture-*` resources, `design-qa-fixture-empty-*` for first use.
+  Never seed, change server data or settings, or persistently dismiss notices.
+- Only for first use as a last resort, wrap `window.fetch` via `page.evaluate` before in-app navigation/refetch.
+  Return the identical valid empty list and zero totals on both sides for only the exact authorized read-only list request.
+  Pass everything else through.
+  Set `stubbed:true` for the visible label; log route and response in `layout_warnings`.
+  Restore fetch and reload in `finally`.
+  If not isolatable, mark missed.
+- Before giving up, check URL, permissions, console and failed requests; reload once.
+  Verify PR-caused failures before reporting them.
 
-1. **Preview and base.**
-   Use the head commit's latest successful preview (deployment records or the newest deployment-bot comment, never a guess) and the base the review guidelines name, signing in to both if needed.
-1. **Design system.**
-   Before looking at the change, read in full and list in `design_system.sources`:
-   - every `DESIGN.md`, at the root and in the changed app, and the docs they link;
-   - UI guidance in `AGENTS.md`;
-   - design, UI or Macaw skills in `.agents/skills` or `.claude/skills`, and `macaw-design`;
-   - the component library's docs and tokens, for Macaw `docs/*.md` and `dist/catalog.json` of `@langchain/macaw-components` and `@langchain/macaw-tokens`, else `langchain-ai/macaw-design-system` via `gh`.
-1. **Check.**
-   Hold every changed frontend line, then every screenshot, to the design system:
-   - documented components, variants and sizes, not hand-rolled copies or style overrides;
-   - semantic tokens for color, spacing, radius, type, shadow and motion, not raw hex, off-scale or arbitrary values;
-   - icons, hover, focus-visible, disabled, loading, empty and error states, light and dark, contrast, layout patterns and copy.
+## Screenshot quality
 
-   Judge only what the diff changes.
-1. **Map every surface.**
-   Before opening a browser, work out from the code everywhere the diff shows up; never settle for the pages you happen to find by clicking around.
-   - For each changed component, hook, style, token or asset, find what imports it (`rg`), then what imports those, up to the routes, layouts and shared chrome (app header, top bar, sidebar, navigation, page shells) that render it.
-     Read the router for each route's real path.
-   - For shared libraries such as Macaw Tabs, inspect the changed component's source and stories, package exports, and consuming apps.
-     Use an actual running consumer or the repository's Storybook preview, with the exact story id and query.
-     A library file without an app route still has a visual surface.
-   - If the deployed app does not include the changed package version, it cannot prove the library change; use the PR's actual Storybook/build or record the comparison as unavailable.
-   - Note what gates each place: feature flags, permissions, plan or settings, data (a non-empty list, several data planes), viewport and route handles.
-   - Add the places the PR's title and description say it targets; they come first.
-   - List each distinct placement once, as `coverage.surfaces`: a component in the app header counts once, shot on the home page, not once per route.
-     A placement in shared chrome is shot on the app's landing or home page.
-1. **Reach each surface.**
-   Find where its gates hold on both sides: switch to an organization, workspace or project that meets them, open the route handle's page, or turn a flag on with the app's own client-side override (its flag panel, `localStorage` or a query parameter) on both sides.
-   On LangSmith's local, dev and preview deployments, override `/info` instance flags with the `instance_flag_overrides` query parameter, a JSON object of boolean or numeric values such as `{"org_dashboards_supported":true}`, and UI toggles such as `VITE_HOST_ENABLED` or `VITE_SELF_HOSTED_CLIO_ENABLED` with `env_overrides`, such as `{"VITE_HOST_ENABLED":"1"}`; both persist in `localStorage` until set to `{}`, and production and staging ignore them, so a surface they gate is missed when either side is one.
-   Look for a `design-qa-fixture-*` workspace, project, dataset, experiment or dashboard before calling a surface unreachable for lack of data.
-   Never change server data or settings to reach one, and never run a seed script yourself.
-   Every surface you can't reach goes in `coverage.missed` with the gate that kept it hidden.
-1. **Normalize unrelated banners.**
-   Before capturing each state, inspect both pages for environment- or account-dependent notices: deprecation countdowns, maintenance or incident announcements, promotions, and quota or billing reminders.
-   Trace each notice to its component and inputs, and check the diff and affected consumers before excluding it.
-   Keep any banner the PR adds, removes or changes, including its conditions, data, shared styles or layout; also keep banners needed to exercise the state under review, such as validation, permission or error messages.
-   For unrelated notices only, select their exact DOM roots from the inspected source and live DOM and apply browser-local `display: none !important` on both sides, collapsing their dedicated empty slot and spacing too without hiding surrounding content.
-   A notice present on only one side is still excluded there; both pages must have the same banner-free content origin before comparison.
-   Never blanket-hide `[role="banner"]`, `[role="alert"]`, every Banner component, or all text containing “deprecated”: these can include navigation, the changed UI or meaningful errors.
-   Reapply the same exclusions after navigation or rerender and verify them in both themes before screenshots and recordings; do not click dismissals that can persist to the server or alter flags, API responses or server data to suppress notices.
-   Record excluded notices and selectors in each scenario's `layout_warnings` so the capture discloses its normalization.
-   Keep each layout warning to one short sentence about what changed or could not be matched.
-   When relevance or safe removal is uncertain, keep the notice and record the mismatch in `layout_warnings`; do not turn unrelated notice content or its resulting page offset into a finding or higher risk score, and name any comparison it prevents in `coverage.missed`.
-1. **Wait for loaded content.**
-   From each chart/table's code, identify its loading indicator and positive ready state (rendered chart, rows, or a genuine empty/error state); wait for both sides to reach the same intended state before screenshots or recordings, after navigation, interactions and theme changes.
-   Pass inspected loader selectors to `shoot` (or mark exact roots `data-design-qa-loading`); generic animation classes and status badges do not prove loading, nor stable pixels readiness.
-   Never hide loaders, replace data, or compare loading against loaded content.
-   On timeout, omit the pair/theme, explain it in `coverage.missed`, and record `blocked` if no matched pair remains; preserve genuine PR-caused failures as findings when verified.
-   Only when the PR changes loading UI, capture a separate, explicitly labelled matched loading scenario with `shoot(name, '<loader-selector>', true)`, then capture the loaded state separately where reachable.
-   Its intended loader must stay visible before and after every take; if it disappears, discard the attempt rather than accepting loaded frames.
-1. **Shoot.**
-   Shoot every surface on the map, the PR's targets first, then shared chrome, then the rest, up to fifteen; list any beyond that in `coverage.missed`.
-   The save takes at most 72 files: four per surface shot in both themes, two per recording.
-   For each, reach the same state on both sides at one viewport, such as 1440×900, and run `return await shoot('<id>-before')` (`-after` on the preview) to save `/workspace/design-qa/<id>-before.png`, never a full page.
-   Sign in once per side and keep that page across `browser_run` calls: step through the base's surfaces and states in order, then the preview's, navigating within the signed-in session instead of rerunning a script from sign-in for each shot.
-   Never fabricate screenshot evidence with hand-written HTML, recreated components, or painted mock images.
-   If no real app or Storybook can run, record the blocker rather than substituting a mock.
-   Shoot each dark too (`<id>-before-dark`, `-after-dark`) via `page.emulateMedia({ colorScheme: 'dark' })` or else the app's theme toggle, then switch back.
-   Skip dark if a side lacks it, noting so in `layout_warnings`.
-1. **Record.**
-   For up to three states whose motion matters (a popover, menu or dialog opening, a hover, a transition), `browser_record` `start` with `path` `/workspace/design-qa/<id>-before.mp4` (`-after` on the preview), interact, wait a second, `stop`; under 20 seconds, no passwords.
-1. **Compare** each pair with `read_file`, ignoring timing differences.
-1. **Score risk** from 1 to 5, as Robin's code review does: 1 none or tiny and conforming, 2 small and conforming, 3 noticeable or with design system warnings, 4 violations or a visible regression, 5 broken or inaccessible.
-1. **Save** once with `save_app_document`: collection `captures`, key `pulls/<number>/`, `files` mapping each file name to its path, and a document like this:
+Match state, theme and viewport (e.g. 1440×900), never full page.
+From the code identify real loading indicators and wait for the intended chart, rows, empty or error state after each change.
+Stable skeletons aren't ready.
+
+- In `browser_run` use the provided helper: `return await steadyScreenshot(page, '<directory>/members-before.png', '<loader CSS selector>')`.
+  Substitute the returned relative directory.
+  Use unique PNG names per attempt; keep only paths returned successfully.
+  The helper checks loaders, fonts, images and matching frames.
+  Never compare loading to loaded.
+  Only for changed loading UI, pass `true` as fourth argument for a separate matched loading state; the loader must stay visible.
+  Capture loaded separately.
+- On both sides collapse only exact unrelated account/environment notice roots with local `display:none!important`, reapplying after navigation.
+  Never blanket-hide banners or alerts.
+  Keep changed, relevant, uncertain, validation, permission and error notices.
+  For unrelated motion only, mark exact elements `data-review-moving` on both sides, never loaders, changed UI or ancestors.
+  Log selectors and mismatches in `layout_warnings`; don't flag or score incidental timing or notice differences.
+- Spend spare pairs on relevant alternate themes (`page.emulateMedia` or theme toggle, then restore) and up to three meaningful interactions.
+  For each recording, `browser_record` start at `/workspace/<directory>/<name>.mp4`, interact, then stop within 20 seconds.
+  No passwords.
+  Note a failed extra in `layout_warnings`, not as another missed surface.
+
+## Checklist format
+
+One JSON object per line.
+Use the exact path and query (including story id), actions for interactive states, viewport, unique id and filenames only.
+Use `before_dark_url`/`after_dark_url` for dark, even when primary, and `before_video_url`/`after_video_url` for recordings.
+
+```jsonl
+{"title":"Members — no matches","id":"members","path":"/settings/members?q=xyz","actions":["Search for xyz"],"width":1440,"height":900,"before_url":"members-before.png","after_url":"members-after.png"}
+{"title":"Members — first use","path":"/settings/members","reason":"No empty workspace; list request cannot be isolated.","tried":"Checked available workspaces and the list query."}
+```
+
+Only after 36 primary pairs, use `budget:true` and a reason instead of `tried` for each remaining target.
+
+## Design-system evaluation
+
+Follow applicable UI guidance in `AGENTS.md`, design skills and `DESIGN.md`.
+For Macaw read the installed `docs/DESIGN.md` in full and Usage Rules, then look up only relevant styles, components and tokens in docs/catalog or `sdks/macaw` source.
+List actual sources; if none, compare surrounding UI.
+Check changed components, variants, semantic tokens, type, spacing, icons, states, contrast, focus, layout and copy.
+
+Score risk 1 tiny/conforming, 2 small/conforming, 3 noticeable or warnings, 4 rule violations or regressions, 5 broken or inaccessible.
+List findings worst first: `severity` (`error` for broken UI or a violated rule, `warning` for inconsistency), `title`, `body`, `rule`, `recommendation`, `location` (file:line).
+Link only verified `scenario` ids and `region` rectangles (`x,y,width,height` in light PR pixels).
+
+## Saving and publishing
+
+`save_app_document` once, collection `captures`, key `pulls/<number>/`.
+Omit `files`, `report.coverage` and `report.scenarios`: the checklist supplies them.
+Example document:
 
 ```json
-{"status": "complete", "auth_mode": "dummy", "base_url": "https://base.example", "head_url": "https://pr-1.example", "base_sha": "…", "head_sha": "…",
- "report": {
-  "summary": "- Members menu is a hand-rolled dropdown, not Macaw Select\n- Selected tab uses the accent background",
-  "risk": {"score": 4, "reason": "A hand-rolled dropdown replaces Macaw's Select."},
-  "video_status": "recorded",
-  "coverage": {"surfaces": ["Settings page", "App header on home"],
-   "missed": [{"title": "App header on home", "path": "/", "reason": "Shown only with the org_nav flag, which has no client-side override."}]},
-  "design_system": {"sources": ["DESIGN.md", "macaw-design skill"],
-   "findings": [{"severity": "error", "title": "Hand-rolled dropdown", "body": "A div with raw colors replaces the account selector.", "rule": "Macaw · Select", "recommendation": "Replace the custom trigger and menu with Macaw Select.", "location": "src/Members.tsx:42", "scenario": "settings", "region": {"x": 120, "y": 64, "width": 300, "height": 40}}]},
-  "scenarios": [{"id": "settings", "title": "Settings page", "path": "/settings", "before_url": "settings-before.png", "after_url": "settings-after.png",
-   "before_dark_url": "settings-before-dark.png", "after_dark_url": "settings-after-dark.png", "width": 1440, "height": 900,
-   "actions": ["Open the account menu"], "before_video_url": "settings-before.mp4", "after_video_url": "settings-after.mp4"}]}}
+{"auth_mode":"dummy","base_url":"https://base.example","head_url":"https://pr.example","base_sha":"…","report":{"summary":"- Covered 1 of 2 surfaces\n- First use requires an empty workspace","risk":{"score":2,"reason":"Small conforming change."},"design_system":{"sources":["DESIGN.md"],"findings":[]}}}
 ```
 
-- `summary`: at most four `- ` lines of 15 words or fewer, problems first; name any surface in `coverage.missed`.
-- `coverage.surfaces`: every placement the map found, titled as its scenario is when shot; `coverage.missed`: each one without a scenario, with its `title`, `path` and the `reason` in one sentence.
-- `risk.reason`: one sentence of 20 words or fewer.
-- `findings`, worst first: `error` breaks a written rule or looks broken, such as a hand-rolled component, raw or off-scale value, missing focus, poor contrast, clipping or a broken theme; `warning` is only inconsistent.
-  `body` explains, `rule` cites the standard, `recommendation` names the fix, and `location` is the diff's `file:line` if known.
-  `scenario` is the comparison's exact `id`; `region` is the affected pixel rectangle (`x`, `y`, `width`, `height`) on its light PR screenshot.
-  Omit unverified links or bounds.
-  Empty `sources` means the repository has no design system, so check against the surrounding UI.
-- Group evidence by scenario: each scenario must name the exact route and query (or Storybook iframe path and story id), the visible state, replay steps, and its actual base/PR screenshots.
-  Use separate scenarios for materially different tab, menu, empty, error, or disabled states; do not dump unrelated screenshots into one scenario.
-- `path` is the real browser path and query; for a modal, the parent route with the steps in `actions`.
-  Name missing evidence in `coverage.missed`, never as proof of no visual changes.
-- `auth_mode` is `dummy` if you signed in; names use letters, digits, `.`, `_`, `-`; ids are unique; `width` and `height` are the viewport; add `layout_warnings` when the sides can't match.
+Use `auth_mode:"none"` if signed out; `report.video_status:"recorded"` for recordings.
+Summary: ≤4 bullets of ≤15 words, coverage first when partial.
+Risk reason: ≤20 words.
+Check `success`, fix rejected rows and retry; keep only the authenticated result link.
 
-## Steady screenshots
+Record one outcome with `record_app_review_outcome`:
 
-Define `shoot` in each run that shoots; it waits for loading, freezes motion and shoots until two takes match:
-
-```js
-async function shoot(name, loaders = '[data-design-qa-loading]', loading = false) {
-  const o = { path: `design-qa/${name}.png`, animations: 'disabled', style: '[data-design-qa-moving] { opacity: 0 !important }' }
-  const ready = (wait = true) => page.evaluate(async ({ loaders, loading, wait }) => {
-    const seen = (el) => { const b = el.getBoundingClientRect(); return el.checkVisibility() && b.width > 0 && b.height > 0 && b.right > 0 && b.left < innerWidth && b.bottom > 0 && b.top < innerHeight }
-    for (const v of document.querySelectorAll('video')) { v.pause(); v.currentTime = 0 }
-    const end = Date.now() + (wait ? 30_000 : 0)
-    await document.fonts.ready
-    do {
-      const busy = [...document.querySelectorAll(loaders)].some(seen)
-      if (loading && !busy) return false
-      if (busy === loading && ![...document.images].some((img) => !img.complete && seen(img))) return true
-      if (Date.now() >= end) return false
-      await new Promise((done) => setTimeout(done, 250))
-    } while (true)
-  }, { loaders, loading, wait })
-  let last
-  for (let t = 0; t < 9; t++) {
-    if (!await ready()) return { name, ready: false, steady: false }
-    const next = await page.screenshot(o)
-    if (!await ready(false)) return { name, ready: false, steady: false }
-    if (last && next.length === last.length && next.every((b, i) => b === last[i])) return { name, ready: true, steady: true }
-    last = next
-    await page.waitForTimeout(500)
-  }
-  return { name, ready: true, steady: false }
-}
-```
-
-Only attach a screenshot when `ready` and `steady` are both true; discard unstable attempts, including files a previous take wrote.
-For unrelated motion only, inspect and mark exact elements on both sides `data-design-qa-moving`, record them in `layout_warnings`, then shoot again.
-Never mark loaders, changed content or their ancestors to manufacture stability.
-If the pair still cannot settle, list it in `coverage.missed`; reload and verify before attributing a persistent failure to the PR.
-
-After saving, check `success` and keep the returned authenticated app `url`; never construct a screenshot bearer link for GitHub.
-Record `complete`, then call `publish_review` once, even with no findings, so the existing review publication includes the verified Design QA result link.
-If the capture shows a visual problem or design system violation, add its finding before publishing.
-A link preserves the destination's installation, repository-sharing and GitHub access checks; it does not make screenshots public.
+- `complete` only after a successful save with at least one pair.
+  Add verified diff-anchored findings and include the result in the review's single `publish_review` even without findings.
+- `skipped` only after tracing proves no visual impact: `No visual changes: …`.
+- `blocked` if no comparison is possible.
+  Use `Comparison unavailable: …` for no preview/base.
+  Only a known temporary deployment or propagation delay gets `Preview pending: …` with check, head and `retryable:true` (at most three runs).
+  Give concrete remedies for failed builds, sign-in or access instead.
+- `failed` for an unsuccessful attempt; preserve the actual capture/save error.
