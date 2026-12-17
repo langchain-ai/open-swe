@@ -1458,7 +1458,7 @@ async def test_a_runs_proxy_probe_retries_a_fresh_sandbox_connection_close_but_n
 
 
 @pytest.mark.parametrize("code_mode", [False, True])
-async def test_finished_runs_release_their_tools_and_interpreters(
+def test_finished_runs_release_their_tools_and_interpreters(
     monkeypatch: pytest.MonkeyPatch, backend_calls: BackendCalls, code_mode: bool
 ) -> None:
     runs: list[weakref.ReferenceType[Run]] = []
@@ -1485,9 +1485,10 @@ async def test_finished_runs_release_their_tools_and_interpreters(
         }
     )
     store = InMemoryStore()
-    for index in range(5):
-        await _run(store, f"gc-{index}", _context("agent", f"token-{index}", catalog))
-    await asyncio.sleep(0)
+    with asyncio.Runner() as runner:
+        for index in range(5):
+            context = _context("agent", f"token-{index}", catalog)
+            runner.run(_run(store, f"gc-{index}", context))
     gc.collect()
 
     assert runs and all(run() is None for run in runs)
