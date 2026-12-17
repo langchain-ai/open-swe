@@ -803,6 +803,8 @@ async def _thread_summary(
     }
     if metadata.get(USER_REQUESTED_WORKER_KEY) is True:
         summary["userRequestedWorker"] = True
+    if thread_is_unlisted(metadata):
+        summary["unlisted"] = True
     pull_requests = ThreadSummary.pull_requests_of(metadata, title)
     if pull_requests:
         latest_pr = pull_requests[-1]

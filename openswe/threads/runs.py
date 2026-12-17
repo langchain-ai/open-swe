@@ -80,6 +80,7 @@ from openswe.threads.creation import create_thread
 from openswe.threads.identity import ThreadIdentity
 from openswe.threads.index import MDA_TENANT_KEY, SandboxAlreadyBoundError, ThreadExistsError
 from openswe.threads.principals import STARTED_BY_ID, STARTED_BY_NAME, Principal, ThreadType
+from openswe.threads.side_chat import SideChat
 from openswe.threads.start_request import StartRequest
 from openswe.threads.store import MAC_THREAD, THREADS
 from openswe.threads.summary import (
@@ -182,6 +183,16 @@ class DashboardImageBody(BaseModel):
         if sum(len(file.base64) for file in files) > _MAX_DASHBOARD_FILES_BASE64:
             raise HTTPException(413, "files exceed 100MB total limit")
         return files
+
+    @classmethod
+    def side_chat_transcript(cls, side_chat: SideChat) -> DashboardImageBody:
+        """The transcript a side chat starts with, attached to its first message."""
+        return cls(
+            kind="file",
+            base64=base64.b64encode(side_chat.transcript or b"\n").decode("ascii"),
+            mimeType="text/plain",
+            fileName=side_chat.transcript_name,
+        )
 
     @staticmethod
     async def stage_files(
@@ -988,6 +999,7 @@ async def _attributed_run_messages(
     relayed_from: str | None = None,
     replies: Sequence[PassageReply] = (),
     attached_paths: Sequence[str] = (),
+    side_chat: SideChat | None = None,
     dictation: DictationMetadata | None = None,
 ) -> tuple[list[RunMessage], set[str]]:
     """The human message a dashboard command carries, attributed to its sender.
@@ -1022,6 +1034,8 @@ async def _attributed_run_messages(
                 prompt("runs/pull-request-review-chat", url=review_chat_pr_url),
             )
         )
+    if side_chat is not None:
+        notices.append(side_chat.notice())
     structured = build_input_messages(
         content,
         dashboard_input_context(
@@ -1188,6 +1202,7 @@ async def _enrich_run_start_command(
         overrides[RELAYED_FROM_KEY] = relayed_from
         run_model: str | None = None
         run_effort: str | None = None
+        side_chat: SideChat | None = None
 
         if creating:
             # First ``run.start`` for a client-minted thread id: stamp the full
@@ -1196,7 +1211,14 @@ async def _enrich_run_start_command(
             # forwarded to LangGraph. The repo hint rides in the client
             # configurable; it never reaches the run config (which is rebuilt from
             # the stamped metadata below).
-            visibility = await _requested_visibility(client_configurable, login=login)
+            side_chat = await SideChat.requested(
+                client_configurable, await profile_read or {}, login=login
+            )
+            visibility = (
+                "private"
+                if side_chat
+                else await _requested_visibility(client_configurable, login=login)
+            )
             identity = ThreadIdentity(login)
             if identity.user_id is not None:
                 visibility = "private"
@@ -1219,6 +1241,9 @@ async def _enrich_run_start_command(
                 extra_metadata[PROJECT_ID_KEY] = str(project.id)
             if external_sandbox is not None:
                 extra_metadata.update(external_sandbox.metadata())
+            if side_chat is not None:
+                extra_metadata.update(side_chat.metadata())
+                command_attachments.append(DashboardImageBody.side_chat_transcript(side_chat))
             try:
                 thread = await create_dashboard_thread_record(
                     thread_id,
@@ -1307,6 +1332,7 @@ async def _enrich_run_start_command(
         relayed_from=relayed_from,
         replies=replies,
         attached_paths=attached_paths,
+        side_chat=side_chat,
         dictation=dictation,
     )
     # Attachments are kept under the id the graph will carry, so the id is minted here
@@ -1341,7 +1367,7 @@ async def _enrich_run_start_command(
         # A relay keeps the thread answering where its person is.
         **({} if relayed_from else {"source": DASHBOARD_SOURCE}),
         # Continuing on the web promotes a `/oswe` question thread for good.
-        "unlisted": False,
+        "unlisted": SideChat.keeps_unlisted(metadata),
         "model_selection": model_selection,
         **await participant_metadata(metadata, login=login, email=email),
         "injected_dynamic_context_hashes": sorted(injected),

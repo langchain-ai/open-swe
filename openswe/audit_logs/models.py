@@ -88,6 +88,7 @@ class AuditLog(BaseModel):
             "concierge_mode",
             "experimental_proactivity",
             "experimental_background_callbacks",
+            "experimental_side_chat",
             "experimental_user_files",
         ):
             old, new = before.get(field), after.get(field)

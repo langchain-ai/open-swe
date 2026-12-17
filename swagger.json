@@ -6220,6 +6220,18 @@
             ],
             "title": "Experimental Proactivity"
           },
+          "experimental_side_chat": {
+            "agent_feature_flag": true,
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experimental Side Chat"
+          },
           "experimental_user_files": {
             "agent_feature_flag": true,
             "anyOf": [

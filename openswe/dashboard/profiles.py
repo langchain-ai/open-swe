@@ -126,6 +126,9 @@ class ProfileUpdate(AgentPreferencesPatch):
     experimental_background_callbacks: bool | None = Field(
         default=None, json_schema_extra={"agent_feature_flag": True}
     )
+    experimental_side_chat: bool | None = Field(
+        default=None, json_schema_extra={"agent_feature_flag": True}
+    )
     experimental_user_files: bool | None = Field(
         default=None, json_schema_extra={"agent_feature_flag": True}
     )
@@ -188,6 +191,11 @@ async def upsert_profile(
                 update.experimental_background_callbacks
                 if update.experimental_background_callbacks is not None
                 else existing.get("experimental_background_callbacks")
+            ),
+            "experimental_side_chat": (
+                update.experimental_side_chat
+                if update.experimental_side_chat is not None
+                else existing.get("experimental_side_chat")
             ),
             "experimental_user_files": (
                 update.experimental_user_files

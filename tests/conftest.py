@@ -27,7 +27,17 @@ from openswe.github.changed_files import CHANGED_FILES
 from openswe.github.http import KEPT_SQUASH_OBJECTS
 from openswe.sandboxes.state import SANDBOX_BACKENDS, SANDBOX_CONNECTIONS
 from openswe.slack.allowed_bots import AllowedSlackBot
-from openswe.threads import access, diffs, handlers, index, listing, proxy, runs, summary
+from openswe.threads import (
+    access,
+    diffs,
+    handlers,
+    index,
+    listing,
+    proxy,
+    runs,
+    side_chat,
+    summary,
+)
 from openswe.threads.index import IndexedThread
 from openswe.threads.store import CommandReply, ThreadStore
 from openswe.tools import access as tool_access
@@ -69,7 +79,16 @@ def user_config(request: pytest.FixtureRequest) -> UserConfigIsolation:
     return request.config.stash[_USER_CONFIG]
 
 
-_THREAD_MODULES: tuple[ModuleType, ...] = (access, diffs, handlers, listing, proxy, runs, summary)
+_THREAD_MODULES: tuple[ModuleType, ...] = (
+    access,
+    diffs,
+    handlers,
+    listing,
+    proxy,
+    runs,
+    side_chat,
+    summary,
+)
 _MAX_PARAM_ID_CHARS = 40
 
 

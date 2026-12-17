@@ -36,6 +36,7 @@ from openswe.input_messages import dynamic_context_hash, person_introduction
 from openswe.sandboxes import connect as sandbox_connect
 from openswe.sandboxes.errors import SandboxDeletedError
 from openswe.slack import routed_work
+from openswe.slack.staged_files import StagedSlackFile
 from openswe.tasks.store import SidebarTaskMembership
 from openswe.threads import diffs as thread_diffs
 from openswe.threads import handlers, runtimes
@@ -435,6 +436,94 @@ async def test_enrich_run_start_command_keeps_explicit_repository(monkeypatch, r
     assert isinstance(created_metadata, dict)
     assert created_metadata["repo_owner"] == "acme"
     assert created_metadata["repo_name"] == "oss"
+
+
+@pytest.mark.parametrize(
+    ("parent_owner", "flag", "refusal"),
+    [("octocat", True, None), ("someone-else", True, 404), ("octocat", False, 403)],
+)
+async def test_a_side_chat_attaches_the_transcript_of_a_thread_its_sender_can_post_in(
+    monkeypatch, registry_db, parent_owner: str, flag: bool, refusal: int | None
+) -> None:
+    created: dict[str, object] = {}
+    _patch_new_thread_deps(monkeypatch, profile={"experimental_side_chat": flag})
+    new_threads = _new_thread_client(created).threads
+    parent_metadata = {"owner_login": parent_owner, "visibility": "private", "title": "Fix CI"}
+    held = [
+        {
+            "type": "human",
+            "id": "guidance",
+            "content": '<dynamic-context kind="run" id="source">Reply in Slack</dynamic-context>',
+            "additional_kwargs": {
+                "open_swe_provenance": {"kind": "context", "sender": "run:source"}
+            },
+        },
+        {"type": "human", "id": "ask", "content": "Why is CI red?"},
+        {"type": "ai", "id": "answer", "content": "The lockfile is stale."},
+    ]
+
+    class Threads:
+        create = new_threads.create
+        update = new_threads.update
+
+        async def get(self, thread_id: str) -> dict[str, object]:
+            if thread_id == "parent":
+                return {"thread_id": thread_id, "metadata": parent_metadata}
+            return await new_threads.get(thread_id)
+
+        async def get_state(self, thread_id: str) -> dict[str, object]:
+            assert thread_id == "parent"
+            return {"values": {"messages": held}}
+
+    patch_thread_module(monkeypatch, "langgraph_client", lambda: SimpleNamespace(threads=Threads()))
+    stored = AsyncMock()
+    monkeypatch.setattr(thread_runs.PendingAttachment, "store", stored)
+    monkeypatch.setattr(
+        thread_runs,
+        "queue_slack_files",
+        AsyncMock(
+            side_effect=lambda _, entries, *, directory: [
+                StagedSlackFile(entry.name, f"{directory}/{entry.name}") for entry in entries
+            ]
+        ),
+    )
+    command = {
+        "method": "run.start",
+        "params": {
+            "input": {"messages": [{"type": "human", "content": "Which lockfile?"}]},
+            "config": {"configurable": {"side_of": "parent", "thread_type": "workspace"}},
+        },
+    }
+
+    if refusal:
+        with pytest.raises(HTTPException) as refused:
+            await thread_runs._enrich_run_start_command(
+                "side", "octocat", command, metadata={}, creating=True
+            )
+        assert refused.value.status_code == refusal
+        assert "metadata" not in created
+        return
+    enriched = await thread_runs._enrich_run_start_command(
+        "side", "octocat", command, metadata={}, creating=True
+    )
+
+    messages = enriched["params"]["input"]["messages"]
+    assert not {"ask", "answer", "guidance"} & {message.get("id") for message in messages}
+    notice, question = messages[-2:]
+    assert notice["additional_kwargs"]["open_swe_provenance"]["sender"] == "system:side-chat"
+    assert "Fix CI" not in json.dumps(notice["content"])
+    assert "Which lockfile?" in json.dumps(question["content"])
+    assert "thread-parent.md" in json.dumps(question["content"])
+    (transcript,) = stored.await_args.args[1]
+    assert b"The lockfile is stale." in transcript.data
+    assert b"Reply in Slack" not in transcript.data
+    metadata = created["metadata"]
+    assert isinstance(metadata, dict)
+    assert (metadata["side_of"], metadata["unlisted"], metadata["visibility"]) == (
+        "parent",
+        True,
+        "private",
+    )
 
 
 @pytest.mark.parametrize(
