@@ -215,6 +215,7 @@ class Prepared(PhaseResult):
     preclassified_route: str | None = None
     preclassified_persist: bool = True
     preclassified_answers: dict[str, str] = {}
+    preclassified_task_type_outcome: str | None = None
     # Current execution instructions section when pre-prepared, to detect admin edits against
     # the checkpoint's ``rendered_execution_prompt``.
     execution_prompt: str | None = None

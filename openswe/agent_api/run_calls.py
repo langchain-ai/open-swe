@@ -520,13 +520,7 @@ class TokenRun:
                 logger.debug("In-flight route pre-classification failed", exc_info=True)
                 decision = None
             if decision is not None and decision.route is not None:
-                result = result.model_copy(
-                    update={
-                        "preclassified_route": decision.route,
-                        "preclassified_persist": decision.persist,
-                        "preclassified_answers": dict(decision.answers),
-                    }
-                )
+                result = result.model_copy(update=decision.preclassified())
         return await self._asked_ahead(request, result)
 
     async def _asked_ahead(self, request: Prepare, prepared: Prepared) -> Prepared:

@@ -150,6 +150,7 @@ from runtime_api.operations import (
 )
 from runtime_api.provenance import Provenance
 from runtime_api.reports import REPORTS, Reports, ReportsTaken
+from runtime_api.route_questions import TaskDecision
 from runtime_api.tool_messages import MessageView
 from runtime_api.workers import LAUNCH_WORKER
 
@@ -1989,9 +1990,15 @@ async def test_turn_reconciliation_reaches_runtime_root_llm_and_nested_calls(
     )
     git = turn_git(backend.run)
 
-    async def classify(_self: RouteClassifier, _messages: Sequence[object]) -> Route:
+    classified: list[str] = []
+
+    async def classify(_self: RouteClassifier, messages: Sequence[object]) -> Route:
+        classified.append(RouteClassifier.latest_task(messages))
         await FakeListChatModel(responses=["lookup"]).ainvoke("classify")
-        return Route("default", answers={"task_type": "lookup"})
+        decision = TaskDecision(
+            "default", True, answers={"task_type": "lookup"}, outcomes={"task_type": "accepted"}
+        )
+        return Route("default", answers=decision.answers, decision=decision)
 
     monkeypatch.setattr(RouteClassifier, "classify", classify)
     if not classified_ahead:
@@ -2129,6 +2136,7 @@ async def test_turn_reconciliation_reaches_runtime_root_llm_and_nested_calls(
     assert "created_by" not in reconciled[root_id]
     # The thread's first run, which charts count its threads by.
     assert reconciled[root_id]["thread_start"] is True
+    assert reconciled[root_id]["thread_task_type"] == "lookup"
     assert parent.metadata["created_by"] == "system"
     root_tags = next(patch["tags"] for run_id, patch in updates if run_id == root_id)
     assert isinstance(root_tags, list)
@@ -2154,16 +2162,24 @@ async def test_turn_reconciliation_reaches_runtime_root_llm_and_nested_calls(
         _run_metadata(patch).get("thread_start") for _, patch in updates[previous_update_count:]
     )
     if next_trace_available:
+        assert any(
+            _run_metadata(patch).get("thread_task_type") == "lookup"
+            for _, patch in updates[previous_update_count:]
+        )
         # A Slack branch is a new thread seeded with its source's state, prepared marks
         # included; its first run starts it.
         source = (await graph.aget_state(config)).values
         branch_update_count = len(updates)
+        backend.run.invocation_id = "branch-turn"
+        backend.run.classified = {}
         with tracing_context(enabled=True, parent=parent):
             await graph.ainvoke(
                 {
                     "messages": [("user", "branch")],
                     "open_swe_prepared_for": source["open_swe_prepared_for"],
                     "open_swe_thread": source["open_swe_thread"],
+                    "open_swe_state": source["open_swe_state"],
+                    "open_swe_thread_task_type": source["open_swe_thread_task_type"],
                 },
                 {
                     **config,
@@ -2175,6 +2191,10 @@ async def test_turn_reconciliation_reaches_runtime_root_llm_and_nested_calls(
         assert any(
             _run_metadata(patch).get("thread_start") for _, patch in updates[branch_update_count:]
         )
+        assert not any(
+            "thread_task_type" in _run_metadata(patch) for _, patch in updates[branch_update_count:]
+        )
+        assert classified == ["hello"]
 
 
 @pytest.mark.parametrize("creator", ["system", "known-creator", None])

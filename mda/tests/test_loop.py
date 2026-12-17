@@ -15,6 +15,8 @@ from langchain_core.messages import (
     ToolMessage,
     messages_from_dict,
 )
+from langchain_core.runnables import RunnableConfig
+from langgraph.checkpoint.memory import InMemorySaver
 from managed_deepagents._memory_instructions import _memory_update
 from pydantic import BaseModel, JsonValue
 from rt.backend import BackendCallError, OpenSweBackend, Run, RunContext
@@ -47,6 +49,7 @@ from runtime_api.model_errors import MODEL_FAILURE_REPLY_KEY
 from runtime_api.models import DEFAULT_MODEL_ID, DEFAULT_ROUTING_PERFORMANCE_MODEL, chosen_model
 from runtime_api.provenance import Provenance
 from runtime_api.reports import REPORTS, Reports, ReportsTaken
+from runtime_api.route_questions import TaskDecision
 
 _MAIN = ModelSpec(model_id=DEFAULT_ROUTING_PERFORMANCE_MODEL[0], kwargs={})
 _FALLBACK = ModelSpec(model_id=DEFAULT_MODEL_ID, kwargs={})
@@ -494,6 +497,86 @@ async def test_a_new_threads_route_is_classified_while_the_run_prepares(
     ) == ("fast", "router", _FAST.model_id, "low")
     assert models[-1] == _FAST.model_id
     assert [name for name, _ in calls] == ["prepare", "run_started", "run_ended"]
+
+
+@pytest.mark.parametrize(
+    ("source", "task", "outcome", "expected"),
+    [
+        ("catalog", "lookup", "accepted", "lookup"),
+        ("prepare", "lookup", "accepted", "lookup"),
+        ("catalog", "ops", "low_confidence", None),
+        ("prepare", "ops", "low_confidence", None),
+        ("live", "ops", "low_confidence", None),
+        ("live", "no_task", "accepted", None),
+        ("legacy", "ops", "accepted", None),
+    ],
+)
+async def test_only_a_new_threads_first_accepted_task_labels_its_traces(
+    monkeypatch: pytest.MonkeyPatch, source: str, task: str, outcome: str, expected: str | None
+) -> None:
+    decision = TaskDecision(
+        "fast", True, answers={"task_type": task}, outcomes={"task_type": outcome}
+    )
+    routing = RoutingRules(mode="auto", route_model_ids={"fast": _FAST.model_id})
+    checkpointer = InMemorySaver()
+    config: RunnableConfig = {"configurable": {"thread_id": "thread"}}
+    traced: dict[str, JsonValue] = {}
+    follow_up = TaskDecision(
+        "fast", True, answers={"task_type": "bugfix"}, outcomes={"task_type": "accepted"}
+    )
+
+    async def classify(_self: RouteClassifier, messages: list[BaseMessage]) -> Route:
+        live = decision if source in ("live", "legacy") and len(messages) == 1 else follow_up
+        return Route("fast", answers=live.answers, decision=live)
+
+    monkeypatch.setattr(RouteClassifier, "classify", classify)
+    monkeypatch.setattr(TurnTrace, "update", lambda self, metadata: traced.update(metadata))
+    monkeypatch.setattr(
+        "rt.middleware.build_model", lambda spec: FakeListChatModel(responses=["ok"])
+    )
+
+    async def turn(
+        invocation: str, rules: RoutingRules, prepared: Prepared, **state: object
+    ) -> None:
+        backend, _ = _backend(
+            monkeypatch,
+            {"prepare": prepared, "run_started": Done(), "run_ended": Done()},
+            LoopRules(routing=rules),
+        )
+        backend.run.invocation_id = invocation
+        graph = create_agent(
+            model=FakeListChatModel(responses=["unused"]),
+            middleware=[BackendRunMiddleware(backend)],
+            checkpointer=checkpointer,
+        )
+        traced.clear()
+        await graph.ainvoke({"messages": [("user", invocation)], **state}, config)
+        assert backend.run.route_kept and backend.run.route == "fast"
+
+    # Switching back to Auto clears the kept route, but not the thread's original task.
+    reroute = Prepared(update={"model_route": None})
+    opening = (
+        routing.model_copy(update=decision.preclassified()) if source == "catalog" else routing
+    )
+    prepared = (
+        reroute.model_copy(update=decision.preclassified()) if source == "prepare" else reroute
+    )
+    if source == "legacy":
+        await turn(
+            "Deploy it",
+            opening,
+            prepared,
+            open_swe_prepared_for="earlier",
+            open_swe_state={"model_route": "balanced"},
+        )
+    else:
+        await turn("Deploy it", opening, prepared)
+    assert traced["jev_task_type"] == task
+    assert traced.get("thread_task_type") == expected
+
+    await turn("Fix the bug", routing, reroute)
+    assert traced["jev_task_type"] == "bugfix"
+    assert traced.get("thread_task_type") == (None if source == "legacy" else expected or "bugfix")
 
 
 async def test_a_thread_with_a_kept_route_is_not_classified_again(

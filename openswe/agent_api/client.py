@@ -315,13 +315,7 @@ async def start_remote_run(
                                         "loop": started.catalog.loop.model_copy(
                                             update={
                                                 "routing": routing.model_copy(
-                                                    update={
-                                                        "preclassified_route": decision.route,
-                                                        "preclassified_persist": decision.persist,
-                                                        "preclassified_answers": dict(
-                                                            decision.answers
-                                                        ),
-                                                    }
+                                                    update=decision.preclassified()
                                                 )
                                             }
                                         )

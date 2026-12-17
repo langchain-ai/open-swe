@@ -342,6 +342,7 @@ class RoutingRules(BaseModel):
     preclassified_route: str | None = None
     preclassified_persist: bool = True
     preclassified_answers: dict[str, str] = {}
+    preclassified_task_type_outcome: str | None = None
 
 
 # Held state: the context of a task the thread joined during the run, after its catalog

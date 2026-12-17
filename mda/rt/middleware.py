@@ -107,6 +107,7 @@ from runtime_api.loop import (
 )
 from runtime_api.model_errors import classify_exception, is_model_failure_reply
 from runtime_api.models import FABLE_MODEL_IDS, FallbackModels, chosen_model
+from runtime_api.route_questions import TaskRoute
 from runtime_api.workers import LAUNCH_WORKER, WORKER_LAUNCHED, Launch, Launched, LaunchReply
 
 from rt.backend import (
@@ -180,6 +181,8 @@ _WORKER_PROPERTIES: Final[Mapping[str, JsonValue]] = {
         ),
     },
 }
+# Only an explicit pending label can be filled on a later turn, never a legacy checkpoint.
+_PENDING_TASK: Final = "pending"
 # Waits before launching again a worker MDA failed to start for a reason that may pass.
 _LAUNCH_RETRY_SECONDS: Final = (4.0, 12.0)
 # How long an inbox read started as a step's tools finished stands for the inbox at the
@@ -208,6 +211,8 @@ class RunState(AgentState):
     open_swe_prepared_for: NotRequired[Annotated[str, OmitFromOutput]]
     # The thread the state was prepared on: a Slack branch starts with its source's.
     open_swe_thread: NotRequired[Annotated[str, OmitFromOutput]]
+    # Trace only; never consulted by routing.
+    open_swe_thread_task_type: NotRequired[Annotated[str | None, OmitFromOutput]]
     # What the latest turn with git work named (``rt.git_evidence.GIT_KEY``).
     open_swe_git: NotRequired[Annotated[dict[str, JsonValue], OmitFromOutput]]
 
@@ -655,10 +660,14 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
         trace = self._backend.run.trace
         trace.start()
         trace.update(self._trace_metadata())
-        if self._starts_thread(state):
+        starts_thread = self._starts_thread(state)
+        task_type = None if starts_thread else state.get("open_swe_thread_task_type")
+        if starts_thread:
             # Charts count threads by their first run, since they can count runs but not
             # the distinct threads they belong to.
             trace.update({"thread_start": True})
+        elif task_type and task_type != _PENDING_TASK:
+            trace.update({"thread_task_type": task_type})
         trace.tag(self._backend.run.catalog.trace_tags)
         # A run whose catalog names no sandbox ends here, on its trace, before it does anything.
         if self._backend.awaiting_adoption:
@@ -766,7 +775,30 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
         update = {**update, "open_swe_prepared_for": invocation}
         if (thread_id := self._thread_id()) is not None:
             update["open_swe_thread"] = thread_id
+        if classified and (starts_thread or task_type == _PENDING_TASK):
+            task_type = self._accepted_task_type(classified, prepared)
+            if task_type:
+                trace.update({"thread_task_type": task_type})
+            update["open_swe_thread_task_type"] = task_type or _PENDING_TASK
+        elif starts_thread and "open_swe_thread_task_type" in state:
+            # A Slack branch may inherit the source's route, but never its task.
+            update["open_swe_thread_task_type"] = None
         return update, opened.error is None
+
+    def _accepted_task_type(
+        self, classified: Mapping[str, JsonValue], prepared: Prepared
+    ) -> str | None:
+        rules = self._loop.rules.routing
+        if rules is not None and rules.preclassified_route is not None:
+            outcome = rules.preclassified_task_type_outcome
+        elif prepared.preclassified_route is not None:
+            outcome = prepared.preclassified_task_type_outcome
+        else:
+            outcome = classified.get("jev_task_type_outcome")
+        task = classified.get("jev_task_type")
+        if outcome == "accepted" and isinstance(task, str) and task != TaskRoute.NO_TASK:
+            return task
+        return None
 
     def _memory_guidance(self, runtime: Runtime) -> bool:
         """Whether MDA mounts memory on this run, by ``memory.memory_is_internal``'s rule: a

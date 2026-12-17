@@ -35,6 +35,15 @@ class TaskDecision:
     # Why a question got no usable answer from Jev, such as a missing key or a failed call.
     error: str | None = None
 
+    def preclassified(self) -> dict[str, object]:
+        """The same opening decision travels in the catalog or, if ready later, in preparation."""
+        return {
+            "preclassified_route": self.route,
+            "preclassified_persist": self.persist,
+            "preclassified_answers": dict(self.answers),
+            "preclassified_task_type_outcome": self.outcomes.get("task_type"),
+        }
+
     @classmethod
     def of(
         cls, route: RouteName | None, persist: bool, decisions: dict[str, JevDecision]
