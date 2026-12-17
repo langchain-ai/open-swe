@@ -10,6 +10,7 @@ the preceding tool result, exactly as a real model would.
 import json
 import os
 import re
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -1940,11 +1941,8 @@ SCRIPT_RULES: tuple[ScriptRule, ...] = (
 )
 
 
-def _script_for(context: ScriptContext) -> tuple[StepSpec, ...]:
-    for rule in SCRIPT_RULES:
-        if rule.predicate(context):
-            return SCRIPT_LIBRARY[rule.name]
-    return SCRIPT_LIBRARY["followup"]
+def _script_name(context: ScriptContext) -> str:
+    return next((rule.name for rule in SCRIPT_RULES if rule.predicate(context)), "followup")
 
 
 def build_script() -> list[StepSpec]:
@@ -1974,6 +1972,21 @@ class FakeScriptedChatModel(BaseChatModel):
             and "display_description" in spec["function"].get("parameters", {}).get("required", [])
         ]
         return self
+
+    @staticmethod
+    def _report_turn(script: str, messages: list[BaseMessage]) -> None:
+        """Say on stderr which script a turn runs and the messages it chose by, so a spec's
+        service logs tell a turn the fake misrouted from one that went wrong later."""
+        shown = [
+            f"{type(message).__name__}:{_text(message.content).lstrip()[:100]!r}"
+            for message in messages
+            if not isinstance(message, SystemMessage)
+        ]
+        print(
+            f"Fake model turn runs script {script}: {' | '.join(shown)}",
+            file=sys.stderr,
+            flush=True,
+        )
 
     async def _memory_reply(self, messages: list[BaseMessage], context: ScriptContext) -> AIMessage:
         if any(
@@ -2078,7 +2091,8 @@ class FakeScriptedChatModel(BaseChatModel):
             human_count=len(humans),
             pending_text=_latest_turn_text(messages),
         )
-        script = _script_for(context)
+        script_name = _script_name(context)
+        script = SCRIPT_LIBRARY[script_name]
         if EVAL_DESCRIPTION_MARKER in context.first_text:
             assert self.described_tool_names == ["eval"], self.described_tool_names
 
@@ -2093,6 +2107,8 @@ class FakeScriptedChatModel(BaseChatModel):
             default=-1,
         )
         step_index = sum(1 for m in messages[last_human + 1 :] if isinstance(m, AIMessage))
+        if step_index == 0:
+            self._report_turn(script_name, messages)
 
         # Keep a run busy on demand so E2E can land follow-ups mid-run (exercising
         # the interrupt-debounce path). Only the triggering message carries the

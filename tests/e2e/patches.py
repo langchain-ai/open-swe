@@ -297,32 +297,36 @@ def apply() -> None:
 
     # LangSmith's sandbox service: another external boundary. MDA creates every
     # thread's sandbox (mda_entrypoint.py) and the backend reconnects to it by id, both
-    # through the stand-in, which has no proxy to configure. Snapshots are recorded
-    # in the fake store; the global image lifecycle, store writes, name/tag scheme and
-    # status transitions all still run for real.
+    # through the stand-in, which has no proxy to configure, or with E2E_REAL_SANDBOX=1
+    # through LangSmith (``_real_sandboxes``). Snapshots are recorded in the fake store;
+    # the global image lifecycle, store writes, name/tag scheme and status transitions
+    # all still run for real.
     import sandbox_service
 
     from openswe.sandboxes import lifecycle as sandbox_lifecycle
     from openswe.sandboxes.providers import langsmith as langsmith_integration
 
-    langsmith_integration.get_async_sandbox_client = _FakeSandboxClient
-    if not sandbox_service.REAL:
+    if sandbox_service.REAL:
+        _real_sandboxes()
+    else:
+        langsmith_integration.get_async_sandbox_client = _FakeSandboxClient
         langsmith_integration.create_langsmith_sandbox = _stand_in_sandbox
         langsmith_integration.configure_sandbox_proxy = _configure_no_proxy
         # The config the backend plans for MDA keeps the cloud identity rules read from
         # the live sandbox, and the same read sets its environment; the stand-in has neither.
         langsmith_integration.LiveSandboxProxy.live = _no_live_sandbox
-        # The token the proxy callback hands a sandbox's GitHub requests is minted from the
-        # App, like the other App tokens stubbed above; the stand-in never calls back.
-        sandbox_lifecycle.__dict__["sandbox_token"] = _sandbox_github_access
+    # The token the proxy callback hands a sandbox's GitHub requests is minted from the
+    # App, like the other App tokens stubbed above.
+    sandbox_lifecycle.__dict__["sandbox_token"] = _sandbox_github_access
 
     # A refresh boots its own builder to run the scripts in: a stand-in sandbox, of
     # which nothing is reclaimed afterwards; the scripts, the capture and the
-    # record all run for real.
+    # record all run for real. With real sandboxes no spec refreshes an image.
     from openswe.sandboxes.image_build import SnapshotBuild
 
-    SnapshotBuild.create_builder_sandbox = staticmethod(_fake_builder_sandbox)
-    SnapshotBuild.release_builder_sandbox = staticmethod(_release_nothing)
+    if not sandbox_service.REAL:
+        SnapshotBuild.create_builder_sandbox = staticmethod(_fake_builder_sandbox)
+        SnapshotBuild.release_builder_sandbox = staticmethod(_release_nothing)
 
     # Every MDA run names its thread's browser, so sharing a thread deletes it.
     # No browser exists without LangSmith, so deleting one finds nothing.
@@ -347,6 +351,38 @@ def apply() -> None:
     _answer_every_call_on_a_fresh_replica()
 
     _applied = True
+
+
+def _real_sandboxes() -> None:
+    """Every thread's sandbox is a real LangSmith sandbox, from the stack's default snapshot.
+
+    The backend reaches LangSmith's sandbox API at ``E2E_SANDBOX_API_ENDPOINT`` with
+    ``E2E_SANDBOX_API_KEY``: ``LANGSMITH_ENDPOINT`` is the fake OAuth issuer the dashboard
+    signs in with. A sandbox can't open the fake GitHub's remotes on this machine, so its
+    environment names them over HTTP at the harness's guest URL (``E2E_GUEST_BASE``), and
+    git fetches and pushes GitHub's URLs there, as the stand-in's does from the remotes.
+    """
+    from openswe.sandboxes.providers.langsmith_api import SandboxAPI
+    from openswe.sandboxes.proxy_callback import SandboxProxyCallback
+
+    endpoint = os.environ["E2E_SANDBOX_API_ENDPOINT"]
+    api_key = os.environ["E2E_SANDBOX_API_KEY"]
+    SandboxAPI.from_env = classmethod(lambda cls: cls(endpoint, api_key))
+
+    git = f"{os.environ['E2E_GUEST_BASE'].rstrip('/')}/fake-gh/git"
+    git_env = {
+        "E2E_REMOTE": f"{git}/{e2e_env.OWNER}/{e2e_env.REPO}.git",
+        "E2E_SECOND_REMOTE": f"{git}/{e2e_env.SECOND_OWNER}/{e2e_env.SECOND_REPO}.git",
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": f"url.{git}/.insteadOf",
+        "GIT_CONFIG_VALUE_0": "https://github.com/",
+    }
+    env_vars = SandboxProxyCallback.env_vars
+
+    def with_git(*, github: bool, **kwargs: object) -> dict[str, str]:
+        return {**env_vars(github=github, **kwargs), **git_env}
+
+    SandboxProxyCallback.env_vars = staticmethod(with_git)
 
 
 SCOUT_SANDBOX_ERROR = "E2E has no sandbox provider for the review scout"

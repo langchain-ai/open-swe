@@ -5,6 +5,9 @@ These stores are the single source of truth that both the real agent code
 sees in the UI is exactly what the agent produced.
 """
 
+import asyncio
+import logging
+import os
 import shutil
 import subprocess
 import time
@@ -23,6 +26,8 @@ from e2e_env import (
     TEST_USERS,
     TMP,
 )
+
+logger = logging.getLogger(__name__)
 
 # --- Slack -----------------------------------------------------------------
 # (channel, thread_ts) -> list of {user, text, ts, blocks, is_bot}
@@ -152,6 +157,68 @@ def _git(*args: str, cwd: Path | None = None) -> str:
         check=True,
     )
     return result.stdout
+
+
+async def git_http(
+    owner: str,
+    repo: str,
+    path: str,
+    *,
+    method: str,
+    query: str,
+    headers: dict[str, str],
+    body: bytes,
+) -> tuple[int, dict[str, str], bytes] | None:
+    """A git smart HTTP request for ``owner/repo``'s remote, as GitHub answers clones and
+    pushes; None for a repository the fake GitHub doesn't have.
+
+    A real LangSmith sandbox can't open the remote's path on this machine, so it clones
+    and pushes over HTTP: ``git http-backend`` answers, with pushes allowed.
+    """
+    remote = _REMOTES.get((owner, repo))
+    if remote is None:
+        return None
+    env = {
+        "PATH": os.environ["PATH"],
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_PROJECT_ROOT": str(remote.parent),
+        "GIT_HTTP_EXPORT_ALL": "1",
+        "PATH_INFO": f"/{remote.name}/{path}",
+        "REQUEST_METHOD": method,
+        "QUERY_STRING": query,
+        "CONTENT_TYPE": headers.get("content-type", ""),
+        "CONTENT_LENGTH": str(len(body)),
+        "REMOTE_ADDR": "127.0.0.1",
+        # http-backend lets only an authenticated user push.
+        "REMOTE_USER": "e2e",
+        "GIT_PROTOCOL": headers.get("git-protocol", ""),
+        "HTTP_CONTENT_ENCODING": headers.get("content-encoding", ""),
+    }
+    # In a thread: uvloop's subprocess pipes fail writing a request body to a backend
+    # that already closed its stdin.
+    process = await asyncio.to_thread(
+        lambda: subprocess.run(
+            ["git", "http-backend"], env=env, input=body, capture_output=True, check=False
+        )
+    )
+    out, err = process.stdout, process.stderr
+    if process.returncode != 0 and not out:
+        raise RuntimeError(f"git http-backend failed: {err.decode(errors='replace')}")
+    if err:
+        logger.warning(
+            "git http-backend wrote to stderr", extra={"stderr": err.decode(errors="replace")}
+        )
+    head, _, content = out.partition(b"\r\n\r\n")
+    if not content and b"\r\n\r\n" not in out:
+        head, _, content = out.partition(b"\n\n")
+    status, answer_headers = 200, {}
+    for line in head.decode("latin-1").splitlines():
+        name, _, value = line.partition(":")
+        if name.lower() == "status":
+            status = int(value.strip().split()[0])
+        elif name:
+            answer_headers[name.strip()] = value.strip()
+    return status, answer_headers, content
 
 
 def seed_bare_remotes() -> None:

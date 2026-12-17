@@ -70,8 +70,9 @@ _DEFAULTS = {
     # any PostgreSQL on 5432 works. Export POSTGRES_URI to point elsewhere.
     "POSTGRES_URI": "postgresql://postgres:postgres@localhost:5432/postgres",
     # Webhook signing + bot identity.
-    # MDA's channels sign their calls to the backend with it.
-    "MDA_SERVICE_SECRET": "test-mda-service-secret",
+    # MDA's channels sign their calls to the backend with it: a Standard Webhooks
+    # secret, the only shape MDA takes.
+    "MDA_SERVICE_SECRET": "whsec_cm9iaW4tZTJlLW1kYS1zZXJ2aWNlLXNlY3JldC0zMmI=",
     "SLACK_SIGNING_SECRET": "test-slack-secret",
     "RUN_COMPLETE_WEBHOOK_SECRET": "test-run-complete-secret",
     "SLACK_BOT_TOKEN": "xoxb-test-token",

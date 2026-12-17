@@ -14,6 +14,7 @@ import hashlib
 import hmac
 import importlib.util
 import json
+import logging
 import os
 import sys
 import threading
@@ -88,6 +89,8 @@ from openswe.threads.runtimes import MdaRun  # noqa: E402
 from openswe.users import User  # noqa: E402
 from openswe.utils.dashboard_ui import keep_dashboard_ui_last  # noqa: E402
 
+logger = logging.getLogger(__name__)
+
 MDA_SERVICE_SECRET = os.environ["MDA_SERVICE_SECRET"]
 SLACK_SIGNING_SECRET = os.environ["SLACK_SIGNING_SECRET"]
 STATIC_DIR = Path(__file__).parent / "static"
@@ -128,6 +131,7 @@ async def control_reset() -> JSONResponse:
     CURRENT_THREAD["thread_ts"] = None
     LAST_SLACK_EVENT["payload"] = None
     await _cancel_inflight_runs()
+    await _delete_real_sandboxes()
     await _reset_durable_pr_state()
     from langgraph_api.cache import cache_set
     from sqlalchemy import delete
@@ -174,6 +178,33 @@ async def _cancel_inflight_runs() -> None:
             # Deleted since the search, so nothing of it is left running. Raising
             # here aborted the reset before it cleared the durable PR state.
             continue
+
+
+async def _delete_real_sandboxes() -> None:
+    """Delete the LangSmith sandboxes earlier specs' threads worked in, so that each spec's
+    VMs are gone before the next spec's start: one per thread adds up over a run."""
+    import sandbox_service
+
+    if not sandbox_service.REAL:
+        return
+    from langsmith.sandbox import ResourceNotFoundError
+
+    from openswe.sandboxes.providers.langsmith import get_async_sandbox_client
+
+    threads = await get_client(url=BASE_URL).threads.search(limit=1000)
+    names = {
+        name
+        for thread in threads
+        if isinstance(name := (thread.get("metadata") or {}).get("sandbox_id"), str) and name
+    }
+    async with get_async_sandbox_client() as client:
+        for name in sorted(names):
+            try:
+                await client.delete_sandbox(name)
+            except ResourceNotFoundError:
+                continue
+            except Exception:
+                logger.warning("Could not delete sandbox %s", name, exc_info=True)
 
 
 async def _reset_durable_pr_state() -> None:
@@ -1425,6 +1456,25 @@ async def gh_list_installation_repositories() -> JSONResponse:
         {"full_name": f"{SECOND_OWNER}/{SECOND_REPO}"},
     ]
     return JSONResponse({"total_count": len(repositories), "repositories": repositories})
+
+
+@app.api_route("/fake-gh/git/{owner}/{repo}/{path:path}", methods=["GET", "POST"])
+async def gh_git_http(owner: str, repo: str, path: str, request: Request) -> Response:
+    """Clones and pushes of a fake GitHub repository, over git's smart HTTP protocol, for
+    sandboxes that can't open its remote on this machine: ``fakeorg/demo.git``."""
+    answer = await fakes.git_http(
+        owner,
+        repo.removesuffix(".git"),
+        path,
+        method=request.method,
+        query=request.url.query,
+        headers={key.lower(): value for key, value in request.headers.items()},
+        body=await request.body(),
+    )
+    if answer is None:
+        raise HTTPException(status_code=404, detail="Not Found")
+    status, headers, content = answer
+    return Response(content=content, status_code=status, headers=headers)
 
 
 @app.get("/fake-gh/repos/{owner}/{repo}")

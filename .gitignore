@@ -90,3 +90,5 @@ blob-report/
 !/vendor/
 # The SDK checkout older `make mda-cli` versions kept; safe to delete.
 /.mda-sdk/
+# The E2E's sandbox deployment of mda/ (tests/e2e/sandbox_deployment.py).
+/.e2e-mda-sandbox-*/

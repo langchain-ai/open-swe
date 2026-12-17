@@ -133,9 +133,9 @@ testpaths = ["tests"]
 
 [tool.ty.src]
 include = ["openswe", "packages", "tests"]
-# Runs in the mda/ project's environment, against the graph `mda build` compiles.
+# These run in the mda/ project's environment, against the graph `mda build` compiles.
 # Sandbox scripts run on an older python3; `make typecheck` checks them at 3.8.
-exclude = ["tests/e2e/mda_entrypoint.py", "openswe/sandbox_scripts/*.py"]
+exclude = ["tests/e2e/mda_entrypoint.py", "tests/e2e/e2e_program.py", "openswe/sandbox_scripts/*.py"]
 
 [tool.ty.analysis]
 allowed-unresolved-imports = [
