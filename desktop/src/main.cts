@@ -1109,10 +1109,49 @@ function environmentMenuItem() {
   };
 }
 
-function iconPath() {
-  return app.isPackaged
-    ? path.join(process.resourcesPath, "icon.png")
-    : path.resolve(__dirname, "../../ui/public/logo-mark.png");
+class DesktopIcon {
+  static readonly holidayExpiresAt = Date.parse("2027-01-01T00:00:00-05:00");
+
+  static path(holiday = Date.now() < DesktopIcon.holidayExpiresAt) {
+    if (app.isPackaged) {
+      return path.join(
+        process.resourcesPath,
+        holiday ? "holiday-icon.png" : "icon.png",
+      );
+    }
+    return path.resolve(
+      __dirname,
+      holiday
+        ? "../resources/holiday-icon.png"
+        : "../../ui/public/logo-mark.png",
+    );
+  }
+
+  static applyHolidayIcon() {
+    if (Date.now() >= DesktopIcon.holidayExpiresAt) return;
+    app.dock?.setIcon(DesktopIcon.path(true));
+
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = () => {
+      clearTimeout(timer);
+      const remaining = DesktopIcon.holidayExpiresAt - Date.now();
+      if (remaining > 0) {
+        timer = setTimeout(refresh, Math.min(remaining, 2_147_483_647));
+        return;
+      }
+
+      powerMonitor.off("resume", refresh);
+      if (app.dock) {
+        app.dock.setIcon(null);
+      } else {
+        for (const window of BaseWindow.getAllWindows()) {
+          window.setIcon(DesktopIcon.path(false));
+        }
+      }
+    };
+    powerMonitor.on("resume", refresh);
+    refresh();
+  }
 }
 
 function errorPage(error) {
@@ -2146,7 +2185,7 @@ function createWindow(initialUrl = APP_URL) {
     minWidth: 480,
     minHeight: 600,
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#111216" : "#ffffff",
-    icon: iconPath(),
+    icon: DesktopIcon.path(),
     show: false,
     ...(process.platform === "darwin"
       ? {
@@ -2294,7 +2333,7 @@ function createSetupWindow() {
     minWidth: 480,
     minHeight: 420,
     backgroundColor: "#ffffff",
-    icon: iconPath(),
+    icon: DesktopIcon.path(),
     show: false,
     webPreferences: {
       contextIsolation: true,
@@ -2457,6 +2496,7 @@ if (!hasSingleInstanceLock) {
   app.whenReady().then(async () => {
     app.setName(appRuntime.name);
     lifecycleLog.record("ready");
+    DesktopIcon.applyHolidayIcon();
     powerMonitor.on("shutdown", () => lifecycleLog.record("system-shutdown"));
     migrateStoredConfig();
     try {

@@ -48,6 +48,10 @@
         "to": "icon.png"
       },
       {
+        "from": "resources/holiday-icon.png",
+        "to": "holiday-icon.png"
+      },
+      {
         "from": "../cli/dist/robin",
         "to": "bin/robin"
       },

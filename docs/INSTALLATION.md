@@ -409,6 +409,12 @@ Existing installations must add the scope in **OAuth & Permissions** and reinsta
 
 Slack verifies the events Request URL the first time it can reach it; if the backend is not up yet when you create the app, use **Retry** under **Event Subscriptions** after step 7.
 
+### December 2026 holiday icon
+
+A Slack app owner can upload the [holiday icon](../desktop/resources/holiday-icon.png) under **Basic Information → Display Information** in [Slack app settings](https://api.slack.com/apps).
+Save a copy of the current icon before changing it, then restore that icon at midnight Eastern on January 1, 2027 (05:00 UTC).
+The app manifest cannot set or expire the Slack icon.
+
 ## 6. Set the environment variables
 
 ```bash
