@@ -14,6 +14,31 @@ from openswe.users.records import UserRecord, UserRecords
 from openswe.utils.json_types import JsonObject
 
 
+async def test_lock_timeout_correlates_waiter_and_slow_transactions(
+    registry_db: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    await postgres.close()
+    monkeypatch.setenv("POSTGRES_SLOW_QUERY_MS", "10")
+    async with postgres.transaction() as holder:
+        holder_pid = await holder.scalar(text("SELECT pg_backend_pid()"))
+        await holder.execute(text("SELECT pg_advisory_xact_lock(12345)"))
+        with pytest.raises(DBAPIError, match="lock timeout"):
+            async with postgres.transaction() as waiter:
+                waiter_pid = await waiter.scalar(text("SELECT pg_backend_pid()"))
+                await waiter.execute(text("SET LOCAL lock_timeout = '50ms'"))
+                await waiter.execute(text("SELECT pg_advisory_xact_lock(12345)"))
+
+    assert any(
+        record.__dict__.get("query_failed") and record.__dict__["postgres_pid"] == waiter_pid
+        for record in caplog.records
+    )
+    assert {
+        record.__dict__["postgres_pid"]
+        for record in caplog.records
+        if record.__dict__.get("transaction_duration_ms", 0) >= 10
+    } == {holder_pid, waiter_pid}
+
+
 async def test_read_only_transaction_rejects_writes(registry_db: None) -> None:
     async with postgres.read_only_transaction() as conn:
         assert (await conn.execute(text("SELECT 1"))).scalar_one() == 1

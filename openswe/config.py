@@ -576,7 +576,7 @@ ENV.var("ANALYTICS_PR_MATURITY_DAYS", "PR cohort maturity period.", default="14"
 ENV.var("ANALYTICS_MIN_COHORT_SIZE", "Minimum aggregate cohort size.", default="5")
 ENV.var(
     "POSTGRES_SLOW_QUERY_MS",
-    "Log application queries at or above this duration in milliseconds; 0 disables.",
+    "Log application queries and write-capable transaction scopes at or above this duration in milliseconds; 0 disables.",
     default="1000",
 )
 ENV.var(

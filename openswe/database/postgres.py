@@ -96,6 +96,8 @@ def engine() -> AsyncEngine:
 def _set_search_path(dbapi_connection: DBAPIConnection, record: ConnectionPoolEntry) -> None:
     # Once per connection instead of SET LOCAL in every transaction. Not as a
     # startup parameter, which PgBouncer refuses unless told to track it.
+    if isinstance(dbapi_connection, AdaptedConnection):
+        record.info["postgres_pid"] = dbapi_connection.driver_connection.get_server_pid()
     autocommit = dbapi_connection.autocommit
     dbapi_connection.autocommit = True
     cursor = dbapi_connection.cursor()
@@ -156,6 +158,7 @@ def _log_slow_query(conn: Connection, statement: str | None, failed: bool) -> No
             "Slow PostgreSQL query",
             extra={
                 "duration_ms": round(duration_ms, 2),
+                "postgres_pid": conn.info.get("postgres_pid"),
                 "sql_statement": statement,
                 "query_failed": failed,
             },
@@ -186,8 +189,20 @@ async def connection() -> AsyncIterator[AsyncConnection]:
 
 @asynccontextmanager
 async def transaction() -> AsyncIterator[AsyncConnection]:
-    async with engine().begin() as conn:
-        yield conn
+    async with engine().connect() as conn:
+        threshold = ENV.POSTGRES_SLOW_QUERY_MS.get_int(1000)
+        pid = conn.info.get("postgres_pid")
+        started = perf_counter()
+        try:
+            async with conn.begin():
+                yield conn
+        finally:
+            duration_ms = (perf_counter() - started) * 1000
+            if 0 < threshold <= duration_ms:
+                logger.warning(
+                    "Slow PostgreSQL transaction",
+                    extra={"postgres_pid": pid, "transaction_duration_ms": round(duration_ms, 2)},
+                )
 
 
 @asynccontextmanager
