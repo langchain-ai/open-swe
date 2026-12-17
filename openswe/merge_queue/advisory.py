@@ -472,8 +472,6 @@ class AdvisoryTriage:
         *,
         existing_fix: bool = False,
     ) -> dict[str, JsonValue]:
-        settings = self.recovery.config.recovery
-        assert settings is not None
         if existing_fix and culprit_number is not None:
             raise ValueError("Omit the culprit PR when notifying the existing fix author")
         if culprit_number is not None and self.work is None:
@@ -526,10 +524,12 @@ class AdvisoryTriage:
                 )
         user = await User.for_login("github", login)
         slack_id = user.slack_user_id if user else None
-        if not slack_id or not await SlackChannel.has_member(settings.channel_id, slack_id):
-            raise ValueError("No verified Slack recipient in the alerts channel")
+        if not slack_id:
+            raise ValueError("No linked Slack account for the advisory recipient")
         thread_ts = await self.announce()
-        await self.recovery.require_slack_channel()
+        channel = await self.recovery.require_slack_channel()
+        if not channel.public and not await SlackChannel.has_member(channel.id, slack_id):
+            raise ValueError("No verified Slack recipient in the alerts channel")
         ts = await self.recovery.post_once(
             None,
             f"{self.wake.key}:author:{target}",

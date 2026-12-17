@@ -175,12 +175,13 @@ class QueueRecovery:
             raise PermissionError("Recovery requires a linked, authorized queue operator")
         return user
 
-    async def require_slack_channel(self) -> None:
+    async def require_slack_channel(self) -> SlackChannel:
         settings = self.config.recovery
         assert settings is not None
         channel = await SlackChannel.load(settings.channel_id, use_cache=False)
         if channel is None or not channel.can_listen:
             raise PermissionError("Recovery channel is no longer verified and readable")
+        return channel
 
     @retry(
         retry=retry_if_exception_type(QueueBusy),

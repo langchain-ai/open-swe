@@ -355,7 +355,9 @@ class TestRecoveryDelivery:
                 )
             ),
         )
-        monkeypatch.setattr(advisory.SlackChannel, "has_member", AsyncMock(return_value=True))
+        channel.payload.update(is_channel=True, is_private=False)
+        has_member = AsyncMock(return_value=False)
+        monkeypatch.setattr(advisory.SlackChannel, "has_member", has_member)
         if existing_fix:
             from importlib import import_module
 
@@ -436,6 +438,12 @@ class TestRecoveryDelivery:
         else:
             assert text.endswith("\ncc <@UAUTHOR>")
             assert f"regression from <https://github.com/{repository}/pull/42|PR #42>" in text
+
+        channel.payload["is_private"] = True
+        with pytest.raises(ValueError, match="No verified Slack recipient"):
+            await case.notify(culprit, 43, reason, existing_fix=existing_fix)
+        has_member.return_value = True
+        assert await case.notify(culprit, 43, reason, existing_fix=existing_fix) == receipt
 
         channel.payload["is_ext_shared"] = True
         with pytest.raises(PermissionError, match="Recovery channel"):
