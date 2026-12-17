@@ -18,6 +18,8 @@ const THEME_TOKENS = [
 ] as const;
 
 const STRIP_HEIGHT = 44;
+/** As many threads as the app tiles in one tab (`ThreadSplit.limit`). */
+const MAX_PANES = 6;
 const ACTION_URL = "robin-tabs://";
 
 interface Options {
@@ -313,7 +315,7 @@ class AppTabs {
       const currentId = AppTabs.threadId(route.pathname);
       const raw = route.searchParams.get("panes") ?? "";
       const keys =
-        raw.length <= 770
+        raw.length <= MAX_PANES * 257
           ? [
               ...new Set(
                 raw
@@ -324,18 +326,19 @@ class AppTabs {
                       key !== "new-thread-draft",
                   ),
               ),
-            ].slice(0, 3)
+            ].slice(0, MAX_PANES)
           : [];
       const panes = currentId && keys.includes(currentId) ? keys : [];
       const draft =
-        panes.length < 3 && route.searchParams.get("draft") === "true";
+        panes.length < MAX_PANES && route.searchParams.get("draft") === "true";
       if (standaloneOnly && (draft || panes.length > 1)) continue;
       if (currentId !== id && !panes.includes(id)) continue;
       const subagent = target.searchParams.get("subagent");
       if (
         currentId === id &&
         route.searchParams.get("subagent") === subagent &&
-        route.searchParams.get("draftFocused") !== "true"
+        route.searchParams.get("draftFocused") !== "true" &&
+        !route.searchParams.has("focus")
       )
         return { tab };
       // A tab still loading navigates to focusHref, so it keeps its workspace prefix.
@@ -346,6 +349,7 @@ class AppTabs {
       if (panes.length) route.searchParams.set("panes", panes.join(","));
       else route.searchParams.delete("panes");
       route.searchParams.delete("draftFocused");
+      route.searchParams.delete("focus");
       if (subagent) route.searchParams.set("subagent", subagent);
       else route.searchParams.delete("subagent");
       return {

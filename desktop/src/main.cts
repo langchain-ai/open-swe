@@ -643,7 +643,17 @@ function configureDesktopIpc() {
   ipcMain.handle("desktop:open-thread-window", (event, href: unknown) => {
     appTabIpc.requireSelectedTab(event);
     const target = appTabIpc.threadTarget(href);
-    for (const key of ["panes", "widths", "expanded", "draft", "draftFocused"])
+    for (const key of [
+      "panes",
+      "surfaces",
+      "layout",
+      "widths",
+      "focus",
+      "expanded",
+      "draft",
+      "draftFocused",
+      "draftOf",
+    ])
       target.searchParams.delete(key);
     createWindow(target.href);
   });
