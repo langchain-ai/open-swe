@@ -795,6 +795,20 @@ async def test_a_reply_this_turn_satisfies_the_run_even_after_a_nudge(
     assert (answered.jump_to is None) is satisfied
 
 
+async def test_no_reply_closes_only_the_current_slack_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend, _ = _backend(monkeypatch, {}, LoopRules(reply=_REPLY))
+    loop = RunLoop(backend)
+    call = AIMessage("", tool_calls=[{"id": "close", "name": _REPLY.no_reply_tool, "args": {}}])
+    closed = ToolMessage('{"success": true, "turn_closed": true}', tool_call_id="close")
+    owed = ToolMessage('{"success": true, "completion_reply_required": true}', tool_call_id="card")
+
+    assert (await loop.before_model(_state(call, closed, reply_surface="slack"))).jump_to == "end"
+    assert (await loop.before_model(_state(owed, call, closed, reply_surface="slack"))).call
+    assert (
+        await loop.before_model(_state(call, closed, HumanMessage("Next"), reply_surface="slack"))
+    ).call
+
+
 async def test_a_wakeup_tool_lets_a_slack_turn_yield(monkeypatch: pytest.MonkeyPatch) -> None:
     from rt.backend import reporting, subagent_of
     from runtime_api.loop import ToolCallReport
