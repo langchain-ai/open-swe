@@ -210,6 +210,17 @@ Users must select the organization discovered from the backend's API key.
 Membership requires both `/userinfo`'s acting-org claim and current `/orgs?skip_create=true` membership; the claim alone does not prove membership.
 The organization list is unpaginated.
 
+### Desktop sign-in with LangSmith's public application
+
+When the backend sets `LANGSMITH_DESKTOP_OAUTH_CLIENT_ID`, `/dashboard/api/desktop/environments` names that public application (`langsmith_sign_in`), and the desktop signs in to LangSmith itself instead of through a Robin session.
+Register it under LangSmith Settings > OAuth applications as a public client with the redirect URI `http://localhost`, which LangSmith matches for any loopback port.
+The main process runs the authorization code flow with PKCE and a `state` check on its loopback listener, then sends `Authorization: Bearer`, `X-Organization-Id` and `X-Tenant-Id` on every backend request; the backend checks them with LangSmith's `/auth`.
+The refresh token stays in the main process and in `langsmith-sign-in.json`, one grant per backend, in a file only its owner can read and replaced atomically, as the LangSmith CLI keeps its OAuth tokens in `~/.langsmith/config.json`.
+LangSmith rotates refresh tokens and revokes the whole grant when a used one comes back, so one refresh runs at a time and its new token is stored first.
+On first launch against such a backend, the app drops its `osw_session` cookie locally and shows sign-in; it never calls `/dashboard/api/auth/logout` for this, which would revoke the LangSmith grant the backend keeps for the person's background work.
+Signing out in the app stops local access and revokes that backend's refresh token at LangSmith.
+The CLI no longer shares the desktop's session; it needs its own sign-in.
+
 The web dashboard starts `/dashboard/api/auth/langsmith/login` and receives its session cookie at the callback.
 The desktop starts it with a PKCE challenge and loopback port.
 The backend returns a short-lived handoff code to `127.0.0.1`; `/auth/desktop/exchange` requires the verifier.

@@ -47,3 +47,17 @@ test("uses a fresh port and verifier per login", async () => {
   first.cancel();
   second.cancel();
 });
+
+test("yields no code without the flow's state when it requires one", async () => {
+  const forged = await beginLogin({ requireState: true });
+  await fetch(
+    `http://127.0.0.1:${forged.port}/callback?code=forged&state=wrong`,
+  );
+  assert.equal(await forged.code, null);
+
+  const flow = await beginLogin({ requireState: true });
+  await fetch(
+    `http://127.0.0.1:${flow.port}/callback?code=real&state=${flow.state}`,
+  );
+  assert.equal(await flow.code, "real");
+});
