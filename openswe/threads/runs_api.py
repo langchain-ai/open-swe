@@ -304,6 +304,14 @@ class SdkConfig(BaseModel):
     configurable: dict[str, JsonValue] | None = None
 
 
+class SdkCheckpoint(BaseModel):
+    """Only the root graph's checkpoint is read: a run forks the thread, never a subgraph."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    checkpoint_id: str | None = None
+
+
 class SdkRun(BaseModel):
     """A run the SDK asks for, with only the fields a client may set.
 
@@ -323,7 +331,9 @@ class SdkRun(BaseModel):
     stream_resumable: bool | None = None
     on_disconnect: Literal["cancel", "continue"] | None = None
     multitask_strategy: MultitaskStrategy | None = None
-    checkpoint: dict[str, JsonValue] | None = None
+    # Where an edit or a regenerate forks the thread: the turn's ``edit_from``.
+    checkpoint_id: str | None = None
+    checkpoint: SdkCheckpoint | None = None
     durability: Literal["sync", "async", "exit"] | None = None
 
     def run_format(self) -> RunFormat:
@@ -335,7 +345,7 @@ class SdkRun(BaseModel):
         return RunFormat.of(
             {
                 **(asked or SERVER_STREAM.fields),
-                **self.model_dump(include={"checkpoint", "durability"}, exclude_none=True),
+                **self.model_dump(include={"durability"}, exclude_none=True),
                 "stream_resumable": True,
             }
         )
@@ -350,7 +360,13 @@ class SdkRun(BaseModel):
             multitask_strategy=self.multitask_strategy,
             command=self.command.model_dump(exclude_none=True) if self.command else None,
             run_format=self.run_format(),
+            checkpoint_id=self.fork_point,
         )
+
+    @property
+    def fork_point(self) -> str | None:
+        named = self.checkpoint_id or (self.checkpoint.checkpoint_id if self.checkpoint else None)
+        return named or None
 
     async def stream(self, thread_id: str, principal: Principal, request: Request) -> Response:
         """Send the run as ``/commands`` sends a message, and stream the run it ended up

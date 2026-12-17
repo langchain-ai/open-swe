@@ -884,6 +884,39 @@ async def test_a_message_on_a_busy_thread_waits_as_a_run_the_live_one_may_take(
     assert joined.url.query.decode() == f"cancel_on_disconnect={cancels}"
 
 
+@pytest.mark.parametrize(
+    ("strategy", "sent_strategy"),
+    [
+        pytest.param("interrupt", "interrupt", id="stops-the-live-run-when-asked"),
+        pytest.param(None, "reject", id="refused-while-busy-otherwise"),
+    ],
+)
+async def test_an_edit_on_a_busy_thread_forks_it_instead_of_following_up(
+    mda: Mda, dashboard: Dashboard, people: None, strategy: str | None, sent_strategy: str
+) -> None:
+    await _thread({**SHARED, "latest_run_id": RUN}, status="busy")
+    run: dict[str, JsonValue] = {
+        "input": {"messages": [{"type": "human", "content": "instead, this", "id": "m-3"}]},
+        "config": {"configurable": {"thread_id": THREAD}},
+        "metadata": {"replaces_turn": "turn-2"},
+        "checkpoint_id": "c-before-turn-2",
+        "stream_mode": ["values"],
+    }
+    if strategy is not None:
+        run["multitask_strategy"] = strategy
+
+    response = await dashboard.request("POST", f"/threads/{THREAD}/runs/stream", json=run)
+
+    assert response.status_code == 200
+    assert "x-robin-steered" not in response.headers
+    started = mda.started()
+    assert started["checkpoint_id"] == "c-before-turn-2"
+    assert started["multitask_strategy"] == sent_strategy
+    assert started["metadata"]["replaces_turn"] == "turn-2"
+    assert "queued_by" not in started["metadata"]
+    assert "mda_takeable" not in started["metadata"]
+
+
 async def test_an_answer_resumes_the_interrupted_run_in_the_old_format(
     mda: Mda, dashboard: Dashboard, people: None
 ) -> None:

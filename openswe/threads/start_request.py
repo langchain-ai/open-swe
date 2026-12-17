@@ -63,6 +63,8 @@ class StartRequest:
     ``configurable`` holds the keys the client chose, which the backend reads only some
     of. ``command`` answers the thread's interrupt instead of sending ``input``. A run
     streams in ``run_format``: the server's unless the client chose its own.
+    ``checkpoint_id`` forks the thread: the run starts from that checkpoint, the one
+    before a turn the client edits or regenerates, instead of from the thread's head.
     """
 
     input: JsonValue = None
@@ -72,6 +74,7 @@ class StartRequest:
     command: dict[str, JsonValue] | None = None
     run_format: RunFormat = SERVER_STREAM
     follow_up: FollowUp | None = None
+    checkpoint_id: str | None = None
 
     @classmethod
     def of_command(cls, params: Mapping[str, JsonValue]) -> StartRequest:
@@ -88,11 +91,15 @@ class StartRequest:
             ),
             None,
         )
+        checkpoint_id = params.get("checkpoint_id")
         return cls(
             input=params.get("input"),
             configurable=dict(configurable) if isinstance(configurable, dict) else {},
             metadata=dict(metadata) if isinstance(metadata, dict) else {},
             multitask_strategy=strategy,
+            checkpoint_id=checkpoint_id
+            if isinstance(checkpoint_id, str) and checkpoint_id
+            else None,
         )
 
     @classmethod
@@ -182,7 +189,18 @@ class StartRequest:
             command=self.command,
             run_format=self.run_format,
             follow_up=self.follow_up,
+            checkpoint_id=self.checkpoint_id,
         )
+
+    @property
+    def runtime_strategy(self) -> MultitaskStrategy:
+        """A follow-up waits behind the live run and a fork asked to ``interrupt`` stops it;
+        any other start that finds the thread busy is refused, then sent as a follow-up."""
+        if self.follow_up is not None:
+            return "enqueue"
+        if self.checkpoint_id is not None and self.multitask_strategy == "interrupt":
+            return "interrupt"
+        return "reject"
 
     @property
     def message_id(self) -> str | None:

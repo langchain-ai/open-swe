@@ -1387,12 +1387,11 @@ class MdaRuntime:
             **start.run_format.run_fields(),
             "on_completion": "keep",
             "if_not_exists": "create",
-            # A follow-up waits behind the live run. Any other run begun since the caller
-            # found the thread idle is never stopped or queued behind here: the start is
-            # refused, and the caller sends it as a follow-up instead. A sandbox deployment
-            # queues it (:meth:`fit_run`).
-            "multitask_strategy": "enqueue" if start.follow_up is not None else "reject",
+            # A sandbox deployment queues every run (:meth:`fit_run`).
+            "multitask_strategy": start.runtime_strategy,
         }
+        if start.checkpoint_id is not None:
+            payload["checkpoint_id"] = start.checkpoint_id
         if start.command is not None:
             payload["command"] = start.command
         if start.takeable:

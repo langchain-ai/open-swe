@@ -359,7 +359,10 @@ class ThreadSend:
             else "",
         )
         offloading = offload_requested(params)
-        if thread_busy:
+        # A fork replaces a turn, so it never joins the live run's conversation: it stops
+        # that run when its client asked to, and is refused otherwise.
+        forking = self.request.checkpoint_id is not None
+        if thread_busy and not forking:
             sent = await self._follow_up(
                 message,
                 metadata,
@@ -369,7 +372,7 @@ class ThreadSend:
             mentions.dispatch()
             return sent
         # A start that loses the thread to another run is queued as it was sent.
-        requeueable = not creating and not self.principal.machine and not offloading
+        requeueable = not creating and not self.principal.machine and not offloading and not forking
 
         DashboardRunTimeline.count_send(self.client)
         run_input = params.get("input")
