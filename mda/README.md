@@ -69,9 +69,11 @@ Every call is authenticated with the run token.
   Commands get the backend's five-minute default timeout and a client-side deadline past it.
   The transcript hears of every call alongside it (`tool_started`, `tool_result`); each reply waits for the reports made before it.
   Code mode's calls skip the checks.
-- **User memory:** `memory.py` enables MDA's caller-scoped durable memory at `/memories/user/`, with `AGENTS.md` loaded into the prompt.
-  MDA's default policy requires a trusted person and permits managed Slack one-to-one DMs and verified Studio users; shared-channel and service-principal runs do not mount user memory.
-  Storage and isolation are managed by MDA, not the sandbox or Robin's backend; shared agent memory remains disabled.
+- **Memory:** `memory.py` enables MDA's durable memory: each person's own layer at `/memories/user/` and Robin's shared layer at `/memories/agent/`, each with its `AGENTS.md` loaded into the prompt.
+  Both mount for Slack deliveries and for runs whose catalog memory scope is internal (`memory_is_internal`), never for other channels such as GitHub; `rt/memory_policy.py` checks every memory call against the run's scope, and MDA mounts a person's layer only for that person.
+  MDA pins Robin's shared `AGENTS.md` per thread, by Context Hub commit and hash, never its text: a thread shows the version it first read for its whole life, summaries included, so no edit, its own or another thread's, breaks its prompt cache.
+  A person's own `AGENTS.md` is read for each run and never kept in thread state.
+  Storage and isolation are managed by MDA, not the sandbox or Robin's backend.
 - **Skills:** public MDA `routes=` mounts organization and personal Context Hub backends (`rt/skills.py`).
   The backend's token-authenticated `runtime_api.skills` endpoint resolves personal authority from the saved private thread owner anew each run.
   Read-only route wrappers own fresh Hub snapshots per run; Robin refreshes checkpointed skill metadata and discovers the same mounts directly through public `CompositeBackend` and `FilesystemBackend` APIs, including bundled files in `mda/skills/`.
