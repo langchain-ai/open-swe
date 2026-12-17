@@ -267,6 +267,11 @@ export class TranscriptBuilder {
         ])
     )
     messages.forEach((message, index) => {
+      if (
+        HumanMessage.isInstance(message) &&
+        message.additional_kwargs.lc_source === "memory_update"
+      )
+        return
       const id = message.id ?? `m${index}`
       if (message.additional_kwargs?.lc_source === "summarization") return
       if (HumanMessage.isInstance(message)) {

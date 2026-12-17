@@ -2,6 +2,7 @@ from dataclasses import dataclass
 
 import pytest
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, convert_to_messages
+from managed_deepagents._memory_instructions import _memory_update
 from rt.input_messages import InputMessageContext, RunMessage, human_input, system_input
 from rt.routing import Route, RouteClassifier
 
@@ -88,6 +89,7 @@ def test_a_run_no_person_started_is_classified_by_its_latest_event() -> None:
     ]
 
     assert RouteClassifier.latest_task(messages) == "Audit the dependencies"
+    assert RouteClassifier.latest_task([*messages, _memory_update()]) == "Audit the dependencies"
 
 
 def test_a_persons_request_wins_over_a_later_event() -> None:

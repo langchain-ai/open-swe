@@ -21,6 +21,7 @@ from xml.etree import ElementTree
 from pydantic import BaseModel, ConfigDict
 
 PROVENANCE_KEY: Final = "open_swe_provenance"
+_MEMORY_UPDATE_SOURCE: Final = "memory_update"
 
 type ProvenanceKind = Literal["human", "system", "context"]
 
@@ -97,6 +98,7 @@ class Provenance(BaseModel):
     @classmethod
     def of(cls, message: _Message | Mapping[str, object]) -> Self | None:
         """What ``message`` is; None for a message no input builder made, such as a reply.
+        MDA's notice that the shared agent memory changed is harness context.
 
         Takes a message or its JSON form: a run input's ``{"role", "content"}`` or the
         ``{"type", "content"}`` of saved state.
@@ -113,13 +115,11 @@ class Provenance(BaseModel):
             )
         if role not in {"human", "user"}:
             return None
-        stamped = (
-            additional_kwargs.get(PROVENANCE_KEY)
-            if isinstance(additional_kwargs, Mapping)
-            else None
-        )
-        if stamped is not None:
+        kwargs = additional_kwargs if isinstance(additional_kwargs, Mapping) else {}
+        if (stamped := kwargs.get(PROVENANCE_KEY)) is not None:
             return cls.model_validate(stamped)
+        if kwargs.get("lc_source") == _MEMORY_UPDATE_SOURCE:
+            return cls.harness(_MEMORY_UPDATE_SOURCE)
         return cls._rendered(content)
 
     @classmethod

@@ -15,6 +15,7 @@ from langchain_core.messages import (
     ToolMessage,
     messages_from_dict,
 )
+from managed_deepagents._memory_instructions import _memory_update
 from pydantic import BaseModel, JsonValue
 from rt.backend import BackendCallError, OpenSweBackend, Run, RunContext
 from rt.loop import RunLoop
@@ -721,6 +722,9 @@ async def test_an_answer_that_owes_a_slack_reply_is_asked_again_then_posted_for_
     # Already at the model call that first sees it, before any tool reads where replies go.
     calling = AIMessage(content="", tool_calls=[{"name": "x", "args": {}, "id": "c"}], id="ai-2")
     early = loop.moved_to_web(_state(asked, answer, steered, calling, reply_surface="slack"))
+    noticed = loop.moved_to_web(
+        _state(asked, answer, steered, _memory_update(), calling, reply_surface="slack")
+    )
 
     assert nudged.jump_to == "model"
     assert nudged.update == {"reply_nudges": 1}
@@ -732,6 +736,7 @@ async def test_an_answer_that_owes_a_slack_reply_is_asked_again_then_posted_for_
     assert on_the_web == PhaseResult()
     assert moved == PhaseResult(update={"reply_surface": "web", "reply_nudges": 0})
     assert early == {"reply_surface": "web", "reply_nudges": 0}
+    assert noticed == early
     assert loop.moved_to_web(_state(asked, answer, reply_surface="slack")) is None
 
 

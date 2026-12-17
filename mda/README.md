@@ -72,6 +72,7 @@ Every call is authenticated with the run token.
 - **Memory:** `memory.py` enables MDA's durable memory: each person's own layer at `/memories/user/` and Robin's shared layer at `/memories/agent/`, each with its `AGENTS.md` loaded into the prompt.
   Both mount for Slack deliveries and for runs whose catalog memory scope is internal (`memory_is_internal`), never for other channels such as GitHub; `rt/memory_policy.py` checks every memory call against the run's scope, and MDA mounts a person's layer only for that person.
   MDA pins Robin's shared `AGENTS.md` per thread, by Context Hub commit and hash, never its text: a thread shows the version it first read for its whole life, summaries included, so no edit, its own or another thread's, breaks its prompt cache.
+  When the file has a newer version, the thread's next run gets one `memory_update` notice for it after the run's input, which tells the agent to read the file; `Provenance.of` reads that notice as harness context, and the dashboard transcript hides it.
   A person's own `AGENTS.md` is read for each run and never kept in thread state.
   Storage and isolation are managed by MDA, not the sandbox or Robin's backend.
 - **Skills:** public MDA `routes=` mounts organization and personal Context Hub backends (`rt/skills.py`).
