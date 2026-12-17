@@ -287,6 +287,29 @@ class Repository(Base):
             async with postgres.session() as own:
                 return await self.save(own)
         cls = type(self)
+        recent = select(cls).where(
+            cls.key == self.key,
+            cls.last_activity_at > func.clock_timestamp() - timedelta(minutes=1),
+        )
+        if self.private is not None:
+            recent = recent.where(cls.private == self.private)
+        if self.default_branch:
+            recent = recent.where(cls.default_branch == self.default_branch)
+        recent = recent.execution_options(populate_existing=True)
+        if self.private is not None or self.default_branch:
+            # Wait for pending changes and recheck the match. Saves that still
+            # agree can hold shared locks together for the rest of the transaction.
+            async with session.begin_nested() as check:
+                existing = await session.scalar(recent.with_for_update(read=True))
+                if existing is None:
+                    # A failed recheck can still hold a share lock. Release it
+                    # before competing writers try to upgrade their locks.
+                    await check.rollback()
+        else:
+            existing = await session.scalar(recent)
+        if existing is not None:
+            return existing
+
         upsert = insert(cls).values(
             id=self.id,
             key=self.key,

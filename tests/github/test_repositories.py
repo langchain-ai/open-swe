@@ -1,12 +1,79 @@
 """Repository rows remember GitHub's numeric id and when it was last looked up."""
 
+import asyncio
 from datetime import UTC, datetime
 
 import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from openswe.database import postgres
 from openswe.github.repositories import Repository
 
 pytestmark = pytest.mark.usefixtures("registry_db")
+
+
+async def test_repository_without_metadata_does_not_wait_for_another_writer() -> None:
+    repo = await Repository(full_name="Acme/API", private=True).save()
+    async with postgres.session() as writer, postgres.session() as reader:
+        await writer.execute(text("SELECT id FROM repository WHERE key = 'acme/api' FOR UPDATE"))
+        await reader.execute(text("SET LOCAL lock_timeout = '500ms'"))
+        same = await Repository(full_name="acme/api").save(reader)
+        assert same.id == repo.id
+
+
+async def _wait_for_lock(
+    observer: AsyncSession, pid: int, saving: asyncio.Task[Repository]
+) -> None:
+    async with asyncio.timeout(5):
+        while not saving.done() and not await observer.scalar(
+            text("SELECT cardinality(pg_blocking_pids(:pid)) > 0"), {"pid": pid}
+        ):
+            await asyncio.sleep(0.01)
+
+
+async def test_matching_saves_share_the_row_after_a_github_id_refresh() -> None:
+    await Repository(full_name="acme/api", private=True).save()
+    saves = []
+    async with (
+        postgres.session() as first,
+        postgres.session() as second,
+        asyncio.TaskGroup() as tasks,
+    ):
+        async with postgres.session() as refresh:
+            await refresh.execute(
+                text("UPDATE repository SET github_id = 11 WHERE key = 'acme/api'")
+            )
+            for session in (first, second):
+                pid = (await session.execute(text("SELECT pg_backend_pid()"))).scalar_one()
+                saving = tasks.create_task(
+                    Repository(full_name="acme/api", private=True).save(session)
+                )
+                saves.append(saving)
+                await _wait_for_lock(refresh, pid, saving)
+        # Both saves must finish while both PR transactions remain open.
+        async with asyncio.timeout(5):
+            for saving in saves:
+                assert (await saving).github_id == 11
+
+
+@pytest.mark.parametrize(("private", "branch"), [(True, ""), (None, "main")])
+async def test_newer_metadata_wins_over_an_uncommitted_change(
+    private: bool | None, branch: str
+) -> None:
+    await Repository(full_name="acme/api", private=True, default_branch="main").save()
+    async with postgres.session() as newer, asyncio.TaskGroup() as tasks:
+        pid = (await newer.execute(text("SELECT pg_backend_pid()"))).scalar_one()
+        async with postgres.session() as older:
+            await Repository(full_name="acme/api", private=False, default_branch="old").save(older)
+            current = Repository(full_name="acme/api", private=private, default_branch=branch)
+            saving = tasks.create_task(current.save(newer))
+            await _wait_for_lock(older, pid, saving)
+
+    stored = await Repository.get("acme/api")
+    assert stored is not None
+    assert stored.private is (private if private is not None else False)
+    assert stored.default_branch == (branch or "old")
 
 
 async def test_recorded_github_id_is_read_back_by_key() -> None:

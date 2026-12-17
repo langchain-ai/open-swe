@@ -428,7 +428,7 @@ class PullRequest(Base):
         return await self._write(overwrite=True, repository_private=repository_private)
 
     async def ensure(self) -> Self:
-        """The stored row, created bare when missing, leaving GitHub-owned columns alone."""
+        """Create a missing PR, leaving an existing one untouched unless it has pending links."""
         return await self._write(overwrite=False)
 
     async def add_requesters(self, people: Mapping[str, UUID | None]) -> None:
@@ -437,7 +437,7 @@ class PullRequest(Base):
             return
         row = await self.ensure()
         async with postgres.session() as session:
-            await session.execute(
+            added = await session.scalar(
                 insert(Requester)
                 .values(
                     [
@@ -453,7 +453,14 @@ class PullRequest(Base):
                     ]
                 )
                 .on_conflict_do_nothing()
+                .returning(Requester.id)
             )
+            if added is not None:
+                await session.execute(
+                    update(PullRequest)
+                    .where(PullRequest.id == row.id)
+                    .values(updated_at=func.clock_timestamp())
+                )
 
     @classmethod
     async def requesters(cls, owner: str, repo: str, number: int) -> tuple[set[str], set[int]]:
@@ -486,7 +493,9 @@ class PullRequest(Base):
         row = await cls(owner=owner, repo=repo, number=number).ensure()
         async with postgres.session() as session:
             await session.execute(
-                update(cls).where(cls.id == row.id).values(auto_approved_head_sha=head_sha)
+                update(cls)
+                .where(cls.id == row.id, cls.auto_approved_head_sha.is_distinct_from(head_sha))
+                .values(auto_approved_head_sha=head_sha, updated_at=func.clock_timestamp())
             )
 
     @classmethod
@@ -518,11 +527,19 @@ class PullRequest(Base):
         async with postgres.session() as session:
             await session.execute(
                 update(cls)
-                .where(cls.id == row.id)
+                .where(
+                    cls.id == row.id,
+                    or_(
+                        cls.approval_check_head_sha.is_distinct_from(head_sha),
+                        cls.approval_check_verdict.is_distinct_from(verdict),
+                        cls.approval_note_id.is_distinct_from(note_id),
+                    ),
+                )
                 .values(
                     approval_check_head_sha=head_sha,
                     approval_check_verdict=verdict,
                     approval_note_id=note_id,
+                    updated_at=func.clock_timestamp(),
                 )
             )
 
@@ -690,16 +707,24 @@ class PullRequest(Base):
         legacy_discovered: bool = False,
     ) -> Self:
         """Persist this instance's pending (transient) links and reviews onto the stored row."""
+        threads = [link for link in self.threads if inspect(link).transient]
+        reviews = [review for review in self.reviews if inspect(review).transient]
         async with postgres.session() as session:
+            if not (overwrite or legacy_discovered or threads or reviews):
+                stored = await self.fetch(session)
+                if stored is not None:
+                    return stored
+            if overwrite and self.author_user_id is None:
+                self.author_user_id = await self._author_user_id(session)
             repository = await Repository(
                 full_name=self.repo_full_name, private=repository_private
             ).save(session)
-            if overwrite and self.author_user_id is None:
-                self.author_user_id = await self._author_user_id(session)
             row = await self._upsert(
                 session, repository.id, overwrite=overwrite, legacy_discovered=legacy_discovered
             )
-            for link in (link for link in self.threads if inspect(link).transient):
+            if not threads and not reviews:
+                return row
+            for link in threads:
                 if all(existing.thread_id != link.thread_id for existing in row.threads):
                     role: ThreadRole = (
                         "secondary" if any(t.role == "primary" for t in row.threads) else "primary"
@@ -707,7 +732,7 @@ class PullRequest(Base):
                     row.threads.append(
                         ThreadLink(thread_id=link.thread_id, role=role, source=link.source)
                     )
-            for review in (review for review in self.reviews if inspect(review).transient):
+            for review in reviews:
                 existing = next((r for r in row.reviews if review.same_as(r)), None)
                 if existing is None:
                     row.reviews.append(
@@ -793,16 +818,12 @@ class PullRequest(Base):
             if overwrite
             else {}
         )
-        pull_request_id = await session.scalar(
-            upsert.on_conflict_do_update(
-                index_elements=[cls.repository_id, cls.number],
-                set_={"updated_at": func.clock_timestamp(), **github_changes, **discovery_change},
-            ).returning(cls.id)
-        )
+        statement = upsert.on_conflict_do_update(
+            index_elements=[cls.repository_id, cls.number],
+            set_={"updated_at": func.clock_timestamp(), **github_changes, **discovery_change},
+        ).returning(cls)
         row = await session.scalar(
-            cls._with_links(select(cls))
-            .where(cls.id == pull_request_id)
-            .execution_options(populate_existing=True)
+            cls._with_links(statement).execution_options(populate_existing=True)
         )
         if row is None:
             raise RuntimeError(f"pull request {self.url} vanished during save")

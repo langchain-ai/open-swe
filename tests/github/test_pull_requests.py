@@ -1,9 +1,13 @@
 """PostgreSQL regressions for pull requests and their thread/review links."""
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid7
 
 import pytest
+from sqlalchemy import text
 
+from openswe.database import postgres
 from openswe.github import pull_request_dashboard_routes, pull_requests
 from openswe.github.pull_requests import PullRequest, PullRequestEvent
 from openswe.github.repositories import Repository
@@ -144,6 +148,55 @@ async def test_entity_rows_get_synthetic_uuid7_ids_that_survive_resaves() -> Non
     assert repository is not None
     assert {repository.id.version, saved.id.version, saved.reviews[0].id.version} == {7}
     assert resaved.id == saved.id
+    assert [review.id for review in resaved.reviews] == [saved.reviews[0].id]
+
+
+async def test_ensure_reads_an_existing_pull_request_while_a_writer_holds_the_row() -> None:
+    created = await _pr().ensure()
+    linked = await _pr().link_thread("opener")
+    async with postgres.session() as writer:
+        await writer.execute(
+            text("SELECT id FROM pull_request WHERE id = :id FOR UPDATE"), {"id": created.id}
+        )
+        async with asyncio.timeout(2):
+            existing = await _pr().ensure()
+
+    assert existing.id == created.id
+    assert existing.updated_at == linked.updated_at
+    assert existing.thread_ids == ["opener"]
+
+
+async def test_review_queue_recency_tracks_approval_changes_and_new_requesters() -> None:
+    first = await _pr().link_review(reviewer_thread_id="first")
+    second = await PullRequest(owner="lc", repo="repo", number=8).link_review(
+        reviewer_thread_id="second"
+    )
+    user_id = uuid7()
+
+    async def most_recent() -> PullRequest:
+        (row,) = await PullRequest.review_candidates(["lc/repo"], user_id, limit=1)
+        return row
+
+    assert (await most_recent()).id == second.id
+    await PullRequest.record_auto_approval("lc", "repo", 7, "head")
+    assert (await most_recent()).id == first.id
+
+    async def record_check(note_id: int | None) -> None:
+        await PullRequest.record_approval_check(
+            "lc", "repo", 8, head_sha="head", verdict="success", note_id=note_id
+        )
+
+    await record_check(None)
+    await PullRequest.record_auto_approval("lc", "repo", 7, "head")
+    assert (await most_recent()).id == second.id
+
+    await first.add_requesters({"ada": None})
+    await record_check(None)
+    assert (await most_recent()).id == first.id
+
+    await record_check(42)
+    await first.add_requesters({"Ada": None})
+    assert (await most_recent()).id == second.id
 
 
 async def test_relinking_a_review_updates_the_row_with_the_same_github_id() -> None:
