@@ -96,7 +96,7 @@ class Checkout:
             "-z",
         )
 
-    def fingerprint(self) -> Optional[Dict[str, str]]:
+    def fingerprint(self) -> Optional[Dict[str, object]]:
         """None for a checkout that is not a GitHub repository with a commit."""
         remote = output(self.remote, optional=True).decode().strip()
         match = re.fullmatch(
@@ -125,13 +125,19 @@ class Checkout:
                 and record.split(b" ", 3)[2].startswith(b"SC")
             ):
                 digest.update(output(self.git.start(path, "rev-parse", "--verify", "HEAD")))
-        return {"repo": match.group(1), "branch": branch, "head": head, "dirty": digest.hexdigest()}
+        return {
+            "repo": match.group(1),
+            "branch": branch,
+            "head": head,
+            "dirty": digest.hexdigest(),
+            "changes": len(changes),
+        }
 
 
 def snapshot(directory: str) -> Dict[str, object]:
     root = Path(directory)
     paths = [root] if (root / ".git").exists() else sorted(root.iterdir())
-    repos: Dict[str, Dict[str, str]] = {}
+    repos: Dict[str, Dict[str, object]] = {}
     skipped: Dict[str, str] = {}
     with ThreadPoolExecutor(WORKERS) as pool:
         git = Git(pool)

@@ -1190,7 +1190,8 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
             try:
                 await self._bound_at_end()
             finally:
-                run.trace.end(self._trace_metadata(), turn_git(run).finished)
+                git = turn_git(run)
+                run.trace.end(self._trace_metadata(), git.finished, git.start_commits)
 
     async def _bound_at_end(self) -> None:
         """Let a sandbox the run opened behind its preparation be bound to the thread before

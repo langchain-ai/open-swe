@@ -25,6 +25,11 @@ the thread's latest turn that did name one worked on (``GIT_KEY`` in the run's s
 so a follow-up's cost counts toward that turn's pull request; failing that, the trace
 names no repo, unless the run reviews a pull request, whose repo the catalog names. The run's end gathers the turn's final evidence once (``TurnGit.finish``),
 for both its trace and that record, and waits for it at most ``FINISH_WAIT``.
+
+The trace's root alone also records the commit each checkout started the turn at, from
+the starting fingerprint (``open_swe_start_commits``), so a finished thread can be played
+again from where it began; its first turn's are the thread's start. Only the trace, after
+the run has ended, waits for that fingerprint, at most ``START_COMMITS_WAIT``.
 """
 
 import asyncio
@@ -64,6 +69,8 @@ class GitTarget(BaseModel):
 
 class GitCheckout(GitTarget):
     dirty: str = ""
+    # How many paths the checkout has uncommitted, untracked ones included.
+    changes: int = 0
 
 
 class GitSnapshot(BaseModel):
@@ -106,6 +113,9 @@ class TurnGit:
     # How long the run's end waits for the turn's final evidence before leaving the thread's
     # carried target as it was; the trace still gets the evidence once it comes.
     FINISH_WAIT: ClassVar[float] = 3.0
+    # How long the turn's trace waits past the run's end for the starting fingerprint to say
+    # which commits the turn started from; the script gives up after 30s of its own.
+    START_COMMITS_WAIT: ClassVar[float] = 30.0
 
     def __init__(self) -> None:
         self._sandbox: SandboxBackendProtocol | None = None
@@ -144,6 +154,35 @@ class TurnGit:
 
     async def finished(self) -> dict[str, JsonValue]:
         return await asyncio.shield(self.finish())
+
+    async def start_commits(self) -> dict[str, JsonValue]:
+        """The commit each checkout started the turn at, and how many uncommitted paths it
+        had, for the root of the turn's trace, so a finished turn can be played again from
+        where it began; waits for the starting fingerprint at most ``START_COMMITS_WAIT``.
+        None when a tool that may change a checkout ran before it, which it may then show."""
+        baseline = self._baseline
+        if baseline is None or baseline.cancelled():
+            return {}
+        if self._late:
+            logger.info("No start commits on the turn's trace: a tool ran before its baseline")
+            return {}
+        try:
+            snapshot = await asyncio.wait_for(asyncio.shield(baseline), self.START_COMMITS_WAIT)
+        except TimeoutError:
+            logger.info("No start commits on the turn's trace: its first fingerprint was late")
+            return {}
+        if snapshot is None or not snapshot.repos:
+            return {}
+        commits: list[JsonValue] = [
+            {
+                "repo": checkout.repo,
+                "branch": checkout.branch,
+                "commit": checkout.head,
+                "uncommitted_paths": checkout.changes,
+            }
+            for checkout in sorted(snapshot.repos.values(), key=lambda c: (c.repo, c.branch))
+        ]
+        return {"open_swe_start_commits": commits}
 
     async def carried_update(self) -> dict[str, object]:
         """The run state's update recording what the turn's work named, if anything, for the

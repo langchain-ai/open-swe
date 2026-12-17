@@ -82,6 +82,41 @@ async def test_the_work_order_names_the_turns_repository_and_a_pull_request_its_
     }
 
 
+async def test_the_trace_records_the_commit_each_checkout_started_the_turn_at(
+    tmp_path: Path, sandbox: LocalShellBackend
+) -> None:
+    clean = _checkout(tmp_path, "clean", "https://github.com/org/clean.git", "main")
+    dirty = _checkout(tmp_path, "dirty", "git@github.com:org/dirty.git")
+    (dirty / "file").write_text("uncommitted")
+    (dirty / "new").write_text("untracked")
+    started = {
+        "repo": "org/dirty",
+        "branch": "work",
+        "commit": _git("-C", str(dirty), "rev-parse", "HEAD"),
+        "uncommitted_paths": 2,
+    }
+    git = TurnGit()
+    git.start(sandbox, str(tmp_path))
+    await git.changing()
+    # The turn's own commit is not where it started.
+    _git("-C", str(dirty), "commit", "-am", "turn's work")
+    git.changed(1)
+    await git.metadata()
+
+    assert await git.start_commits() == {
+        "open_swe_start_commits": [
+            {
+                "repo": "org/clean",
+                "branch": "main",
+                "commit": _git("-C", str(clean), "rev-parse", "HEAD"),
+                "uncommitted_paths": 0,
+            },
+            started,
+        ]
+    }
+    assert await TurnGit().start_commits() == {}
+
+
 async def test_a_turn_that_changed_nothing_waits_for_no_fingerprint(
     tmp_path: Path, sandbox: LocalShellBackend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -289,14 +324,14 @@ async def test_a_slow_baseline_lets_the_tool_run_and_marks_the_evidence_incomple
     tmp_path: Path, sandbox: LocalShellBackend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     scanned = asyncio.Event()
-    changed: dict[str, object] = {
-        "repos": {str(tmp_path / "repo"): {"repo": "org/actual", "branch": "work"}}
-    }
+    checkout = {"repo": "org/actual", "branch": "work"}
+    changed: dict[str, object] = {"repos": {str(tmp_path / "repo"): checkout}}
 
     async def slow_baseline(*args: object, **kwargs: object) -> dict[str, object]:
         if not scanned.is_set():
             await scanned.wait()
-            return {"repos": {}}
+            # The scan read HEAD after the tool had moved it.
+            return {"repos": {str(tmp_path / "repo"): {**checkout, "head": "tool's commit"}}}
         return changed
 
     monkeypatch.setattr(SandboxScript, "run", slow_baseline)
@@ -314,6 +349,7 @@ async def test_a_slow_baseline_lets_the_tool_run_and_marks_the_evidence_incomple
         "ls_git_branch": "work",
         "robin_git_incomplete": True,
     }
+    assert await git.start_commits() == {}
 
 
 async def test_the_script_sees_more_edits_to_an_already_dirty_checkout(

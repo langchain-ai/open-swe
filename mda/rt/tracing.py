@@ -316,12 +316,16 @@ class TurnTrace:
         self,
         metadata: Mapping[str, JsonValue],
         evidence: Callable[[], Awaitable[Mapping[str, JsonValue]]],
+        root_evidence: Callable[[], Awaitable[Mapping[str, JsonValue]]] | None = None,
     ) -> None:
-        """Reconcile the turn's trace with ``metadata`` and what ``evidence`` finds, in the
-        background: the run ends, and its thread takes the next message, without waiting."""
+        """Reconcile the turn's trace with ``metadata`` and what ``evidence`` finds, and its
+        root alone with what ``root_evidence`` finds, in the background: the run ends, and its
+        thread takes the next message, without waiting."""
         if self.root is None:
             return
-        self._ending = asyncio.ensure_future(self._end(self.root, metadata, evidence))
+        self._ending = asyncio.ensure_future(
+            self._end(self.root, metadata, evidence, root_evidence)
+        )
         _ENDING.add(self._ending)
         self._ending.add_done_callback(_ended)
 
@@ -335,16 +339,24 @@ class TurnTrace:
         root: RunTree,
         metadata: Mapping[str, JsonValue],
         evidence: Callable[[], Awaitable[Mapping[str, JsonValue]]],
+        root_evidence: Callable[[], Awaitable[Mapping[str, JsonValue]]] | None,
     ) -> None:
+        found: Mapping[str, JsonValue] = {}
+        root_found: Mapping[str, JsonValue] = {}
         try:
             found = await evidence()
+            if root_evidence is not None:
+                root_found = await root_evidence()
         except Exception:
             logger.warning("Could not gather the turn's trace metadata", exc_info=True)
-            found = {}
-        await TurnTrace._reconcile(root, {**_HARNESS, **metadata, **found})
+        await TurnTrace._reconcile(root, {**_HARNESS, **metadata, **found}, root_found)
 
     @staticmethod
-    async def _reconcile(root: RunTree, metadata: Mapping[str, JsonValue]) -> None:
+    async def _reconcile(
+        root: RunTree,
+        metadata: Mapping[str, JsonValue],
+        root_metadata: Mapping[str, JsonValue],
+    ) -> None:
         try:
             pending = [root]
             runs: list[RunTree] = []
@@ -356,8 +368,10 @@ class TurnTrace:
                     continue
                 before = dict(run.metadata)
                 run.metadata.update(metadata)
-                if run is root and run.metadata.get("created_by") == "system":
-                    run.metadata.pop("created_by")
+                if run is root:
+                    run.metadata.update(root_metadata)
+                    if run.metadata.get("created_by") == "system":
+                        run.metadata.pop("created_by")
                 if run.metadata != before:
                     runs.append(run)
                 pending.extend(run.child_runs)

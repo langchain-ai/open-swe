@@ -2377,7 +2377,12 @@ async def test_backfill_preserves_destination_timing_and_outputs(
         async def git() -> dict[str, JsonValue]:
             return {"ls_git_branch": "feature"}
 
-        trace.end({"ls_git_repo": "org/repo"}, git)
+        started: list[JsonValue] = [{"repo": "org/repo", "branch": "main", "commit": "abc"}]
+
+        async def start_commits() -> dict[str, JsonValue]:
+            return {"open_swe_start_commits": started}
+
+        trace.end({"ls_git_repo": "org/repo"}, git, start_commits)
         await trace.ended()
     child_patch = next(patch for patch in patches if patch["id"] == child.id)
     for patch in patches:
@@ -2396,6 +2401,9 @@ async def test_backfill_preserves_destination_timing_and_outputs(
     assert child.outputs == {"answer": "done"}
     assert root.end_time is None
     assert root.metadata["ls_git_repo"] == child.metadata["ls_git_repo"] == "org/repo"
+    # Where the turn started is the root's alone, never copied onto each of its calls.
+    assert root.metadata["open_swe_start_commits"] == started
+    assert "open_swe_start_commits" not in child.metadata
     assert labeled.metadata["ls_agent_type"] == "subagent"
 
 
