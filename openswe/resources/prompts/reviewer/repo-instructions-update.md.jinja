@@ -1,0 +1,27 @@
+{% if skills and content is none %}
+The pull request's base branch has no review skills now.
+Ignore any earlier list of them.
+{% elif skills %}
+The review skills on the pull request's base branch changed after this review began.
+This list replaces any earlier one.
+
+{{ content }}
+{% elif root and content is none %}
+The repository's root instructions no longer apply to this review: the pull request's base branch has none it can use now.
+Ignore any earlier copy of them.
+{% elif content is none %}
+`{{ path }}` no longer applies to this review: it is gone from the pull request's base branch, or the pull request no longer changes files under `{{ scope }}/`.
+Ignore any earlier copy of it.
+{% else %}
+{% if root %}
+The repository's root instructions (`AGENTS.md`, or `CLAUDE.md` where it has none) on the pull request's base branch changed after this review began.
+Follow this version over any earlier copy; scoped files still take precedence over it for changed files under their directories.
+{% else %}
+`{{ path }}` on the pull request's base branch changed after this review began, or applies to it now.
+Follow this version over any earlier copy; it applies only to changed files under `{{ scope }}/`.
+{% endif %}
+
+```
+{{ content }}
+```
+{% endif %}

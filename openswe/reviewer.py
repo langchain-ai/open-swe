@@ -21,6 +21,7 @@ import posixpath
 import re
 import uuid
 import warnings
+from collections.abc import Mapping
 from typing import Any, Final, NamedTuple, NotRequired, cast
 
 logger = logging.getLogger(__name__)
@@ -49,6 +50,7 @@ from openswe.dashboard.settings_cache import cached_settings
 from openswe.execution import ExecutionProfile
 from openswe.github.app import get_github_app_installation_token_with_expiry
 from openswe.github.org_membership import OPEN_SWE_AUTHOR_LOGINS
+from openswe.github.pull_request_diff import GITHUB_MAX_LISTED_FILES
 from openswe.github.pull_requests import PullRequest
 from openswe.github.thread_token import cache_github_token_for_thread
 from openswe.middleware import (
@@ -79,6 +81,7 @@ from openswe.review.findings import (
 )
 from openswe.review.publish import fetch_pr_review_threads
 from openswe.review.reconcile import reconcile_findings_with_review_threads
+from openswe.review.repo_instructions import InstructionsPin, RepoInstructions
 from openswe.review_apps.apps import ReviewApps
 from openswe.run_config import RunConfig
 from openswe.runtime import (
@@ -338,15 +341,20 @@ _CLOSING_TAG_RE = re.compile(
     r"</\s*(" + "|".join(_DATA_BLOCK_WRAPPER_TAGS) + r")\s*>",
     re.IGNORECASE,
 )
+# Robin's run guidance tag (``<dynamic-context kind="run">``), which author text must not
+# pass itself off as.
+_RUN_GUIDANCE_TAG_RE = re.compile(r"<(\s*/?\s*)dynamic-context\b", re.IGNORECASE)
 
 
 def _escape_for_data_block(text: str) -> str:
-    """Neutralize closing tags so an attacker-controlled body can't break out.
+    """Neutralize closing tags so an attacker-controlled body can't break out, and Robin's
+    run guidance tags so it can't pass for them.
 
     Matches each wrapper's end tag whitespace-tolerantly (XML allows whitespace
     before/after the tag name) and rewrites it to an inert ``</name_>`` form
     that stays human-readable but is no longer a valid closer.
     """
+    text = _RUN_GUIDANCE_TAG_RE.sub(r"<\1dynamic-context_", text)
     return _CLOSING_TAG_RE.sub(lambda m: f"</{m.group(1).lower()}_>", text)
 
 
@@ -469,6 +477,8 @@ class PrepareReviewerRunState(PrepareRunState):
     review_approval_errors: NotRequired[list[str]]
     review_config_errors: NotRequired[list[str]]
     review_skills_unavailable: NotRequired[bool]
+    # What the thread's system prompt was rendered with (``InstructionsPin``).
+    review_instructions_pin: NotRequired[dict[str, object] | None]
     # A run for a deployed preview: the findings there were when it started, which its
     # publish leaves to the review that recorded them.
     review_earlier_finding_ids: NotRequired[list[str] | None]
@@ -611,9 +621,9 @@ class PrepareReviewerRunMiddleware(BasePrepareRunMiddleware):
             "finding_reply_id": cfg.finding_reply_id,
         }
 
-    async def _prepare(self, state: PrepareRunState, runtime: Runtime) -> dict[str, Any]:  # noqa: ARG002
+    async def _prepare(self, state: PrepareRunState, runtime: Runtime) -> dict[str, Any]:
         await self._record_run()
-        return await prepare_reviewer_run(self._thread_id, self._config, runtime)
+        return await prepare_reviewer_run(self._thread_id, self._config, runtime, state)
 
     async def _record_run(self) -> None:
         """Attribute the run to its model before the transcript and usage observers read it."""
@@ -653,8 +663,10 @@ async def prepare_reviewer_run(
     thread_id: str,
     config: RunnableConfig,
     runtime: Runtime,
+    state: Mapping[str, object],
 ) -> dict[str, Any]:
-    """Ready the sandbox, checkout and diff, and render this run's system prompt."""
+    """Ready the sandbox, checkout and diff, and this run's system prompt for the thread
+    whose graph ``state`` holds the one it was rendered with."""
     cfg = RunConfig.from_config(config)
     repo_owner = cfg.repo.owner if cfg.repo else ""
     repo_name = cfg.repo.name if cfg.repo else ""
@@ -713,6 +725,7 @@ async def prepare_reviewer_run(
     last_reviewed_sha = cfg.last_reviewed_sha or ""
     is_re_review = bool(cfg.re_review)
     full_review = False
+    scoped_complete = False
     reviewer_event = cfg.reviewer_event or ""
     if reviewer_eval:
         start_run_scoped_findings(thread_id)
@@ -875,24 +888,34 @@ async def prepare_reviewer_run(
             )
         return content
 
-    async def _fetch_scoped_agents_md() -> dict[str, str]:
+    async def _fetch_scoped_agents_md() -> dict[str, str] | None:
+        nonlocal scoped_complete
         diff_text, _, _ = await diff_context_task
         checkout = await checkout_task
         if not checkout.repo_ready:
-            return {}
-        # A re-review's diff covers only the new commits; scoping by the whole pull request
-        # keeps the system prompt, and so the thread's cached history, the same across runs.
-        # The diff's own paths still count, since a file reverted to base leaves the PR's list.
-        pr_files = (
-            await ReviewApps.changed_files(repo_owner, repo_name, pr_number)
-            if is_re_review and last_reviewed_sha and isinstance(pr_number, int)
-            else None
+            return None
+        # A re-review's diff covers only the new commits, so the whole pull request's files
+        # scope it, and only with them does a directory missing here mean the pull request
+        # no longer reaches it. The diff's own paths still count, since a file reverted to
+        # base leaves the PR's list.
+        incremental = bool(is_re_review and last_reviewed_sha and isinstance(pr_number, int))
+        listed = (
+            await ReviewApps.listed_files(repo_owner, repo_name, pr_number) if incremental else None
+        )
+        # GitHub lists a pull request's files only up to its cap, without saying it cut them.
+        scoped_complete = (
+            listed is not None and len(listed) < GITHUB_MAX_LISTED_FILES
+            if incremental
+            else bool(diff_text)
         )
         return await fetch_scoped_agents_md(
             checkout.sandbox_backend,
             f"{checkout.work_dir}/{repo_name}",
             base_sha,
-            [*(pr_files or ()), *await asyncio.to_thread(changed_files, diff_text)],
+            [
+                *(ReviewApps.names(listed) if listed is not None else ()),
+                *await asyncio.to_thread(changed_files, diff_text),
+            ],
         )
 
     async def _fetch_approval_policy() -> ApprovalPolicy | None:
@@ -1017,28 +1040,50 @@ async def prepare_reviewer_run(
                 include_historical_guidance=not reviewer_eval,
             )
 
-    system_prompt = _reviewer_system_prompt(
-        reviewer_eval=reviewer_eval,
-        org_guidelines=org_guidelines,
-        approval_policy=approval_policy,
-        repo_style_prompt=repo_style_prompt,
-        agents_md_content=agents_md_content,
-        scoped_agents_md=scoped_agents_md,
-        api_standards_skill=api_standards_skill,
-        skills_prompt=checkout.skills_prompt,
-        review_apps=(configured_apps := await ReviewApps.configured(cfg)),
-        concise_findings=bool(repo_owner and repo_name)
-        and await PullRequest.concise_for_repo(repo_owner, repo_name),
+    configured_apps = await ReviewApps.configured(cfg)
+    concise_findings = bool(repo_owner and repo_name) and await PullRequest.concise_for_repo(
+        repo_owner, repo_name
     )
     execution = ExecutionProfile.current()
-    if execution is not None:
-        system_prompt = SystemPrompt(
+
+    def render(repo: RepoInstructions) -> SystemPrompt:
+        system_prompt = _reviewer_system_prompt(
+            reviewer_eval=reviewer_eval,
+            org_guidelines=org_guidelines,
+            approval_policy=approval_policy,
+            repo_style_prompt=repo_style_prompt,
+            agents_md_content=repo.agents_md,
+            scoped_agents_md=dict(repo.scoped or {}),
+            api_standards_skill=api_standards_skill,
+            skills_prompt=repo.skills or None,
+            review_apps=configured_apps,
+            concise_findings=concise_findings,
+        )
+        if execution is None:
+            return system_prompt
+        return SystemPrompt(
             shared=system_prompt.shared,
             execution="\n\n".join(
                 part for part in (execution.prompt(), system_prompt.execution) if part
             ),
             thread=system_prompt.thread,
         )
+
+    # A checkout that read its skills and found none: "" says the repository has none.
+    skills = checkout.skills_prompt
+    if skills is None and repo_ready and repo_name and not checkout.skills_unavailable:
+        skills = ""
+    instruction_updates, prompt_state = InstructionsPin.for_run(
+        state,
+        RepoInstructions(
+            agents_md=agents_md_content,
+            scoped=scoped_agents_md,
+            scoped_complete=scoped_complete,
+            skills=skills,
+            skills_complete=not checkout.skills_unavailable,
+        ),
+        render,
+    )
     # Which configured apps this run works for: the system prompt names them all, so it
     # stays the same from run to run.
     run_apps_note = ""
@@ -1067,13 +1112,14 @@ async def prepare_reviewer_run(
 
     prepared: dict[str, Any] = {
         "work_dir": work_dir,
-        **system_prompt.state(),
+        **prompt_state,
         "messages": [
+            *instruction_updates,
             HumanMessage(
                 content=run_context,
                 id=f"run-context:{uuid.uuid4()}",
                 additional_kwargs=Provenance.harness("run_context").stamp(),
-            )
+            ),
         ],
         "review_approval_policy": approval_policy,
         "review_approval_errors": policy.errors if policy is not None else [],

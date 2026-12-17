@@ -30,8 +30,22 @@ async def test_fetch_agents_md_oversized_agents_md_does_not_fall_back_to_claude_
         mock_client_cls.return_value.__aenter__ = AsyncMock(return_value=client)
         mock_client_cls.return_value.__aexit__ = AsyncMock(return_value=None)
         result = await agents_md.fetch_agents_md("acme", "repo", "main", token="tok")
-    assert result is None
+    assert result == ""
     assert client.get.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("statuses", "expected"), [((404, 404), ""), ((500,), None)])
+async def test_fetch_agents_md_tells_a_missing_file_from_a_failed_read(
+    statuses: tuple[int, ...], expected: str | None
+) -> None:
+    with patch("httpx2.AsyncClient") as mock_client_cls:
+        client = MagicMock()
+        client.get = AsyncMock(side_effect=[_make_response(status, "") for status in statuses])
+        mock_client_cls.return_value.__aenter__ = AsyncMock(return_value=client)
+        mock_client_cls.return_value.__aexit__ = AsyncMock(return_value=None)
+        result = await agents_md.fetch_agents_md("acme", "repo", "main", token="tok")
+    assert result == expected
 
 
 @pytest.mark.asyncio
@@ -83,7 +97,7 @@ async def test_scoped_docs_failures_are_best_effort(failure: Exception | str) ->
         else AsyncMock(return_value=SimpleNamespace(exit_code=0, output=failure))
     )
     result = await agents_md.fetch_scoped_agents_md(backend, "/repo", "base", ["ui/app.py"])
-    assert result == {}
+    assert result is None
 
 
 @pytest.mark.asyncio
