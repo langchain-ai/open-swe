@@ -79,6 +79,7 @@ from runtime_api.catalog import JOINED_TASK_CONTEXT, ROUTES, Catalog, InboxSpec,
 from runtime_api.endpoint import call
 from runtime_api.loop import (
     INBOX,
+    MODEL_EXPERIMENT_KEY,
     MODEL_FAILED,
     MODEL_FALLBACK_KEY,
     MODEL_ROUTE_KEPT_KEY,
@@ -1240,6 +1241,7 @@ class ReportRepliesMiddleware(AgentMiddleware):
         held = held if isinstance(held, Mapping) else {}
         # The run's own route, which a route Jev was unsure of never leaves in ``held``.
         route = kept_route(self._backend.run.route or held.get("model_route"))
+        experiment = self._backend.run.catalog.loop.model_experiment
         # Read per call: a worker learns its invocation only once it adopts its run.
         invocation_id = self._backend.invocation_id
         fell_back = _ON_FALLBACK.get()
@@ -1270,6 +1272,7 @@ class ReportRepliesMiddleware(AgentMiddleware):
                         if route
                         else {}
                     ),
+                    **({MODEL_EXPERIMENT_KEY: experiment} if experiment else {}),
                     **(
                         {
                             "open_swe_invocation_id": invocation_id,

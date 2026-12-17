@@ -916,7 +916,12 @@ async def test_reports_carry_what_they_report_never_the_conversation(
     from langchain_core.messages import ToolCall, UsageMetadata
     from langchain_core.tools import tool
     from rt.middleware import ReportRepliesMiddleware, RuntimeToolsMiddleware
-    from runtime_api.loop import MODEL_ROUTE_KEPT_KEY, MODEL_ROUTE_KEY, ModelResult
+    from runtime_api.loop import (
+        MODEL_EXPERIMENT_KEY,
+        MODEL_ROUTE_KEPT_KEY,
+        MODEL_ROUTE_KEY,
+        ModelResult,
+    )
 
     backend, calls = _backend(
         monkeypatch,
@@ -925,6 +930,7 @@ async def test_reports_carry_what_they_report_never_the_conversation(
             "tool_started": Done(),
             "tool_result": Done(),
         },
+        LoopRules(model_experiment="router"),
     )
     monkeypatch.setattr(GenericFakeChatModel, "bind_tools", lambda self, *args, **kwargs: self)
     backend.run.invocation_id = "invocation-1"
@@ -965,15 +971,16 @@ async def test_reports_carry_what_they_report_never_the_conversation(
         for message in result["messages"]
         if isinstance(message, AIMessage)
     ] == ["invocation-1", "invocation-1"]
-    # Its usage counts them by the run's route, even one the thread doesn't keep.
+    # Its usage counts them by the run's route, even one the thread doesn't keep, and arm.
     assert [
         (
             message.response_metadata.get(MODEL_ROUTE_KEY),
             message.response_metadata.get(MODEL_ROUTE_KEPT_KEY),
+            message.response_metadata.get(MODEL_EXPERIMENT_KEY),
         )
         for message in result["messages"]
         if isinstance(message, AIMessage)
-    ] == [("performance", False), ("performance", False)]
+    ] == [("performance", False, "router"), ("performance", False, "router")]
 
     assert all("messages" not in body and "state" not in body for _, body in calls)
     replies = [ModelResult.model_validate(body) for name, body in calls if name == "model_result"]

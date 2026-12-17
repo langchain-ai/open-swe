@@ -68,6 +68,8 @@ REPLY_MODEL_ID_KEY: Final = "open_swe_reply_model_id"
 # thread keeps it: False when Jev was unsure, so the route holds for this run alone.
 MODEL_ROUTE_KEY: Final = "open_swe_model_route"
 MODEL_ROUTE_KEPT_KEY: Final = "open_swe_model_route_kept"
+# Where an agent's reply says which arm of the model experiment its run is on.
+MODEL_EXPERIMENT_KEY: Final = "open_swe_model_experiment"
 MODEL_SELECTION_KEY: Final = "open_swe_model_selection"
 # Where an agent's reply says which attempt of its run made it, when not the first: Agent
 # Server starts a run again when a deploy drains it or its worker is lost, so a first

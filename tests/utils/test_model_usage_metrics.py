@@ -85,6 +85,9 @@ async def test_a_reply_counts_its_uncached_input_apart_from_the_cache(
             "model_provider": "google_genai",
             "model_name": "gemini-4-carbon",
             "open_swe_invocation_id": "invocation-1",
+            "open_swe_model_route": "performance",
+            "open_swe_model_route_kept": False,
+            "open_swe_model_experiment": "router",
         },
     )
 
@@ -95,7 +98,10 @@ async def test_a_reply_counts_its_uncached_input_apart_from_the_cache(
         billed_robin_user_id="user-1",
     )
 
-    tags = f"openswe_env:production,provider:google_genai,model:gemini-4-carbon,call_position:{position}"
+    tags = (
+        "openswe_env:production,provider:google_genai,model:gemini-4-carbon,"
+        f"call_position:{position},model_route:performance,model_experiment:router"
+    )
     uncached = input_tokens - cache_read - cache_creation
     assert dogstatsd.recv(4096).decode().splitlines() == [
         f"openswe_model_usage_tokens:{uncached}|c|#token_type:input,{tags}",
@@ -127,6 +133,9 @@ async def test_a_reply_counts_its_uncached_input_apart_from_the_cache(
             "output_tokens": 10,
             "billed_robin_user_id": "user-1",
             "model_failure": None,
+            "model_route": "performance",
+            "model_route_kept": False,
+            "model_experiment": "router",
         }.items()
     )
     assert observed[1].__dict__["cost_usd"] == pytest.approx(
@@ -148,7 +157,10 @@ async def test_an_uncached_reply_still_counts_zero_cache_tokens(
 
     await ModelUsageMetrics.record([reply], position="first")
 
-    tags = "openswe_env:production,provider:openai,model:gpt-6.1,call_position:first"
+    tags = (
+        "openswe_env:production,provider:openai,model:gpt-6.1,call_position:first,"
+        "model_route:none,model_experiment:none"
+    )
     assert dogstatsd.recv(4096).decode().splitlines() == [
         f"openswe_model_usage_tokens:30000|c|#token_type:input,{tags}",
         f"openswe_model_usage_tokens:0|c|#token_type:cache_read,{tags}",

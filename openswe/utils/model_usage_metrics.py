@@ -11,6 +11,11 @@ behind the follow-ups' hits in an aggregate rate. A later run's first call
 (``run_first``) is kept apart too: its run rebuilds the system prompt, so it can miss
 the thread's cached history without anything inside a run breaking the cache.
 
+Both also carry the route the reply's run took (``model_route``) and its arm of the model
+experiment (``model_experiment``), ``none`` as tags where the run has neither, so cost and
+tokens group by them without joining "Agent run started". The log alone says whether the
+thread keeps the route (``model_route_kept``), false when Jev was unsure.
+
 The log line also carries the reply's cost, priced from LangSmith's model price map
 (``model_prices``), and the Robin user it is billed to. Datadog sums it by thread and
 by user for the runaway-spend monitors
@@ -26,6 +31,7 @@ from typing import ClassVar, Final, Literal
 from urllib.parse import urlsplit
 
 from langchain_core.messages import AIMessage, BaseMessage
+from runtime_api.loop import MODEL_EXPERIMENT_KEY, MODEL_ROUTE_KEPT_KEY, MODEL_ROUTE_KEY
 from runtime_api.model_errors import MODEL_FAILURE_REPLY_KEY
 
 from openswe.config import ENV
@@ -93,12 +99,16 @@ class ModelUsageMetrics:
             "cache_creation": cache_creation,
         }
         metadata = reply.response_metadata
+        route = metadata.get(MODEL_ROUTE_KEY)
+        experiment = metadata.get(MODEL_EXPERIMENT_KEY)
         tags = {
             # Not ``env``: Datadog's agent may add its own ``env`` tag to the same point.
             "openswe_env": ModelUsageMetrics._environment(),
             "provider": metadata.get("model_provider") or "unknown",
             "model": metadata.get("model_name") or metadata.get("model") or "unknown",
             "call_position": position,
+            "model_route": route or "none",
+            "model_experiment": experiment or "none",
         }
         cost_usd = None
         cache_miss_cost_usd = None
@@ -122,6 +132,10 @@ class ModelUsageMetrics:
             "Model usage observed",
             extra={
                 **tags,
+                # Null where the run has none, as "Agent run started" logs them.
+                "model_route": route,
+                "model_route_kept": metadata.get(MODEL_ROUTE_KEPT_KEY),
+                "model_experiment": experiment,
                 "thread_id": thread_id,
                 "reply_id": reply.id,
                 "invocation_id": metadata.get("open_swe_invocation_id"),
