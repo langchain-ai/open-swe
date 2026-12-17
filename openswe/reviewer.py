@@ -930,7 +930,7 @@ async def prepare_reviewer_run(
         if reviewer_eval or not can_fetch_pr or not isinstance(pr_number, int) or not head_sha:
             return []
         return await open_swe_config_errors(
-            repo_owner, repo_name, pr_number, head_sha, token=github_token
+            repo_owner, repo_name, pr_number, head_sha, base_sha=base_sha, token=github_token
         )
 
     # Only the diff waits on the checkout.

@@ -17,6 +17,7 @@ import asyncio
 import logging
 from collections.abc import Sequence
 
+import httpx2
 from pydantic import BaseModel, Field
 
 from openswe.expedited_review.eligibility import ChangedFile
@@ -30,6 +31,7 @@ from openswe.review.styles import (
     ApprovalMode,
     effective_approval_mode,
 )
+from openswe.review.team_agents import TeamAgentRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -136,7 +138,11 @@ class ApprovalPolicy(BaseModel):
     @classmethod
     def blocks_auto_approval(cls, path: str) -> bool:
         """Whether ``path`` is approval policy, approval logic, or a Robin prompt or bundled skill."""
-        if cls.changes_rules(path) or path == APPROVALS_PATH:
+        if (
+            cls.changes_rules(path)
+            or path == APPROVALS_PATH
+            or TeamAgentRegistry.contains_path(path)
+        ):
             return True
         path = path.removeprefix("open-swe/")
         return path == "openswe/resources/default_prompt.md" or path.startswith(
@@ -152,7 +158,9 @@ class ApprovalPolicy(BaseModel):
         return not changed or any(cls.blocks_auto_approval(path) for path in changed)
 
     @classmethod
-    async def config_errors(cls, repo: RepoClient, number: int, head_sha: str) -> list[str]:
+    async def config_errors(
+        cls, repo: RepoClient, number: int, head_sha: str, *, base_sha: str = ""
+    ) -> list[str]:
         """Why the Open SWE configuration pull request ``number`` changes is invalid at its head."""
         changed = await ChangedFile.touched_paths(
             repo.pull_request(number), max_pages=_CHANGED_FILE_PAGES
@@ -162,6 +170,14 @@ class ApprovalPolicy(BaseModel):
         errors: list[str] = []
         if any(cls.changes_rules(path) for path in changed):
             errors.extend((await cls.fetch(repo, head_sha)).errors)
+        try:
+            if any(TeamAgentRegistry.contains_path(path) for path in changed) or (
+                base_sha and await TeamAgentRegistry.references_changed(repo, base_sha, changed)
+            ):
+                errors.extend(await TeamAgentRegistry.proposed_errors(repo, head_sha))
+        except httpx2.HTTPError, ValueError, RepoFileUnreadableError:
+            logger.warning("Could not validate proposed team review agents", exc_info=True)
+            errors.append("Could not verify the proposed team review agent configuration.")
         for path in SETTINGS_PATHS:
             if path not in changed:
                 continue
@@ -200,8 +216,10 @@ async def approval_policy_for_review(
 
 
 async def open_swe_config_errors(
-    owner: str, repo: str, pr_number: int, head_sha: str, *, token: str | None
+    owner: str, repo: str, pr_number: int, head_sha: str, *, base_sha: str, token: str | None
 ) -> list[str]:
     """``ApprovalPolicy.config_errors`` for callers that hold a raw token, or none."""
     async with GitHubClient.connect(token=token) as github:
-        return await ApprovalPolicy.config_errors(github.repo(owner, repo), pr_number, head_sha)
+        return await ApprovalPolicy.config_errors(
+            github.repo(owner, repo), pr_number, head_sha, base_sha=base_sha
+        )

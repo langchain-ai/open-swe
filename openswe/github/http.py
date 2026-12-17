@@ -1559,6 +1559,84 @@ class RepoClient:
             found[entry["path"]] = text if isinstance(text, str) else None
         return found
 
+    async def directory_listings(
+        self, paths: Sequence[str], sha: str
+    ) -> dict[str, list[DirectoryEntry]]:
+        """Read metadata for immediate directory entries at a pinned commit."""
+        listings: dict[str, list[DirectoryEntry]] = {}
+        for start in range(0, len(paths), 8):
+            batch = paths[start : start + 8]
+            expressions = {
+                f"e{i}": f"{sha}:{self.inside(path) if path else ''}"
+                for i, path in enumerate(batch)
+            }
+            params = "".join(f",${key}:String!" for key in expressions)
+            fields = "".join(
+                f"t{i}:object(expression:$e{i})"
+                "{...on Tree{entries{name mode object{...on Blob{byteSize isBinary}}}}}"
+                for i in range(len(batch))
+            )
+            data = await self.graphql(
+                f"query($owner:String!,$repo:String!{params})"
+                f"{{repository(owner:$owner,name:$repo){{{fields}}}}}",
+                expressions,
+            )
+            repository = data.get("repository")
+            if not isinstance(repository, Mapping) or any(
+                f"t{i}" not in repository for i in range(len(batch))
+            ):
+                raise ValueError("GitHub did not answer all directory listings")
+            for i, path in enumerate(batch):
+                tree = repository[f"t{i}"]
+                if isinstance(tree, Mapping) and "entries" in tree:
+                    listings[path] = TypeAdapter(list[DirectoryEntry]).validate_python(
+                        tree["entries"]
+                    )
+        return listings
+
+    async def directory_snapshot(self, path: str, ref: str | None) -> DirectorySnapshot:
+        """Two levels of directory metadata at one commit, without reading blob text."""
+        selector = (
+            "defaultBranchRef{target{...Snapshot}}"
+            if ref is None
+            else "object(expression:$ref){...Snapshot}"
+        )
+        ref_arg = "" if ref is None else ",$ref:String!"
+        try:
+            data = await self.graphql(
+                f"query($owner:String!,$repo:String!,$path:String!{ref_arg})"
+                f"{{repository(owner:$owner,name:$repo){{{selector}}}}}"
+                "fragment Snapshot on Commit {"
+                " oid file(path:$path) { name mode object {"
+                "  ...on Tree { entries { name mode object {"
+                "   ...on Tree { entries { name mode object { ...on Blob { byteSize isBinary } } } }"
+                "  } } }"
+                " } }"
+                "}",
+                {"path": self.inside(path), **({"ref": ref} if ref is not None else {})},
+            )
+        except GraphQLError as exc:
+            missing_file = (
+                ["repository", "defaultBranchRef", "target", "file"]
+                if ref is None
+                else ["repository", "object", "file"]
+            )
+            if exc.types != {"NOT_FOUND"} or exc.paths != [missing_file] or exc.data is None:
+                raise
+            data = exc.data
+        repository = data.get("repository")
+        if not isinstance(repository, Mapping):
+            raise ValueError("GitHub did not answer the directory snapshot query")
+        if ref is None:
+            branch = repository.get("defaultBranchRef")
+            target = branch.get("target") if isinstance(branch, Mapping) else None
+        else:
+            target = repository.get("object")
+        snapshot = DirectorySnapshot.model_validate(target)
+        if ref is not None and snapshot.oid != ref:
+            raise ValueError("GitHub returned a different directory snapshot commit")
+        return snapshot
+
     async def can_write(self, login: str) -> bool:
         """Whether ``login`` has write, maintain or admin here; any failure denies."""
         if not login:
@@ -2664,6 +2742,23 @@ class RepoTree(BaseModel):
     sha: str
     tree: list[TreeEntry]
     truncated: bool
+
+
+class _DirectoryObject(BaseModel):
+    entries: list[DirectoryEntry] | None = None
+    byteSize: int | None = None
+    isBinary: bool | None = None
+
+
+class DirectoryEntry(BaseModel):
+    name: str
+    mode: int
+    object: _DirectoryObject | None
+
+
+class DirectorySnapshot(BaseModel):
+    oid: GitSHA
+    file: DirectoryEntry | None
 
 
 class _WorkflowRun(BaseModel):
