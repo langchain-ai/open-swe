@@ -2,15 +2,18 @@
 
 import asyncio
 import base64
+import logging
+import re
 import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic
 from typing import Final
 from uuid import UUID, uuid7
 
 import httpx2
-from langsmith.sandbox import AsyncSandbox
+from langsmith.sandbox import AsyncSandbox, CommandTimeoutError
 from pydantic import BaseModel, ConfigDict
 
 from openswe.config import ENV
@@ -27,6 +30,8 @@ from openswe.threads.summary import thread_is_unlisted
 from openswe.users.records import UserRecords
 from openswe.utils.langsmith import resolve_tenant_id
 
+logger = logging.getLogger(__name__)
+_SCRIPT_TIMEOUT = 90
 _RECORDS = UserRecords("user-mount")
 _SCRIPTS = Path(__file__).with_name("nfs")
 _GONE: Final = frozenset({"failed", "deleting"})
@@ -111,7 +116,8 @@ class UserMount:
             if saved is None:
                 raise PermissionError("Could not pin user mount scope")
             mount = await cls.for_binding(saved.metadata, sandbox_id)
-        await mount.connect(sandbox_id, await mount.serve())
+        filer = await mount.serve(thread_id)
+        await mount.connect(thread_id, sandbox_id, filer)
 
     @classmethod
     async def for_binding(cls, raw: Mapping[str, object], sandbox_id: str) -> UserMount:
@@ -223,7 +229,7 @@ class UserMount:
             raise PermissionError("Unexpected filer volume binding")
         return filer
 
-    async def serve(self) -> Filer:
+    async def serve(self, thread_id: str) -> Filer:
         """The owner's filer, booted and exporting their volume."""
         filer = await self.filer()
         async with get_async_sandbox_client() as client:
@@ -232,10 +238,10 @@ class UserMount:
                 server = await client.wait_for_sandbox(str(filer.id))
             if str(server.id) != str(filer.id):
                 raise PermissionError("Unexpected filer identity")
-            await self.run(server, "filer.sh")
+            await self.run(thread_id, server, "filer.sh")
         return filer
 
-    async def connect(self, sandbox_id: str, filer: Filer) -> None:
+    async def connect(self, thread_id: str, sandbox_id: str, filer: Filer) -> None:
         async with get_async_sandbox_client() as client:
             source = await client.get_sandbox(name=sandbox_id)
             if not source.id:
@@ -251,11 +257,51 @@ class UserMount:
                 json={"source": str(source_id), "port": 2049},
                 timeout=15,
             )
-            await self.run(source, "client.sh", filer.hostname, str(source_id))
+            await self.run(thread_id, source, "client.sh", filer.hostname, str(source_id))
 
     @staticmethod
-    async def run(box: AsyncSandbox, script: str, *args: str) -> None:
+    async def run(thread_id: str, box: AsyncSandbox, script: str, *args: str) -> None:
         text = await asyncio.to_thread((_SCRIPTS / script).read_text)
-        result = await box.run(shlex.join(["bash", "-c", text, script, *args]), timeout=90)
-        if result.exit_code != 0:
-            raise RuntimeError(f"NFS setup {script} failed with exit code {result.exit_code}")
+        command = shlex.join(["bash", "-c", text, script, *args])
+        chunks: list[str] = []
+        started = monotonic()
+        result = None
+        try:
+            result = await box.run(command, timeout=_SCRIPT_TIMEOUT, on_stdout=chunks.append)
+            if result.exit_code != 0:
+                raise RuntimeError(f"NFS setup {script} failed with exit code {result.exit_code}")
+        except Exception as exc:
+            elapsed = monotonic() - started
+            exit_code = result.exit_code if result else None
+            stdout = result.stdout if result else "".join(chunks)
+            markers = set(re.findall(r"^\s*echo (robin-nfs:[a-z_]+)$", text, re.MULTILINE))
+            step = next(
+                (
+                    line.removeprefix("robin-nfs:")
+                    for line in reversed(stdout.splitlines())
+                    if line in markers
+                ),
+                "unknown",
+            )
+            if isinstance(exc, (CommandTimeoutError, TimeoutError)) or (
+                step == "probe_mount" and exit_code == 124
+            ):
+                timeout_status = "confirmed"
+            elif exit_code == -1:
+                timeout_status = "suspected" if elapsed >= _SCRIPT_TIMEOUT else "unknown"
+            else:
+                timeout_status = "not_reported"
+            logger.warning(
+                "NFS setup failed",
+                extra={
+                    "agent_thread_id": thread_id,
+                    "sandbox_id": str(box.id),
+                    "script": script,
+                    "last_step": step,
+                    "elapsed_ms": int(elapsed * 1000),
+                    "timeout_status": timeout_status,
+                    "exit_code": exit_code,
+                    "error_type": type(exc).__name__,
+                },
+            )
+            raise

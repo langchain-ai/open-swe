@@ -1,14 +1,73 @@
+from collections.abc import Callable
 from unittest.mock import patch
 from uuid import UUID, uuid7
 
 import httpx2
 import pytest
+from langsmith.sandbox import AsyncSandbox, CommandTimeoutError, ExecutionResult
 
 from openswe.sandboxes.providers.langsmith_api import SandboxAPI
 from openswe.sandboxes.user_mount import UserMount
 
 
 class TestUserMount:
+    @pytest.mark.parametrize(
+        ("step", "code", "seconds", "status"),
+        [
+            ("mount", -1, 91, "suspected"),
+            ("client_lock", -1, 2, "unknown"),
+            ("probe_mount", 124, 8, "confirmed"),
+            ("check_mount", 1, 1, "not_reported"),
+        ],
+    )
+    async def test_failed_setup_logs_only_known_steps(
+        self, caplog: pytest.LogCaptureFixture, step: str, code: int, seconds: int, status: str
+    ) -> None:
+        box = AsyncSandbox(name="client", id="box")
+        result = ExecutionResult(
+            stdout=f"robin-nfs:client_init\nrobin-nfs:{step}\nrobin-nfs:private\n",
+            stderr="private stderr",
+            exit_code=code,
+        )
+        with (
+            patch.object(box, "run", return_value=result),
+            patch("openswe.sandboxes.user_mount.monotonic", side_effect=[10, 10 + seconds]),
+            pytest.raises(RuntimeError, match=f"NFS setup client.sh failed with exit code {code}"),
+        ):
+            await UserMount.run("thread", box, "client.sh", "private argument")
+        fields = caplog.records[-1].__dict__
+        assert fields["agent_thread_id"] == "thread"
+        assert fields["sandbox_id"] == "box"
+        assert fields["last_step"] == step
+        assert fields["elapsed_ms"] == seconds * 1000
+        assert fields["timeout_status"] == status
+        assert fields["exit_code"] == code
+        assert "private" not in repr(fields)
+
+    async def test_timeout_keeps_streamed_step_and_original_error(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        box = AsyncSandbox(name="filer", id="box")
+        error = CommandTimeoutError("private error", timeout=90)
+
+        async def timeout(command: str, *, timeout: int, on_stdout: Callable[[str], None]) -> None:
+            assert timeout == 90
+            on_stdout("robin-nfs:filer_lock\nrobin-nfs:check_")
+            on_stdout("volume\nprivate output\n")
+            raise error
+
+        with (
+            patch.object(box, "run", side_effect=timeout),
+            pytest.raises(CommandTimeoutError) as exc,
+        ):
+            await UserMount.run("thread", box, "filer.sh")
+        assert exc.value is error
+        fields = caplog.records[-1].__dict__
+        assert fields["last_step"] == "check_volume"
+        assert fields["timeout_status"] == "confirmed"
+        assert fields["exit_code"] is None
+        assert "private" not in repr(fields)
+
     @pytest.mark.parametrize(
         "override",
         [
