@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 from datetime import timedelta
+from time import perf_counter
 from typing import Any, Final, Literal, cast
 from uuid import UUID, uuid7
 
@@ -74,6 +75,7 @@ from openswe.threads.store import THREADS
 from openswe.threads.workflow_approval import WORKFLOW_PUSH_RETRY_KEY
 from openswe.users import User
 from openswe.users.shared_reads import SharedUserReads
+from openswe.utils.otlp_metrics import OtlpMetrics
 from openswe.utils.startup_trace import apm_span
 from openswe.utils.thread_reads import shared_thread_reads
 from openswe.webhooks import common
@@ -236,12 +238,32 @@ async def start_slack_turn(call: ChannelCall, turn: StartSlackTurn) -> SlackTurn
     again under the same ``webhook-id`` gets the run built again, but no decline it
     answered already.
     """
-    async with (
-        service.SlackAuthorization.shared(),
-        SharedUserReads.scope(),
-        index.SHARED_READS.scope(),
-    ):
-        return await _start_slack_turn(call, turn)
+    started_at = perf_counter()
+    outcome = "error"
+    try:
+        async with (
+            service.SlackAuthorization.shared(),
+            SharedUserReads.scope(),
+            index.SHARED_READS.scope(),
+        ):
+            result = await _start_slack_turn(call, turn)
+        if result.run is not None:
+            outcome = "prepared"
+        elif result.declined is not None:
+            outcome = "declined"
+        else:
+            outcome = "no_run"
+        return result
+    except asyncio.CancelledError:
+        outcome = "cancelled"
+        raise
+    finally:
+        elapsed = perf_counter() - started_at
+        attributes = {"outcome": outcome}
+        OtlpMetrics.count("open_swe_slack_turn_start_attempts", attributes=attributes)
+        OtlpMetrics.record_latencies(
+            {"open_swe_slack_turn_start_duration": elapsed}, attributes=attributes
+        )
 
 
 async def _start_slack_turn(call: ChannelCall, turn: StartSlackTurn) -> SlackTurnStarted:
