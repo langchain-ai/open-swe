@@ -64,6 +64,10 @@ class ModelSwitch(TypedDict):
 FIRST_OUTPUT_AT_KEY: Final = "open_swe_first_output_at_ms"
 FIRST_TEXT_AT_KEY: Final = "open_swe_first_text_at_ms"
 REPLY_MODEL_ID_KEY: Final = "open_swe_reply_model_id"
+# Where an agent's reply says which route its run's model calls took, and whether the
+# thread keeps it: False when Jev was unsure, so the route holds for this run alone.
+MODEL_ROUTE_KEY: Final = "open_swe_model_route"
+MODEL_ROUTE_KEPT_KEY: Final = "open_swe_model_route_kept"
 MODEL_SELECTION_KEY: Final = "open_swe_model_selection"
 # Where an agent's reply says which attempt of its run made it, when not the first: Agent
 # Server starts a run again when a deploy drains it or its worker is lost, so a first

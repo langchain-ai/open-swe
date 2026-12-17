@@ -916,7 +916,7 @@ async def test_reports_carry_what_they_report_never_the_conversation(
     from langchain_core.messages import ToolCall, UsageMetadata
     from langchain_core.tools import tool
     from rt.middleware import ReportRepliesMiddleware, RuntimeToolsMiddleware
-    from runtime_api.loop import ModelResult
+    from runtime_api.loop import MODEL_ROUTE_KEPT_KEY, MODEL_ROUTE_KEY, ModelResult
 
     backend, calls = _backend(
         monkeypatch,
@@ -928,6 +928,8 @@ async def test_reports_carry_what_they_report_never_the_conversation(
     )
     monkeypatch.setattr(GenericFakeChatModel, "bind_tools", lambda self, *args, **kwargs: self)
     backend.run.invocation_id = "invocation-1"
+    # A route Jev was unsure of holds for the run alone, so the thread's state never has it.
+    backend.run.route, backend.run.route_kept = "performance", False
 
     @tool
     async def look() -> str:
@@ -963,9 +965,19 @@ async def test_reports_carry_what_they_report_never_the_conversation(
         for message in result["messages"]
         if isinstance(message, AIMessage)
     ] == ["invocation-1", "invocation-1"]
+    # Its usage counts them by the run's route, even one the thread doesn't keep.
+    assert [
+        (
+            message.response_metadata.get(MODEL_ROUTE_KEY),
+            message.response_metadata.get(MODEL_ROUTE_KEPT_KEY),
+        )
+        for message in result["messages"]
+        if isinstance(message, AIMessage)
+    ] == [("performance", False), ("performance", False)]
 
     assert all("messages" not in body and "state" not in body for _, body in calls)
     replies = [ModelResult.model_validate(body) for name, body in calls if name == "model_result"]
+    assert [r.model_route for r in replies] == ["performance", "performance"]
     # Only what the model had not answered yet: the person's message, then nothing new.
     assert [[human.id for human in messages_from_dict(r.humans)] for r in replies] == [
         ["human-1"],

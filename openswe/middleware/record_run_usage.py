@@ -9,6 +9,7 @@ from langchain.agents.middleware import AgentState, ModelRequest, ModelResponse
 from langchain_core.exceptions import ModelAuthenticationError
 from langchain_core.messages import AIMessage
 from langgraph.runtime import Runtime
+from runtime_api.loop import MODEL_ROUTE_KEY
 
 from openswe.agent_cost import finalize_agent_invocation_usage
 from openswe.middleware.trace import OpenSWEMiddleware
@@ -43,7 +44,7 @@ class RecordRunUsageMiddleware(OpenSWEMiddleware):
     ) -> ModelResponse:
         model_route = request.state.get("model_route")
         if isinstance(model_route, str) and model_route:
-            _tag_run_metadata({"open_swe_model_route": model_route})
+            _tag_run_metadata({MODEL_ROUTE_KEY: model_route})
         try:
             response = await handler(request)
         except Exception as exc:
@@ -69,7 +70,7 @@ class RecordRunUsageMiddleware(OpenSWEMiddleware):
                 message.response_metadata = {
                     "created_at": datetime.now(UTC).isoformat(),
                     **message.response_metadata,
-                    **({"open_swe_model_route": model_route} if model_route else {}),
+                    **({MODEL_ROUTE_KEY: model_route} if model_route else {}),
                     **(
                         {"open_swe_invocation_id": invocation_id, "open_swe_run_id": invocation_id}
                         if invocation_id

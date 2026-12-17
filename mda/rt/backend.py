@@ -373,6 +373,8 @@ class Run:
         self.trace = TurnTrace()
         # The route the run's model calls take, once the run starts; its subagents follow it.
         self.route: str | None = None
+        # False when Jev was unsure of ``route``, which then holds for this run alone.
+        self.route_kept = True
         self.requested: bool | None = None
         # The model a person asked for, once a call planned it; its subagents follow it.
         self.requested_model: ModelSpec | None = None

@@ -363,7 +363,7 @@ class RunLoop:
             )
         route = await self._route(held, [*visible, *added])
         if route is not None:
-            self._backend.run.route = route.route
+            self._backend.run.route, self._backend.run.route_kept = route.route, route.persist
             update.update(self._kept(route))
         elif (
             self._backend.run.route is None
@@ -549,7 +549,7 @@ class RunLoop:
                 classifying.cancel()
         if route is None:
             return shadowed
-        self._backend.run.route = route.route
+        self._backend.run.route, self._backend.run.route_kept = route.route, route.persist
         update = {**shadowed, **self._kept(route)}
         rules = self.rules.routing
         model_id = rules.route_model_ids.get(route.route) if rules is not None else None

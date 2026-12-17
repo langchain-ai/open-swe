@@ -81,6 +81,8 @@ from runtime_api.loop import (
     INBOX,
     MODEL_FAILED,
     MODEL_FALLBACK_KEY,
+    MODEL_ROUTE_KEPT_KEY,
+    MODEL_ROUTE_KEY,
     MODEL_SELECTION_KEY,
     MODEL_SWITCH_KEY,
     PREPARE,
@@ -1235,8 +1237,8 @@ class ReportRepliesMiddleware(AgentMiddleware):
         """Stamp ``response``'s replies and queue them for the backend."""
         held = request.state.get(STATE_KEY)
         held = held if isinstance(held, Mapping) else {}
-        route = held.get("model_route")
-        route = route if isinstance(route, str) and route else None
+        # The run's own route, which a route Jev was unsure of never leaves in ``held``.
+        route = kept_route(self._backend.run.route or held.get("model_route"))
         # Read per call: a worker learns its invocation only once it adopts its run.
         invocation_id = self._backend.invocation_id
         fell_back = _ON_FALLBACK.get()
@@ -1259,7 +1261,14 @@ class ReportRepliesMiddleware(AgentMiddleware):
                     **({MODEL_SELECTION_KEY: selection} if selection is not None else {}),
                     **({RUN_ATTEMPT_KEY: attempt} if attempt is not None else {}),
                     **({} if inside else {RUN_STARTED_AT_KEY: self._backend.run.started_at_ms}),
-                    **({"open_swe_model_route": route} if route else {}),
+                    **(
+                        {
+                            MODEL_ROUTE_KEY: route,
+                            MODEL_ROUTE_KEPT_KEY: self._backend.run.route_kept,
+                        }
+                        if route
+                        else {}
+                    ),
                     **(
                         {
                             "open_swe_invocation_id": invocation_id,
