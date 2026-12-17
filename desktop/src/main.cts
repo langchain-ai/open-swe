@@ -1687,7 +1687,7 @@ async function completeExternalLogin(
       if (
         url &&
         isAppUrl(url.href) &&
-        (url.pathname.replace(/\/$/, "") === "/login" ||
+        (AppTabs.isLoginPage(url.pathname) ||
           (view === tab &&
             url.href === initiator?.url &&
             /^\/(agents|my-settings)\/connections\/?$/.test(

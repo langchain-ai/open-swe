@@ -362,6 +362,11 @@ class AppTabs {
     return pathname.replace(/^\/o\/[^/]+\/robin(?=\/)/, "");
   }
 
+  /** Whether `pathname` is the sign-in page, at the root or inside a workspace. */
+  static isLoginPage(pathname: string): boolean {
+    return AppTabs.appPath(pathname).replace(/\/$/, "") === "/login";
+  }
+
   static threadId(pathname: string): string | undefined {
     const id = /^\/agents\/([a-z0-9_-]+)\/?$/i.exec(
       AppTabs.appPath(pathname),

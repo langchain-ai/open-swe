@@ -472,3 +472,11 @@ test("the strip lists tabs, takes clicks, and keeps only safe theme values", () 
   assert.deepEqual(tabs.tabs, [b]);
   assert.equal(navigate("https://example.com/"), true);
 });
+
+test("the sign-in page is recognized at the root and inside a workspace", () => {
+  assert.equal(AppTabs.isLoginPage("/login"), true);
+  assert.equal(AppTabs.isLoginPage("/login/"), true);
+  assert.equal(AppTabs.isLoginPage("/o/ws-1/robin/login"), true);
+  assert.equal(AppTabs.isLoginPage("/o/ws-1/robin/agents"), false);
+  assert.equal(AppTabs.isLoginPage("/agents/login"), false);
+});
