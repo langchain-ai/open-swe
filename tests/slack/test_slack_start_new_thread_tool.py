@@ -12,8 +12,11 @@ from openswe.credential_scope import pr_author_login, private_credential_login
 from openswe.dashboard.settings import Settings
 from openswe.dispatch import prepare_durable_run
 from openswe.run_auth import PRRequesterRequired, RunAuth
+from openswe.run_config import RunConfig
 from openswe.slack import solo_threads, staged_files
 from openswe.slack.channels import SlackChannel
+from openswe.slack.tools.read_channel_messages import ChannelNotReadable, readable_channel
+from openswe.tools.access import resolve_access
 from openswe.users.models import User, UserIdentity
 from tests.conftest import serve_threads_from
 from tests.slack.test_slack_solo_threads import _Harness
@@ -289,6 +292,38 @@ def _breakout_without_files(
     run = AsyncMock(side_effect=dispatch)
     monkeypatch.setattr(slack_breakout_tool, "dispatch_agent_run", run)
     return order, run, captured
+
+
+async def test_public_breakout_keeps_slack_history_access_on_reply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, dispatch, captured = _breakout_without_files(monkeypatch)
+    parent = _config()
+    parent["configurable"]["slack_thread"]["team_id"] = "T1"
+    monkeypatch.setattr("openswe.run_config.get_config", lambda: parent)
+    monkeypatch.setattr(
+        "openswe.tools.access.fetch_slack_thread_messages", AsyncMock(return_value=[])
+    )
+    result = await slack_breakout_tool.slack_breakout_thread(
+        "Title", "Instructions", destination="C1"
+    )
+    assert result["success"] is True
+    serve_threads_from(monkeypatch, AsyncMock(return_value=captured["thread_update"]))
+    opening = RunConfig.parse({**dispatch.call_args.args[2], "thread_id": result["thread_id"]})
+    await readable_channel("C2", await resolve_access(opening))
+
+    reply = RunConfig.parse(
+        {
+            "source": "slack",
+            "thread_id": result["thread_id"],
+            "slack_thread": {"team_id": "T1", "channel_id": "C1", "thread_ts": result["thread_ts"]},
+        }
+    )
+    await readable_channel("C2", await resolve_access(reply))
+    assert reply.slack_thread is not None
+    reply.slack_thread.team_id = "T2"
+    with pytest.raises(ChannelNotReadable):
+        await readable_channel("C2", await resolve_access(reply))
 
 
 @pytest.mark.parametrize("held_by_mda", [True, False])

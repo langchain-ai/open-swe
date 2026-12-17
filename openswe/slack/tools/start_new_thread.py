@@ -156,22 +156,6 @@ async def _run_prompt(
     )
 
 
-def _new_slack_thread_context(
-    original: dict[str, Any],
-    *,
-    channel_id: str,
-    thread_ts: str,
-) -> dict[str, Any]:
-    return {
-        "channel_id": channel_id,
-        "thread_ts": thread_ts,
-        "triggering_user_id": original.get("triggering_user_id", ""),
-        "triggering_user_name": original.get("triggering_user_name", ""),
-        "triggering_user_email": original.get("triggering_user_email", ""),
-        "triggering_event_ts": thread_ts,
-    }
-
-
 def _stranded_breakout(message_ts: str) -> dict[str, object]:
     return {
         "success": False,
@@ -448,11 +432,15 @@ async def slack_breakout_thread(
             user_id=requester,
             explicit_mention=True,
         )
-    new_slack_thread = _new_slack_thread_context(
-        requester_context.dump(),
+    new_slack_thread = SlackThreadRef(
+        team_id=cfg.slack_thread.team_id,
         channel_id=clean_channel_id,
         thread_ts=message_ts,
-    )
+        triggering_user_id=requester,
+        triggering_user_name=requester_context.triggering_user_name,
+        triggering_user_email=requester_context.triggering_user_email,
+        triggering_event_ts=message_ts,
+    ).dump()
     breakout_from = {
         "channel_id": source_channel,
         "thread_ts": current_thread_ts or "",
@@ -541,7 +529,7 @@ async def slack_breakout_thread(
             message_ts,
             run_id,
             message_ts=message_ts,
-            triggering_user_id=new_slack_thread.get("triggering_user_id") or None,
+            triggering_user_id=requester or None,
         )
     slack_url = await get_slack_permalink(clean_channel_id, message_ts)
     result: dict[str, Any] = {
