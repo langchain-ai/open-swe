@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from openswe.github import pull_requests
+from openswe.source_context import SourceContext
 from openswe.threads.index import IndexedThread
 from openswe.threads.store import THREADS
 from openswe.webhooks import common as webhook_common
@@ -304,7 +305,7 @@ def _follow_up_client(metadata: dict[str, Any]) -> MagicMock:
     return fake_client
 
 
-async def _slack_follow_up(fake_client: MagicMock) -> dict[str, Any]:
+async def _slack_follow_up(fake_client: MagicMock, **kwargs: Any) -> dict[str, Any]:
     raw = await fake_client.threads.get("t1")
     now = datetime.now(UTC)
     snapshot = IndexedThread(
@@ -322,7 +323,7 @@ async def _slack_follow_up(fake_client: MagicMock) -> dict[str, Any]:
         patch("openswe.webhooks.common.agent_thread_pr_state_lock", _unlocked),
     ):
         await webhook_common.upsert_agent_thread_metadata(
-            "t1", source="slack", github_login="octo", title="Thread"
+            "t1", **{"source": "slack", "github_login": "octo", "title": "Thread", **kwargs}
         )
     update.assert_awaited_once()
     [(thread_id, metadata)] = [update.await_args.args]
@@ -344,6 +345,25 @@ async def test_upsert_agent_thread_metadata_keeps_manual_resolution() -> None:
     )
 
     assert "resolved" not in metadata
+
+
+@pytest.mark.asyncio
+async def test_pr_follow_up_keeps_a_mounted_thread_interactive() -> None:
+    metadata = await _slack_follow_up(
+        _follow_up_client(
+            {
+                "source": "dashboard",
+                "origin": "dashboard",
+                "thread_category": "interactive",
+                "created_at_ms": 1,
+                "user_mount_scope": "tenant:owner",
+            }
+        ),
+        source="github",
+        source_context=SourceContext(pr_number=7),
+    )
+
+    assert not {"source", "origin", "thread_category"} & metadata.keys()
 
 
 _MERGE_SHA = "d" * 40

@@ -587,7 +587,7 @@ async def upsert_agent_thread_metadata(
             != (expected_slack.team_id, expected_slack.channel_id, expected_slack.thread_ts)
         ):
             return False
-    if existing_meta.get("source") == "incidents_agent":
+    if existing_meta.get("source") == "incidents_agent" or "user_mount_scope" in existing_meta:
         for key in ("source", "origin", "thread_category", "trigger_kind"):
             metadata.pop(key, None)
     # A thread a bot started stays one, whoever speaks in its Slack thread later.
