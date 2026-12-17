@@ -958,6 +958,18 @@ async def control_login(request: Request) -> JSONResponse:
     return resp
 
 
+@app.post("/control/desktop-login")
+async def control_desktop_login(request: Request) -> JSONResponse:
+    """Sign a test user in as the desktop app does: LangSmith tokens from its public
+    application, which it sends as a bearer, and no Robin session cookie."""
+    form = await request.json()
+    login = str(form.get("login", "dev-user"))
+    email = str(form.get("email", "dev@example.com"))
+    user = await _signed_in(login, email)
+    grant = oauth_providers.grant(user.email or email)
+    return JSONResponse({"login": login, "email": email, **grant})
+
+
 @app.post("/control/langsmith")
 async def control_langsmith(request: Request) -> JSONResponse:
     """Authenticate LangSmith credentials against another LangSmith, such as the one
@@ -1147,6 +1159,7 @@ oauth_providers.install(app)
 os.environ["LANGSMITH_CONNECTION_URL"] = oauth_providers.issuer
 os.environ["LANGSMITH_OAUTH_CLIENT_ID"] = "e2e-langsmith"
 os.environ["LANGSMITH_OAUTH_CLIENT_SECRET"] = "e2e-langsmith-secret"
+os.environ["LANGSMITH_DESKTOP_OAUTH_CLIENT_ID"] = OAuthProviders.DESKTOP_CLIENT_ID
 os.environ["LANGSMITH_ENDPOINT"] = oauth_providers.issuer
 os.environ["LANGSMITH_API_KEY"] = "e2e-deployment-key"
 os.environ["TOKEN_ENCRYPTION_KEY"] = Fernet.generate_key().decode()
