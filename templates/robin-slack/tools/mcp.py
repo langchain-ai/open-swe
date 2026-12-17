@@ -1,8 +1,8 @@
-"""The tools each person can use in LangSmith: their own tool kit, built for them on every call."""
+"""The tools each run can use in LangSmith: Robin's tool kit, used as the person who asked."""
 
 import os
 
-from managed_deepagents import define_mcp
+from managed_deepagents import HttpMcpServerConfig, SseMcpServerConfig, define_mcp
 
 
 def platform_api_base(endpoint: str) -> str:
@@ -13,16 +13,29 @@ def platform_api_base(endpoint: str) -> str:
     return base
 
 
-_LANGSMITH_API = platform_api_base(
-    os.environ.get("LANGSMITH_ENDPOINT", "https://api.smith.langchain.com")
-)
+def tool_kit_url(endpoint: str, kit_id: str) -> str:
+    """The MCP URL of the tool kit ``kit_id``."""
+    return f"{platform_api_base(endpoint)}/v1/managed-tools/kits/{kit_id}/mcp"
 
-mcp = define_mcp(
-    servers={
+
+def tool_kit_servers(
+    endpoint: str, kit_id: str
+) -> dict[str, HttpMcpServerConfig | SseMcpServerConfig]:
+    """The tool kit ``kit_id`` names, as an MCP server; none when it is empty."""
+    if not kit_id:
+        return {}
+    return {
         "langsmith": {
             "transport": "http",
-            "url": f"{_LANGSMITH_API}/v1/managed-tools/kits/me/mcp",
+            "url": tool_kit_url(endpoint, kit_id),
             "auth": "langsmith",
         },
-    },
+    }
+
+
+mcp = define_mcp(
+    servers=tool_kit_servers(
+        os.environ.get("LANGSMITH_ENDPOINT", "https://api.smith.langchain.com"),
+        os.environ.get("TOOL_KIT_ID", ""),
+    ),
 )

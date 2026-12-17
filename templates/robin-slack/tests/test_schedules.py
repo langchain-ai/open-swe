@@ -27,9 +27,9 @@ AGENT = SimpleNamespace(kind="agent", id="robin")
             PERSON,
             {"cron": "0 9 * * 1", "tz": "America/Los_Angeles"},
             {"type": "user"},
-            {"cron": "0 9 * * 1", "timezone": "America/Los_Angeles", "new_thread": True},
+            {"cron": "0 9 * * 1", "timezone": "America/Los_Angeles", "new_thread": False},
             "Scheduled s1.",
-            id="person repeats a task as new messages",
+            id="person repeats a task in this thread",
         ),
         pytest.param(
             AGENT,

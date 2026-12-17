@@ -38,7 +38,7 @@ async def schedule(
 
     task: what to do when it runs, written to stand on its own.
     in_minutes: run once, this many minutes from now, in this thread.
-    cron: run on repeat (5-field cron, at most hourly); each run starts a new message.
+    cron: run on repeat (5-field cron, at most hourly); each run posts in this thread.
     tz: the person's IANA timezone for cron, such as America/Los_Angeles.
     """
     if (in_minutes is None) == (cron is None):
@@ -52,7 +52,7 @@ async def schedule(
         )
     else:
         item = await runtime.schedules.create(
-            owner=_owner(runtime), cron=cron, timezone=tz, new_thread=True, prompt=task
+            owner=_owner(runtime), cron=cron, timezone=tz, new_thread=False, prompt=task
         )
     return f"Scheduled {item['id']}."
 

@@ -25,7 +25,6 @@ from runtime_api.catalog import RunModels
 from runtime_api.model_errors import set_model_failure_replies
 from standalone.backend import StandaloneBackend
 from standalone.model_failure_replies import MODEL_FAILURE_REPLIES
-from standalone.sandbox import with_github
 from tools.schedules import cancel_schedule, list_schedules, schedule
 
 configure_trace_policy(MIDDLEWARE_TRACE_POLICY)
@@ -39,7 +38,6 @@ set_model_failure_replies(MODEL_FAILURE_REPLIES)
 _PARTS: Final = build_parts(
     "agent", Path(__file__).resolve().parent, browse=False, hub_skills=False
 )
-_SANDBOX: Final = with_github(_PARTS.sandbox)
 
 
 def _models(_runtime: ManagedServerRuntime) -> RunModels:
@@ -59,7 +57,7 @@ def agent(models: RunModels) -> DeepAgentDefinition:
         context_schema=RunContext,
         routes=_PARTS.routes,
         # The Slack thread's sandbox, which MDA creates and keeps for the thread.
-        sandbox=_SANDBOX,
+        sandbox=_PARTS.sandbox,
         subagents=_PARTS.sync_subagents(subagent_model),
         middleware=_PARTS.middleware,
         tools=[schedule, list_schedules, cancel_schedule],
