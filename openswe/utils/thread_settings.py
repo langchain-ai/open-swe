@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from typing import Any, Literal, TypedDict
 
 from pydantic import TypeAdapter, ValidationError
+from runtime_api.model_catalog import NEON_MODEL_ID
 
 from openswe.dashboard.options import (
     SUPPORTED_MODEL_IDS,
@@ -73,8 +74,11 @@ def normalize_thread_settings(settings: Mapping[str, Any]) -> tuple[ThreadSettin
         value = _THREAD_SETTINGS_ADAPTER.validate_python(settings, strict=True)
     except ValidationError:
         return {}, bool(settings)
+    implicit_neon = not (
+        value.get("explicit_model") or value.get("requested_model") == NEON_MODEL_ID
+    )
     if (model_id := value.get("model_id")) is not None:
-        if model_id not in SUPPORTED_MODEL_IDS:
+        if model_id not in SUPPORTED_MODEL_IDS or (implicit_neon and model_id == NEON_MODEL_ID):
             value.pop("model_id", None)
             value.pop("effort", None)
         elif (effort := value.get("effort")) is not None and not model_supports_effort(
@@ -82,7 +86,9 @@ def normalize_thread_settings(settings: Mapping[str, Any]) -> tuple[ThreadSettin
         ):
             value["effort"] = None
     if (subagent_model := value.get("subagent_model_id")) is not None:
-        if subagent_model not in SUPPORTED_MODEL_IDS:
+        if subagent_model not in SUPPORTED_MODEL_IDS or (
+            implicit_neon and subagent_model == NEON_MODEL_ID
+        ):
             value.pop("subagent_model_id", None)
             value.pop("subagent_effort", None)
         elif (
@@ -105,7 +111,7 @@ def normalize_thread_settings(settings: Mapping[str, Any]) -> tuple[ThreadSettin
                 ),
             }
             for route, entry in routing_models.items()
-            if entry["model_id"] in SUPPORTED_MODEL_IDS
+            if entry["model_id"] in SUPPORTED_MODEL_IDS and entry["model_id"] != NEON_MODEL_ID
         }
     return value, value != settings
 

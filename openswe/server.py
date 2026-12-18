@@ -55,7 +55,7 @@ from langchain_core.tools import tool as as_tool
 from langchain_quickjs._ptc import is_valid_ptc_tool_name, to_camel_case
 from langsmith.sandbox import SandboxRetryableConnectionError
 from pydantic import JsonValue, TypeAdapter
-from runtime_api.model_catalog import DISABLED_MODEL_IDS
+from runtime_api.model_catalog import DISABLED_MODEL_IDS, INACTIVE_DEFAULT_MODEL_IDS, NEON_MODEL_ID
 from runtime_api.models import DEFAULT_LLM_MAX_TOKENS, make_model, provider_model_kwargs
 
 from openswe.agent_api.tokens import AGENT_TURN_KEY, AgentTurnSettings
@@ -2507,11 +2507,12 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
         routes = indexed_settings.get("routing_models")
         preserve_selection = any(
             indexed_settings.get(key) in DISABLED_MODEL_IDS
+            or (indexed_settings.get(key) == NEON_MODEL_ID and key not in thread_settings)
             for key in ("model_id", "subagent_model_id", "requested_model")
         ) or (
             isinstance(routes, dict)
             and any(
-                isinstance(route, dict) and route.get("model_id") in DISABLED_MODEL_IDS
+                isinstance(route, dict) and route.get("model_id") in INACTIVE_DEFAULT_MODEL_IDS
                 for route in routes.values()
             )
         )

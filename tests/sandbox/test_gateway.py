@@ -1,5 +1,8 @@
 """Unit tests for LangSmith LLM Gateway routing (agent/utils/gateway.py + make_model)."""
 
+import os
+import subprocess
+import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
@@ -141,12 +144,66 @@ async def test_fireworks_sdk_uses_allowlisted_gateway_path() -> None:
     assert paths == ["/fireworks/v1/chat/completions"]
 
 
+@pytest.mark.parametrize("staging", [False, True])
+def test_neon_is_staging_only_and_manual(staging: bool) -> None:
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+
+from runtime_api.model_catalog import NEON_MODEL_ID, model_is_disabled
+from openswe.dashboard.options import available_requested_models, default_model_pair
+from openswe.dashboard.settings import normalize_settings_for_response
+from openswe.utils.thread_settings import normalize_thread_settings
+
+staging = sys.argv[1] == 'True'
+options = available_requested_models(fable_enabled=True)
+assert {m for m in options if m.startswith('google_genai:')} == ({NEON_MODEL_ID} if staging else set())
+assert model_is_disabled(NEON_MODEL_ID) != staging
+assert model_is_disabled('google_genai:gemini-4-carbon')
+assert model_is_disabled('google_genai:gemini-4-hydrogen')
+assert default_model_pair()[0] != NEON_MODEL_ID
+assert normalize_settings_for_response({'default_agent_routing_balanced_model': NEON_MODEL_ID})['default_agent_routing_balanced_model'] is None
+stored = {
+    'model_id': NEON_MODEL_ID, 'effort': 'high',
+    'routing_models': {'balanced': {'model_id': NEON_MODEL_ID, 'effort': 'high'}},
+}
+normalized, _ = normalize_thread_settings(stored)
+assert 'model_id' not in normalized
+assert normalized['routing_models'] == {}
+normalized, _ = normalize_thread_settings({**stored, 'explicit_model': True})
+assert ('model_id' in normalized) == staging
+if staging:
+    assert options[NEON_MODEL_ID]['can_be_default'] is False
+    assert normalized['effort'] == 'high'
+""",
+            str(staging),
+        ],
+        env={
+            **os.environ,
+            "LANGSMITH_GATEWAY_BASE_URL": (
+                "https://beta.gateway.smith.langchain.com"
+                if staging
+                else "https://gateway.smith.langchain.com"
+            ),
+            "LLM_MODEL_ID": model_catalog.NEON_MODEL_ID,
+        },
+        check=True,
+        timeout=30,
+    )
+
+
 @pytest.mark.parametrize("model_name", ["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"])
 @pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh"])
 async def test_gemini_sdk_uses_allowlisted_gateway_path(
     monkeypatch: pytest.MonkeyPatch, model_name: str, effort: str
 ) -> None:
-    monkeypatch.setattr(model, "DISABLED_MODEL_PREFIXES", ())
+    if model_name == "gemini-4-neon":
+        monkeypatch.setattr(model_catalog, "NEON_ENABLED", True)
+    else:
+        monkeypatch.setattr(model_catalog, "DISABLED_MODEL_PREFIXES", ())
     monkeypatch.setattr(model_catalog, "SUPPORTED_MODELS", model_catalog._ALL_MODELS)
     paths: list[str] = []
     services: list[str | None] = []
@@ -315,7 +372,7 @@ def test_make_model_refuses_unsupported_gateway_provider(monkeypatch: pytest.Mon
 async def test_gateway_bearer_sends_a_fresh_token_per_request(
     monkeypatch: pytest.MonkeyPatch, model_id: str, path_prefix: str
 ) -> None:
-    monkeypatch.setattr(model, "DISABLED_MODEL_PREFIXES", ())
+    monkeypatch.setattr(model_catalog, "DISABLED_MODEL_PREFIXES", ())
     seen: list[tuple[str, dict[str, str]]] = []
 
     async def handler(request: web.Request) -> web.Response:

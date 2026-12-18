@@ -45,7 +45,7 @@ from runtime_api.model_catalog import (
 from runtime_api.model_catalog import (
     DEFAULT_THREAD_TITLE_MODEL as DEFAULT_THREAD_TITLE_MODEL,
 )
-from runtime_api.model_catalog import DISABLED_MODEL_PREFIXES
+from runtime_api.model_catalog import DISABLED_MODEL_PREFIXES, model_is_disabled
 from runtime_api.model_catalog import (
     FABLE_MODEL_IDS as FABLE_MODEL_IDS,
 )
@@ -498,8 +498,8 @@ def build_chat_model(
     ``gateway`` authenticates a gateway-routed model's every request as whoever the run
     acts for; without it the deployment's LangSmith API key does.
     """
-    if model_id.startswith(DISABLED_MODEL_PREFIXES):
-        raise ValueError("Gemini models are temporarily disabled")
+    if model_is_disabled(model_id):
+        raise ValueError(f"{model_id!r} is temporarily disabled")
     init_model_id, model_kwargs = model_init_kwargs(model_id, kwargs, gateway=gateway)
     if not model_id.startswith("google_genai:"):
         return init_chat_model(model=init_model_id, **cast(dict[str, Any], model_kwargs))

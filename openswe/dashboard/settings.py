@@ -12,7 +12,11 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, field_validator, model_validator
-from runtime_api.model_catalog import DISABLED_MODEL_IDS, DISABLED_MODEL_PREFIXES
+from runtime_api.model_catalog import (
+    DISABLED_MODEL_PREFIXES,
+    INACTIVE_DEFAULT_MODEL_IDS,
+    NEON_MODEL_ID,
+)
 from runtime_api.models import (
     DEFAULT_REVIEW_SCOUT_MODEL,
     DEFAULT_ROUTING_BALANCED_MODEL,
@@ -343,7 +347,7 @@ def _validate_model_effort_pair(model: str | None, effort: str | None, role: str
         return
     if model is None:
         raise ValueError(f"{role} reasoning effort set without a model")
-    if model not in SUPPORTED_MODEL_IDS:
+    if model not in SUPPORTED_MODEL_IDS or model == NEON_MODEL_ID:
         raise ValueError(f"unsupported {role} model: {model}")
     if effort is None or not model_supports_effort(model, effort):
         raise ValueError(f"effort {effort!r} not supported by {role} model {model!r}")
@@ -382,7 +386,9 @@ def normalize_settings_for_response(settings: dict[str, Any]) -> dict[str, Any]:
     for model_field, effort_field, _ in _MODEL_PAIRS:
         model = value.get(model_field)
         effort = value.get(effort_field)
-        if isinstance(model, str):
+        if model in INACTIVE_DEFAULT_MODEL_IDS:
+            value[model_field], value[effort_field] = None, None
+        elif isinstance(model, str):
             value[model_field], value[effort_field] = normalize_model_choice(model, effort)
     return value
 
@@ -720,7 +726,7 @@ class Settings(Mapping[str, Any]):
                 if (
                     model not in changes
                     and effort not in changes
-                    and stored.get(model) in DISABLED_MODEL_IDS
+                    and stored.get(model) in INACTIVE_DEFAULT_MODEL_IDS
                 ):
                     persisted[model] = stored[model]
                     persisted[effort] = stored.get(effort)
@@ -729,7 +735,10 @@ class Settings(Mapping[str, Any]):
                 for provider, target in backups.items():
                     if provider == reset_provider:
                         continue
-                    if target in DISABLED_MODEL_IDS or f"{provider}:" in DISABLED_MODEL_PREFIXES:
+                    if (
+                        target in INACTIVE_DEFAULT_MODEL_IDS
+                        or f"{provider}:" in DISABLED_MODEL_PREFIXES
+                    ):
                         persisted["fallback_models"] = {
                             provider: target,
                             **(persisted.get("fallback_models") or {}),

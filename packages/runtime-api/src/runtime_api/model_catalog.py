@@ -4,6 +4,7 @@ Kept free of third-party imports so CI workflows and lightweight scripts can
 read the catalog and defaults directly without installing runtime dependencies.
 """
 
+import os
 from collections.abc import Mapping
 from typing import Final, NotRequired, TypedDict
 
@@ -18,6 +19,12 @@ class ModelOption(TypedDict):
     can_be_default: NotRequired[bool]
     hidden: NotRequired[bool]
 
+
+NEON_MODEL_ID: Final[str] = "google_genai:gemini-4-neon"
+NEON_ENABLED: Final[bool] = (
+    os.environ.get("LANGSMITH_GATEWAY_BASE_URL", "").strip().rstrip("/")
+    == "https://beta.gateway.smith.langchain.com"
+)
 
 _ALL_MODELS: list[ModelOption] = [
     {
@@ -103,12 +110,13 @@ _ALL_MODELS: list[ModelOption] = [
         "context_window": 1_048_576,
     },
     {
-        "id": "google_genai:gemini-4-neon",
+        "id": NEON_MODEL_ID,
         "label": "Gemini 4 Neon",
         "efforts": ["low", "medium", "high", "xhigh"],
         "default_effort": "high",
         "supports_images": True,
         "context_window": 1_048_576,
+        "can_be_default": False,
     },
     {
         "id": "google_genai:gemini-4-hydrogen",
@@ -137,10 +145,21 @@ _ALL_MODELS: list[ModelOption] = [
 ]
 
 DISABLED_MODEL_PREFIXES = ("google_genai:",)
-SUPPORTED_MODELS = [m for m in _ALL_MODELS if not m["id"].startswith(DISABLED_MODEL_PREFIXES)]
+
+
+def model_is_disabled(model_id: str) -> bool:
+    return model_id.startswith(DISABLED_MODEL_PREFIXES) and not (
+        NEON_ENABLED and model_id == NEON_MODEL_ID
+    )
+
+
+SUPPORTED_MODELS = [m for m in _ALL_MODELS if not model_is_disabled(m["id"])]
 
 SUPPORTED_MODEL_IDS: frozenset[str] = frozenset(m["id"] for m in SUPPORTED_MODELS)
 DISABLED_MODEL_IDS = tuple(m["id"] for m in _ALL_MODELS if m["id"] not in SUPPORTED_MODEL_IDS)
+INACTIVE_DEFAULT_MODEL_IDS = tuple(
+    m["id"] for m in _ALL_MODELS if m["id"].startswith(DISABLED_MODEL_PREFIXES)
+)
 # The providers of the supported models, in catalog order.
 MODEL_PROVIDERS: tuple[str, ...] = tuple(
     dict.fromkeys(m["id"].partition(":")[0] for m in SUPPORTED_MODELS)

@@ -37,23 +37,26 @@ async def test_a_save_reaches_cached_reads_at_once(registry_db) -> None:
     assert (await settings_cache.cached_settings()).org_review_guidelines == "Updated policy"
 
 
-async def test_unrelated_edit_preserves_disabled_defaults(
-    registry_db, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("model", ["google_genai:gemini-4-carbon", "google_genai:gemini-4-neon"])
+async def test_unrelated_edit_preserves_inactive_defaults(
+    registry_db, monkeypatch: pytest.MonkeyPatch, model: str
 ) -> None:
-    model = "google_genai:gemini-4-carbon"
     monkeypatch.setenv("LLM_MODEL_ID", model)
     monkeypatch.setenv("LLM_REASONING_EFFORT", "high")
     saved = {
         "default_agent_model": model,
         "default_agent_reasoning_effort": "high",
+        "default_agent_routing_balanced_model": model,
+        "default_agent_routing_balanced_reasoning_effort": "high",
         "fallback_models": {"openai": model},
     }
     await settings.INSTANCE_SETTINGS.put("", saved)
     await settings.Settings.patch({"org_guidelines": "Updated policy"})
-    assert (await settings_cache.cached_settings()).default_model("agent") == (
-        TestModels.DEFAULT,
-        TestModels.DEFAULT_EFFORT,
-    )
+    cached = await settings_cache.cached_settings()
+    expected = (TestModels.DEFAULT, TestModels.DEFAULT_EFFORT)
+    assert cached.default_model("agent") == expected
+    assert cached.agent_routing_models["balanced"] == expected
+    assert model not in cached.fallbacks.chosen.values()
     stored = await settings.INSTANCE_SETTINGS.get()
     assert stored and saved.items() <= stored.items()
 
