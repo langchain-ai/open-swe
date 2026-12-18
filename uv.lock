@@ -4,10 +4,10 @@ requires-python = ">=3.14"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_machine == 'x86_64' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin'",
     "python_full_version >= '3.15' and platform_machine == 'x86_64' and platform_python_implementation == 'PyPy' and sys_platform == 'darwin'",
-    "python_full_version >= '3.15' and ((platform_machine != 'x86_64' and platform_python_implementation != 'PyPy') or (platform_python_implementation != 'PyPy' and sys_platform != 'darwin'))",
-    "python_full_version >= '3.15' and ((platform_machine != 'x86_64' and platform_python_implementation == 'PyPy') or (platform_python_implementation == 'PyPy' and sys_platform != 'darwin'))",
+    "(python_full_version >= '3.15' and platform_machine != 'x86_64' and platform_python_implementation != 'PyPy') or (python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin')",
+    "(python_full_version >= '3.15' and platform_machine != 'x86_64' and platform_python_implementation == 'PyPy') or (python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'darwin')",
     "python_full_version < '3.15' and platform_machine == 'x86_64' and sys_platform == 'darwin'",
-    "python_full_version < '3.15' and (platform_machine != 'x86_64' or sys_platform != 'darwin')",
+    "(python_full_version < '3.15' and platform_machine != 'x86_64') or (python_full_version < '3.15' and sys_platform != 'darwin')",
 ]
 
 [manifest]
@@ -283,7 +283,7 @@ version = "0.22.9"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version < '3.15' and platform_machine == 'x86_64' and sys_platform == 'darwin'",
-    "python_full_version < '3.15' and (platform_machine != 'x86_64' or sys_platform != 'darwin')",
+    "(python_full_version < '3.15' and platform_machine != 'x86_64') or (python_full_version < '3.15' and sys_platform != 'darwin')",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/c7/94/1009e248bbfbab11397abca7193bea6626806be9a327d399810d523a07cb/beartype-0.22.9.tar.gz", hash = "sha256:8f82b54aa723a2848a56008d18875f91c1db02c32ef6a62319a002e3e25a975f", size = 1608866, upload-time = "2025-12-13T06:50:30.72Z" }
 wheels = [
@@ -297,8 +297,8 @@ source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.15' and platform_machine == 'x86_64' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin'",
     "python_full_version >= '3.15' and platform_machine == 'x86_64' and platform_python_implementation == 'PyPy' and sys_platform == 'darwin'",
-    "python_full_version >= '3.15' and ((platform_machine != 'x86_64' and platform_python_implementation != 'PyPy') or (platform_python_implementation != 'PyPy' and sys_platform != 'darwin'))",
-    "python_full_version >= '3.15' and ((platform_machine != 'x86_64' and platform_python_implementation == 'PyPy') or (platform_python_implementation == 'PyPy' and sys_platform != 'darwin'))",
+    "(python_full_version >= '3.15' and platform_machine != 'x86_64' and platform_python_implementation != 'PyPy') or (python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin')",
+    "(python_full_version >= '3.15' and platform_machine != 'x86_64' and platform_python_implementation == 'PyPy') or (python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'darwin')",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/2d/58/a4ac1ef919ce13a20c35ed3312b727e56a52029a1921e8f0e91cc52ef2cd/beartype-0.23.0rc2.tar.gz", hash = "sha256:d589e5c6cf1859e4cf355db52ddcd08e2eca98784d7d73dc5f4491f423f94ee5", size = 1974911, upload-time = "2026-09-26T03:23:22.586Z" }
 wheels = [
@@ -1541,7 +1541,7 @@ wheels = [
 
 [[package]]
 name = "langchain-core"
-version = "1.9.4"
+version = "1.9.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -1557,9 +1557,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "uuid-utils" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/5c/1c/97345c3caa7cc4218ec2d9399570222bd0acb63336b91b0c6ed99e883ff1/langchain_core-1.9.4.tar.gz", hash = "sha256:024eab72cff607554e5e4ac87d06459c92124c60a17c0f6626a43258f36c3a29", size = 1039725, upload-time = "2026-12-10T21:01:23.757Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d9/4b/bf36b942e66edc5431fca80d1530a57957fff819d6c3494fce8373d52493/langchain_core-1.9.5.tar.gz", hash = "sha256:85b500f1b685dcd2999b4a34e5764d46f2bcd51c8c1266e1157f61dc8169b7a2", size = 1040486, upload-time = "2026-12-14T21:09:32.574Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e1/c4/bfd725d6082c4b736d804933c0aae5fdd15fdf8bdbc347b228ddc4719180/langchain_core-1.9.4-py3-none-any.whl", hash = "sha256:15d69607b6f25561d4c2ff3655d7a83e236af228fefc45814f4301f930ab720b", size = 597262, upload-time = "2026-12-10T21:01:21.94Z" },
+    { url = "https://files.pythonhosted.org/packages/7b/8f/1041557ebf6acb3a9e11e802216e2a79479a951409165fa11eb0f46a2b36/langchain_core-1.9.5-py3-none-any.whl", hash = "sha256:4547d020187d68b430185647b6ab07ae9005a422e42e4d7198b50b9e4e33be3f", size = 597468, upload-time = "2026-12-14T21:09:31.089Z" },
 ]
 
 [[package]]
@@ -1622,7 +1622,7 @@ wheels = [
 
 [[package]]
 name = "langchain-quickjs"
-version = "0.4.2"
+version = "0.4.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "bsdiff4" },
@@ -1632,9 +1632,9 @@ dependencies = [
     { name = "langgraph" },
     { name = "quickjs-rs" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/50/1c/60b5e5abb6dca1c2249b79d6465d7a367f4ce4061ebc5563fe12988fdf1a/langchain_quickjs-0.4.2.tar.gz", hash = "sha256:3f540cbccccf9954c2c3c28d9cb6248ba7082bb9e3b7d8adf743ebb71e2f5f7a", size = 278021, upload-time = "2026-12-12T06:10:12.347Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/76/4c/0048f59f40a3f0718dc6b1d8699b24c3fc18add75eea4f5537bbec36e162/langchain_quickjs-0.4.3.tar.gz", hash = "sha256:470c7545673dfae7bc589dd31776b1564fe5aba0fdcda60c2389867f4564e12f", size = 279535, upload-time = "2026-12-17T23:44:00.083Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/09/5b/7758e9dbf9c3a52fbf67565b21388c72c4a0b0b7e339260c9dce10cb770b/langchain_quickjs-0.4.2-py3-none-any.whl", hash = "sha256:bdaa69728d42560d960a571fab75cf809867540e57a920f6685bb6f2401cc60a", size = 61981, upload-time = "2026-12-12T06:10:11.288Z" },
+    { url = "https://files.pythonhosted.org/packages/ea/c6/d39dfd23cd1d9128d0852344b76bf5bfa64d5071dfc6e1c41883bebe3166/langchain_quickjs-0.4.3-py3-none-any.whl", hash = "sha256:8b17fb4742edd6230f2ca372dc3105cd674947e46b8855bbbe48c6088921034b", size = 62907, upload-time = "2026-12-17T23:43:59.046Z" },
 ]
 
 [[package]]
@@ -2251,7 +2251,7 @@ requires-dist = [
     { name = "langchain-fireworks", specifier = ">=1.8.1" },
     { name = "langchain-google-genai", specifier = ">=4.6.0" },
     { name = "langchain-openai", specifier = ">=1.8.10,<2.0.0" },
-    { name = "langchain-quickjs", specifier = "==0.4.2" },
+    { name = "langchain-quickjs", specifier = "==0.4.3" },
     { name = "langchain-typesafe", specifier = "==0.1.0" },
     { name = "langgraph", specifier = ">=1.3.4" },
     { name = "langgraph-cli", extras = ["inmem"], marker = "extra == 'dev'", specifier = ">=0.5.2" },
