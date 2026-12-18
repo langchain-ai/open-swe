@@ -6,6 +6,9 @@ description: Author the HTML for a plan artifact, dashboard iframe, or Slack att
 # HTML artifacts
 
 `publish_artifact`, `output_iframe`, and `slack_attach_html` all publish a self-contained HTML artifact, and one contract covers all three.
+Pass any absolute sandbox `.html` path to `publish_artifact`.
+The returned `path` points to the editable file in `/workspace/plans/`.
+For revisions, reread that file to pick up dashboard edits, then edit and republish it instead of the original source.
 
 Write the page content directly.
 When you omit `<html>`, `<head>`, and `<body>`, the tool wraps your content in that skeleton with a minimal CSS reset.

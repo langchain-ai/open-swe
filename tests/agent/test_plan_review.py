@@ -1,7 +1,9 @@
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from deepagents.backends import FilesystemBackend
 from fastapi import HTTPException
 
 from openswe.database import postgres
@@ -15,12 +17,34 @@ async def _seed_plan(thread_id: str, value: dict[str, Any]) -> None:
         session.add(ThreadPlan(thread_id=thread_id, value=value))
 
 
-async def test_publish_artifact_rejects_html_outside_plans_dir() -> None:
-    from openswe.tools.publish_artifact import publish_artifact
+async def test_publish_artifact_mirrors_sandbox_html_without_replacing_a_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry_db: None
+) -> None:
+    import importlib
 
-    result = await publish_artifact("/workspace/plan.html")
-    assert result["success"] is False
-    assert "/workspace/plans" in result["error"]
+    from openswe.threads import plan_store
+
+    tool = importlib.import_module("openswe.tools.publish_artifact")
+
+    backend = FilesystemBackend(root_dir=str(tmp_path), virtual_mode=True)
+    source = "/workspace/.open-swe/artifacts/report.html"
+    await backend.awrite(source, "<p>Report</p>")
+    await backend.awrite("/workspace/plans/report.html", "Original plan")
+    monkeypatch.setattr(
+        "openswe.run_config.get_config", lambda: {"configurable": {"thread_id": "t"}}
+    )
+    monkeypatch.setattr(tool, "get_sandbox_backend", AsyncMock(return_value=backend))
+    monkeypatch.setattr(plan_store, "_merge_thread_metadata", AsyncMock())
+
+    result = await tool.publish_artifact(source)
+
+    assert result["success"] is True
+    saved = await plan_store.get_plan_content("t")
+    assert saved and saved["plan_file_path"] == result["path"]
+    mirror = tmp_path / result["path"].lstrip("/")
+    assert mirror.parent == tmp_path / "workspace/plans"
+    assert mirror.read_text() == "<p>Report</p>"
+    assert (mirror.parent / "report.html").read_text() == "Original plan"
 
 
 async def test_publish_artifact_wraps_a_fragment_with_a_title_from_the_filename(
