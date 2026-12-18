@@ -126,6 +126,20 @@ def test_only_connections_the_kit_lists_and_allows_answer():
     assert [c.slug for c in ThreadConnections.of("person", enabled, page)] == ["langsmith-google"]
 
 
+def test_modal_answers_its_api_with_its_own_header():
+    """Modal's OAuth connection, which its people-kit MCP server uses, answers Modal's gRPC
+    API with the raw access token in x-modal-access-token, never its MCP host."""
+    page = kit(kit_server("modal", "modal", upstream="https://mcp.modal.com/mcp"))
+
+    [modal] = ThreadConnections.of("person", {"modal": []}, page)
+
+    assert modal.hosts == ("api.modal.com",)
+    assert (modal.header, modal.env_var) == ("x-modal-access-token", "MODAL_ACCESS_TOKEN")
+    assert modal.header_value("access-token") == "access-token"
+    assert ThreadConnections.answering([modal], "api.modal.com") is modal
+    assert ThreadConnections.answering([modal], "mcp.modal.com") is None
+
+
 def test_mcp_upstream_hosts_are_dropped():
     """A connection never answers its own MCP servers' hosts, nor GitHub's; one whose server
     LMT lists without an upstream URL answers nothing, since those hosts are unknown."""

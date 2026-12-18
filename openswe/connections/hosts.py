@@ -115,6 +115,16 @@ class BuiltinHosts:
             hosts=(HostPattern("api.linear.app"),), env_var="LINEAR_API_KEY"
         ),
         "langsmith-linkedin": Builtin(hosts=(HostPattern("api.linkedin.com"),)),
+        # Modal's OAuth connection (us-prod robin_managed_tools.tf), which its MCP server
+        # in the people kit uses too. The modal CLI and SDK send an access token as-is in
+        # x-modal-access-token over gRPC; MODAL_ACCESS_TOKEN makes them send the
+        # placeholder the callback replaces.
+        "modal": Builtin(
+            hosts=(HostPattern("api.modal.com"),),
+            header="x-modal-access-token",
+            scheme="",
+            env_var="MODAL_ACCESS_TOKEN",
+        ),
     }
 
     @classmethod

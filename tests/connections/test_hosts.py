@@ -80,6 +80,14 @@ def test_builtin_hosts() -> None:
     salesforce = BuiltinHosts.of("langsmith-salesforce")
     assert salesforce is not None
     assert salesforce.hosts == ("*.my.salesforce.com",)
+    modal = BuiltinHosts.of("modal")
+    assert modal is not None
+    assert modal.hosts == ("api.modal.com",)
+    assert (modal.header, modal.scheme, modal.env_var) == (
+        "x-modal-access-token",
+        "",
+        "MODAL_ACCESS_TOKEN",
+    )
     assert BuiltinHosts.of("langsmith-slack") is None
     assert BuiltinHosts.of("langsmith-github") is None
 
