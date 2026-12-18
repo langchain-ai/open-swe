@@ -31,7 +31,7 @@ async def test_team_replay_uses_live_prompt_and_pinned_comparison(monkeypatch):
     )
     repo = Mock(compare=AsyncMock(return_value=SimpleNamespace(files=[patch])))
     github = Mock()
-    github.repo.side_effect = ["definition-repo", repo]
+    github.repo.side_effect = ["definition-repo", repo, repo]
     read = AsyncMock(return_value=TeamAgentRegistry(sha, (agent,)))
     monkeypatch.setattr(TeamAgentRegistry, "_read", read)
     replay = await team_replay.TeamReplay.load(github, "security", "org/definitions", sha, 1)
@@ -47,6 +47,8 @@ async def test_team_replay_uses_live_prompt_and_pinned_comparison(monkeypatch):
         assert "Keep Security instructions simple." in body["system"]
         assert "tools" not in body and "expected only" not in str(body)
         assert json.loads(body["messages"][0]["content"])[0]["patch"] == "+new"
+        if reject:
+            return httpx2.Response(429, text="private gateway response")
         return httpx2.Response(
             200,
             json={
@@ -57,18 +59,26 @@ async def test_team_replay_uses_live_prompt_and_pinned_comparison(monkeypatch):
         )
 
     inputs = {"repo": "org/benchmark", "base_sha": base, "head_sha": head, "pr_url": "good"}
+    reject = False
     async with httpx2.AsyncClient(
         base_url="https://gateway.test", transport=httpx2.MockTransport(gateway)
     ) as client:
         await replay._trial(client, inputs)
         await replay._trial(client, {**inputs, "pr_url": "bad", "base_sha": "main"})
+        reject = True
+        await replay._trial(client, {**inputs, "pr_url": "limited"})
     github.repo.assert_called_with("org", "benchmark")
-    repo.compare.assert_awaited_once_with(base, head)
+    repo.compare.assert_awaited_with(base, head)
     normalize.assert_awaited_once_with("No findings.")
     assert (await replay.replay(inputs))["comments"] == []
     assert replay.metadata["definition_sha"] == sha
-    with pytest.raises(RuntimeError, match="Team replay failed"):
+    with pytest.raises(RuntimeError, match="stage=github_comparison"):
         await replay.replay({"pr_url": "bad"})
+    with pytest.raises(RuntimeError) as failed:
+        await replay.replay({"pr_url": "limited"})
+    assert str(failed.value) == (
+        "Team replay failed (stage=reviewer_dispatch error_type=HTTPStatusError http_status=429)"
+    )
 
 
 @pytest.mark.parametrize("status", ["no_findings", "unparseable", "findings"])

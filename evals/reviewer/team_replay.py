@@ -16,8 +16,9 @@ from runtime_api.models import (
     gateway_base_url,
     make_model,
 )
-from runtime_api.team_review import dispatch_team_review
+from runtime_api.team_review import TeamReviewAssignment, dispatch_team_review
 
+from evals.reviewer.diagnostics import Failure, Stage
 from evals.reviewer.judge import JUDGE_MODEL
 from openswe.github.http import GitHubClient
 from openswe.review.team_agents import TeamAgent, TeamAgentRegistry
@@ -81,7 +82,7 @@ class TeamReplay:
         self.sha = sha
         self.slots = asyncio.Semaphore(concurrency)
         self.outputs: dict[str, dict[str, Any]] = {}
-        self.errors: dict[str, str] = {}
+        self.errors: dict[str, Failure] = {}
 
     @classmethod
     async def load(
@@ -137,17 +138,25 @@ class TeamReplay:
     async def _trial(self, client: httpx2.AsyncClient, inputs: Mapping[str, Any]) -> None:
         url = inputs["pr_url"]
         async with self.slots:
+            stage = Stage.COMPARISON
             try:
-                self.outputs[url] = await self._review(client, inputs)
+                assignment = await self._assignment(inputs)
+                stage = Stage.REVIEW
+                async with asyncio.timeout(120):
+                    result = await dispatch_team_review(client, assignment, require_complete=True)
+                stage = Stage.NORMALIZE
+                async with asyncio.timeout(120):
+                    comments = await _normalize(result["findings"])
+                self.outputs[url] = {
+                    "pr_url": url,
+                    "returned_model": result["returned_model"],
+                    "comments": comments,
+                    "publish_completed": True,
+                }
             except Exception as exc:
-                status = getattr(getattr(exc, "response", None), "status_code", None)
-                self.errors[url] = (
-                    f"Team replay failed ({type(exc).__name__}, HTTP status {status})"
-                )
+                self.errors[url] = Failure.capture(stage, exc)
 
-    async def _review(
-        self, client: httpx2.AsyncClient, inputs: Mapping[str, Any]
-    ) -> dict[str, Any]:
+    async def _assignment(self, inputs: Mapping[str, Any]) -> TeamReviewAssignment:
         repo, base, head = (inputs.get(key) for key in ("repo", "base_sha", "head_sha"))
         if not isinstance(repo, str) or not _REPO.fullmatch(repo):
             raise ValueError("Expected a benchmark repository in owner/repo format")
@@ -165,19 +174,10 @@ class TeamReplay:
             raise ValueError(
                 "Benchmark comparison has no eligible patches or exceeds replay limits"
             )
-        async with asyncio.timeout(120):
-            result = await dispatch_team_review(client, assignment, require_complete=True)
-        async with asyncio.timeout(120):
-            comments = await _normalize(result["findings"])
-        return {
-            "pr_url": inputs["pr_url"],
-            "returned_model": result["returned_model"],
-            "comments": comments,
-            "publish_completed": True,
-        }
+        return assignment
 
     async def replay(self, inputs: dict[str, Any]) -> dict[str, Any]:
         url = inputs["pr_url"]
         if url in self.errors:
-            raise RuntimeError(self.errors[url])
+            raise RuntimeError(f"Team replay failed ({self.errors[url].describe()})")
         return self.outputs[url]

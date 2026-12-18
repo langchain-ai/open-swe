@@ -9,6 +9,7 @@ import asyncio
 import logging
 import os
 import tomllib
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from contextlib import AsyncExitStack
 from pathlib import Path
@@ -22,6 +23,7 @@ from langgraph_sdk import get_client
 from langsmith import Client, aevaluate
 
 from evals.reviewer.costs import print_summary, record_experiment_costs
+from evals.reviewer.diagnostics import EvalDiagnostics, PartialBenchmarkError, Stage
 from evals.reviewer.judge import aggregate_pr, judge_match
 from evals.reviewer.target import get_langgraph_url
 
@@ -257,7 +259,8 @@ async def _record_costs(experiment: str, reviewer_project: str | None) -> None:
         )
 
 
-async def main() -> None:
+async def main(diagnostics: EvalDiagnostics | None = None) -> None:
+    diagnostics = diagnostics or EvalDiagnostics()
     logging.basicConfig(
         level=os.environ.get("REVIEWER_EVAL_LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -303,13 +306,17 @@ async def main() -> None:
         help="Skip deleting LangGraph threads after the experiment finishes.",
     )
     args = ap.parse_args()
+    diagnostics.stage = Stage.DATASET_CONFIG
     try:
         dataset_source = (
             await DatasetSource.load(args.dataset_config) if args.dataset_config else None
         )
         dataset_client = await dataset_source.client() if dataset_source else None
     except (OSError, ValueError, yaml.YAMLError) as exc:
+        if diagnostics.path is not None:
+            raise
         ap.error(str(exc))
+    diagnostics.stage = Stage.SETUP
     if args.limit is not None and args.limit < 1:
         ap.error("--limit must be positive")
     if args.team_agent:
@@ -348,8 +355,7 @@ async def main() -> None:
         args.limit,
     )
 
-    from evals.reviewer.harbor_batch import HarborBatch
-
+    diagnostics.stage = Stage.EXAMPLES
     if dataset_source and dataset_client:
         data = list(
             dataset_client.list_examples(dataset_id=dataset_source.dataset_id, limit=args.limit)
@@ -361,6 +367,7 @@ async def main() -> None:
     team_metadata: dict[str, Any] = {}
     async with AsyncExitStack() as stack:
         if args.team_agent:
+            diagnostics.stage = Stage.DEFINITION
             from evals.reviewer.team_replay import TeamReplay
             from openswe.github.http import GitHubClient
 
@@ -373,10 +380,16 @@ async def main() -> None:
             team = await TeamReplay.load(
                 github, args.team_agent, args.definition_repo, args.definition_sha, max_concurrency
             )
+            diagnostics.stage = Stage.TEAM_REPLAY
             await team.run(data)
+            for failure, count in Counter(team.errors.values()).items():
+                diagnostics.write(f"{failure.describe()} trials={count}")
             batch = team
             team_metadata = team.metadata
         else:
+            diagnostics.stage = Stage.HARBOR
+            from evals.reviewer.harbor_batch import HarborBatch
+
             batch = HarborBatch(
                 args.harbor_jobs_dir or Path(mkdtemp(prefix="robin-reviewer-eval-")),
                 concurrency=max_concurrency,
@@ -391,6 +404,8 @@ async def main() -> None:
             not output["publish_completed"] for output in batch.outputs.values()
         ),
     }
+    diagnostics.write(f"selected_prs={len(data)} errored_prs={len(batch.errors)}")
+    diagnostics.stage = Stage.EXPERIMENT
     results = await aevaluate(
         batch.replay,
         data=data,
@@ -405,12 +420,14 @@ async def main() -> None:
     if dataset_source:
         logger.info("Skipping cost collection for an explicitly scoped dataset workspace")
     elif not args.team_agent:
+        diagnostics.stage = Stage.COSTS
         await _record_costs(results.experiment_name, reviewer_project)
     if batch.errors:
-        raise RuntimeError(
+        raise PartialBenchmarkError(
             f"{len(batch.errors)} reviewer trials errored; partial experiment: {results.experiment_name}"
         )
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    path = os.environ.pop("REVIEWER_EVAL_DIAGNOSTICS_FILE", None)
+    asyncio.run(EvalDiagnostics(Path(path) if path else None).run(main))

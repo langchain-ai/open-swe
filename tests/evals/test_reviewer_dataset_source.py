@@ -5,16 +5,19 @@ from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
 import pytest
+import requests
 
 from evals.reviewer import harbor_batch, run_eval, summary
+from evals.reviewer.diagnostics import EvalDiagnostics, PartialBenchmarkError
 
 WORKSPACE = "aedfe2e3-3811-49a1-974c-9ed2943e0260"
 DATASET = "bef81337-b67c-47db-a3f9-7f100602a4ce"
 
 
 class TestReviewerDatasetSource:
+    @pytest.mark.parametrize("errored", [False, True])
     async def test_routes_examples_and_experiment_to_same_client(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, errored: bool
     ) -> None:
         config = tmp_path / "config.yaml"
         config.write_text(
@@ -33,12 +36,20 @@ class TestReviewerDatasetSource:
         client.list_examples.return_value = iter([example])
         client_factory = Mock(return_value=client)
         monkeypatch.setattr(run_eval, "Client", client_factory)
-        batch = Mock(run=AsyncMock(), errors={}, outputs={})
+        errors = {"private-pr": "private-error"} if errored else {}
+        batch = Mock(run=AsyncMock(), errors=errors, outputs={})
         monkeypatch.setattr(harbor_batch, "HarborBatch", Mock(return_value=batch))
         evaluate = AsyncMock(return_value=SimpleNamespace(experiment_name="test"))
         monkeypatch.setattr(run_eval, "aevaluate", evaluate)
 
-        await run_eval.main()
+        diagnostics = tmp_path / "diagnostics.txt"
+        run = EvalDiagnostics(diagnostics)
+        if errored:
+            with pytest.raises(PartialBenchmarkError):
+                await run.run(run_eval.main)
+        else:
+            await run.run(run_eval.main)
+        assert diagnostics.read_text() == f"selected_prs=1 errored_prs={int(errored)}\n"
 
         client_factory.assert_called_once_with(
             api_url="https://api.smith.langchain.com",
@@ -49,6 +60,30 @@ class TestReviewerDatasetSource:
         batch.run.assert_awaited_once_with([example])
         assert evaluate.call_args.kwargs["client"] is client
         assert evaluate.call_args.kwargs["data"] == [example]
+
+    async def test_example_listing_failure_reports_status_but_not_error_text(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(sys, "argv", ["run_eval", "--limit", "1"])
+        client = Mock()
+        monkeypatch.setattr(run_eval, "Client", Mock(return_value=client))
+        response = requests.Response()
+        response.status_code = 403
+
+        def fail_listing(**kwargs: object) -> None:
+            try:
+                raise requests.HTTPError("private endpoint or response", response=response)
+            except requests.HTTPError as exc:
+                raise RuntimeError("private benchmark data\n::error::unsafe output") from exc
+
+        client.list_examples.side_effect = fail_listing
+        diagnostics = tmp_path / "diagnostics.txt"
+        with pytest.raises(RuntimeError, match="private benchmark data"):
+            await EvalDiagnostics(diagnostics).run(run_eval.main)
+        assert (
+            diagnostics.read_text()
+            == "stage=list_examples error_type=RuntimeError http_status=403\n"
+        )
 
     async def test_summary_routes_to_configured_dataset(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
