@@ -221,3 +221,61 @@ def test_the_dashboard_serves_files_as_the_backend_does() -> None:
     for extension, kind in kinds:
         if kind in linked:
             assert f".{extension}" in file_preview._INLINE_TYPES, extension
+
+
+def _save(client: TestClient, path: str, contents: str, revision: str):
+    client.cookies.set(oauth.COOKIE_NAME, client.app.state.session)
+    return client.put(
+        f"/dashboard/api/threads/{THREAD}/files",
+        json={"path": path, "contents": contents, "revision": revision},
+    )
+
+
+def test_a_save_replaces_only_the_revision_it_read(client: TestClient, workspace: Path) -> None:
+    client.cookies.set(oauth.COOKIE_NAME, client.app.state.session)
+    script = workspace / "deploy.sh"
+    script.write_text("echo one\r\n")
+    script.chmod(0o755)
+    opened = client.get(f"/dashboard/api/threads/{THREAD}/files", params={"path": "deploy.sh"})
+    revision = opened.json()["revision"]
+
+    saved = _save(client, "deploy.sh", "echo two\r\n", revision)
+    assert saved.status_code == 200, saved.text
+    assert script.read_bytes() == b"echo two\r\n"
+    assert script.stat().st_mode & 0o777 == 0o755
+    assert saved.json()["revision"] not in (None, revision)
+    assert not list(workspace.glob(".deploy.sh.*"))
+
+    script.write_text("echo agent\n")
+    assert _save(client, "deploy.sh", "echo mine\n", saved.json()["revision"]).status_code == 409
+    assert script.read_text() == "echo agent\n"
+
+
+def test_a_save_stays_inside_the_workspace_and_on_text(client: TestClient, workspace: Path) -> None:
+    (workspace / ".git").mkdir()
+    (workspace / ".git" / "config").write_text("[core]")
+    (workspace / "latin1.txt").write_bytes(b"caf\xe9")
+    client.cookies.set(oauth.COOKIE_NAME, client.app.state.session)
+
+    assert _save(client, "../outside.txt", "x", "r").status_code == 404
+    assert not (workspace.parent / "outside.txt").exists()
+    assert _save(client, ".git/config", "x", "r").status_code == 404
+    assert _save(client, "new.txt", "x", "r").status_code == 404
+    assert not (workspace / "new.txt").exists()
+    for path in ("latin1.txt", "clip.mp4"):
+        opened = client.get(f"/dashboard/api/threads/{THREAD}/files", params={"path": path})
+        assert opened.json()["revision"] is None, path
+    assert (workspace / "latin1.txt").read_bytes() == b"caf\xe9"
+
+
+def test_only_someone_who_may_prompt_the_thread_can_save(
+    client: TestClient, state: Access, workspace: Path
+) -> None:
+    client.cookies.set(oauth.COOKIE_NAME, client.app.state.session)
+    revision = client.get(
+        f"/dashboard/api/threads/{THREAD}/files", params={"path": "secret.js"}
+    ).json()["revision"]
+    state.denied.add("octocat")
+
+    assert _save(client, "secret.js", "x", revision).status_code == 404
+    assert (workspace / "secret.js").read_text() == "secret()"

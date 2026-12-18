@@ -1,18 +1,16 @@
 """Browsing a thread's sandbox workspace: list a directory, read a file, or index files."""
 
 import asyncio
-import base64
-import json
 import logging
 from typing import TYPE_CHECKING, Annotated, ClassVar, Literal, Self
 
 from fastapi import HTTPException
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 
-from openswe.sandboxes import scripts as sandbox_scripts
 from openswe.sandboxes.ranges import FileTooLargeError, RangeReadable
+from openswe.sandboxes.scripts import SandboxScript, SandboxScriptError
 from openswe.threads.access import _readable_thread_metadata
-from openswe.threads.diffs import _download_content, _response_output, connect_sandbox
+from openswe.threads.diffs import _download_content, connect_sandbox
 from openswe.threads.summary import _assert_thread_promptable, _metadata_repo
 
 if TYPE_CHECKING:
@@ -40,6 +38,7 @@ class WorkspaceFile(BaseModel):
     binary: bool
     truncated: bool
     size: int
+    revision: str | None = None
 
 
 WorkspacePath = Annotated[WorkspaceDirectory | WorkspaceFile, Field(discriminator="kind")]
@@ -65,7 +64,9 @@ _WORKSPACE_PATH_ADAPTER: TypeAdapter[WorkspaceDirectory | WorkspaceFile] = TypeA
     WorkspacePath
 )
 
-ScriptMode = Literal["path", "index", "stat"]
+_WORKSPACE_SCRIPT = SandboxScript(
+    "workspace_path.py", "/tmp/open-swe-scripts", reads_request_files=True
+)
 
 
 class ThreadWorkspace:
@@ -128,28 +129,25 @@ class ThreadWorkspace:
         return cls(thread_id, current, sandbox, root)
 
     async def run_script(
-        self, mode: ScriptMode, path: str, *, within: str | None = None
-    ) -> dict[str, object]:
-        payload = {
-            "root": self.root,
-            "mode": mode,
-            "path": path,
-            "within": within,
-        }
-        encoded = base64.b64encode(json.dumps(payload).encode()).decode()
-        script = sandbox_scripts.source("workspace_path.py").replace("__PAYLOAD__", encoded)
-        result = await self.sandbox.aexecute(
-            f"python3 - <<'PY'\n{script}PY", timeout=_WORKSPACE_PATH_TIMEOUT_SECONDS
-        )
-        output = _response_output(result).strip()
+        self, mode: Literal["path", "index", "stat", "write"], path: str, **request: JsonValue
+    ) -> dict[str, JsonValue]:
         try:
-            response = json.loads(output.splitlines()[-1])
-        except (IndexError, json.JSONDecodeError) as exc:
-            logger.warning("Invalid workspace path response", extra={"thread_id": self.thread_id})
-            raise HTTPException(502, "Could not read the workspace.") from exc
-        if "error" in response:
-            raise HTTPException(404, response["error"])
-        return response
+            return await _WORKSPACE_SCRIPT.run(
+                self.sandbox,
+                {"root": self.root, "mode": mode, "path": path, **request},
+                timeout=_WORKSPACE_PATH_TIMEOUT_SECONDS,
+            )
+        except SandboxScriptError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except RuntimeError as exc:
+            logger.warning("Workspace script failed", extra={"thread_id": self.thread_id})
+            raise HTTPException(502, "Could not reach the workspace.") from exc
+
+    async def write(self, path: str, contents: str, revision: str) -> WorkspaceFile:
+        response = await self.run_script("write", path, contents=contents, revision=revision)
+        if response.get("conflict"):
+            raise HTTPException(409, "The file changed since you opened it.")
+        return WorkspaceFile.model_validate(response)
 
     async def stat(self, path: str, *, within: str | None = None) -> WorkspaceFileStat:
         """The regular file at ``path``; with ``within``, only if it resolves inside that folder."""

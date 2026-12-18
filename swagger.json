@@ -3701,6 +3701,29 @@
         "title": "FileResponse",
         "type": "object"
       },
+      "FileWriteBody": {
+        "properties": {
+          "contents": {
+            "title": "Contents",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "contents",
+          "revision"
+        ],
+        "title": "FileWriteBody",
+        "type": "object"
+      },
       "FixIntent": {
         "properties": {
           "context": {
@@ -11678,6 +11701,17 @@
             "const": "file",
             "title": "Kind",
             "type": "string"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
           },
           "size": {
             "title": "Size",
@@ -27485,6 +27519,62 @@
           }
         ],
         "summary": "Api Get Thread Path",
+        "tags": [
+          "dashboard",
+          "threads"
+        ]
+      },
+      "put": {
+        "operationId": "api_write_thread_file_dashboard_api_threads__thread_id__files_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "title": "Thread Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FileWriteBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceFile"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "DashboardSession": []
+          }
+        ],
+        "summary": "Api Write Thread File",
         "tags": [
           "dashboard",
           "threads"

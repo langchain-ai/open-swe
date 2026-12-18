@@ -45,6 +45,8 @@ from openswe.threads.file_preview import (
     PreviewLink,
 )
 from openswe.threads.files import (
+    ThreadWorkspace,
+    WorkspaceFile,
     WorkspaceFileIndex,
     WorkspacePath,
     get_dashboard_thread_file_index,
@@ -527,6 +529,23 @@ async def api_get_thread_path(
     return await get_dashboard_thread_path(
         thread_id, session["sub"], path, email=session.get("email")
     )
+
+
+class FileWriteBody(BaseModel):
+    path: str
+    contents: str
+    revision: str
+
+
+@router.put("/threads/{thread_id}/files")
+@audit_endpoint
+async def api_write_thread_file(
+    thread_id: str,
+    body: FileWriteBody,
+    session: dict[str, Any] = SESSION_DEP,
+) -> WorkspaceFile:
+    workspace = await ThreadWorkspace.open(thread_id, session["sub"], session.get("email"))
+    return await workspace.write(body.path, body.contents, body.revision)
 
 
 class FilePreviewBody(BaseModel):
