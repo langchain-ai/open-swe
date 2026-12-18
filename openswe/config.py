@@ -591,11 +591,22 @@ ENV.var(
     "0 pings every checkout.",
     default="5",
 )
-ENV.var("ANALYTICS_POOL_SIZE", "PostgreSQL connection pool size per process.", default="20")
+ENV.var("ANALYTICS_POOL_SIZE", "PostgreSQL connection pool size per process.", default="5")
 ENV.var(
-    "ANALYTICS_POOL_OVERFLOW", "PostgreSQL connections allowed beyond the pool size.", default="20"
+    "ANALYTICS_POOL_OVERFLOW", "PostgreSQL connections allowed beyond the pool size.", default="35"
 )
 ENV.var("ANALYTICS_POOL_TIMEOUT_SECONDS", "PostgreSQL pool checkout timeout.", default="5")
+ENV.var(
+    "POSTGRES_POOL_RECYCLE_SECONDS",
+    "Recycle pooled PostgreSQL connections after this many seconds so backends release RSS; "
+    "-1 disables.",
+    default="600",
+)
+ENV.var(
+    "POSTGRES_STATEMENT_CACHE_SIZE",
+    "Prepared statements cached per asyncpg connection; 0 disables.",
+    default="25",
+)
 ENV.var("ANALYTICS_HEALTH_TIMEOUT_SECONDS", "Analytics readiness timeout.", default="3")
 ENV.var("ANALYTICS_OUTBOX_MAX_ATTEMPTS", "Delivery attempts before dead-lettering.", default="10")
 ENV.var("ANALYTICS_RAW_EVENT_MONTHS", "Online raw-event retention.", default="25")

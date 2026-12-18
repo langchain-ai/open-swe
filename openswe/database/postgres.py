@@ -76,12 +76,22 @@ def engine() -> AsyncEngine:
     global _ENGINE, _ENGINE_URI
     database_uri = uri()
     if _ENGINE is None or _ENGINE_URI != database_uri:
+        cache_size = ENV.POSTGRES_STATEMENT_CACHE_SIZE
+        url = make_url(database_uri)
+        if cache_size.optional() is not None or "prepared_statement_cache_size" not in url.query:
+            url = url.update_query_dict(
+                {"prepared_statement_cache_size": str(cache_size.get_int(25))}
+            )
         _ENGINE = create_async_engine(
-            database_uri,
-            pool_size=ENV.ANALYTICS_POOL_SIZE.get_int(20),
-            max_overflow=ENV.ANALYTICS_POOL_OVERFLOW.get_int(20),
+            url,
+            pool_size=ENV.ANALYTICS_POOL_SIZE.get_int(5),
+            max_overflow=ENV.ANALYTICS_POOL_OVERFLOW.get_int(35),
             pool_timeout=ENV.ANALYTICS_POOL_TIMEOUT_SECONDS.get_int(5),
-            connect_args={"server_settings": {"application_name": "open-swe"}},
+            pool_recycle=ENV.POSTGRES_POOL_RECYCLE_SECONDS.get_int(600),
+            connect_args={
+                "server_settings": {"application_name": "open-swe"},
+                "statement_cache_size": cache_size.get_int(25),
+            },
         )
         event.listen(_ENGINE.sync_engine, "connect", _set_search_path)
         event.listen(_ENGINE.sync_engine, "before_cursor_execute", _query_started)
