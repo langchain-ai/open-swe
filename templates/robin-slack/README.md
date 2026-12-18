@@ -14,6 +14,25 @@ Mention it in Slack, it works in a sandbox, and it answers in the thread.
 1. When it asks, create the Slack app and install it in your workspace.
 1. Invite Robin to a Slack channel and mention it.
 
+## Inputs
+
+The template reads these variables when it builds and when it runs.
+LangSmith's agent setup sets them at deploy; set them in `.env` when you deploy by hand.
+
+| Variable | What it sets | Without it |
+| --- | --- | --- |
+| `AGENT_NAME` | The Slack app's name, cut to Slack's 35 characters. Builds on LangSmith only: `langsmith mda deploy` names the app after the agent's ID. | `Robin MDA Template` |
+| `TOOL_KIT_ID` | The tool kit Robin uses. | No tools from LangSmith |
+| `LANGSMITH_GATEWAY_BASE_URL` | The model gateway. | The US prod gateway |
+
+`template.json` tells LangSmith's agent setup what to set:
+
+- `deploy_variables`: the variable that takes each value the setup knows (`agent_name`, `tool_kit_id`, `gateway_base_url`).
+- `tool_kit.servers`: the servers the setup puts in the tool kit it makes for `TOOL_KIT_ID`.
+- `build_variables`: the deployment variables this code reads while LangSmith builds it.
+  The build gives the code no other variable.
+  The Slack app's name is set at build, so `AGENT_NAME` is listed.
+
 ## Tools
 
 - **GitHub:** Robin clones public repositories and hands back code changes as a patch.
