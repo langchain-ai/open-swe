@@ -479,6 +479,7 @@ async def _publish_review_async(
     approval_errors = _state_errors(state, "review_approval_errors")
     config_errors = _state_errors(state, "review_config_errors")
     skills_unavailable = not apps_only and (state or {}).get("review_skills_unavailable") is True
+    gives_verdict = assessment is not None
     if apps_only:
         approval_errors = config_errors = []
         assessment = None
@@ -600,6 +601,10 @@ async def _publish_review_async(
             "skipped_empty_re_review": True,
         }
 
+    keeps_verdict = (
+        not gives_verdict and not open_unpublished and not approval_errors and not config_errors
+    )
+
     # With nothing new to surface, skip the "no issues found" summary if Open
     # SWE has already reviewed this PR — the user already saw the previous
     # result, and posting another summary on every push is noise. We can't rely
@@ -650,7 +655,11 @@ async def _publish_review_async(
             head_sha=head_sha,
             findings=await list_findings_async(thread_id),
         )
-        await ApprovalWithdrawal(owner=owner, repo=repo, number=pr_number).attempt(token=token)
+        await ApprovalWithdrawal(
+            owner=owner, repo=repo, number=pr_number, keep_head=keeps_verdict
+        ).attempt(token=token)
+        if not keeps_verdict:
+            await PullRequestApproval.record_auto_approval(owner, repo, pr_number, "")
         await _withdraw_open_swe_change_requests(
             owner=owner, repo=repo, pr_number=pr_number, token=token
         )
@@ -918,7 +927,7 @@ async def _publish_review_async(
             owner=owner,
             repo=repo,
             number=pr_number,
-            keep_head=approval_id is not None,
+            keep_head=approval_id is not None or keeps_verdict,
             expected_base_sha=base_sha if approval_id is not None or self_approved else None,
             review_id=review_id if isinstance(review_id, int) else None,
         ).attempt(token=token)
@@ -932,9 +941,10 @@ async def _publish_review_async(
             and not unresolvable_findings
             and isinstance(review_id, int)
         )
-        await PullRequestApproval.record_auto_approval(
-            owner, repo, pr_number, head_sha if kept else ""
-        )
+        if not keeps_verdict:
+            await PullRequestApproval.record_auto_approval(
+                owner, repo, pr_number, head_sha if kept else ""
+            )
         if not config_errors:
             await _withdraw_open_swe_change_requests(
                 owner=owner, repo=repo, pr_number=pr_number, token=token

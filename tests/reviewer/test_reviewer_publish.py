@@ -774,6 +774,9 @@ async def test_publish_review_does_not_surface_out_of_diff_finding() -> None:
     with (
         patch("openswe.tools.publish_review.get_thread_id_from_runtime", return_value="tid"),
         patch("openswe.tools.publish_review.list_findings_async", AsyncMock(return_value=findings)),
+        patch(
+            "openswe.tools.publish_review.PullRequestApproval.record_auto_approval", AsyncMock()
+        ) as recorded,
         patch("openswe.tools.publish_review.post_pull_request_review", post_review),
         patch(
             "openswe.tools.publish_review._open_swe_already_reviewed",
@@ -800,6 +803,7 @@ async def test_publish_review_does_not_surface_out_of_diff_finding() -> None:
             is_re_review=True,
         )
 
+    recorded.assert_awaited_once_with("o", "r", 7, "")
     post_review.assert_not_called()
     assert result["success"] is True
     assert result["review_id"] is None
@@ -1524,6 +1528,59 @@ async def test_publication_respects_the_base_policy_and_current_mode(
         elif conditional_enabled is not None:
             assert saved.decision == "would_approve_conditionally"
             assert saved.approval_condition
+
+
+@pytest.mark.parametrize("findings", [[], [_f(in_diff=False)]])
+async def test_publish_without_a_verdict_keeps_approval_only_without_new_findings(
+    findings: list[Finding],
+) -> None:
+    from openswe.tools.publish_review import _publish_review_async
+
+    withdrawals: list[ApprovalWithdrawal] = []
+
+    async def attempt(self: ApprovalWithdrawal, *, token: str | None = None) -> str | None:
+        withdrawals.append(self)
+        return "a" * 40
+
+    with (
+        patch("openswe.tools.publish_review.get_thread_id_from_runtime", return_value="tid"),
+        patch("openswe.tools.publish_review.list_findings_async", AsyncMock(return_value=findings)),
+        patch(
+            "openswe.tools.publish_review._open_swe_already_reviewed",
+            AsyncMock(return_value=False),
+        ),
+        patch(
+            "openswe.tools.publish_review.post_pull_request_review",
+            AsyncMock(return_value={"id": 78}),
+        ),
+        patch(
+            "openswe.tools.publish_review._resolve_review_trace_url", AsyncMock(return_value=None)
+        ),
+        patch(
+            "openswe.tools.publish_review._resolve_threads_for_resolved_findings",
+            AsyncMock(return_value=0),
+        ),
+        patch("openswe.tools.publish_review.PullRequest.link_review", AsyncMock()),
+        patch("openswe.tools.publish_review.set_reviewer_thread_metadata", AsyncMock()),
+        patch("openswe.tools.publish_review._record_reviewer_usage", AsyncMock()),
+        patch("openswe.tools.publish_review._maybe_post_slack_completion_reply", AsyncMock()),
+        patch("openswe.tools.publish_review.settle_review_check_run", AsyncMock()),
+        patch.object(ApprovalWithdrawal, "attempt", attempt),
+        patch(
+            "openswe.tools.publish_review.PullRequestApproval.record_auto_approval", AsyncMock()
+        ) as recorded,
+    ):
+        result = await _publish_review_async(
+            owner="o", repo="r", pr_number=7, head_sha="a" * 40, token="t", is_re_review=False
+        )
+
+    assert result["success"] is True
+    [withdrawal] = withdrawals
+    assert withdrawal.keep_head is (not findings)
+    if findings:
+        recorded.assert_awaited_once_with("o", "r", 7, "")
+    else:
+        recorded.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
