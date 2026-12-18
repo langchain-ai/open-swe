@@ -41,6 +41,7 @@ class ThreadSettings(TypedDict, total=False):
     subagent_model_id: str
     subagent_effort: str | None
     model_routing_enabled: bool
+    neon_routing_enabled: bool
     explicit_model: bool
     model_handoff_complete: bool
     requested_model: str | None
@@ -58,7 +59,9 @@ def thread_model_choice(metadata: Mapping[str, object]) -> tuple[str | None, str
     stored = metadata.get(THREAD_SETTINGS_KEY)
     settings = stored if isinstance(stored, Mapping) else {}
     implicit_neon = not (
-        settings.get("explicit_model") is True or settings.get("requested_model") == NEON_MODEL_ID
+        settings.get("neon_routing_enabled") is True
+        or settings.get("explicit_model") is True
+        or settings.get("requested_model") == NEON_MODEL_ID
     )
     saved = (settings.get("model_id"), settings.get("effort"))
     recorded = (metadata.get("model"), metadata.get("effort"))
@@ -82,7 +85,9 @@ def normalize_thread_settings(settings: Mapping[str, Any]) -> tuple[ThreadSettin
     except ValidationError:
         return {}, bool(settings)
     implicit_neon = not (
-        value.get("explicit_model") or value.get("requested_model") == NEON_MODEL_ID
+        value.get("neon_routing_enabled")
+        or value.get("explicit_model")
+        or value.get("requested_model") == NEON_MODEL_ID
     )
     if (model_id := value.get("model_id")) is not None:
         if model_id not in SUPPORTED_MODEL_IDS or (implicit_neon and model_id == NEON_MODEL_ID):
@@ -118,7 +123,8 @@ def normalize_thread_settings(settings: Mapping[str, Any]) -> tuple[ThreadSettin
                 ),
             }
             for route, entry in routing_models.items()
-            if entry["model_id"] in SUPPORTED_MODEL_IDS and entry["model_id"] != NEON_MODEL_ID
+            if entry["model_id"] in SUPPORTED_MODEL_IDS
+            and (entry["model_id"] != NEON_MODEL_ID or value.get("neon_routing_enabled"))
         }
     return value, value != settings
 

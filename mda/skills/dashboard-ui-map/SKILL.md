@@ -13,6 +13,7 @@ Admins control allowlisted Slack bots globally with the `slack_bot_trigger_mode`
 The bot allowlist always applies.
 In `true` mode, unmentioned bot thread replies are ignored and unmentioned starts are limited to one per bot per channel per minute.
 Admins can enable the thread composer model picker under **Model Routing** in **Defaults**, or use `manage_feature_flags` (`model_selection_enabled`); it is off by default.
+Admins can choose Gemini 4 Neon for Fast, Balanced or Performance in **Model Routing**, but not as a role default or backup.
 Shadow reviews (experimental) run a second reviewer on another model over a sample of pull requests without posting anything; an admin sets them under **Defaults** or uses `manage_review_shadow`.
 **Auto-review spend limit** caps how much Robin spends on automatic push-triggered re-reviews for a pull request before pausing automatic reviews and posting a notice with a link to resume (default `$10`; `0` disables the cap); an admin sets it under **Defaults** or with `patch_settings(resource="instance", ...)` (`review_auto_spend_limit_usd`).
 Sandboxes' GitHub API budget meters the GitHub API calls each thread's sandbox makes on Robin's App token: by default it only counts and logs them (observe); in enforce it caps each thread's calls an hour and pauses them when the shared quota runs low.

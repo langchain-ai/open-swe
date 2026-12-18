@@ -4,6 +4,7 @@ from collections.abc import Callable
 from unittest.mock import AsyncMock
 
 import pytest
+from runtime_api.model_catalog import NEON_MODEL_ID
 from sqlalchemy.exc import DBAPIError
 
 from openswe.agent_api.runs import run_config
@@ -36,8 +37,17 @@ def private_admin(grant_tool_access: Callable[..., None], monkeypatch: pytest.Mo
 async def test_all_global_fields_are_discoverable_and_roundtrip() -> None:
     result = await read_settings("instance", schema_only=True)
     assert set(result["schema"]["properties"]) == set(SettingsUpdate.model_fields)
+    dormant = {
+        "default_agent_routing_balanced_model": NEON_MODEL_ID,
+        "default_agent_routing_balanced_reasoning_effort": "medium",
+    }
     await INSTANCE_SETTINGS.put(
-        "", {"pr_summaries": False, "fallback_models": {"xai": "xai:retired", "anthropic": None}}
+        "",
+        {
+            "pr_summaries": False,
+            "fallback_models": {"xai": "xai:retired", "anthropic": None},
+            **dormant,
+        },
     )
     result = await read_settings("instance")
     assert result["values"]["fallback_models"] == {"anthropic": None}
@@ -52,6 +62,10 @@ async def test_all_global_fields_are_discoverable_and_roundtrip() -> None:
     assert stored["pr_summaries"] is False
     assert stored["fallback_models"] == {"anthropic": None}
     assert stored["review_browser_domains"] == ["example.com"]
+    assert stored.agent_routing_models["balanced"][0] != NEON_MODEL_ID
+    raw = await INSTANCE_SETTINGS.get()
+    assert raw is not None
+    assert {key: raw.get(key) for key in dormant} == dormant
     version = (await read_settings("instance"))["version"]
     await patch_settings("instance", {"org_guidelines": None}, version)
     assert (await get_instance_settings())["org_guidelines"] is None

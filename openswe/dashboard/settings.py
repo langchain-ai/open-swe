@@ -4,7 +4,7 @@ import asyncio
 import logging
 import math
 import re
-from collections.abc import Callable, Generator, Iterator, Mapping
+from collections.abc import Callable, Collection, Generator, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, get_args
@@ -16,6 +16,7 @@ from runtime_api.model_catalog import (
     DISABLED_MODEL_PREFIXES,
     INACTIVE_DEFAULT_MODEL_IDS,
     NEON_MODEL_ID,
+    SUPPORTED_MODELS,
 )
 from runtime_api.models import (
     DEFAULT_REVIEW_SCOUT_MODEL,
@@ -316,7 +317,10 @@ class SettingsUpdate(BaseModel):
     def _validate_model_pairs(self) -> SettingsUpdate:
         for model_field, effort_field, role in _MODEL_PAIRS:
             _validate_model_effort_pair(
-                getattr(self, model_field), getattr(self, effort_field), role
+                getattr(self, model_field),
+                getattr(self, effort_field),
+                role,
+                routing=model_field in _ROUTING_FIELDS,
             )
         return self
 
@@ -325,7 +329,9 @@ class SettingsUpdate(BaseModel):
         if fable_enabled:
             for model_field, _, _ in _MODEL_PAIRS:
                 model = getattr(self, model_field)
-                if model in NON_DEFAULT_MODEL_IDS:
+                if model in NON_DEFAULT_MODEL_IDS and not (
+                    model_field in _ROUTING_FIELDS and model in _ROUTABLE_IDS
+                ):
                     raise ValueError(f"{model!r} cannot be a default model")
         else:
             # Disabling Fable is the ZDR kill switch and must always succeed: rather
@@ -342,12 +348,14 @@ class SettingsUpdate(BaseModel):
                     setattr(self, effort_field, new_effort)
 
 
-def _validate_model_effort_pair(model: str | None, effort: str | None, role: str) -> None:
+def _validate_model_effort_pair(
+    model: str | None, effort: str | None, role: str, *, routing: bool
+) -> None:
     if model is None and effort is None:
         return
     if model is None:
         raise ValueError(f"{role} reasoning effort set without a model")
-    if model not in SUPPORTED_MODEL_IDS or model == NEON_MODEL_ID:
+    if model not in SUPPORTED_MODEL_IDS or (model == NEON_MODEL_ID and not routing):
         raise ValueError(f"unsupported {role} model: {model}")
     if effort is None or not model_supports_effort(model, effort):
         raise ValueError(f"effort {effort!r} not supported by {role} model {model!r}")
@@ -381,14 +389,20 @@ _MODEL_PAIRS: tuple[tuple[str, str, str], ...] = (
 )
 
 
+_ROUTING_FIELDS = frozenset(
+    field for field, _, _ in _MODEL_PAIRS if field.startswith("default_agent_routing_")
+)
+_ROUTABLE_IDS = frozenset(
+    m["id"] for m in SUPPORTED_MODELS if m.get("can_be_routed", m.get("can_be_default", True))
+)
+
+
 def normalize_settings_for_response(settings: dict[str, Any]) -> dict[str, Any]:
-    value = Settings.normalize_stored_backups(settings)
+    value = Settings.normalize_stored_models(settings)
     for model_field, effort_field, _ in _MODEL_PAIRS:
         model = value.get(model_field)
         effort = value.get(effort_field)
-        if model in INACTIVE_DEFAULT_MODEL_IDS:
-            value[model_field], value[effort_field] = None, None
-        elif isinstance(model, str):
+        if isinstance(model, str):
             value[model_field], value[effort_field] = normalize_model_choice(model, effort)
     return value
 
@@ -494,12 +508,6 @@ def _set_fields(record: Mapping[str, Any] | None) -> dict[str, Any]:
     return {k: v for k, v in normalized.items() if v is not None and k not in _STALE_FIELDS}
 
 
-def _finish(merged: dict[str, Any]) -> Settings:
-    for stale_field in _STALE_FIELDS:
-        merged.pop(stale_field, None)
-    return Settings(normalize_settings_for_response(merged))
-
-
 async def instance_record(*, session: AsyncSession | None = None) -> dict[str, Any]:
     """The instance record's set fields, without defaults."""
     return _set_fields(await INSTANCE_SETTINGS.get(session=session))
@@ -512,7 +520,7 @@ def fallback_settings() -> Settings:
 
 async def load_instance_settings() -> Settings:
     """:func:`get_instance_settings`, but raising when the store read fails."""
-    return _finish({**_default_settings(), **await instance_record()})
+    return Settings({**_default_settings(), **await instance_record()})
 
 
 async def get_instance_settings() -> Settings:
@@ -530,7 +538,11 @@ async def get_settings() -> Settings:
 
 
 def _record_values(update: SettingsUpdate) -> dict[str, Any]:
-    return {**update.model_dump(), "updated_at": now_iso()}
+    value = {**update.model_dump(), "updated_at": now_iso()}
+    opted_in = sorted(field for field in _ROUTING_FIELDS if value[field] == NEON_MODEL_ID)
+    if opted_in:
+        value["neon_routing_fields"] = opted_in
+    return value
 
 
 _AUDITED_INT_FIELDS = frozenset(
@@ -599,11 +611,16 @@ def _bind_settings_changes(changes: dict[str, SettingsChange] | None) -> None:
 
 
 async def upsert_instance_settings(
-    update: SettingsUpdate, *, expected_version: str | None = None
+    update: SettingsUpdate,
+    *,
+    expected_version: str | None = None,
+    preserve_unpatched_models: tuple[Mapping[str, object], Collection[str]] | None = None,
 ) -> dict[str, Any]:
     """Replace the instance record. Raises ``ValueError`` for a Fable model saved as a default."""
     update.apply_fable_policy(fable_enabled=bool(update.fable_enabled))
     value = _record_values(update)
+    if preserve_unpatched_models is not None:
+        value = Settings.preserve_inactive_pairs(value, *preserve_unpatched_models)
     changes = await _settings_changes(value)
     await INSTANCE_SETTINGS.put("", value, expected_version=expected_version)
     _bind_settings_changes(changes)
@@ -612,13 +629,15 @@ async def upsert_instance_settings(
     return value
 
 
-def _resolve_default_pair(model: object, effort: object) -> tuple[str, str]:
+def _resolve_default_pair(
+    model: object, effort: object, *, routing: bool = False
+) -> tuple[str, str]:
     """Supported pair if valid, else global default."""
     if (
         isinstance(model, str)
         and isinstance(effort, str)
         and model in SUPPORTED_MODEL_IDS
-        and model not in NON_DEFAULT_MODEL_IDS
+        and (model in _ROUTABLE_IDS if routing else model not in NON_DEFAULT_MODEL_IDS)
         and model_supports_effort(model, effort)
     ):
         return model, effort
@@ -655,7 +674,7 @@ class Settings(Mapping[str, Any]):
     @staticmethod
     async def load(*, session: AsyncSession) -> Settings:
         """Resolve global defaults using the caller's connection."""
-        return _finish({**_default_settings(), **await instance_record(session=session)})
+        return Settings({**_default_settings(), **await instance_record(session=session)})
 
     @staticmethod
     async def patch(changes: Mapping[str, object]) -> dict[str, object]:
@@ -688,8 +707,15 @@ class Settings(Mapping[str, Any]):
         )
 
     @staticmethod
-    def normalize_stored_backups(record: Mapping[str, object]) -> dict[str, object]:
+    def normalize_stored_models(record: Mapping[str, object]) -> dict[str, object]:
+        """Keep pre-disable Neon routes dormant until each tier is explicitly saved."""
         value = dict(record)
+        opted_in = value.pop("neon_routing_fields", [])
+        for field, effort, _ in _MODEL_PAIRS:
+            if value.get(field) == NEON_MODEL_ID and not (
+                field in _ROUTING_FIELDS and isinstance(opted_in, list) and field in opted_in
+            ):
+                value[field], value[effort] = None, None
         if value.get("fallback_models") is not None:
             value["fallback_models"] = Settings._chosen_backups(value)
         return value
@@ -707,6 +733,22 @@ class Settings(Mapping[str, Any]):
         }
 
     @staticmethod
+    def preserve_inactive_pairs(
+        value: dict[str, Any], stored: Mapping[str, object], changed_fields: Collection[str]
+    ) -> dict[str, Any]:
+        persisted = dict(value)
+        for model, effort, _ in _MODEL_PAIRS:
+            if (
+                model not in changed_fields
+                and effort not in changed_fields
+                and value.get(model) is None
+                and stored.get(model) in INACTIVE_DEFAULT_MODEL_IDS
+            ):
+                persisted[model] = stored[model]
+                persisted[effort] = stored.get(effort)
+        return persisted
+
+    @staticmethod
     async def _edit(
         changes_to: Callable[[Mapping[str, Any]], Mapping[str, object]],
         *,
@@ -721,15 +763,7 @@ class Settings(Mapping[str, Any]):
             update = SettingsUpdate.model_validate({**before, **changes})
             update.apply_fable_policy(fable_enabled=bool(update.fable_enabled))
             value = _record_values(update)
-            persisted = value.copy()
-            for model, effort, _ in _MODEL_PAIRS:
-                if (
-                    model not in changes
-                    and effort not in changes
-                    and stored.get(model) in INACTIVE_DEFAULT_MODEL_IDS
-                ):
-                    persisted[model] = stored[model]
-                    persisted[effort] = stored.get(effort)
+            persisted = Settings.preserve_inactive_pairs(value, stored, changes.keys())
             backups = stored.get("fallback_models")
             if isinstance(backups, dict):
                 for provider, target in backups.items():
@@ -829,6 +863,7 @@ class Settings(Mapping[str, Any]):
             tier: _resolve_default_pair(
                 self.get(f"default_agent_routing_{tier}_model"),
                 self.get(f"default_agent_routing_{tier}_reasoning_effort"),
+                routing=True,
             )
             for tier in ("fast", "balanced", "performance")
         }

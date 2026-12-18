@@ -61,6 +61,31 @@ async def test_unrelated_edit_preserves_inactive_defaults(
     assert stored and saved.items() <= stored.items()
 
 
+@pytest.mark.parametrize("tier", ["fast", "balanced", "performance"])
+async def test_neon_opt_in_is_per_routing_tier(registry_db, tier: str) -> None:
+    neon = settings.NEON_MODEL_ID
+    await settings.INSTANCE_SETTINGS.put(
+        "",
+        {
+            "default_agent_routing_balanced_model": neon,
+            "default_agent_routing_balanced_reasoning_effort": "high",
+        },
+    )
+    await settings.Settings.patch(
+        {
+            f"default_agent_routing_{tier}_model": neon,
+            f"default_agent_routing_{tier}_reasoning_effort": "medium",
+            "fable_enabled": True,
+        }
+    )
+    await settings.Settings.patch({"org_guidelines": "Other edit"})
+    routes = (await settings_cache.cached_settings()).agent_routing_models
+    assert routes[tier] == (neon, "medium")
+    assert [key for key, pair in routes.items() if pair[0] == neon] == [tier]
+    with pytest.raises(ValueError, match="unsupported agent model"):
+        SettingsUpdate(default_agent_model=neon, default_agent_reasoning_effort="high")
+
+
 async def test_a_failed_store_read_is_not_cached(
     registry_db, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -85,7 +85,7 @@ from openswe.dashboard.options import (
     model_supports_images,
 )
 from openswe.dashboard.profiles import PROFILES
-from openswe.dashboard.settings import Settings, get_settings
+from openswe.dashboard.settings import Settings, fallback_settings, get_settings
 from openswe.dashboard.settings_cache import cached_settings
 from openswe.github.token import resolve_github_token
 from openswe.input_messages import (
@@ -2284,7 +2284,7 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
     # stay off the critical path during worker load and retry storms.
     settings: Settings | None = None
     routing_defaults: dict[str, tuple[str, str | None]]
-    (settings, profile), admin_thread, tool_access, sender = await asyncio.gather(
+    (settings, profile), admin_thread, tool_access, sender, indexed_thread = await asyncio.gather(
         _timed(
             thread_id,
             "factory.settings_defaults",
@@ -2296,16 +2296,38 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
         _timed(thread_id, "factory.admin_thread", _admin_thread(config, profile_login)),
         _timed(thread_id, "factory.tool_access", resolve_access(cfg, login=profile_login)),
         User.for_login("github", profile_login) if profile_login else asyncio.sleep(0, None),
+        _timed(thread_id, "factory.indexed_thread", THREADS.get(thread_id)),
+    )
+    indexed_metadata = indexed_thread.metadata if indexed_thread is not None else None
+    indexed_settings = (
+        indexed_metadata.get(THREAD_SETTINGS_KEY) if indexed_metadata is not None else None
     )
     model_defaults = settings.default_model_pair("agent")
     routing_defaults = dict(settings.agent_routing_models)
+    active_routes = thread_settings.get("routing_models", {})
+    preserve_selection = False
+    if isinstance(indexed_settings, dict) and not cfg.model_selection_changed:
+        preserve_selection = any(
+            indexed_settings.get(key) in DISABLED_MODEL_IDS
+            or (indexed_settings.get(key) == NEON_MODEL_ID and key not in thread_settings)
+            for key in ("model_id", "subagent_model_id", "requested_model")
+        )
+        saved_routes = indexed_settings.get("routing_models")
+        for tier, (model, _) in routing_defaults.items():
+            if tier in active_routes or not isinstance(saved_routes, dict):
+                continue
+            route = saved_routes.get(tier)
+            if isinstance(route, dict) and route.get("model_id") in INACTIVE_DEFAULT_MODEL_IDS:
+                preserve_selection = True
+                if model == NEON_MODEL_ID:
+                    routing_defaults[tier] = fallback_settings().agent_routing_models[tier]
     title_defaults = settings.default_thread_title_model
     fable_enabled = settings.fable_enabled
 
     slack_ask_mode = cfg.slack_ask_mode
 
     (model_id, profile_effort), (subagent_model_id, subagent_effort) = model_defaults
-    for route, stored_route in thread_settings.get("routing_models", {}).items():
+    for route, stored_route in active_routes.items():
         if route in routing_defaults:
             routing_defaults[route] = (stored_route["model_id"], stored_route["effort"])
     title_model_id, title_effort = title_defaults
@@ -2432,8 +2454,6 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
 
     sender_profile = profile
     sender_draft_prs = None if sender_profile is None else profile_draft_prs(sender_profile)
-    indexed_thread = await _timed(thread_id, "factory.indexed_thread", THREADS.get(thread_id))
-    indexed_metadata = indexed_thread.metadata if indexed_thread is not None else None
     try:
         # Most runs continue a thread whose task exists; only a new one takes the creation lock.
         if cfg.source != "incidents_agent" and existing_task is None:
@@ -2453,9 +2473,6 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
             repo_instructions = await _resolve_repo_custom_instructions(
                 await _resolve_prompt_default_repo(cfg)
             )
-    indexed_settings = (
-        indexed_metadata.get(THREAD_SETTINGS_KEY) if indexed_metadata is not None else None
-    )
     # A person watching a run on the model they pinned, in the picker or by asking for it in
     # a message, would rather see its provider's error than be switched to another
     # provider's model; a run nobody watches falls back. A Slack turn that swaps in a vision
@@ -2494,6 +2511,9 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
         "subagent_model_id": subagent_model_id,
         "subagent_effort": subagent_effort,
         "model_routing_enabled": adaptive_model_routing,
+        "neon_routing_enabled": any(
+            model == NEON_MODEL_ID for model, _ in routing_defaults.values()
+        ),
         "model_handoff_complete": thread_settings.get("model_handoff_complete", bool(stored_model)),
         "routing_models": {
             route: {"model_id": routed_model_id, "effort": effort}
@@ -2502,20 +2522,6 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
         "repo_instructions": repo_instructions,
         "tool_mode": tool_mode,
     }
-    preserve_selection = False
-    if isinstance(indexed_settings, dict) and not cfg.model_selection_changed:
-        routes = indexed_settings.get("routing_models")
-        preserve_selection = any(
-            indexed_settings.get(key) in DISABLED_MODEL_IDS
-            or (indexed_settings.get(key) == NEON_MODEL_ID and key not in thread_settings)
-            for key in ("model_id", "subagent_model_id", "requested_model")
-        ) or (
-            isinstance(routes, dict)
-            and any(
-                isinstance(route, dict) and route.get("model_id") in INACTIVE_DEFAULT_MODEL_IDS
-                for route in routes.values()
-            )
-        )
     if not preserve_selection and (
         settings_changed or {**thread_settings, **resolved_settings} != thread_settings
     ):
