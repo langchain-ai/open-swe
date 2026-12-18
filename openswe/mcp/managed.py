@@ -409,6 +409,9 @@ class ManagedTools(ABC):
         """The kit this caller's runs load."""
 
     connected_only: bool = False
+    answers_forms: bool = False
+    """Whether a call asks the thread's owner to answer a server's form; only a caller
+    with one owner can answer for the account the tools use."""
     hidden_builtins: tuple[str, ...] = ()
     """Keys of LMT built-ins left out of this caller's kit: neither their tools nor an
     offer to connect them."""
@@ -622,6 +625,7 @@ class ManagedTools(ABC):
             headers=headers,
             connected_only=self.connected_only,
             hidden_builtins=self.hidden_builtins,
+            answers_forms=self.answers_forms,
         )
         return [kit_connection, *await self._own_connections(headers)]
 
@@ -652,6 +656,7 @@ class ManagedTools(ABC):
                     url=langsmith_issuer() + route,
                     revision=await self.revision(route),
                     headers=headers,
+                    answers_forms=self.answers_forms,
                 )
             )
         return connections
@@ -749,6 +754,7 @@ class PersonalTools(ManagedTools):
     scope: MCPScope = "managed"
     hidden_builtins = PERSONAL_HIDDEN_BUILTINS
     personal_servers = True
+    answers_forms = True
 
     def __init__(self, login: str, caller: LangSmithCaller | None = None) -> None:
         self.login = login.strip().lower()

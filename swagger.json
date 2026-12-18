@@ -4668,6 +4668,100 @@
         "title": "MarkReadyAction",
         "type": "object"
       },
+      "McpChoiceAnswer": {
+        "properties": {
+          "value": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "McpChoiceAnswer",
+        "type": "object"
+      },
+      "McpChoiceAnswered": {
+        "properties": {
+          "choice": {
+            "title": "Choice",
+            "type": "string"
+          }
+        },
+        "required": [
+          "choice"
+        ],
+        "title": "McpChoiceAnswered",
+        "type": "object"
+      },
+      "McpChoiceOption": {
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "label"
+        ],
+        "title": "McpChoiceOption",
+        "type": "object"
+      },
+      "McpChoiceView": {
+        "description": "A question an MCP server asked the thread's owner, which they have not answered.",
+        "properties": {
+          "fingerprint": {
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/McpChoiceOption"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "tool": {
+            "title": "Tool",
+            "type": "string"
+          }
+        },
+        "required": [
+          "fingerprint",
+          "tool",
+          "message",
+          "options"
+        ],
+        "title": "McpChoiceView",
+        "type": "object"
+      },
+      "McpChoicesView": {
+        "properties": {
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/McpChoiceView"
+            },
+            "title": "Choices",
+            "type": "array"
+          }
+        },
+        "required": [
+          "choices"
+        ],
+        "title": "McpChoicesView",
+        "type": "object"
+      },
       "MemberSet": {
         "properties": {
           "person": {
@@ -14446,6 +14540,121 @@
           }
         ],
         "summary": "Api Bot Managed Tools",
+        "tags": [
+          "dashboard"
+        ]
+      }
+    },
+    "/dashboard/api/mcp-choices/{thread_id}": {
+      "get": {
+        "description": "The questions MCP servers asked the caller in their thread.",
+        "operationId": "api_mcp_choices_dashboard_api_mcp_choices__thread_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "title": "Thread Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpChoicesView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "DashboardSession": []
+          }
+        ],
+        "summary": "Api Mcp Choices",
+        "tags": [
+          "dashboard"
+        ]
+      }
+    },
+    "/dashboard/api/mcp-choices/{thread_id}/{fingerprint}": {
+      "post": {
+        "description": "Answer the question with the owner's choice; a run then calls the tool again.",
+        "operationId": "api_answer_mcp_choice_dashboard_api_mcp_choices__thread_id___fingerprint__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "title": "Thread Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "fingerprint",
+            "required": true,
+            "schema": {
+              "title": "Fingerprint",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpChoiceAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpChoiceAnswered"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "DashboardSession": []
+          }
+        ],
+        "summary": "Api Answer Mcp Choice",
         "tags": [
           "dashboard"
         ]

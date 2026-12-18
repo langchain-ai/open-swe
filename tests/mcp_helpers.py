@@ -1,6 +1,9 @@
 """Stand-ins for an MCP server and for the sources that name servers."""
 
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -8,7 +11,7 @@ from fastmcp.client.transports import SSETransport, StreamableHttpTransport
 from mcp.types import CallToolResult, ListToolsResult, Tool
 from pydantic import Field, JsonValue
 
-from openswe.mcp import MCPConnection, MCPSource, runtime
+from openswe.mcp import MCPConnection, MCPSource, choices, runtime
 
 type Transport = SSETransport | StreamableHttpTransport
 type CallHandler = Callable[[Transport, str, dict[str, JsonValue]], Awaitable[CallToolResult]]
@@ -88,3 +91,29 @@ class MemorySource:
 
     async def connection(self, name: str) -> MCPConnection | None:
         return self.records.get(name)
+
+
+class MemoryThreads:
+    """Thread metadata kept in memory, standing in for the thread index."""
+
+    def __init__(self) -> None:
+        self.metadata: dict[str, dict[str, JsonValue]] = {}
+
+    async def get(self, thread_id: str, *, fresh: bool = False) -> SimpleNamespace:
+        return SimpleNamespace(metadata=dict(self.metadata.get(thread_id, {})))
+
+    async def update(self, thread_id: str, metadata: dict[str, JsonValue]) -> None:
+        self.metadata.setdefault(thread_id, {}).update(metadata)
+
+
+def memory_mcp_choices(monkeypatch: pytest.MonkeyPatch) -> MemoryThreads:
+    """Keep MCP choices in memory instead of the thread index, under no Postgres lock."""
+    threads = MemoryThreads()
+
+    @asynccontextmanager
+    async def transaction() -> AsyncGenerator[SimpleNamespace]:
+        yield SimpleNamespace(execute=AsyncMock())
+
+    monkeypatch.setattr(choices, "THREADS", threads)
+    monkeypatch.setattr(choices, "transaction", transaction)
+    return threads

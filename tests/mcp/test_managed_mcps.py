@@ -879,6 +879,22 @@ async def test_the_bot_leaves_out_tools_of_services_its_profile_has_not_connecte
     ]
 
 
+async def test_only_a_private_thread_owners_kit_answers_server_forms(monkeypatch):
+    """A form answered through the bot kit would release an admin's data on the word of
+    whoever owns the thread, or of nobody."""
+    monkeypatch.setattr(
+        managed,
+        "mcp_http_client",
+        lambda url, timeout: httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"items": []}))
+        ),
+    )
+    assert not any(c.answers_forms for c in await managed.BotTools().connections())
+    private_thread(monkeypatch, "alice")
+    person = await managed.PersonalTools("alice").connections()
+    assert person and all(c.answers_forms for c in person)
+
+
 async def test_the_bot_fails_discovery_when_langsmith_cannot_check_its_connections(monkeypatch):
     """An unchecked status would otherwise cache a guess as the bot's tools."""
     unavailable = {"id": "notion", "connected": False, "credential_status": "unavailable"}

@@ -5,12 +5,14 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from openswe.audit_logs.middleware import audit_endpoint
 from openswe.dashboard.deps import ADMIN_DEP, SESSION_DEP
+from openswe.dashboard.oauth import session_user_id
 from openswe.dashboard.principal import LangSmithCaller
-from openswe.mcp.cards import ConnectCard, connect_service
+from openswe.mcp.cards import ChoiceAnswer, ChoiceRefused, ConnectCard, connect_service
+from openswe.mcp.choices import McpChoices
 from openswe.mcp.managed import (
     BotKitViewer,
     LangSmithNotConnected,
@@ -20,6 +22,8 @@ from openswe.mcp.managed import (
     PersonalTools,
     managed_tools_configured,
 )
+from openswe.threads.plan_api import fetch_thread_metadata
+from openswe.threads.summary import thread_is_owner
 
 logger = logging.getLogger(__name__)
 
@@ -185,3 +189,74 @@ async def connect_managed_tool_from_card(
     """Where Connect buttons already posted in Slack point: on to the Connections page,
     which connects the service as whoever is signed in there."""
     return RedirectResponse(ConnectCard.connections_url(server, thread_id, card), status_code=302)
+
+
+class McpChoiceOption(BaseModel):
+    value: str
+    label: str
+
+
+class McpChoiceView(BaseModel):
+    """A question an MCP server asked the thread's owner, which they have not answered."""
+
+    fingerprint: str
+    tool: str
+    message: str
+    options: list[McpChoiceOption]
+
+
+class McpChoicesView(BaseModel):
+    choices: list[McpChoiceView]
+
+
+class McpChoiceAnswer(BaseModel):
+    value: str = Field(min_length=1, max_length=256)
+
+
+class McpChoiceAnswered(BaseModel):
+    choice: str
+
+
+@router.get("/mcp-choices/{thread_id}", response_model=McpChoicesView)
+async def api_mcp_choices(thread_id: str, session: dict[str, Any] = SESSION_DEP) -> McpChoicesView:
+    """The questions MCP servers asked the caller in their thread."""
+    if not thread_is_owner(await fetch_thread_metadata(thread_id), session["sub"]):
+        raise HTTPException(404, "thread not found")
+    pending = await McpChoices(thread_id).pending()
+    return McpChoicesView(
+        choices=[
+            McpChoiceView(
+                fingerprint=fingerprint,
+                tool=str(record.get("tool")),
+                message=str(record.get("message")),
+                options=[
+                    McpChoiceOption(value=value, label=label)
+                    for value, label in McpChoices.options(record)
+                ],
+            )
+            for fingerprint, record in pending.items()
+        ]
+    )
+
+
+@router.post("/mcp-choices/{thread_id}/{fingerprint}", response_model=McpChoiceAnswered)
+@audit_endpoint
+async def api_answer_mcp_choice(
+    thread_id: str,
+    fingerprint: str,
+    body: McpChoiceAnswer,
+    session: dict[str, Any] = SESSION_DEP,
+) -> McpChoiceAnswered:
+    """Answer the question with the owner's choice; a run then calls the tool again."""
+    user_id = session_user_id(session)
+    if user_id is None:
+        raise HTTPException(403, "Sign in again before answering this question")
+    try:
+        answer = await ChoiceAnswer.record(
+            thread_id, fingerprint, body.value, login=session["sub"], user_id=user_id
+        )
+    except ChoiceRefused as refused:
+        raise HTTPException(409, str(refused)) from None
+    # Started before the reply: the answer is saved, so a run lost here can't be asked for again.
+    await answer.resume()
+    return McpChoiceAnswered(choice=answer.title)

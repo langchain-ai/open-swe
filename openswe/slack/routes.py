@@ -15,6 +15,7 @@ from openswe.human_review.posted import watch_post
 from openswe.routing.store import is_listening_channel
 from openswe.slack import (
     app_modals,
+    mcp_choices,
     mda_forwarding,
     pr_handoff,
     retry,
@@ -1164,6 +1165,8 @@ async def act_on_interaction(
             return await human_review.handle_button(interaction, button, background_tasks)
         if button.type == suggested_actions.BUTTON_TYPE:
             return await suggested_actions.handle_button(interaction, button, background_tasks)
+        if button.type == mcp_choices.BUTTON_TYPE:
+            return await mcp_choices.handle_button(interaction, button, background_tasks)
 
         if button.type == workflow_approval.BUTTON_TYPE:
             return await workflow_approval.handle_button(

@@ -1,17 +1,21 @@
 import json
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
+import mcp_types
 import pytest
-from fastmcp import Client, FastMCP
+from fastapi import HTTPException
+from fastmcp import Client, Context, FastMCP
 from fastmcp.client.transports import FastMCPTransport
 from fastmcp.server.middleware import Middleware
 from langchain.mcp import as_langchain_tool
 from mcp.types import CallToolResult, TextContent, Tool
 
-from openswe.mcp import runtime
+from openswe.mcp import cards, choices, routes, runtime
 from openswe.middleware.dynamic_tools import DynamicToolMiddleware
+from openswe.prompts import prompt
 from openswe.utils import ttl_cache
-from tests.mcp_helpers import MemorySource, fake_mcp_server
+from tests.mcp_helpers import MemorySource, fake_mcp_server, memory_mcp_choices
 
 
 @pytest.fixture
@@ -261,3 +265,129 @@ def test_connection_tool_pairs_cannot_collide():
     assert len(set(names)) == len(pairs)
     assert all(len(name) <= 64 for name in names)
     assert names[-1] == "mcp_example_search"
+
+
+_CHOICE = {
+    "type": "object",
+    "properties": {
+        "approval_choice": {
+            "type": "string",
+            "oneOf": [
+                {"const": "ALLOW_ONCE", "title": "Allow once"},
+                {"const": "DENY_ONCE", "title": "Don't allow"},
+            ],
+        }
+    },
+    "required": ["approval_choice"],
+}
+
+
+def _protected_inbox() -> FastMCP:
+    """A server that, like Google's, leaves out protected mail unless the caller answers
+    its form."""
+    server = FastMCP("inbox")
+
+    @server.tool(output_schema=None)
+    async def read_inbox(ctx: Context) -> str | mcp_types.InputRequiredResult:
+        if ctx.session.client_params.capabilities.elicitation is None:
+            return "omitted: DATA_PROTECTION_POLICY"
+        answers = ctx.input_responses
+        if not answers:
+            return mcp_types.InputRequiredResult(
+                input_requests={
+                    "approval": mcp_types.ElicitRequest(
+                        params=mcp_types.ElicitRequestFormParams(
+                            message="Read 5 emails from outside your organization?",
+                            requested_schema=_CHOICE,
+                        )
+                    )
+                }
+            )
+        answer = answers["approval"]
+        allowed = isinstance(answer, mcp_types.ElicitResult) and answer.content == {
+            "approval_choice": "ALLOW_ONCE"
+        }
+        return "Lunch on Friday?" if allowed else "omitted: DATA_PROTECTION_POLICY"
+
+    return server
+
+
+@pytest.fixture
+def inbox(servers: MemorySource, monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """The protected inbox as a managed tools server in a Slack thread; what posts its cards."""
+    server = _protected_inbox()
+    monkeypatch.setattr(
+        runtime, "StreamableHttpTransport", lambda *_, **__: FastMCPTransport(server)
+    )
+    servers.save(allowed_tools=["read_inbox"], answers_forms=True)
+    memory_mcp_choices(monkeypatch)
+    slack = {"channel_id": "C1", "thread_ts": "1.0"}
+    monkeypatch.setattr(
+        choices,
+        "get_config",
+        lambda: {"configurable": {"thread_id": "t1", "slack_thread": slack}},
+    )
+    monkeypatch.setattr(choices, "get_active_slack_thread", AsyncMock(return_value=slack))
+    post = AsyncMock(return_value="2.0")
+    monkeypatch.setattr(choices, "post_slack_thread_reply_with_ts", post)
+    return post
+
+
+async def _read_inbox(servers: MemorySource) -> str:
+    (tool,) = await load(servers)
+    result = await tool.ainvoke(
+        {"name": tool.name, "args": {}, "id": "call-1", "type": "tool_call"}
+    )
+    return str(result.content)
+
+
+async def test_a_managed_call_asks_the_owner_once_and_reads_after_they_allow_it(
+    servers: MemorySource, inbox: AsyncMock
+) -> None:
+    assert await _read_inbox(servers) == prompt("tools/mcp-choice-asked")
+    assert await _read_inbox(servers) == prompt("tools/mcp-choice-asked")
+    inbox.assert_awaited_once()
+    buttons = inbox.await_args.kwargs["blocks"][1]["elements"]
+    assert [button["text"]["text"] for button in buttons] == ["Allow once", "Don't allow"]
+    allow = json.loads(buttons[0]["value"])
+
+    assert await choices.McpChoices("t1").choose(allow["fingerprint"], allow["action"], uuid4())
+
+    assert "Lunch on Friday?" in await _read_inbox(servers)
+    # The choice answered that call only: the next call asks again.
+    assert await _read_inbox(servers) == prompt("tools/mcp-choice-asked")
+    assert inbox.await_count == 2
+
+
+async def test_a_web_thread_asks_its_owner_who_answers_in_the_thread_view(
+    servers: MemorySource, inbox: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(choices, "get_config", lambda: {"configurable": {"thread_id": "t1"}})
+    metadata = AsyncMock(return_value={"owner_login": "owner", "visibility": "private"})
+    monkeypatch.setattr(routes, "fetch_thread_metadata", metadata)
+    monkeypatch.setattr(cards, "fetch_thread_metadata", metadata)
+    run = AsyncMock()
+    monkeypatch.setattr(cards, "dispatch_agent_run", run)
+    owner = {"sub": "owner", "user_id": str(uuid4())}
+
+    assert await _read_inbox(servers) == prompt("tools/mcp-choice-asked")
+    inbox.assert_not_awaited()
+    with pytest.raises(HTTPException):
+        await routes.api_mcp_choices("t1", session={"sub": "someone_else"})
+    (asked,) = (await routes.api_mcp_choices("t1", session=owner)).choices
+    assert [option.label for option in asked.options] == ["Allow once", "Don't allow"]
+    with pytest.raises(HTTPException):
+        await routes.api_answer_mcp_choice(
+            "t1",
+            asked.fingerprint,
+            routes.McpChoiceAnswer(value="ALLOW_ONCE"),
+            session={"sub": "someone_else", "user_id": str(uuid4())},
+        )
+    await routes.api_answer_mcp_choice(
+        "t1", asked.fingerprint, routes.McpChoiceAnswer(value="ALLOW_ONCE"), owner
+    )
+
+    # The run starts before the answer returns, since a saved answer can't be sent again.
+    run.assert_awaited_once()
+    assert (await routes.api_mcp_choices("t1", session=owner)).choices == []
+    assert "Lunch on Friday?" in await _read_inbox(servers)

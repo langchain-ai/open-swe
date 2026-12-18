@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Literal, Self, get_args
 
 import httpx2
 from fastmcp import Client
+from fastmcp.client.elicitation import ElicitationHandler
 from fastmcp.client.transports import SSETransport, StreamableHttpTransport
 from langchain.mcp import as_langchain_tool
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
@@ -24,6 +25,7 @@ from runtime_api.mcp_secrets import HELD_SESSIONS, McpResult
 
 from mcp.shared.exceptions import MCPError
 from mcp.types import CallToolResult, Tool
+from openswe.mcp.choices import ChoiceAsker
 from openswe.mcp.models import MCPConnection, MCPScope, MCPToolProvenance
 from openswe.mcp.sealed import SealedListing
 from openswe.mcp.transport import MCPCredentialMissing, MCPDiscoveryError, mcp_http_client
@@ -226,9 +228,14 @@ class _ListedClient(Client[SSETransport | StreamableHttpTransport]):
     """
 
     def __init__(
-        self, transport: SSETransport | StreamableHttpTransport, *, tool: Tool, timeout: float
+        self,
+        transport: SSETransport | StreamableHttpTransport,
+        *,
+        tool: Tool,
+        timeout: float,
+        elicitation_handler: ElicitationHandler | None = None,
     ) -> None:
-        super().__init__(transport, timeout=timeout)
+        super().__init__(transport, timeout=timeout, elicitation_handler=elicitation_handler)
         self.tool = tool
 
     async def __aenter__(self) -> Self:
@@ -255,9 +262,12 @@ class _ListedClient(Client[SSETransport | StreamableHttpTransport]):
 
 
 def _client(
-    record: MCPConnection, tool: Tool | None = None
+    record: MCPConnection,
+    tool: Tool | None = None,
+    elicitation_handler: ElicitationHandler | None = None,
 ) -> Client[SSETransport | StreamableHttpTransport]:
-    """A client for ``record``; given the ``tool`` it will call, one that won't list tools."""
+    """A client for ``record``; given the ``tool`` it will call, one that won't list tools
+    and answers the server's forms with ``elicitation_handler``."""
     headers = record.connection_headers()
 
     def factory(
@@ -283,7 +293,12 @@ def _client(
             record.url, headers=headers, httpx_client_factory=factory
         )
     if tool is not None:
-        return _ListedClient(transport, tool=tool, timeout=_TIMEOUT_SECONDS)
+        return _ListedClient(
+            transport,
+            tool=tool,
+            timeout=_TIMEOUT_SECONDS,
+            elicitation_handler=elicitation_handler,
+        )
     return Client(transport, timeout=_TIMEOUT_SECONDS)
 
 
@@ -440,7 +455,12 @@ def _wrap_tool(
                 raise ToolException("MCP connection changed; start a new run")
             if not record.allows_tool(definition.name):
                 raise ToolException("This tool is no longer allowed by the MCP connection settings")
-            fresh = await as_langchain_tool(definition, _client(record, definition))
+            asker = (
+                ChoiceAsker.for_run(_tool_name(name, definition.name), arguments)
+                if record.answers_forms
+                else None
+            )
+            fresh = await as_langchain_tool(definition, _client(record, definition, asker))
             if not isinstance(fresh, StructuredTool) or fresh.coroutine is None:
                 raise ToolException("MCP tool has no async implementation")
             if (
@@ -457,8 +477,16 @@ def _wrap_tool(
                     content, artifact = await asyncio.wait_for(
                         fresh.coroutine(**arguments), timeout=_TIMEOUT_SECONDS
                     )
-                except ToolException as exc:
-                    raise ToolException(McpResult.scrub(str(exc))) from None
+                except Exception as exc:
+                    if asker is not None and asker.connect:
+                        raise ToolException(
+                            prompt("tools/managed-tools-requester-not-connected")
+                        ) from None
+                    if asker is not None and asker.asked:
+                        raise ToolException(prompt("tools/mcp-choice-asked")) from None
+                    if isinstance(exc, ToolException):
+                        raise ToolException(McpResult.scrub(str(exc))) from None
+                    raise
                 return McpResult(content, artifact).withheld(HELD_SESSIONS.get())
         except ToolException:
             raise

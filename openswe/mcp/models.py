@@ -38,6 +38,8 @@ class MCPConnection(BaseModel):
     allowed_tools: list[str] = Field(default_factory=list)
     # What the server's cached tool list is kept under; a new one lists its tools again.
     revision: str
+    # Whether calls tell the server they answer its forms (``openswe.mcp.choices``).
+    answers_forms: bool = False
 
     def allows_tool(self, name: str) -> bool:
         return name in self.allowed_tools

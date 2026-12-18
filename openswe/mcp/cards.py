@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode
 from uuid import UUID
 
+from fastapi import HTTPException
 from pydantic import BaseModel, Field, JsonValue, PrivateAttr
 from sqlalchemy import ForeignKey, Text, select
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, insert
@@ -27,6 +28,7 @@ from openswe.event_claims import claim, release
 from openswe.input_messages import InputMessageContext, SystemIdentity
 from openswe.jobs import queue
 from openswe.jobs.queue import Job
+from openswe.mcp.choices import McpChoices
 from openswe.mcp.managed import (
     ConsentLink,
     ConsentStatus,
@@ -40,6 +42,8 @@ from openswe.slack.blocks import Block, actions, block_payload, button, context,
 from openswe.slack.channels import SlackChannel
 from openswe.slack.client import format_slack_web_link_footer, update_slack_message
 from openswe.source_context import SourceContext
+from openswe.threads.plan_api import fetch_thread_metadata
+from openswe.threads.summary import thread_is_owner
 from openswe.users.models import User
 from openswe.users.records import UnknownUser, user_id_for_login
 from openswe.utils.dashboard_links import DashboardLinks, dashboard_thread_url
@@ -56,6 +60,16 @@ _SENDER: SystemIdentity = {
 }
 _CONTEXT: InputMessageContext = {
     "sender_id": _SENDER["id"],
+    "surface": "automation",
+    "kind": "system",
+}
+_CHOICE_SENDER: SystemIdentity = {
+    "id": "system:mcp-choice",
+    "display_name": "MCP choice",
+    "platform": "open-swe",
+}
+_CHOICE_CONTEXT: InputMessageContext = {
+    "sender_id": _CHOICE_SENDER["id"],
     "surface": "automation",
     "kind": "system",
 }
@@ -427,4 +441,58 @@ class ConnectCard(BaseModel):
             metadata={},
             multitask_strategy="enqueue",
             source_context=SourceContext.from_metadata(metadata),
+        )
+
+
+class ChoiceRefused(Exception):
+    """Why an answer to an MCP server's question changes nothing, told only to who answered."""
+
+
+class ChoiceAnswer(BaseModel):
+    """The choice a thread's owner made on a card, which the thread's next run uses."""
+
+    thread_id: str
+    metadata: dict[str, JsonValue]
+    tool: str
+    title: str
+
+    @classmethod
+    async def record(
+        cls, thread_id: str, fingerprint: str, value: str, *, login: str, user_id: UUID
+    ) -> ChoiceAnswer:
+        """Store the owner's choice; raises ``ChoiceRefused`` when it changes nothing."""
+        try:
+            metadata = await fetch_thread_metadata(thread_id)
+        except HTTPException as exc:
+            raise ChoiceRefused("This question is no longer open.") from exc
+        if not thread_is_owner(metadata, login):
+            raise ChoiceRefused("Only the thread's owner can answer this question.")
+        decision = await McpChoices(thread_id).choose(fingerprint, value, user_id)
+        if decision is None:
+            raise ChoiceRefused("This question is no longer open.")
+        record, changed = decision
+        if not changed:
+            raise ChoiceRefused("This question was already answered.")
+        return cls(
+            thread_id=thread_id,
+            metadata=metadata,
+            tool=str(record.get("tool")),
+            title=McpChoices.title(record, value) or value,
+        )
+
+    async def resume(self) -> None:
+        """Start the run that calls the tool again, as the thread's owner."""
+        configurable = follow_up_configurable(self.metadata, self.thread_id)
+        await dispatch_agent_run(
+            self.thread_id,
+            # The server wrote the option titles, so they stay out of the prompt.
+            prompt("runs/mcp-choice-made", tool=self.tool),
+            configurable,
+            source=str(configurable.get("source") or "dashboard"),
+            thread_title=None,
+            context=_CHOICE_CONTEXT,
+            systems=[_CHOICE_SENDER],
+            metadata={},
+            multitask_strategy="enqueue",
+            source_context=SourceContext.from_metadata(self.metadata),
         )

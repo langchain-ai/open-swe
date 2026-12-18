@@ -7,7 +7,10 @@ from urllib.parse import urlencode
 import pytest
 from fastapi import BackgroundTasks, HTTPException, Request
 
-from openswe.slack import retry, workflow_approval
+from openswe.mcp import cards
+from openswe.mcp.choices import McpChoice
+from openswe.prompts import prompt
+from openswe.slack import mcp_choices, retry, workflow_approval
 from openswe.slack import routes as slack_routes
 from openswe.slack.blocks import option_actions
 from openswe.slack.payloads import SlackBlockAction, SlackChannelContext, SlackInteraction
@@ -15,6 +18,7 @@ from openswe.slack.webhook import SlackAuthorization
 from openswe.threads.identity import ThreadIdentity
 from openswe.users import User
 from tests.conftest import MemoryEventClaims
+from tests.mcp_helpers import memory_mcp_choices
 
 pytestmark = pytest.mark.usefixtures("registry_db")
 
@@ -624,3 +628,74 @@ async def test_thread_reply_posts_once_verbatim_for_its_approver(
     again = await slack_routes.slack_interactivity(_request(payload), BackgroundTasks())
     assert again.get("status") == "ignored"
     post.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("clicker", ["owner", "someone_else"])
+async def test_only_the_owner_answers_an_mcp_choice_and_their_answer_starts_a_run(
+    monkeypatch: pytest.MonkeyPatch, clicker: str
+) -> None:
+    threads = memory_mcp_choices(monkeypatch)
+    pending = {
+        "status": "pending",
+        "tool": "mcp_google_read_inbox",
+        "message": "Read 5 emails from outside your organization?",
+        "options": [["ALLOW_ONCE", "Allow once"], ["DENY_ONCE", "Don't allow"]],
+    }
+    threads.metadata["t1"] = {"mcp_choices": {"fp": pending}}
+    card = McpChoice(
+        "mcp_google_read_inbox",
+        pending["message"],
+        "approval_choice",
+        (("ALLOW_ONCE", "Allow once"), ("DENY_ONCE", "Don't allow")),
+        "fp",
+    ).blocks("t1")
+    allow_once = card[1]["elements"][0]
+    payload = _option_payload()
+    payload["actions"] = [allow_once]
+    payload["message"]["blocks"] = card
+    metadata = {"source": "slack", "owner_login": "owner", "visibility": "private"}
+    monkeypatch.setattr(slack_routes.common, "verify_slack_signature", lambda **_kwargs: True)
+    monkeypatch.setattr(
+        slack_routes.common,
+        "resolve_slack_channel_context",
+        AsyncMock(
+            return_value=SlackChannelContext(is_ext_shared=False, is_pending_ext_shared=False)
+        ),
+    )
+    monkeypatch.setattr(User, "concierge_mode_for_slack", AsyncMock(return_value=False))
+    monkeypatch.setattr(
+        SlackAuthorization,
+        "resolve",
+        AsyncMock(return_value=SlackAuthorization("U1", User(), ThreadIdentity(clicker))),
+    )
+    monkeypatch.setattr(cards, "fetch_thread_metadata", AsyncMock(return_value=metadata))
+    refuse = AsyncMock()
+    update = AsyncMock()
+    dispatch = AsyncMock()
+    monkeypatch.setattr(mcp_choices, "post_slack_ephemeral_message", refuse)
+    monkeypatch.setattr(mcp_choices, "update_slack_message", update)
+    monkeypatch.setattr(cards, "dispatch_agent_run", dispatch)
+    background = BackgroundTasks()
+
+    result = await slack_routes.slack_interactivity(_request(payload), background)
+    await background()
+
+    stored = threads.metadata["t1"]["mcp_choices"]["fp"]
+    if clicker != "owner":
+        assert result["status"] == "ignored"
+        assert stored["status"] == "pending"
+        refuse.assert_awaited_once()
+        dispatch.assert_not_awaited()
+        return
+    assert result["status"] == "accepted"
+    assert (stored["status"], stored["choice"]) == ("chosen", "ALLOW_ONCE")
+    closed = update.await_args.kwargs["blocks"]
+    assert [block["type"] for block in closed] == ["section", "context"]
+    assert dispatch.await_args.args[:2] == (
+        "t1",
+        prompt("runs/mcp-choice-made", tool="mcp_google_read_inbox"),
+    )
+    # The server wrote the option titles, so none reach the run's system message.
+    assert "Allow once" not in dispatch.await_args.args[1]
+    assert dispatch.await_args.kwargs["multitask_strategy"] == "enqueue"
