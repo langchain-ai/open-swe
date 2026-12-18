@@ -62,8 +62,9 @@ It does not verify deployed identity resolution, Slack DM authorization, or isol
 ## The dashboard — the real `ui/` app
 
 The dashboard is **not** mocked.
-The bot's "Open in Web" link (`DASHBOARD_BASE_URL/agents/{thread_id}`) loads the **actual built `ui/` React app** — served same-origin from the harness so the session cookie and `/dashboard/api/*` calls work without CORS.
-The signed session cookie is real (minted via `/control/login`), so per-user authorization is genuine; the only extra fake is the OAuth-token store (an external credential).
+The bot's "Open in Web" link (`DASHBOARD_BASE_URL/agents/{thread_id}`) loads the **actual built `ui/` React app** — served same-origin from the harness so `/dashboard/api/*` calls work without CORS.
+Specs sign in as the desktop app does: `/control/login` returns LangSmith tokens from the fake LangSmith's public application (`e2e-desktop`) and sets no cookie.
+The specs send the access token as the headers the desktop's main process adds (`Authorization`, `X-Organization-Id`, `X-Tenant-Id`), so Robin authenticates every request through LangSmith's `/auth` as in production.
 
 The UI is built by `global-setup.ts` with both API bases pointed at the harness, which then runs the app's own Nitro server on `E2E_UI_PORT` (default 3100).
 The harness proxies page requests to it, so the specs exercise real server rendering — the root session gate, the redirect, hydration — instead of a static shell.

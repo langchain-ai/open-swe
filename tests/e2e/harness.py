@@ -21,11 +21,10 @@ import threading
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
-from html import escape
 from pathlib import Path
 from types import ModuleType
 from typing import Annotated, Any
-from urllib.parse import quote, urlencode
+from urllib.parse import urlencode
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -58,7 +57,6 @@ from fastapi.responses import (  # noqa: E402
     FileResponse,
     HTMLResponse,
     JSONResponse,
-    RedirectResponse,
     Response,
 )
 from oauth_fakes import OAuthProviders  # noqa: E402
@@ -83,7 +81,6 @@ from langgraph_sdk import get_client  # noqa: E402
 from langgraph_sdk.errors import NotFoundError  # noqa: E402
 
 from openswe.api.app import app  # noqa: E402
-from openswe.dashboard.oauth import COOKIE_NAME, issue_session  # noqa: E402
 from openswe.slack.records import lookup_slack_thread_id  # noqa: E402
 from openswe.threads.runtimes import MdaRun  # noqa: E402
 from openswe.users import User  # noqa: E402
@@ -947,27 +944,14 @@ async def control_notification_fallback() -> JSONResponse:
 
 @app.post("/control/login")
 async def control_login(request: Request) -> JSONResponse:
-    """Simulate a signed-in dashboard user by minting the real session cookie."""
-    form = await request.json()
-    login = str(form.get("login", "dev-user"))
-    email = str(form.get("email", "dev@example.com"))
-    user = await _signed_in(login, email)
-    token = issue_session(login=login, email=email, avatar_url=None, user_id=str(user.id))
-    resp = JSONResponse({"ok": True, "login": login, "email": email})
-    resp.set_cookie(COOKIE_NAME, token, httponly=True, samesite="lax", secure=False, path="/")
-    return resp
-
-
-@app.post("/control/desktop-login")
-async def control_desktop_login(request: Request) -> JSONResponse:
     """Sign a test user in as the desktop app does: LangSmith tokens from its public
-    application, which it sends as a bearer, and no Robin session cookie."""
+    application, which the caller sends as a bearer, and no Robin session cookie."""
     form = await request.json()
     login = str(form.get("login", "dev-user"))
     email = str(form.get("email", "dev@example.com"))
     user = await _signed_in(login, email)
     grant = oauth_providers.grant(user.email or email)
-    return JSONResponse({"login": login, "email": email, **grant})
+    return JSONResponse({"ok": True, "login": login, "email": email, **grant})
 
 
 @app.post("/control/langsmith")
@@ -1058,102 +1042,6 @@ async def control_link_github(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "user_id": str(user.id), "login": login})
 
 
-@app.get("/control/login")
-async def control_login_get(login: str = "", email: str = "", next_url: str = "") -> Response:
-    """Browser login. With no ``login``, render a dropdown of the test users;
-    with ``?login=<u>`` (email resolved from the registry, or pass ``&email=``),
-    mint the session cookie and redirect into the dashboard. Use a separate
-    browser/profile per user — each has its own cookie jar."""
-    # Land on the dashboard origin (DASHBOARD_BASE_URL — the Vite HMR server in
-    # dev:mock), not this harness, so the cookie + the hot-reloading UI line up.
-    ui = os.environ.get("DASHBOARD_BASE_URL", "").rstrip("/")
-    dest = next_url or (f"{ui}/agents" if ui else "/agents")
-    if not login:
-        options = "".join(f'<option value="{u["login"]}">{u["name"]}</option>' for u in TEST_USERS)
-        return HTMLResponse(
-            f"""<!doctype html><meta charset=utf-8><title>Mock login</title>
-            <body style="font-family:system-ui;max-width:420px;margin:3rem auto;padding:0 1rem">
-            <h1 style="font-size:1.1rem">Sign in (mock)</h1>
-            <form method=get action=/control/login>
-              <select name=login style="font:inherit;padding:0.4rem">{options}</select>
-              <button style="font:inherit;padding:0.45rem 0.9rem;cursor:pointer">Sign in</button>
-            </form>
-            <p style="color:#888;font-size:0.85rem">Tip: use a separate browser or profile per
-            user so their sessions don't overwrite each other.</p>
-            </body>"""
-        )
-    if not email:
-        match = next((u for u in TEST_USERS if u["login"] == login), None)
-        email = match["email"] if match else f"{login}@example.com"
-    user = await _signed_in(login, email)
-    token = issue_session(login=login, email=email, avatar_url=None, user_id=str(user.id))
-    resp = RedirectResponse(url=dest, status_code=303)
-    resp.set_cookie(COOKIE_NAME, token, httponly=True, samesite="lax", secure=False, path="/")
-    return resp
-
-
-@app.get("/dashboard/api/auth/login")
-async def mock_github_login(redirect_to: str = "") -> Response:
-    """E2E stand-in for the dashboard OAuth start route.
-
-    The real route would redirect to github.com. Keep the dashboard-facing URL
-    intact, then hand off to the fake GitHub simulator so Playwright exercises a
-    browser login flow instead of test code pre-minting a session cookie.
-    """
-    if os.environ.get("E2E_OAUTH"):
-        return RedirectResponse(
-            "/dashboard/api/auth/langsmith/login?" + urlencode({"redirect_to": redirect_to}), 302
-        )
-    ui = os.environ.get("DASHBOARD_BASE_URL", "").rstrip("/")
-    dest = redirect_to or (f"{ui}/agents" if ui else "/agents")
-    return RedirectResponse(f"/fake-gh/login/oauth/authorize?redirect_to={quote(dest)}", 302)
-
-
-@app.get("/fake-gh/login/oauth/authorize")
-async def fake_github_authorize(redirect_to: str = "", login: str = "") -> Response:
-    """Fake GitHub OAuth consent/login page for dashboard e2e tests."""
-    ui = os.environ.get("DASHBOARD_BASE_URL", "").rstrip("/")
-    dest = redirect_to or (f"{ui}/agents" if ui else "/agents")
-    if not login:
-        options = "".join(
-            f'<option value="{escape(u["login"], quote=True)}">'
-            f"{escape(u['name'])} (@{escape(u['login'])})</option>"
-            for u in TEST_USERS
-        )
-        return HTMLResponse(
-            f"""<!doctype html><meta charset=utf-8><title>GitHub · Authorize Robin</title>
-            <body style="font-family:system-ui;max-width:420px;margin:3rem auto;padding:0 1rem">
-            <main data-testid="fake-github-login">
-              <h1 style="font-size:1.1rem">Authorize Robin</h1>
-              <p style="color:#888;font-size:0.9rem">Pick a fake GitHub account to continue.</p>
-              <form method=get action=/fake-gh/login/oauth/authorize>
-                <input type=hidden name=redirect_to value="{escape(dest, quote=True)}">
-                <label>GitHub user
-                  <select name=login style="font:inherit;padding:0.4rem">{options}</select>
-                </label>
-                <button style="font:inherit;padding:0.45rem 0.9rem;cursor:pointer">Authorize Robin</button>
-              </form>
-            </main>
-            </body>"""
-        )
-    match = next((u for u in TEST_USERS if u["login"] == login), None)
-    email = match["email"] if match else f"{login}@example.com"
-    user = await _signed_in(login, email)
-    token = issue_session(login=login, email=email, avatar_url=None, user_id=str(user.id))
-    resp = RedirectResponse(url=dest, status_code=303)
-    resp.set_cookie(COOKIE_NAME, token, httponly=True, samesite="lax", secure=False, path="/")
-    return resp
-
-
-# The real dashboard registered /dashboard/api/auth/login first (via
-# include_router), so Starlette would match it before ours. Move ours to the
-# front of the table so the mock picker shadows the real OAuth redirect.
-for _i, _route in enumerate(app.router.routes):
-    if getattr(_route, "endpoint", None) is mock_github_login:
-        app.router.routes.insert(0, app.router.routes.pop(_i))
-        break
-
-
 oauth_providers = OAuthProviders(BASE_URL)
 oauth_providers.install(app)
 os.environ["LANGSMITH_CONNECTION_URL"] = oauth_providers.issuer
@@ -1196,13 +1084,6 @@ async def control_account_recovery_thread() -> JSONResponse:
     return JSONResponse(
         {"thread_id": thread.thread_id, "login": login, "email": email, "user_id": str(user.id)}
     )
-
-
-@app.post("/control/logout")
-async def control_logout() -> JSONResponse:
-    resp = JSONResponse({"ok": True})
-    resp.delete_cookie(COOKIE_NAME, path="/")
-    return resp
 
 
 # The app is served by its own Nitro server, which the specs address directly and

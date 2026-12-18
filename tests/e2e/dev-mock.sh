@@ -2,8 +2,8 @@
 # Local dev against the mock harness, with a REAL LLM and a Vite HMR dev server.
 # The browser uses a SINGLE origin ($UI, the Vite HMR server): your ui/src edits
 # hot-reload, and Vite proxies the API + Yjs collaboration WebSocket + mock
-# Slack/GitHub + sign-in to the harness ($API). Same-origin is what lets the
-# session cookie ride the plan-review WebSocket (cross-origin WS drops it).
+# Slack/GitHub + fake LangSmith sign-in to the harness ($API), so the dashboard
+# API and the plan-review WebSocket share the page's origin.
 # The LLM is real when E2E_REAL_LLM=1, otherwise the scripted fake;
 # only the Slack/GitHub SaaS boundaries are always faked.
 set -euo pipefail
@@ -28,7 +28,7 @@ export DASHBOARD_ALLOWED_ORIGINS="$UI"
 echo
 echo "┌──────────────────────────────────────────────────────────────────────┐"
 echo "│  START HERE →  ${UI}/login                            │"
-echo "│  Continue with LangSmith → pick Alice or Bob (mock sign-in)           │"
+echo "│  Continue with LangSmith → enter alice@ or bob@example.com (mock)     │"
 echo "└──────────────────────────────────────────────────────────────────────┘"
 echo "  Mock Slack:  ${UI}/mock/slack          (send as Alice or Bob)"
 echo "  Everything is on ${UI} (Vite HMR; API + WS proxied to the harness)."

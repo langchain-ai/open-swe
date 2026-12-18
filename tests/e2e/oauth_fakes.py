@@ -15,6 +15,10 @@ from openswe.users import User
 class OAuthProviders:
     #: The public application the desktop app signs in with: no secret, PKCE only.
     DESKTOP_CLIENT_ID = "e2e-desktop"
+    #: The LangSmith workspace Robin is deployed in, the one in every page path the
+    #: specs open (``WORKSPACE_ID`` in ``robin-e2e/e2e-env.ts``), so connect flows
+    #: started from those pages return to Robin's own workspace.
+    WORKSPACE_ID = "00000000-0000-7000-8000-00000000e2e0"
 
     def __init__(self, base_url: str) -> None:
         self.issuer = base_url + "/fake-gh/langsmith"
@@ -134,7 +138,7 @@ class OAuthProviders:
     async def public_auth(self, request: Request) -> dict[str, str]:
         if request.headers.get("x-api-key") != "e2e-deployment-key":
             raise HTTPException(401)
-        return {"organization_id": "e2e-org", "tenant_id": "e2e-workspace"}
+        return {"organization_id": "e2e-org", "tenant_id": self.WORKSPACE_ID}
 
     async def request_auth(self, request: Request) -> dict[str, str]:
         """LangSmith's ``/auth``: who a person's own credential belongs to."""
@@ -142,11 +146,11 @@ class OAuthProviders:
         if email is None:
             raise HTTPException(401)
         tenant = request.headers.get("x-tenant-id")
-        if tenant is not None and tenant != "e2e-workspace":
+        if tenant is not None and tenant != self.WORKSPACE_ID:
             raise HTTPException(403)
         return {
             "organization_id": "e2e-org",
-            "tenant_id": "e2e-workspace",
+            "tenant_id": self.WORKSPACE_ID,
             "ls_user_id": self.account_claims(email)["sub"],
             "user_email": email,
         }

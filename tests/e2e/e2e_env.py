@@ -151,7 +151,8 @@ _DEFAULTS["ALLOWED_GITHUB_USERS"] = ",".join(
         "workspace-default-onboarding-e2e",
     ]
 )
-_DEFAULTS["CONFIGURED_ADMINS"] = ADMIN_USER["email"]
+# LangSmith sign-ins are admin only by GitHub login (session_is_admin drops their email).
+_DEFAULTS["CONFIGURED_ADMINS"] = f"{ADMIN_USER['login']},{ADMIN_USER['email']}"
 
 # The default Slack sender / thread owner; a session with this email may continue
 # the thread on the web. Any other logged-in user is read-only.

@@ -1,7 +1,7 @@
 // Drives Robin's real desktop shell under Xvfb against the local mock backend for screenshots and video.
 const { createRequire } = require("node:module")
 const { execFileSync, spawn } = require("node:child_process")
-const { existsSync, mkdtempSync } = require("node:fs")
+const { existsSync, mkdirSync, mkdtempSync, writeFileSync } = require("node:fs")
 const { join, resolve } = require("node:path")
 const { tmpdir } = require("node:os")
 
@@ -13,28 +13,60 @@ const BACKEND = process.env.ROBIN_BACKEND_URL ?? "http://127.0.0.1:3000"
 const DISPLAY = process.env.DISPLAY ?? ":99"
 
 class MockBackend {
-  static async session(login = "alice") {
-    const res = await fetch(
-      `${BACKEND}/control/login?login=${login}&next_url=/agents`,
-      { redirect: "manual" }
+  static async signIn(login = "alice") {
+    const granted = await fetch(`${BACKEND}/control/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ login }),
+    })
+    if (!granted.ok)
+      throw new Error(`No sign-in from ${BACKEND}; is dev-mock.sh running?`)
+    const tokens = await granted.json()
+    const environments = await fetch(
+      `${BACKEND}/dashboard/api/desktop/environments`
     )
-    const match = /osw_session=([^;]+)/.exec(
-      res.headers.get("set-cookie") ?? ""
+    const application = (await environments.json())?.langsmith_sign_in
+    if (!application)
+      throw new Error(`${BACKEND} names no public LangSmith application`)
+    return { application, tokens }
+  }
+
+  /** The headers the desktop's main process sends for `login`'s sign-in. */
+  static async headers(login = "alice") {
+    const { application, tokens } = await MockBackend.signIn(login)
+    return {
+      authorization: `Bearer ${tokens.access_token}`,
+      "x-organization-id": String(application.organization_id),
+      "x-tenant-id": String(application.workspace_id),
+    }
+  }
+
+  static async storeSignIn(appData, login = "alice") {
+    const { application, tokens } = await MockBackend.signIn(login)
+    const dir = join(appData, "Open SWE Development")
+    mkdirSync(dir, { recursive: true })
+    const grant = {
+      issuer: application.issuer,
+      clientId: application.client_id,
+      organizationId: application.organization_id,
+      workspaceId: application.workspace_id,
+      refreshToken: tokens.refresh_token,
+    }
+    writeFileSync(
+      join(dir, "langsmith-sign-in.json"),
+      JSON.stringify({ grants: { [new URL(BACKEND).toString()]: grant } }),
+      { mode: 0o600 }
     )
-    if (!match)
-      throw new Error(`No osw_session from ${BACKEND}; is dev-mock.sh running?`)
-    return match[1]
   }
 
   /** Starts a thread as `login` by typing into the composer; returns its id. */
   static async seedThread(prompt, login = "alice") {
     const browser = await chromium.launch()
     try {
-      const page = await browser.newPage()
+      const page = await browser.newPage({
+        extraHTTPHeaders: await MockBackend.headers(login),
+      })
       page.setDefaultTimeout(120_000)
-      await page.goto(
-        `${BACKEND}/control/login?login=${login}&next_url=/agents`
-      )
       await page.goto(`${BACKEND}/agents`)
       await page.waitForFunction(() =>
         document.querySelector(
@@ -81,6 +113,7 @@ class Desktop {
   ) {
     Desktop.ensureDisplay()
     const stateRoot = mkdtempSync(join(tmpdir(), "desktop-cap-"))
+    await MockBackend.storeSignIn(stateRoot, login)
     const app = await electron.launch({
       executablePath: createRequire(join(desktopRoot, "package.json"))(
         "electron"
@@ -95,20 +128,9 @@ class Desktop {
         OPEN_SWE_DESKTOP_UI_ARCHIVE: resolve(archive),
       },
     })
-    const cookie = await MockBackend.session(login)
-    await app.evaluate(
-      async ({ session, nativeTheme }, args) => {
-        nativeTheme.themeSource = args.theme
-        await session.defaultSession.cookies.set({
-          url: args.url,
-          name: "osw_session",
-          value: args.cookie,
-          httpOnly: true,
-          path: "/",
-        })
-      },
-      { url: BACKEND, cookie, theme }
-    )
+    await app.evaluate(({ nativeTheme }, value) => {
+      nativeTheme.themeSource = value
+    }, theme)
     const desktop = new Desktop(app, await Desktop.appTab(app))
     await desktop.page.evaluate(
       (value) => localStorage.setItem("open-swe-theme", value),

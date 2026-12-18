@@ -67,7 +67,7 @@ await desktop.grab("/tmp/cap/pr.png");
 await desktop.close();
 ```
 
-`Desktop.launch` starts Xvfb on `:99` if needed, sets the `osw_session` cookie from `/control/login?login=alice` in `session.defaultSession`, and sets dark theme through `localStorage['open-swe-theme']`.
+`Desktop.launch` starts Xvfb on `:99` if needed, signs `alice` in as the desktop app does (LangSmith tokens from `POST /control/login`, stored as the app's LangSmith grant before it starts), and sets dark theme through `localStorage['open-swe-theme']`.
 `goto` waits for a selector (by default a `main` that is not the loading skeleton), because the dashboard keeps an invalidation stream open and `networkidle` may never arrive.
 The window is a `BaseWindow`, so size it with `setSize` (`setContentSize`), not `BrowserWindow` APIs.
 `desktop.page` stays the first app tab after `newTab`; Playwright locators on it still work for clicks, but use `move` for anything that depends on the pointer, such as hover and edge peeks.
