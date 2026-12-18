@@ -1,5 +1,6 @@
 import asyncio
 import json
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from copy import deepcopy
@@ -38,8 +39,10 @@ from langchain_core.messages import (
     ToolCall,
     ToolMessage,
 )
+from langchain_core.messages.utils import message_chunk_to_message
 from langchain_core.outputs import ChatGenerationChunk
-from langchain_core.tools import tool
+from langchain_core.runnables import RunnableBinding
+from langchain_core.tools import BaseTool, tool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langchain_fireworks import ChatFireworks
 from langchain_google_genai import ChatGoogleGenerativeAI
@@ -62,6 +65,7 @@ from rt.loop import RunLoop
 from rt.middleware import BackendRunMiddleware, ModelCall, ReportRepliesMiddleware, RunState
 from rt.model_calls import (
     MODEL_OUTAGE_MESSAGE,
+    RUNAWAY_WHITESPACE_CHARS,
     MalformedToolCallError,
     MalformedToolCallMiddleware,
     ModelCallTimeoutMiddleware,
@@ -69,6 +73,7 @@ from rt.model_calls import (
     OutputLimitContinuationMiddleware,
     OutputLimitMiddleware,
     ReplayableHistoryMiddleware,
+    _WhitespaceRunaway,
     call_with_fallback,
     is_transient,
     model_call_guards,
@@ -2707,3 +2712,461 @@ async def test_a_login_that_lapses_inside_a_request_answers_how_to_sign_in(
     assert is_model_failure_reply(reply)
     assert reply.text == "Sign in to Robin again."
     assert attempts.models == [_ANTHROPIC]
+
+
+async def _run_guards(
+    request: ModelRequest,
+    handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
+) -> ModelResponse:
+    wrapped = handler
+    for guard in reversed(model_call_guards()):
+
+        async def next_step(
+            req: ModelRequest,
+            *,
+            mw: AgentMiddleware = guard,
+            nxt: Callable[[ModelRequest], Awaitable[ModelResponse]] = wrapped,
+        ) -> ModelResponse:
+            result = await mw.awrap_model_call(req, nxt)
+            assert isinstance(result, ModelResponse)
+            return result
+
+        wrapped = next_step
+    return await wrapped(request)
+
+
+def _described_eval_tool(*, described: bool = True) -> BaseTool:
+    @tool("eval")
+    def eval_tool(code: str) -> str:
+        """Execute JavaScript in a sandboxed REPL."""
+        return code
+
+    if not described:
+        return eval_tool
+    return eval_tool.model_copy(
+        update={
+            "args_schema": {
+                "type": "object",
+                "properties": {
+                    "display_description": {
+                        "type": "string",
+                        "description": "A few words saying what this call does.",
+                    },
+                    "code": {"type": "string", "description": "JavaScript code."},
+                },
+                "required": ["display_description", "code"],
+            }
+        }
+    )
+
+
+async def test_openai_responses_offers_freeform_eval_and_normalizes_custom_call() -> None:
+    eval_tool = _described_eval_tool()
+    js = 'const s = "a\\"b";\nconst obj = {"k": "v"};\n({ s, obj });'
+    raw_input = f"// Check quotes and JSON\n{js}"
+    seen_tools: list[BaseTool] = []
+
+    async def handler(request: ModelRequest) -> ModelResponse:
+        seen_tools.extend(t for t in request.tools if isinstance(t, BaseTool))
+        return ModelResponse(
+            result=[
+                AIMessage(
+                    content=[
+                        {
+                            "type": "custom_tool_call",
+                            "call_id": "call_eval_1",
+                            "id": "ctc_1",
+                            "name": "eval",
+                            "input": raw_input,
+                        }
+                    ],
+                    tool_calls=[
+                        {
+                            "name": "eval",
+                            "args": {"__arg1": raw_input},
+                            "id": "call_eval_1",
+                            "type": "tool_call",
+                        }
+                    ],
+                )
+            ]
+        )
+
+    response = await _run_guards(
+        ModelRequest(model=_OPENAI, messages=[HumanMessage("hi")], tools=[eval_tool]),
+        handler,
+    )
+
+    bound = _OPENAI.bind_tools(seen_tools)
+    assert isinstance(bound, RunnableBinding)
+    payload = _OPENAI._get_request_payload([HumanMessage("hi")], **bound.kwargs)
+    assert payload["tools"] == [
+        {
+            "type": "custom",
+            "name": "eval",
+            "description": seen_tools[0].description,
+        }
+    ]
+    assert "// <label>" in seen_tools[0].description
+
+    reply = response.result[0]
+    assert isinstance(reply, AIMessage)
+    assert reply.tool_calls == [
+        {
+            "name": "eval",
+            "args": {"display_description": "Check quotes and JSON", "code": js},
+            "id": "call_eval_1",
+            "type": "tool_call",
+        }
+    ]
+    assert any(
+        isinstance(b, dict) and b.get("type") == "custom_tool_call" and b.get("input") == raw_input
+        for b in reply.content
+    )
+
+    # Undescribed eval preserves leading comments verbatim as code.
+    undescribed_response = await _run_guards(
+        ModelRequest(
+            model=_OPENAI,
+            messages=[HumanMessage("hi")],
+            tools=[_described_eval_tool(described=False)],
+        ),
+        handler,
+    )
+    undescribed_reply = undescribed_response.result[0]
+    assert isinstance(undescribed_reply, AIMessage)
+    assert undescribed_reply.tool_calls == [
+        {
+            "name": "eval",
+            "args": {"code": raw_input},
+            "id": "call_eval_1",
+            "type": "tool_call",
+        }
+    ]
+
+
+async def test_freeform_eval_stays_structured_on_non_openai_and_replays_cleanly() -> None:
+    eval_tool = _described_eval_tool()
+    js = 'console.log("hi");'
+    raw_input = f"// Print greeting\n{js}"
+    openai_turn = AIMessage(
+        content=[
+            {"type": "text", "text": "Running."},
+            {
+                "type": "custom_tool_call",
+                "call_id": "call_1",
+                "id": "ctc_1",
+                "name": "eval",
+                "input": raw_input,
+            },
+        ],
+        tool_calls=[
+            {
+                "name": "eval",
+                "args": {"display_description": "Print greeting", "code": js},
+                "id": "call_1",
+                "type": "tool_call",
+            }
+        ],
+    )
+    tool_result = ToolMessage(content="<result>ok</result>", tool_call_id="call_1", name="eval")
+    anthropic_turn = AIMessage(
+        content="Checking.",
+        tool_calls=[
+            {
+                "name": "eval",
+                "args": {"display_description": "Check state", "code": "1 + 1"},
+                "id": "toolu_2",
+                "type": "tool_call",
+            }
+        ],
+    )
+    anthropic_result = ToolMessage(
+        content="<result>2</result>", tool_call_id="toolu_2", name="eval"
+    )
+    history: list[AnyMessage] = [
+        HumanMessage("hi"),
+        openai_turn,
+        tool_result,
+        anthropic_turn,
+        anthropic_result,
+    ]
+
+    # Replay to OpenAI Responses: custom_tool_call + custom_tool_call_output for both turns.
+    seen_openai: list[ModelRequest] = []
+
+    async def capture_openai(req: ModelRequest) -> ModelResponse:
+        seen_openai.append(req)
+        return ModelResponse(result=[AIMessage(content="done")])
+
+    await _run_guards(
+        ModelRequest(model=_OPENAI, messages=history, tools=[eval_tool]),
+        capture_openai,
+    )
+    bound_openai = _OPENAI.bind_tools(seen_openai[0].tools)
+    assert isinstance(bound_openai, RunnableBinding)
+    openai_payload = _OPENAI._get_request_payload(seen_openai[0].messages, **bound_openai.kwargs)
+    items = openai_payload["input"]
+    custom_calls = [item for item in items if item.get("type") == "custom_tool_call"]
+    custom_outputs = [item for item in items if item.get("type") == "custom_tool_call_output"]
+    assert [c["call_id"] for c in custom_calls] == ["call_1", "toolu_2"]
+    assert custom_calls[1]["input"] == "// Check state\n1 + 1"
+    assert [o["call_id"] for o in custom_outputs] == ["call_1", "toolu_2"]
+    assert not any(item.get("type") == "function_call" for item in items)
+    assert not any(item.get("type") == "function_call_output" for item in items)
+
+    # Replay to Anthropic, xAI Responses, and OpenAI Chat Completions: structured tool + no custom_tool_call blocks.
+    xai = ChatOpenAI(
+        model="grok-4.7",
+        api_key=SecretStr("test"),
+        base_url="https://gateway.smith.langchain.com/xai/v1",
+        use_responses_api=True,
+        output_version="responses/v1",
+        store=False,
+    )
+    openai_cc = ChatOpenAI(
+        model="gpt-6.1-sol",
+        api_key=SecretStr("test"),
+        use_responses_api=False,
+    )
+    for target in (_ANTHROPIC, xai, openai_cc):
+        seen: list[ModelRequest] = []
+
+        async def capture(req: ModelRequest, bucket: list[ModelRequest] = seen) -> ModelResponse:
+            bucket.append(req)
+            return ModelResponse(result=[AIMessage(content="done")])
+
+        await _run_guards(
+            ModelRequest(model=target, messages=history, tools=[eval_tool]),
+            capture,
+        )
+        assert seen[0].tools == [eval_tool]
+        for msg in seen[0].messages:
+            if isinstance(msg.content, list):
+                assert not any(
+                    isinstance(b, dict)
+                    and b.get("type") in {"custom_tool_call", "custom_tool_call_output"}
+                    for b in msg.content
+                )
+
+    anth_payload = _ANTHROPIC._get_request_payload(seen[0].messages)
+    assert anth_payload["messages"]
+    assert isinstance(openai_turn.content, list)
+    assert any(
+        isinstance(b, dict) and b.get("type") == "custom_tool_call" for b in openai_turn.content
+    )
+    assert tool_result.content == "<result>ok</result>"
+
+
+async def test_incomplete_freeform_eval_does_not_execute_and_triggers_continuation() -> None:
+    eval_tool = _described_eval_tool()
+    prefix = '// Apply edits\nawait tools.editFile({ path: "a.py" });\n'
+    # Assemble from real AIMessageChunk streaming fragments with an unclosed JSON wrapper:
+    # langchain-core's parse_partial_json recovers a runnable tool_call from the fragment.
+    streamed = (
+        AIMessageChunk(
+            content=[
+                {"type": "text", "text": "Working on it.", "index": 0},
+                {
+                    "type": "custom_tool_call",
+                    "id": "ctc_cut",
+                    "call_id": "call_cut",
+                    "name": "eval",
+                    "input": "",
+                    "index": 1,
+                },
+            ],
+            tool_call_chunks=[
+                {
+                    "type": "tool_call_chunk",
+                    "name": "eval",
+                    "args": '{"__arg1": "',
+                    "id": "call_cut",
+                    "index": 1,
+                }
+            ],
+        )
+        + AIMessageChunk(
+            content=[{"type": "custom_tool_call", "input": prefix, "index": 1}],
+            tool_call_chunks=[
+                {
+                    "type": "tool_call_chunk",
+                    "args": json.dumps(prefix)[1:-1],
+                    "index": 1,
+                }
+            ],
+        )
+        + AIMessageChunk(
+            content=[],
+            response_metadata={
+                "status": "incomplete",
+                "incomplete_details": {"reason": "max_output_tokens"},
+            },
+            chunk_position="last",
+        )
+    )
+    raw_reply = message_chunk_to_message(streamed)
+    assert isinstance(raw_reply, AIMessage)
+    assert raw_reply.tool_calls == [
+        {
+            "name": "eval",
+            "args": {"__arg1": prefix},
+            "id": "call_cut",
+            "type": "tool_call",
+        }
+    ]
+
+    async def return_truncated(_req: ModelRequest) -> ModelResponse:
+        return ModelResponse(result=[raw_reply])
+
+    response = await _run_guards(
+        ModelRequest(model=_OPENAI, messages=[HumanMessage("hi")], tools=[eval_tool]),
+        return_truncated,
+    )
+    reply = response.result[0]
+    assert isinstance(reply, AIMessage)
+    assert reply.tool_calls == []
+    assert len(reply.invalid_tool_calls) == 1
+    assert reply.invalid_tool_calls[0]["id"] == "call_cut"
+    assert reply.invalid_tool_calls[0]["name"] == "eval"
+
+    continuation = OutputLimitContinuationMiddleware()
+    jump = await continuation.aafter_model(
+        cast(AgentState, {"messages": [HumanMessage("hi"), reply]}),
+        MagicMock(spec=Runtime),
+    )
+    assert jump is not None
+    assert jump["jump_to"] == "model"
+
+    forwarded_cutoff = await _forwarded(continuation, [HumanMessage("hi"), reply], _OPENAI)
+    cleaned = forwarded_cutoff.messages[1]
+    assert isinstance(cleaned, AIMessage)
+    assert cleaned.content == [{"type": "text", "text": "Working on it.", "index": 0}]
+    assert cleaned.invalid_tool_calls == []
+
+    # Mixed incomplete response: completed call executes, truncated call is invalidated.
+    mixed_reply = AIMessage(
+        content=[
+            {
+                "type": "custom_tool_call",
+                "id": "ctc_done",
+                "call_id": "call_done",
+                "name": "eval",
+                "input": "// Done step\n1 + 1",
+                "status": "completed",
+            },
+            {
+                "type": "custom_tool_call",
+                "id": "ctc_cut2",
+                "call_id": "call_cut2",
+                "name": "eval",
+                "input": "// Cut step\n2 + 2",
+                "status": "incomplete",
+            },
+        ],
+        tool_calls=[
+            {
+                "name": "eval",
+                "args": {"__arg1": "// Done step\n1 + 1"},
+                "id": "call_done",
+                "type": "tool_call",
+            },
+            {
+                "name": "eval",
+                "args": {"__arg1": "// Cut step\n2 + 2"},
+                "id": "call_cut2",
+                "type": "tool_call",
+            },
+        ],
+        response_metadata={
+            "status": "incomplete",
+            "incomplete_details": {"reason": "max_output_tokens"},
+        },
+    )
+
+    async def return_mixed(_req: ModelRequest) -> ModelResponse:
+        return ModelResponse(result=[mixed_reply])
+
+    mixed_response = await _run_guards(
+        ModelRequest(model=_OPENAI, messages=[HumanMessage("hi")], tools=[eval_tool]),
+        return_mixed,
+    )
+    normalized_mixed = mixed_response.result[0]
+    assert isinstance(normalized_mixed, AIMessage)
+    assert normalized_mixed.tool_calls == [
+        {
+            "name": "eval",
+            "args": {"display_description": "Done step", "code": "1 + 1"},
+            "id": "call_done",
+            "type": "tool_call",
+        }
+    ]
+    assert len(normalized_mixed.invalid_tool_calls) == 1
+    assert normalized_mixed.invalid_tool_calls[0]["id"] == "call_cut2"
+
+    # The agent answers the cut call with an error before the next call; OpenAI needs that
+    # answer as the custom call's output, or it rejects the call as unanswered.
+    seen: list[ModelRequest] = []
+
+    async def capture(req: ModelRequest) -> ModelResponse:
+        seen.append(req)
+        return ModelResponse(result=[AIMessage(content="done")])
+
+    await _run_guards(
+        ModelRequest(
+            model=_OPENAI,
+            messages=[
+                HumanMessage("hi"),
+                normalized_mixed,
+                ToolMessage(content="2", tool_call_id="call_done", name="eval"),
+                ToolMessage(
+                    content="Error: truncated",
+                    tool_call_id="call_cut2",
+                    name="eval",
+                    status="error",
+                ),
+            ],
+            tools=[eval_tool],
+        ),
+        capture,
+    )
+    bound = _OPENAI.bind_tools(seen[0].tools)
+    assert isinstance(bound, RunnableBinding)
+    items = _OPENAI._get_request_payload(seen[0].messages, **bound.kwargs)["input"]
+    calls = {
+        item["call_id"]: item.get("type")
+        for item in items
+        if item.get("type") in {"custom_tool_call", "function_call"}
+    }
+    outputs = {
+        item["call_id"]: item.get("type")
+        for item in items
+        if item.get("type") in {"custom_tool_call_output", "function_call_output"}
+    }
+    assert calls == {"call_done": "custom_tool_call", "call_cut2": "custom_tool_call"}
+    assert outputs == {
+        "call_done": "custom_tool_call_output",
+        "call_cut2": "custom_tool_call_output",
+    }
+
+
+async def test_whitespace_runaway_catches_raw_newlines_in_custom_tool_call_deltas() -> None:
+    guard = _WhitespaceRunaway()
+    run_id = uuid.uuid4()
+    delta = "\n" * 100
+    chunk = ChatGenerationChunk(
+        message=AIMessageChunk(
+            content=[{"type": "custom_tool_call", "input": delta, "index": 0}],
+            tool_call_chunks=[
+                {
+                    "type": "tool_call_chunk",
+                    "args": json.dumps(delta)[1:-1],
+                    "index": 0,
+                }
+            ],
+        )
+    )
+    with pytest.raises(ModelCallTimeoutError, match="ran away into"):
+        for _ in range(RUNAWAY_WHITESPACE_CHARS // len(delta) + 1):
+            await guard.on_llm_new_token("", chunk=chunk, run_id=run_id)
+    assert guard.cut_at == RUNAWAY_WHITESPACE_CHARS

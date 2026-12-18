@@ -36,7 +36,7 @@ import logging
 import random
 import re
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from datetime import timedelta
 from typing import Any, Final
@@ -56,7 +56,17 @@ from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from langchain_core.callbacks import AsyncCallbackHandler
 from langchain_core.exceptions import ModelError, ModelRefusalError
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, AIMessageChunk, AnyMessage, HumanMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    AIMessageChunk,
+    AnyMessage,
+    BaseMessage,
+    HumanMessage,
+    InvalidToolCall,
+    ToolCall,
+    ToolMessage,
+)
+from langchain_core.tools import BaseTool, Tool
 from langchain_fireworks import ChatFireworks
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_openai import ChatOpenAI
@@ -115,6 +125,13 @@ RUNAWAY_WHITESPACE_CHARS: Final = 1_000
 # How much of a cut tool call's arguments its shape is measured over.
 _ARGS_TAIL_CHARS: Final = 1_000
 _ESCAPED_WHITESPACE: Final = re.compile(r"\\[ntr]")
+_EVAL_TOOL: Final = "eval"
+_EVAL_CODE_ARG: Final = "code"
+_EVAL_LABEL_ARG: Final = "display_description"
+_CUSTOM_TOOL_ARG: Final = "__arg1"
+_CUSTOM_TOOL_TYPE: Final = "custom_tool"
+_CUSTOM_TOOL_CALL_TYPE: Final = "custom_tool_call"
+_CUSTOM_TOOL_OUTPUT_TYPE: Final = "custom_tool_call_output"
 # As the in-process graphs': a tool call can outlast the 5m default between model calls.
 PROMPT_CACHE_TTL: Final = "1h"
 # Bindings nest a few deep at most; the bound stops a self-referencing chain.
@@ -352,6 +369,9 @@ def _replayable(
         # Anthropic rejects an empty thinking block, one without a signature, and
         # another provider's, such as Gemini's thoughts.
         return not drop_thinking and bool(block.get("thinking") and block.get("signature"))
+    if block.get("type") == _CUSTOM_TOOL_CALL_TYPE:
+        # Elsewhere the call replays from the message's tool calls.
+        return FreeformEvalMiddleware.applies_to(model)
     return True
 
 
@@ -742,6 +762,209 @@ class ReplayableHistoryMiddleware(_ModelCallGuard):
         return response
 
 
+class FreeformEvalMiddleware(_ModelCallGuard):
+    """Offer ``eval`` to OpenAI's Responses API as a free-form tool, so its JavaScript is never JSON-escaped.
+
+    A JSON string argument ends at the model's first unescaped quote, cutting the program short.
+    Only the call to OpenAI sees the free-form tool and custom calls; replies come back in
+    ``eval``'s own ``{display_description, code}`` shape, so the interpreter, transcript,
+    dashboard labels and other providers see what they always have.
+    """
+
+    @staticmethod
+    def applies_to(model: object) -> bool:
+        """Whether ``model`` is OpenAI itself over the Responses API, the one API with custom tools."""
+        return (
+            isinstance(model, ChatOpenAI) and calls_openai(model) and bool(model.use_responses_api)
+        )
+
+    @staticmethod
+    def _uninvoked(_input: str) -> str:
+        raise NotImplementedError("Free-form eval is a wire-only tool definition.")
+
+    @classmethod
+    def _as_custom_tool(cls, tool: BaseTool) -> tuple[BaseTool, bool]:
+        """``tool`` as a free-form tool, and whether its calls carry a label."""
+        label = tool.args.get(_EVAL_LABEL_ARG)
+        label_description = label.get("description") if isinstance(label, dict) else None
+        note = prompt(
+            "tools/freeform-eval-label",
+            label_description=label_description if isinstance(label_description, str) else "",
+        ).strip()
+        description = f"{tool.description}\n\n{note}" if tool.description else note
+        custom = Tool(
+            name=tool.name,
+            func=cls._uninvoked,
+            description=description,
+            metadata={"type": _CUSTOM_TOOL_TYPE},
+        )
+        return custom, isinstance(label, dict)
+
+    @staticmethod
+    def _raw_input(args: Mapping[str, object]) -> str:
+        code = args.get(_EVAL_CODE_ARG)
+        body = code if isinstance(code, str) else ""
+        label = args.get(_EVAL_LABEL_ARG)
+        if isinstance(label, str) and (
+            header := label.splitlines()[0].strip() if label.strip() else ""
+        ):
+            return f"// {header}\n{body}" if body else f"// {header}"
+        return body
+
+    @staticmethod
+    def _parse_raw_input(raw: str, *, described: bool) -> dict[str, object]:
+        if described:
+            stripped = raw.lstrip("\r\n")
+            if stripped.startswith("//"):
+                first, sep, rest = stripped.partition("\n")
+                label = first[2:].strip()
+                code = rest.lstrip("\r\n") if sep else ""
+                if label and code.strip():
+                    return {_EVAL_LABEL_ARG: label, _EVAL_CODE_ARG: code}
+        return {_EVAL_CODE_ARG: raw}
+
+    @staticmethod
+    def _custom_calls(message: AIMessage) -> list[dict[str, object]]:
+        if not isinstance(message.content, list):
+            return []
+        return [
+            block
+            for block in message.content
+            if isinstance(block, dict) and block.get("type") == _CUSTOM_TOOL_CALL_TYPE
+        ]
+
+    @classmethod
+    def _with_custom_calls(cls, message: AIMessage) -> AIMessage:
+        """``message`` with its structured ``eval`` calls, such as another provider's, as custom calls."""
+        present = {block.get("call_id") for block in cls._custom_calls(message)}
+        missing = {
+            call_id: call
+            for call in message.tool_calls
+            if call["name"] == _EVAL_TOOL and (call_id := call["id"]) and call_id not in present
+        }
+        if not missing:
+            return message
+        content: list[str | dict[str, object]] = (
+            list(message.content)
+            if isinstance(message.content, list)
+            else [{"type": "text", "text": message.content}]
+            if message.content
+            else []
+        )
+        kept = [
+            block
+            for block in content
+            if not (
+                isinstance(block, dict)
+                and block.get("type") == "function_call"
+                and block.get("call_id") in missing
+            )
+        ]
+        added: list[str | dict[str, object]] = [
+            {
+                "type": _CUSTOM_TOOL_CALL_TYPE,
+                "call_id": call_id,
+                "name": _EVAL_TOOL,
+                "input": cls._raw_input(call["args"]),
+            }
+            for call_id, call in missing.items()
+        ]
+        return message.model_copy(update={"content": [*kept, *added]})
+
+    @classmethod
+    def _for_openai(cls, messages: Sequence[AnyMessage], *, offered: bool) -> list[AnyMessage]:
+        rewritten: list[AnyMessage] = []
+        custom_ids: set[object] = set()
+        for message in messages:
+            if isinstance(message, AIMessage):
+                if offered:
+                    message = cls._with_custom_calls(message)
+                custom_ids.update(block.get("call_id") for block in cls._custom_calls(message))
+            elif isinstance(message, ToolMessage) and message.tool_call_id in custom_ids:
+                message = message.model_copy(
+                    update={"content": [{"type": _CUSTOM_TOOL_OUTPUT_TYPE, "output": message.text}]}
+                )
+            rewritten.append(message)
+        return rewritten
+
+    @classmethod
+    def _normalize_response(cls, response: ModelResponse, *, described: bool) -> ModelResponse:
+        """``response`` with custom ``eval`` calls in ``eval``'s shape; a cut-off reply's unfinished ones invalid."""
+        changed = False
+        result: list[BaseMessage] = []
+        for message in response.result:
+            if not isinstance(message, AIMessage) or not message.tool_calls:
+                result.append(message)
+                continue
+            incomplete = message.response_metadata.get("status") == "incomplete"
+            completed = {
+                block.get("call_id")
+                for block in cls._custom_calls(message)
+                if block.get("status") == "completed"
+            }
+            updated_calls: list[ToolCall] = []
+            invalid_calls: list[InvalidToolCall] = list(message.invalid_tool_calls)
+            message_changed = False
+            for call in message.tool_calls:
+                if call["name"] == _EVAL_TOOL and isinstance(
+                    raw := call["args"].get(_CUSTOM_TOOL_ARG), str
+                ):
+                    if incomplete and call.get("id") not in completed:
+                        invalid_calls.append(
+                            InvalidToolCall(
+                                name=call["name"],
+                                args=raw,
+                                id=call.get("id"),
+                                error="Custom eval tool call was truncated before completion.",
+                                type="invalid_tool_call",
+                            )
+                        )
+                    else:
+                        updated_calls.append(
+                            ToolCall(
+                                name=call["name"],
+                                args=cls._parse_raw_input(raw, described=described),
+                                id=call.get("id"),
+                                type="tool_call",
+                            )
+                        )
+                    message_changed = True
+                else:
+                    updated_calls.append(call)
+            if message_changed:
+                changed = True
+                result.append(
+                    message.model_copy(
+                        update={
+                            "tool_calls": updated_calls,
+                            "invalid_tool_calls": invalid_calls,
+                        }
+                    )
+                )
+            else:
+                result.append(message)
+        if not changed:
+            return response
+        return ModelResponse(result=result, structured_response=response.structured_response)
+
+    async def awrap_model_call(
+        self,
+        request: ModelRequest,
+        handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
+    ) -> ModelResponse:
+        if not self.applies_to(_chat_model(request.model)):
+            return await handler(request)
+        tools = list(request.tools)
+        offered = described = False
+        for index, entry in enumerate(tools):
+            if isinstance(entry, BaseTool) and entry.name == _EVAL_TOOL:
+                tools[index], described = self._as_custom_tool(entry)
+                offered = True
+        messages = self._for_openai(request.messages, offered=offered)
+        response = await handler(request.override(tools=tools, messages=messages))
+        return self._normalize_response(response, described=described)
+
+
 class ModelCallTimeoutMiddleware(_ModelCallGuard):
     """Fail a model call that outlives its deadline instead of letting it hang."""
 
@@ -990,7 +1213,13 @@ class OutputLimitContinuationMiddleware(_ModelCallGuard):
                 if not (
                     isinstance(block, dict)
                     and block.get("type")
-                    in {"function_call", "tool_use", "tool_call", "invalid_tool_call"}
+                    in {
+                        "function_call",
+                        "custom_tool_call",
+                        "tool_use",
+                        "tool_call",
+                        "invalid_tool_call",
+                    }
                     and (
                         (call_id := block.get("call_id") or block.get("id")) in invalid_ids
                         or call_id is None
@@ -1119,6 +1348,18 @@ class _WhitespaceRunaway(AsyncCallbackHandler):
             "tail_distinct": len(set(tail)),
         }
 
+    def _observe_args(self, key: tuple[uuid.UUID, object], args: str) -> None:
+        length, tail = self._args.get(key, (0, ""))
+        self._args[key] = (length + len(args), (tail + args)[-_ARGS_TAIL_CHARS:])
+        written = args.rstrip()
+        trailing = len(args) - len(written) + (0 if written else self._trailing.get(key, 0))
+        self._trailing[key] = trailing
+        if trailing >= RUNAWAY_WHITESPACE_CHARS:
+            self.cut_at = trailing
+            raise ModelCallTimeoutError(
+                f"A tool call's arguments ran away into {trailing} characters of whitespace"
+            )
+
     async def on_llm_new_token(
         self,
         token: str | list[str | dict[str, object]],
@@ -1136,17 +1377,16 @@ class _WhitespaceRunaway(AsyncCallbackHandler):
             args = part.get("args") or ""
             if not args:
                 continue
-            key = (run_id, part.get("index"))
-            length, tail = self._args.get(key, (0, ""))
-            self._args[key] = (length + len(args), (tail + args)[-_ARGS_TAIL_CHARS:])
-            written = args.rstrip()
-            trailing = len(args) - len(written) + (0 if written else self._trailing.get(key, 0))
-            self._trailing[key] = trailing
-            if trailing >= RUNAWAY_WHITESPACE_CHARS:
-                self.cut_at = trailing
-                raise ModelCallTimeoutError(
-                    f"A tool call's arguments ran away into {trailing} characters of whitespace"
-                )
+            self._observe_args((run_id, part.get("index")), args)
+        if isinstance(message.content, list):
+            for block in message.content:
+                if (
+                    isinstance(block, dict)
+                    and block.get("type") == _CUSTOM_TOOL_CALL_TYPE
+                    and isinstance(raw := block.get("input"), str)
+                    and raw
+                ):
+                    self._observe_args((run_id, (_CUSTOM_TOOL_CALL_TYPE, block.get("index"))), raw)
 
 
 class OpenAIAttemptTimeoutMiddleware(ModelCallTimeoutMiddleware):
@@ -1289,6 +1529,7 @@ def model_call_guards(
         *([SubagentTimeoutReplyMiddleware()] if subagent else []),
         OutputLimitMiddleware(subagent=subagent),
         ReplayableHistoryMiddleware(),
+        FreeformEvalMiddleware(),
         ModelCallTimeoutMiddleware(timeout_seconds),
         MalformedToolCallMiddleware(subagent=subagent),
         ModelRetriesMiddleware(),
