@@ -336,12 +336,24 @@ describe("CaptureAttempt", () => {
         "The preview is still building but authentication failed."
       ).previewPending
     ).toBe(false)
-    expect(attempt("blocked", "Sign-in required.").label).toBe(
-      "Capture blocked"
+    expect(attempt("blocked", "Sign-in required: session expired.").label).toBe(
+      "Sign-in required"
     )
     expect(
       attempt("failed", "Preview pending: screenshot save failed.").label
     ).toBe("Capture failed")
+  })
+
+  it("stops advertising a queued capture after 90 minutes without a result", () => {
+    const queued = {
+      ...run("pending"),
+      status: "queued" as const,
+      reason: "Capture requested",
+    }
+    expect(new CaptureAttempt(queued, saved).stalled).toBe(false)
+    const expired = new CaptureAttempt(queued, saved + 90 * 60_000)
+    expect(expired.stalled).toBe(true)
+    expect(expired.label).not.toBe("Capture queued")
   })
 
   it("restores manual recovery when an old preview wait may have expired", () => {

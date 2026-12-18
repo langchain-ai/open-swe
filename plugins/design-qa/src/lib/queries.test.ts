@@ -183,7 +183,7 @@ describe("DesignQa", () => {
     }
     const numbers = [7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
     const outcomes = await Promise.all(
-      numbers.map((number) => qa.latestOutcome(REPOSITORY, number))
+      numbers.map((number) => qa.reviewOutcomes(REPOSITORY, number))
     )
     for (const pinned of [false, true]) {
       const listed = numbers.flatMap((number, index) => {
@@ -192,7 +192,7 @@ describe("DesignQa", () => {
           found,
           null,
           pinned,
-          outcomes[index] ?? null
+          outcomes[index] ?? []
         )
         return item ? [item] : []
       })
@@ -200,6 +200,11 @@ describe("DesignQa", () => {
       expect(listed[2]?.run?.report?.scenarios[0]?.before_url).toBe("base.png")
       expect(listed[2]?.attempt?.reason).toBe("Browser unavailable")
     }
+    expect(
+      DesignQa.item({ ...pull, number: 18 }, found, undefined, false, [])
+        ?.attempt
+    ).toBeNull()
+    expect(DesignQa.attempt(found, 18, [], "new-head")).toBeNull()
   })
 
   it("only lists pins from langchainplus without deleting older pins", async () => {
@@ -315,7 +320,7 @@ describe("DesignQa", () => {
     expect(await qa.currentPull("acme/web", 404)).toBeNull()
   })
 
-  it("reads only a pull request's own outcomes and keeps its newest", async () => {
+  it("keeps the newest outcome for the current commit even if an older commit reports later", async () => {
     const queryCalls: Array<{ prefix?: string }> = []
     const baseHost = host({
       captures: {
@@ -371,30 +376,18 @@ describe("DesignQa", () => {
     } as unknown as PluginHost
     const qa = DesignQa.of(wrappedHost)
     const found = await qa.latestRunByPull(REPOSITORY)
-    const outcome = await qa.latestOutcome(REPOSITORY, 14)
-
+    const outcomes = await qa.reviewOutcomes(REPOSITORY, 14)
     expect(queryCalls).toEqual([
       expect.objectContaining({ prefix: "pulls/14/" }),
     ])
-    expect(outcome?.id).toBe("a2")
-    const item = DesignQa.item(
-      {
-        repository: REPOSITORY,
-        number: 14,
-        title: "Test PR",
-        url: "https://github.com/acme/web/pull/14",
-        draft: false,
-        author: "alice",
-        createdAt: null,
-        updatedAt: null,
-      },
-      found,
-      null,
-      false,
-      outcome
+    expect(DesignQa.attempt(found, 14, outcomes)?.id).toBe("a2")
+    expect(DesignQa.attempt(found, 14, outcomes, "h1")?.reason).toBe(
+      "Older failure"
     )
-    expect(item?.outcome?.id).toBe("a2")
-    expect(item?.attempt?.reason).toBe("Preview pending: building")
+    expect(DesignQa.attempt(found, 14, outcomes, "h2")?.reason).toBe(
+      "Preview pending: building"
+    )
+    expect(DesignQa.attempt(found, 14, outcomes, "h3")).toBeNull()
   })
 
   it("does not let an unpaired scenario stop inbox comparisons of later paired scenarios", () => {

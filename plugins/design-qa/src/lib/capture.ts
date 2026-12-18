@@ -168,16 +168,34 @@ export interface FrontendReviewRun {
 export const UNFINISHED_AFTER_MS = 15 * 60 * 1000
 
 export class CaptureAttempt {
+  private static readonly refreshAfter = 90 * 60_000
+
   constructor(
     readonly outcome: ReviewOutcome | null,
     readonly now = Date.now()
   ) {}
 
-  get previewPending(): boolean {
+  get stalled(): boolean {
     return (
-      this.outcome?.status === "blocked" &&
-      this.now - Date.parse(this.outcome.created_at) < 90 * 60_000 &&
-      CaptureAttempt.isPreviewPending(this.outcome.reason)
+      this.outcome?.status === "queued" &&
+      this.now - Date.parse(this.outcome.created_at) >=
+        CaptureAttempt.refreshAfter
+    )
+  }
+
+  get previewPending(): boolean {
+    return this.waitingForPreview(this.outcome)
+  }
+
+  waitingForPreview(
+    source: ReviewOutcome | FrontendReviewRun | null | undefined
+  ): boolean {
+    return (
+      source?.status === "blocked" &&
+      this.now - Date.parse(source.created_at) < CaptureAttempt.refreshAfter &&
+      CaptureAttempt.isPreviewPending(
+        "reason" in source ? source.reason : source.error
+      )
     )
   }
 
@@ -202,6 +220,7 @@ export class CaptureAttempt {
   }
 
   get label(): string {
+    if (this.stalled) return "No capture update"
     if (this.previewPending) return "Preview pending"
     if (
       this.outcome?.status === "blocked" &&
@@ -211,7 +230,13 @@ export class CaptureAttempt {
     if (this.nonvisual) return "No visual changes"
     if (this.unavailable) return "Comparison unavailable"
     if (this.outcome?.status === "queued") return "Capture queued"
-    if (this.outcome?.status === "blocked") return "Capture blocked"
+    if (this.outcome?.status === "blocked") {
+      if (/^Sign-in required\b/i.test(this.outcome.reason))
+        return "Sign-in required"
+      if (/^Comparison unavailable:/i.test(this.outcome.reason))
+        return "Comparison unavailable"
+      return "Capture blocked"
+    }
     if (this.outcome?.status === "failed") return "Capture failed"
     return "Captured"
   }

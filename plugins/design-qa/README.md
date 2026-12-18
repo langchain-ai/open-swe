@@ -13,7 +13,9 @@ The inbox lists open pull requests with a saved before-and-after capture in `lan
 Pins stay in your private storage until you unpin them, even while a card is hidden; older pins for other repositories stay saved but are not shown.
 All tabs, including Pinned, list a pull request only once a capture marked complete saved at least one paired scenario, before counting, sorting and pagination: one never captured, queued or capturing, waiting for its preview, or whose captures failed or were blocked without a pair stays out.
 To see why one has no capture, open it with **Open PR** or Robin's review link: its page shows the latest attempt's status, with details available on demand, with **Capture** or **Retry capture** to request one.
-A pull request's latest saved pair stays on its card after a later attempt is queued, waits for its preview, is skipped, is blocked or fails, with that attempt's badge, and **Earlier commit** when the pair is of a commit before the pull request's head.
+Cards and list rows keep the last saved pair, but show only attempts for the latest commit once GitHub identifies it.
+**Newer commit available** means the saved screenshots are out of date, not that a capture is queued or blocked.
+Open **Details** to compare commits or read the capture reason.
 Each tab lists 10, 15 (the default), 20, 50 or 100 pull requests a page, sorted by recent updates, highest or lowest risk, most design system issues, or newest or oldest; Design QA keeps these choices for you in its private storage.
 Pull requests with no risk score or design system check follow the rest when sorting by those.
 When a newer Design QA release is out, a banner at the top offers to update; the web UI confirms it, asking about any new permissions, and reloads Design QA on the new release.
@@ -146,9 +148,9 @@ A capture is not proof that its preview serves that commit: build verification s
 
 ## Capture recovery and release
 
-Capture and the compact refresh-icon **Retry capture** action request the globally approved app review through the host's job queue.
+**Capture**, **Capture latest** and **Retry capture** request the globally approved app review through the host's job queue.
 Retry is not offered while capture is queued/running or its current preview is known to be deploying.
-After 90 minutes without a fresh preview outcome, its state needs refreshing and manual retry is available again; automatic preview watches are bounded.
+After 90 minutes without a fresh preview or queued capture outcome, the status needs refreshing and manual retry is available again; automatic preview watches are bounded.
 A capture blocked only by a known deployment or preview propagation can explicitly request a bounded retry; the preview job starts at most three runs without needing a new webhook.
 Missing permissions, a failed build and an unsupported preview remain actionable blockers, not automatic retries.
 They require the installed app's `agent` and GitHub grants, repository access, a private open PR, and automatic reviews with a configured preview check.

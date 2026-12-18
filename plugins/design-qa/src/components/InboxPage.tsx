@@ -3,12 +3,16 @@ import { Button } from "@langchain/macaw-components/Button"
 import { Card } from "@langchain/macaw-components/Card"
 import { GroupedTabs } from "@langchain/macaw-components/GroupedTabs"
 import { Input } from "@langchain/macaw-components/Input"
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@langchain/macaw-components/Popover"
 import { Select } from "@langchain/macaw-components/Select"
 import { Skeleton } from "@langchain/macaw-components/Skeleton"
 import { StatusBadge } from "@langchain/macaw-components/StatusBadge"
-import { Tooltip } from "@langchain/macaw-components/Tooltip"
 import { cn } from "@langchain/macaw-components/utils/cn"
-import type { Person, ReviewOutcome } from "@openswe/plugin-sdk"
+import type { Person } from "@openswe/plugin-sdk"
 import { useHostContext } from "@openswe/plugin-sdk/react"
 import { CaretLeftIcon } from "@phosphor-icons/react/dist/ssr/CaretLeft"
 import { CaretRightIcon } from "@phosphor-icons/react/dist/ssr/CaretRight"
@@ -16,15 +20,10 @@ import { EyeIcon } from "@phosphor-icons/react/dist/ssr/Eye"
 import { PushPinIcon } from "@phosphor-icons/react/dist/ssr/PushPin"
 import { UsersIcon } from "@phosphor-icons/react/dist/ssr/Users"
 import { useQueryClient } from "@tanstack/react-query"
-import { Fragment, useState } from "react"
+import { useState } from "react"
 
 import { Assessment } from "../lib/assessment"
-import {
-  CaptureAttempt,
-  StoredCapture,
-  type FrontendReviewRun,
-  type FrontendScenario,
-} from "../lib/capture"
+import { StoredCapture, type FrontendScenario } from "../lib/capture"
 import { runOverview } from "../lib/coverage"
 import { useImage, useNearViewport } from "../lib/media"
 import {
@@ -62,7 +61,7 @@ import { Author } from "./Author"
 import { OpenPullRequestInput } from "./OpenPullRequestInput"
 import { PersonPicker } from "./PersonPicker"
 import { RepositoryUnavailable } from "./RepositoryUnavailable"
-import { CaptureAction } from "./CaptureAction"
+import { CaptureAction, useCaptureAttempt } from "./CaptureAction"
 import { PinButton } from "./PinButton"
 import { UpdateBanner } from "./UpdateBanner"
 import { useUsage, type UsageAction } from "../lib/usage"
@@ -498,52 +497,6 @@ function PullRequests({ route }: { route: InboxRoute }) {
   )
 }
 
-type Status = {
-  label: string
-  color: "primary" | "secondary" | "warning" | "error"
-  /** Why, shown on hover: a capture attempt's reason. */
-  reason?: string
-}
-
-/**
- * What a card says about its capture beyond the screenshot: a later attempt
- * that saved no pair, and anything keeping its capture from being current and
- * reviewed. A ready capture says nothing.
- */
-function cardStatuses(
-  run: FrontendReviewRun | null,
-  attempt: ReviewOutcome | null,
-  stale: boolean
-): Status[] {
-  const tried = attempt && new CaptureAttempt(attempt)
-  const statuses: Status[] =
-    attempt && tried
-      ? [
-          {
-            label: tried.label,
-            color: tried.previewPending
-              ? "primary"
-              : attempt.status === "failed"
-                ? "error"
-                : attempt.status === "blocked"
-                  ? "warning"
-                  : "secondary",
-            reason: attempt.reason,
-          },
-        ]
-      : []
-  if (!run)
-    return statuses.length
-      ? statuses
-      : [{ label: "Not captured", color: "secondary" }]
-  if (stale) return [...statuses, { label: "Earlier commit", color: "warning" }]
-  if (run.report?.ai_review_status === "running")
-    return [...statuses, { label: "AI reviewing", color: "primary" }]
-  if (run.report?.ai_review_status === "failed")
-    return [...statuses, { label: "AI review failed", color: "warning" }]
-  return statuses
-}
-
 function PullRequestResult({
   item,
   layout,
@@ -557,10 +510,25 @@ function PullRequestResult({
 }) {
   const { pull: pr, run, attempt } = item
   const repository = splitRepository(item.repository)
-  const stale = Boolean(
-    run && "headSha" in pr && pr.headSha && run.head_sha !== pr.headSha
-  )
-  const statuses = cardStatuses(run, attempt, stale)
+  const head = "headSha" in pr ? pr.headSha : undefined
+  const stale = run && head && run.head_sha !== head
+  const tried = useCaptureAttempt(attempt)
+  const captureLabel = attempt
+    ? tried.label
+    : stale
+      ? "Newer commit available"
+      : null
+  const color = tried.previewPending
+    ? "primary"
+    : attempt?.status === "failed"
+      ? "error"
+      : attempt?.status === "blocked" || tried.stalled
+        ? "warning"
+        : "secondary"
+  const reason = tried.stalled
+    ? "No result after 90 minutes. You can retry the capture."
+    : attempt?.reason
+  const review = !stale && run?.report?.ai_review_status
   const report = !stale && run?.status === "complete" ? run.report : null
   const reviewed = report?.ai_review_status === "complete"
   const risk = reviewed && report.risk ? Assessment.risk(report.risk) : null
@@ -626,25 +594,74 @@ function PullRequestResult({
           </h2>
         </div>
       </RouteLink>
-      {(statuses.length > 0 || risk || designSystem) && (
+      {(captureLabel ||
+        review === "running" ||
+        review === "failed" ||
+        risk ||
+        designSystem) && (
         <div
           className={cn(
             "flex min-w-0 flex-wrap items-center gap-space-2",
             !compact && "px-space-4"
           )}
         >
-          {statuses.map((status) => (
-            <Fragment key={status.label}>
-              <Tooltip title={status.reason}>
-                <Badge color={status.color} size="sm">
-                  {status.label}
-                </Badge>
-              </Tooltip>
-              {status.reason && (
-                <span className="sr-only">{status.reason}</span>
-              )}
-            </Fragment>
-          ))}
+          {captureLabel && (
+            <Badge color={color} size="sm" role="status">
+              {captureLabel}
+            </Badge>
+          )}
+          {(stale || reason) && (
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button
+                  size="sm"
+                  variant="plain"
+                  color="secondary"
+                  aria-label={"Capture details for " + identifier}
+                >
+                  Details
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent
+                align="start"
+                collisionPadding={12}
+                aria-label="Capture details"
+                className="flex max-h-[min(60vh,var(--radix-popover-content-available-height))] w-80 max-w-[calc(100vw-24px)] flex-col gap-space-2 overflow-y-auto p-space-3 text-sm wrap-anywhere text-secondary"
+              >
+                {stale && (
+                  <p>
+                    Showing screenshots from{" "}
+                    <code>
+                      {run.head_sha.slice(0, 7) || "an earlier commit"}
+                    </code>
+                    . The latest commit is <code>{head.slice(0, 7)}</code>.
+                  </p>
+                )}
+                {reason ? (
+                  <p>{reason}</p>
+                ) : (
+                  stale &&
+                  !attempt && (
+                    <p>
+                      Automatic capture needs a successful preview for that
+                      commit. You can also request a capture once the preview is
+                      ready.
+                    </p>
+                  )
+                )}
+              </PopoverContent>
+            </Popover>
+          )}
+          {review === "running" && (
+            <Badge color="primary" size="sm">
+              AI reviewing
+            </Badge>
+          )}
+          {review === "failed" && (
+            <Badge color="warning" size="sm">
+              AI review failed
+            </Badge>
+          )}
           {risk && (
             <StatusBadge variant={risk.tone} size="sm">
               {risk.label}
@@ -684,17 +701,30 @@ function PullRequestResult({
           !compact && "mt-auto px-space-4 pb-space-3"
         )}
       >
-        {authorLogin && <Author login={authorLogin} person={author} />}
-        {run && (
-          <span className="shrink-0 text-xs text-tertiary">
-            Run {new Date(run.created_at).toLocaleDateString()}
-          </span>
-        )}
+        <div
+          className={cn(
+            "flex min-w-0 flex-wrap gap-x-space-3 gap-y-space-1",
+            stale && !compact ? "flex-col" : "items-center"
+          )}
+        >
+          {authorLogin && <Author login={authorLogin} person={author} />}
+          {run && (
+            <span
+              className="text-xs text-tertiary"
+              title={new Date(run.created_at).toLocaleString()}
+            >
+              {stale
+                ? "Screenshots from " +
+                  (run.head_sha.slice(0, 7) || "an earlier commit")
+                : "Run " + new Date(run.created_at).toLocaleDateString()}
+            </span>
+          )}
+        </div>
         <div className="ml-auto flex items-center gap-space-2">
           <CaptureAction
             pr={ref}
-            outcome={attempt ?? item.outcome}
-            currentHeadSha={"headSha" in pr ? pr.headSha : undefined}
+            attempt={tried}
+            currentHeadSha={head}
             hasCapture={Boolean(run)}
             run={run}
             disabled={closed !== null}

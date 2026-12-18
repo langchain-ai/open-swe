@@ -82,8 +82,7 @@ export interface InboxItem {
   pull: PullRequest | PullRequestSummary
   /** Its latest capture with a before-and-after pair. */
   run: FrontendReviewRun | null
-  outcome: ReviewOutcome | null
-  /** The newest attempt since `run` that saved no pair, as an outcome. */
+  /** The newest attempt for the current commit since `run` that saved no pair. */
   attempt: ReviewOutcome | null
 }
 
@@ -253,18 +252,29 @@ export class DesignQa {
     }
   }
 
-  /** The pull request's latest review outcome; null when no review saved one. */
-  async latestOutcome(
+  async reviewOutcomes(
     repository: string,
     pull: number
-  ): Promise<ReviewOutcome | null> {
-    let latest: ReviewOutcome | null = null
+  ): Promise<ReviewOutcome[]> {
+    const outcomes: ReviewOutcome[] = []
     for await (const stored of this.documents(
       this.outcomes(repository),
       capturePrefix(pull)
     )) {
       const outcome = DesignQa.outcome(stored)
-      if (outcome && (!latest || outcome.created_at >= latest.created_at))
+      if (outcome) outcomes.push(outcome)
+    }
+    return outcomes
+  }
+
+  static latestOutcome(outcomes: readonly ReviewOutcome[], headSha?: string) {
+    let latest: ReviewOutcome | null = null
+    for (const outcome of outcomes) {
+      if (headSha && outcome.head_sha !== headSha) continue
+      if (
+        !latest ||
+        Date.parse(outcome.created_at) >= Date.parse(latest.created_at)
+      )
         latest = outcome
     }
     return latest
@@ -448,10 +458,12 @@ export class DesignQa {
   static attempt(
     found: RepositoryCaptures | undefined,
     number: number,
-    outcome: ReviewOutcome | null
+    outcomes: readonly ReviewOutcome[],
+    headSha?: string
   ): ReviewOutcome | null {
     const saved = found?.runs.get(number)
     const latest = found?.latest.get(number)
+    const outcome = DesignQa.latestOutcome(outcomes, headSha)
     const attempts: ReviewOutcome[] = []
     if (outcome && outcome.status !== "complete") attempts.push(outcome)
     if (latest && latest.id !== saved?.id && !DesignQa.paired(latest))
@@ -471,15 +483,11 @@ export class DesignQa {
             ? "The capture saved no before-and-after pair."
             : ""),
       })
-    const newest = attempts.reduce<ReviewOutcome | null>(
-      (kept, one) =>
-        !kept || Date.parse(one.created_at) > Date.parse(kept.created_at)
-          ? one
-          : kept,
-      null
-    )
+    const newest = DesignQa.latestOutcome(attempts, headSha)
     return newest &&
-      (!saved || Date.parse(newest.created_at) > Date.parse(saved.created_at))
+      (!saved ||
+        (headSha && saved.head_sha !== headSha) ||
+        Date.parse(newest.created_at) > Date.parse(saved.created_at))
       ? newest
       : null
   }
@@ -505,7 +513,7 @@ export class DesignQa {
 
   /**
    * A card: the pull request as GitHub has it now once `current` is read, with
-   * its latest saved pair and review `outcome`. Closed pull requests are
+   * its latest saved pair and capture status. Closed pull requests are
    * eligible only when pinned.
    */
   static item(
@@ -513,7 +521,7 @@ export class DesignQa {
     found: RepositoryCaptures | undefined,
     current: PullRequest | null | undefined,
     pinned: boolean,
-    outcome: ReviewOutcome | null
+    outcomes: readonly ReviewOutcome[]
   ): InboxItem | null {
     if (DesignQa.hidden(found, pull.number)) return null
     if (current && current.state !== "open" && !pinned) return null
@@ -521,8 +529,10 @@ export class DesignQa {
       repository: pull.repository,
       pull: current ?? pull,
       run: found?.runs.get(pull.number) ?? null,
-      outcome,
-      attempt: DesignQa.attempt(found, pull.number, outcome),
+      attempt:
+        current === undefined
+          ? null
+          : DesignQa.attempt(found, pull.number, outcomes, current?.headSha),
     }
   }
 
@@ -537,14 +547,17 @@ export class DesignQa {
 
   async runs(pr: PullRequestRef): Promise<PullRequestRuns> {
     const repository = repositoryOf(pr)
-    const [runs, pull, outcome] = await Promise.all([
+    const [runs, pull, outcomes] = await Promise.all([
       this.latestRuns(repository, pr.number, 20),
       this.currentPull(repository, pr.number).catch((error: unknown) => {
         console.warn("Could not read a pull request from GitHub", error)
         return null
       }),
-      this.latestOutcome(repository, pr.number),
+      this.reviewOutcomes(repository, pr.number),
     ])
+    const outcome =
+      DesignQa.latestOutcome(outcomes, pull?.headSha) ??
+      DesignQa.latestOutcome(outcomes)
     return { runs, pull, outcome }
   }
 
@@ -979,7 +992,7 @@ export function useInboxPage(
   const outcomes = useQueries({
     queries: [...shown, ...upcoming].map((pull) => ({
       queryKey: keys.inboxOutcome(pull.repository, pull.number),
-      queryFn: () => qa.latestOutcome(pull.repository, pull.number),
+      queryFn: () => qa.reviewOutcomes(pull.repository, pull.number),
       enabled: DesignQa.reads(pull, captures.get(pull.repository), pinned),
       staleTime: 60_000,
     })),
@@ -990,7 +1003,7 @@ export function useInboxPage(
       captures.get(pull.repository),
       reads[index]?.data,
       pinned,
-      outcomes[index]?.data ?? null
+      outcomes[index]?.data ?? []
     )
     return item ? [item] : []
   })

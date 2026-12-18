@@ -95,8 +95,8 @@ export function ReportView({
     <div className="flex min-w-0 flex-col gap-space-4">
       {currentHeadSha && currentHeadSha !== run.head_sha && (
         <p role="status" className="text-sm text-warning-secondary">
-          New PR changes have not been reviewed. Saved{" "}
-          {run.head_sha.slice(0, 7)}, current {currentHeadSha.slice(0, 7)}.
+          This run is for {run.head_sha.slice(0, 7) || "an earlier commit"}. The
+          latest commit is {currentHeadSha.slice(0, 7)}.
         </p>
       )}
       <TabGroup

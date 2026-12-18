@@ -46,7 +46,7 @@ import { Usage } from "../lib/usage"
 import { MarkdownDescription } from "./MarkdownDescription"
 import { ReportView } from "./ReportView"
 import { Author } from "./Author"
-import { CaptureAction } from "./CaptureAction"
+import { CaptureAction, useCaptureAttempt } from "./CaptureAction"
 import { PinButton } from "./PinButton"
 import { RobinIcon } from "./RobinIcon"
 import { RepositoryUnavailable } from "./RepositoryUnavailable"
@@ -99,6 +99,10 @@ export function PullRequestPage({
   const runs = useRuns(pr)
   useCaptureChanges(pr)
   useEffect(() => Usage.record(host, "pull_opened"), [host])
+  const attempt = useCaptureAttempt(
+    runs.data?.outcome ?? null,
+    runs.data?.runs[0]
+  )
   const current = runs.data?.pull
   const selectedId = runId ?? runs.data?.runs[0]?.id
   const detail = useRun(pr, selectedId)
@@ -270,7 +274,7 @@ export function PullRequestPage({
         <section aria-label="Screenshot capture" className="min-w-0">
           <CaptureAction
             pr={pr}
-            outcome={runs.data.outcome}
+            attempt={attempt}
             currentHeadSha={current?.headSha}
             hasCapture={runs.data.runs.length > 0}
             run={runs.data.runs[0]}

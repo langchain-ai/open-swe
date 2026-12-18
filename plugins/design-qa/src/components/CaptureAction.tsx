@@ -11,6 +11,24 @@ import { Usage } from "../lib/usage"
 import { CaptureAttempt, type FrontendReviewRun } from "../lib/capture"
 import { errorMessage, keys, type PullRequestRuns } from "../lib/queries"
 
+export function useCaptureAttempt(
+  outcome: ReviewOutcome | null,
+  run?: FrontendReviewRun | null
+) {
+  const [, setNow] = useState(0)
+  const attempt = new CaptureAttempt(outcome)
+  const waiting =
+    attempt.previewPending ||
+    (outcome?.status === "queued" && !attempt.stalled) ||
+    attempt.waitingForPreview(run)
+  useEffect(() => {
+    if (!waiting) return
+    const timer = setInterval(() => setNow(Date.now()), 60_000)
+    return () => clearInterval(timer)
+  }, [waiting])
+  return attempt
+}
+
 /**
  * Capture is requested through the host, which checks app and repository
  * access. The latest attempt's outcome shows only when it didn't capture, and
@@ -18,7 +36,7 @@ import { errorMessage, keys, type PullRequestRuns } from "../lib/queries"
  */
 export function CaptureAction({
   pr,
-  outcome,
+  attempt,
   hasCapture,
   run,
   disabled = false,
@@ -27,7 +45,7 @@ export function CaptureAction({
   children,
 }: {
   pr: PullRequestRef
-  outcome: ReviewOutcome | null
+  attempt: CaptureAttempt
   hasCapture: boolean
   run?: FrontendReviewRun | null
   disabled?: boolean
@@ -37,26 +55,21 @@ export function CaptureAction({
 }) {
   const host = usePluginHost()
   const client = useQueryClient()
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (
-      outcome?.status !== "queued" &&
-      outcome?.status !== "blocked" &&
-      run?.status !== "blocked"
-    )
-      return
-    const timer = setInterval(() => setNow(Date.now()), 60_000)
-    return () => clearInterval(timer)
-  }, [outcome?.status, run?.status])
+  const { outcome } = attempt
   const repository = repositoryOf(pr)
   const update = (next: ReviewOutcome) => {
     client.setQueryData<PullRequestRuns>(
       keys.runs(pr),
       (value) => value && { ...value, outcome: next }
     )
-    client.setQueryData<ReviewOutcome | null>(
+    client.setQueryData<ReviewOutcome[]>(
       keys.inboxOutcome(repository, pr.number),
-      next
+      (previous = []) => [
+        ...previous.filter(
+          (one) => one.id !== "requesting" && one.id !== next.id
+        ),
+        next,
+      ]
     )
   }
   const capture = useMutation({
@@ -69,12 +82,12 @@ export function CaptureAction({
         }),
       ])
       const previous = client.getQueryData<PullRequestRuns>(keys.runs(pr))
-      const previousOutcome = client.getQueryData<ReviewOutcome | null>(
+      const previousOutcome = client.getQueryData<ReviewOutcome[]>(
         keys.inboxOutcome(repository, pr.number)
       )
       update({
         id: "requesting",
-        head_sha: "",
+        head_sha: currentHeadSha ?? "",
         status: "queued",
         reason: "Requesting capture…",
         created_at: new Date().toISOString(),
@@ -85,10 +98,10 @@ export function CaptureAction({
     onError: (error, _variables, context) => {
       if (context?.previous)
         client.setQueryData(keys.runs(pr), context.previous)
-      if (context?.previousOutcome !== undefined)
+      if (context)
         client.setQueryData(
           keys.inboxOutcome(repository, pr.number),
-          context.previousOutcome
+          context.previousOutcome ?? []
         )
       void host.ui.toast({
         title: "Could not request capture",
@@ -100,12 +113,8 @@ export function CaptureAction({
   const earlierCommit = Boolean(
     currentHeadSha && outcome?.head_sha && outcome.head_sha !== currentHeadSha
   )
-  const stalled = Boolean(
-    outcome?.status === "queued" &&
-    now - Date.parse(outcome.created_at) > 90 * 60_000
-  )
-  const queued = outcome?.status === "queued" && !earlierCommit && !stalled
-  const attempt = new CaptureAttempt(outcome, now)
+  const queued =
+    outcome?.status === "queued" && !earlierCommit && !attempt.stalled
   const currentRun = run && (!currentHeadSha || run.head_sha === currentHeadSha)
   const previewPending =
     (!earlierCommit &&
@@ -115,11 +124,10 @@ export function CaptureAction({
         Date.parse(run.created_at) < Date.parse(outcome.created_at))) ||
     Boolean(
       currentRun &&
-      run.status === "blocked" &&
-      now - Date.parse(run.created_at) < 90 * 60_000 &&
+      attempt.waitingForPreview(run) &&
       (!outcome ||
-        Date.parse(run.created_at) >= Date.parse(outcome.created_at)) &&
-      CaptureAttempt.isPreviewPending(run.error)
+        run.head_sha !== outcome.head_sha ||
+        Date.parse(run.created_at) >= Date.parse(outcome.created_at))
     )
   const capturing =
     currentRun && (run.status === "pending" || run.status === "running")
@@ -134,11 +142,12 @@ export function CaptureAction({
       : queued
         ? "Capture queued"
         : null
-  const outcomeLabel = stalled
-    ? "Capture has not reported an outcome"
-    : attempt.label
+  const outcomeLabel = attempt.label
+  const stale = run && !currentRun
+  const retry = outcome && !earlierCommit && outcome.status !== "complete"
   const showAttempt = showOutcome && outcome && outcome.status !== "complete"
   const outcomeMatchesStatus = !earlierCommit && activeStatus === outcomeLabel
+  if (activeStatus && !showOutcome) return null
   return (
     <div className="flex max-w-full flex-col items-start gap-space-2">
       <div className="flex max-w-full flex-wrap items-center gap-space-3">
@@ -146,7 +155,7 @@ export function CaptureAction({
           <p role="status" className="text-xs text-secondary">
             {activeStatus}
           </p>
-        ) : hasCapture || outcome ? (
+        ) : (hasCapture || outcome) && !stale && !retry ? (
           <IconButton
             size="sm"
             color="secondary"
@@ -166,7 +175,7 @@ export function CaptureAction({
             disabled={disabled}
             onClick={request}
           >
-            Capture
+            {retry ? "Retry capture" : stale ? "Capture latest" : "Capture"}
           </Button>
         )}
         {children}
