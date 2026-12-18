@@ -22,6 +22,39 @@ async def test_repository_without_metadata_does_not_wait_for_another_writer() ->
         assert same.id == repo.id
 
 
+async def test_ensure_id_for_existing_repository_does_not_wait_for_another_writer() -> None:
+    repo = await Repository(full_name="Acme/API", private=True).save()
+    async with postgres.session() as writer, postgres.session() as reader:
+        await writer.execute(text("SELECT id FROM repository WHERE key = 'acme/api' FOR UPDATE"))
+        await reader.execute(text("SET LOCAL lock_timeout = '500ms'"))
+        assert await Repository.ensure_id(reader, "acme/api") == repo.id
+
+
+async def test_unchanged_save_does_not_rewrite_stale_last_activity() -> None:
+    repo = await Repository(full_name="acme/api", private=True, default_branch="main").save()
+    async with postgres.session() as setup:
+        stale = (
+            await setup.execute(
+                text(
+                    "UPDATE repository"
+                    " SET last_activity_at = clock_timestamp() - interval '1 hour'"
+                    " WHERE id = :id"
+                    " RETURNING last_activity_at"
+                ),
+                {"id": repo.id},
+            )
+        ).scalar_one()
+
+    async with postgres.session() as holder, postgres.session() as saver:
+        await holder.execute(text("SELECT id FROM repository WHERE key = 'acme/api' FOR SHARE"))
+        await saver.execute(text("SET LOCAL lock_timeout = '500ms'"))
+        saved = await Repository(full_name="acme/api", private=True, default_branch="main").save(
+            saver
+        )
+        assert saved.id == repo.id
+        assert saved.last_activity_at == stale
+
+
 async def _wait_for_lock(
     observer: AsyncSession, pid: int, saving: asyncio.Task[Repository]
 ) -> None:

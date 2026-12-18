@@ -65,15 +65,20 @@ class Repository(Base):
 
     @classmethod
     async def ensure_id(cls, session: AsyncSession, full_name: str) -> UUID:
-        """The row's id, inserting the row without touching its activity when there is none."""
+        """The row's id, inserting the row when there is none."""
         row = cls(full_name=full_name)
-        upsert = insert(cls).values(id=row.id, key=row.key, full_name=row.full_name)
-        result = await session.execute(
-            upsert.on_conflict_do_update(
-                index_elements=[cls.key], set_={"key": upsert.excluded.key}
-            ).returning(cls.id)
+        existing = await session.scalar(select(cls.id).where(cls.key == row.key))
+        if existing is not None:
+            return existing
+        inserted = await session.scalar(
+            insert(cls)
+            .values(id=row.id, key=row.key, full_name=row.full_name)
+            .on_conflict_do_nothing(index_elements=[cls.key])
+            .returning(cls.id)
         )
-        return result.scalar_one()
+        if inserted is not None:
+            return inserted
+        return (await session.execute(select(cls.id).where(cls.key == row.key))).scalar_one()
 
     @property
     def review_version(self) -> str:
@@ -257,7 +262,8 @@ class Repository(Base):
         """Store what a lookup found for each key, adding the row of a key without one, named
         as ``full_names`` spells it, so the next lookup reads it instead of listing again."""
         async with postgres.session() as session:
-            for key, github_id in github_ids.items():
+            for key in sorted(github_ids):
+                github_id = github_ids[key]
                 row = cls(full_name=(full_names or {}).get(key, key))
                 if row.key != key:
                     # A spelling such as ``owner/repo.git`` that names another key's row.
@@ -287,26 +293,23 @@ class Repository(Base):
             async with postgres.session() as own:
                 return await self.save(own)
         cls = type(self)
-        recent = select(cls).where(
-            cls.key == self.key,
-            cls.last_activity_at > func.clock_timestamp() - timedelta(minutes=1),
-        )
+        matching = select(cls).where(cls.key == self.key)
         if self.private is not None:
-            recent = recent.where(cls.private == self.private)
+            matching = matching.where(cls.private == self.private)
         if self.default_branch:
-            recent = recent.where(cls.default_branch == self.default_branch)
-        recent = recent.execution_options(populate_existing=True)
+            matching = matching.where(cls.default_branch == self.default_branch)
+        matching = matching.execution_options(populate_existing=True)
         if self.private is not None or self.default_branch:
             # Wait for pending changes and recheck the match. Saves that still
             # agree can hold shared locks together for the rest of the transaction.
             async with session.begin_nested() as check:
-                existing = await session.scalar(recent.with_for_update(read=True))
+                existing = await session.scalar(matching.with_for_update(read=True))
                 if existing is None:
                     # A failed recheck can still hold a share lock. Release it
                     # before competing writers try to upgrade their locks.
                     await check.rollback()
         else:
-            existing = await session.scalar(recent)
+            existing = await session.scalar(matching)
         if existing is not None:
             return existing
 
@@ -317,18 +320,32 @@ class Repository(Base):
             private=self.private,
             default_branch=self.default_branch,
         )
-        stored = await session.scalars(
-            upsert.on_conflict_do_update(
+        if self.private is not None or self.default_branch:
+            next_private = func.coalesce(upsert.excluded.private, cls.private)
+            next_default_branch = case(
+                (upsert.excluded.default_branch != "", upsert.excluded.default_branch),
+                else_=cls.default_branch,
+            )
+            statement = upsert.on_conflict_do_update(
                 index_elements=[cls.key],
                 set_={
-                    "private": func.coalesce(upsert.excluded.private, cls.private),
-                    "default_branch": case(
-                        (upsert.excluded.default_branch != "", upsert.excluded.default_branch),
-                        else_=cls.default_branch,
-                    ),
-                    "last_activity_at": func.clock_timestamp(),
+                    "private": next_private,
+                    "default_branch": next_default_branch,
                 },
-            ).returning(cls),
-            execution_options={"populate_existing": True},
-        )
-        return stored.one()
+                where=(
+                    cls.private.is_distinct_from(next_private)
+                    | cls.default_branch.is_distinct_from(next_default_branch)
+                ),
+            ).returning(cls)
+        else:
+            statement = upsert.on_conflict_do_nothing(index_elements=[cls.key]).returning(cls)
+        stored = (
+            await session.scalars(statement, execution_options={"populate_existing": True})
+        ).one_or_none()
+        if stored is not None:
+            return stored
+        return (
+            await session.scalars(
+                select(cls).where(cls.key == self.key).execution_options(populate_existing=True)
+            )
+        ).one()
