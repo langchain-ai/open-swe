@@ -3,10 +3,10 @@
   "headroom_chars": 200,
   "scenarios": {
     "non_admin": {
-      "total": 92545,
+      "total": 92763,
       "groups": {
         "system": 52985,
-        "context": 9364,
+        "context": 9582,
         "code_tools": 20238,
         "native_tools": 9958
       },
@@ -44,7 +44,7 @@
           "environment/Working Environment": 2928,
           "source/(envelope)": 72,
           "source/Repository Modification Scope": 1173,
-          "source/Source Context": 2220,
+          "source/Source Context": 2438,
           "task-role/(envelope)": 75,
           "task-role/Task coordination": 2126
         },
@@ -125,10 +125,10 @@
       }
     },
     "admin": {
-      "total": 101646,
+      "total": 101864,
       "groups": {
         "system": 56364,
-        "context": 9364,
+        "context": 9582,
         "code_tools": 25960,
         "native_tools": 9958
       },
@@ -167,7 +167,7 @@
           "environment/Working Environment": 2928,
           "source/(envelope)": 72,
           "source/Repository Modification Scope": 1173,
-          "source/Source Context": 2220,
+          "source/Source Context": 2438,
           "task-role/(envelope)": 75,
           "task-role/Task coordination": 2126
         },
