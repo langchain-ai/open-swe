@@ -67,6 +67,9 @@ from openswe.users.models import User
 
 JOB: Final = "merge_queue_recovery"
 REPAIR_JOB: Final = "merge_queue_conflict_repair"
+REPAIR_CI_FOLLOWUPS: Final = 10
+REPAIR_PREDECESSOR_FOLLOWUPS: Final = 15
+REPAIR_WAKEUP_LIMIT: Final = REPAIR_PREDECESSOR_FOLLOWUPS + REPAIR_CI_FOLLOWUPS
 WATCHDOG: Final = "merge-queue-watchdog"
 logger = logging.getLogger(__name__)
 
@@ -107,6 +110,28 @@ class ConflictRepair(BaseModel):
 
     def event_key(self, stage: str) -> str:
         return f"{REPAIR_JOB}:{self.thread_id}:{self.request.entry_id}:{stage}"
+
+    @classmethod
+    async def bound_to(cls, cfg: RunConfig) -> Self | None:
+        if not cfg.thread_id or cfg.origin != RunOrigin.AUTOMATION or cfg.source != "dashboard":
+            return None
+        thread = await THREADS.get(cfg.thread_id)
+        if thread is None or thread.metadata.get("visibility") != "private":
+            return None
+        key = thread.metadata.get("merge_queue_repair")
+        if not isinstance(key, str) or not key.startswith(f"{REPAIR_JOB}:{cfg.thread_id}:"):
+            return None
+        job = await jobs.get(key)
+        if job is None or job.kind != REPAIR_JOB:
+            return None
+        work = cls.model_validate(job.payload)
+        if (
+            not work.report_only
+            or key != work.event_key("outcome")
+            or thread.metadata.get("owner_user_id") != str(work.operator_id)
+        ):
+            return None
+        return work
 
     def removal_id(self, pull: DequeuedPull | None, repository: str, actor: int) -> str | None:
         if (
@@ -1112,7 +1137,8 @@ class QueueRecovery:
                 reason=work.request.reason,
                 removal_id=removal_id,
                 deadline=work.deadline.isoformat(),
-                queue_wait_until=(work.deadline - timedelta(minutes=50))
+                ci_followups=REPAIR_CI_FOLLOWUPS,
+                queue_wait_until=(work.deadline - timedelta(minutes=5 * REPAIR_CI_FOLLOWUPS))
                 .replace(second=0, microsecond=0)
                 .isoformat(),
                 queue_predecessors=work.queue_predecessors,

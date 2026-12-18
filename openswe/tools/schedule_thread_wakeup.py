@@ -20,6 +20,7 @@ from openswe.dispatch import (
 )
 from openswe.input_messages import RunInput, build_run_input
 from openswe.jobs import WAKE_THREAD_JOB, queue
+from openswe.merge_queue.diagnosis import REPAIR_WAKEUP_LIMIT, ConflictRepair
 from openswe.prompts import prompt
 from openswe.run_config import RunConfig
 from openswe.slack.client import get_active_slack_thread
@@ -310,18 +311,22 @@ async def schedule_thread_wakeup(
     async with _wakeup_lock(thread_id):
         try:
             generation, wakeup_count = await THREAD_WAKEUPS.used(client, thread_id)
+            repair = await ConflictRepair.bound_to(cfg)
         except Exception:
             logger.exception("Failed to verify thread wakeup budget for %s", thread_id)
             return {"success": False, "error": "Unable to verify the thread wakeup limit"}
-        if wakeup_count >= THREAD_WAKEUPS.limit:
-            return {
-                "success": False,
-                "error": (
-                    f"Thread wakeup limit reached: at most "
-                    f"{THREAD_WAKEUPS.limit} wakeups may be scheduled between "
-                    "user messages. Wait for a new user message before scheduling another."
-                ),
-            }
+        if repair is not None and fire_time >= repair.deadline:
+            return {"success": False, "error": "Wakeup must precede the conflict repair deadline"}
+        limit = REPAIR_WAKEUP_LIMIT if repair is not None else THREAD_WAKEUPS.limit
+        if wakeup_count >= limit:
+            error = f"Thread wakeup limit reached: at most {limit} wakeups may be scheduled"
+            if repair is None:
+                error += (
+                    " between user messages. Wait for a new user message before scheduling another."
+                )
+            else:
+                error += " for this conflict repair."
+            return {"success": False, "error": error}
         try:
             await THREAD_WAKEUPS.record(client, thread_id, generation, wakeup_count + 1)
         except Exception:

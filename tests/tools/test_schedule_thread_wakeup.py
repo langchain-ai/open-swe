@@ -5,11 +5,13 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
-from uuid import UUID
+from uuid import UUID, uuid7
 
 import pytest
 
 from openswe.dispatch import SERVER_STREAM
+from openswe.merge_queue import diagnosis
+from openswe.merge_queue.dispatch import ConflictRemoval
 from openswe.threads import wake_budget
 from openswe.threads.oswe_thread import OsweThreadState
 from openswe.users import User, UserIdentity
@@ -325,6 +327,84 @@ async def test_system_wakeup_does_not_reset_wakeup_limit(
 
     assert result["success"] is False
     assert not fake_jobs.scheduled
+
+
+@pytest.mark.parametrize(
+    ("origin", "bound", "used", "delay", "error"),
+    [
+        ("automation", True, 10, 5, None),
+        ("automation", True, 24, 5, None),
+        ("automation", True, 25, 5, "at most 25"),
+        ("automation", True, 10, 60, "conflict repair deadline"),
+        ("automation", False, 10, 5, "at most 10"),
+        ("dashboard", True, 10, 5, "at most 10"),
+    ],
+)
+async def test_conflict_repair_wakeup_budget(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_jobs: _FakeJobs,
+    origin: str,
+    bound: bool,
+    used: int,
+    delay: int,
+    error: str | None,
+) -> None:
+    now = datetime.now(UTC)
+    repair = diagnosis.ConflictRepair(
+        queue_id=uuid7(),
+        routing_id=uuid7(),
+        operator_id=uuid7(),
+        request=ConflictRemoval(
+            entry_id="entry",
+            number=1,
+            head_sha="a" * 40,
+            main_sha="b" * 40,
+            repository_id=1,
+            enqueued_at=now - timedelta(hours=2),
+            expires_at=now - timedelta(hours=1, minutes=30),
+        ),
+        enqueue_event_id="enqueue",
+        channel_id="C1",
+        recipient_id="U1",
+        notice_ts="1.0",
+        report_only=True,
+    )
+    binding = {
+        "visibility": "private",
+        "owner_user_id": str(repair.operator_id),
+        "merge_queue_repair": repair.event_key("outcome"),
+    }
+    monkeypatch.setattr(
+        diagnosis.THREADS, "get", AsyncMock(return_value=SimpleNamespace(metadata=binding))
+    )
+    job = SimpleNamespace(kind=diagnosis.REPAIR_JOB, payload=repair.model_dump(mode="json"))
+    monkeypatch.setattr(diagnosis.jobs, "get", AsyncMock(return_value=job if bound else None))
+    human = _input_message("user-1", kind="human", sender="user:operator")
+    client = _FakeClient(
+        [],
+        messages=[human],
+        metadata={
+            wake_budget.THREAD_WAKEUP_GENERATION_KEY: _human_message_key(human),
+            wake_budget.THREAD_WAKEUP_COUNT_KEY: used,
+        },
+    )
+    monkeypatch.setattr(wakeup_tool, "get_client", lambda: client)
+    monkeypatch.setattr(
+        "openswe.run_config.get_config",
+        lambda: _config(thread_id=repair.thread_id, source="dashboard", origin=origin),
+    )
+
+    result = await wakeup_tool.schedule_thread_wakeup(delay)
+
+    if error is None:
+        assert result["success"] is True
+        assert len(fake_jobs.scheduled) == 1
+        assert client.threads.metadata[wake_budget.THREAD_WAKEUP_COUNT_KEY] == used + 1
+    else:
+        assert result["success"] is False
+        assert error in result["error"]
+        assert not fake_jobs.scheduled
+        assert client.threads.metadata[wake_budget.THREAD_WAKEUP_COUNT_KEY] == used
 
 
 async def test_schedule_does_not_create_cron_when_budget_cannot_be_recorded(

@@ -67,11 +67,25 @@ If you cannot read and verify the complete notice thread, report the blocker and
    Verify the final diff and focused checks.
    Push only a normal merge commit to the verified PR branch, without force, with subject “Merge main to repair queue conflict” and the standard Robin co-author trailer.
    Do not create a separate PR.
-3. Wait for the complete current-head CI rollup to pass, with no unresolved required checks, reviews, or other branch protections.
-   Do not fix or rerun CI, bypass review, use direct merge, or use queue priority.
-   If CI is still pending or checks have not yet reported, use the current thread's scheduled wakeup after 15 minutes, no more than three times total and never after the deadline.
-   Keep the original removal ID, verified head, deadline and remaining CI rechecks as the follow-up's scope.
-   If an eligibility check denies requeueing or evidence is incomplete when the wait ends, report the blocker.
+3. Check CI immediately after pushing, or immediately once an unchanged head qualifies for requeueing.
+   Require the complete current-head CI rollup to pass, with no unresolved required checks, reviews, or other branch protections.
+   Do not fix CI, bypass review, use direct merge, or use queue priority.
+   If a check fails, follow the bundled baby-sit skill's failure diagnosis.
+   Rerun only when the evidence meets that skill's criteria for a flaky test or transient infrastructure failure.
+   Stop and report deterministic, unexplained, cancelled, or external failures.
+   Before requesting a rerun, repeat step 1 and the Slack opt-out check.
+   Use only a completed, first-attempt GitHub Actions `pull_request` run verified to belong to this PR and exact head, with conclusion `failure` or `timed_out`.
+   Use `gh run rerun --failed` for that run in this repository.
+   Never rerun merge-group validation, deployments, or release workflows.
+   Request at most one rerun per workflow run.
+   If denied or uncertain, read back and report without retrying or switching credentials.
+   A rerun does not reset the CI recheck count.
+   If CI is pending, checks have not yet reported, or you just requested a rerun, schedule one wakeup five minutes out, up to {{ ci_followups }} CI follow-ups total.
+   If the normal wakeup would reach or exceed the deadline, use `wake_at` for the last whole UTC minute strictly before the deadline, only if that minute is still in the future.
+   Decrement the remaining CI follow-ups for each successful schedule.
+   On each wakeup, repeat step 1 and the Slack opt-out check, then check the same head's CI without attempting another repair.
+   Carry the original removal ID, verified head, deadline, attempted rerun IDs, and remaining CI follow-ups in the wakeup prompt.
+   If no wakeup can be scheduled or eligibility is still blocked when the wait ends, report the blocker.
 
 4. Enqueue with GitHub's normal enqueue mutation, pinning expectedHeadOid to the verified head.
    Re-read GitHub queue membership to verify the result, then call `merge_queue_repair_progress` with stage `check_queue` so the server checks and reports the queue outcome immediately and watches for the merge.
