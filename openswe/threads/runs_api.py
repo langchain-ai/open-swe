@@ -91,6 +91,8 @@ class _ClientEvents:
     """
 
     def __init__(self) -> None:
+        self.last_id: bytes | None = None
+        self.terminal = False
         self._pending = bytearray()
         # Where the search for the end of the pending event resumes, so a large event
         # arriving in many chunks is scanned once.
@@ -128,8 +130,7 @@ class _ClientEvents:
         self._searched = len(pending)
         return -1
 
-    @staticmethod
-    def _readable(event: bytes) -> bytes:
+    def _readable(self, event: bytes) -> bytes:
         data_at = event.find(b"data:")
         head = event if data_at < 0 else event[:data_at]
         name = next(
@@ -140,6 +141,10 @@ class _ClientEvents:
             ),
             b"",
         )
+        for line in event.splitlines():
+            if line.startswith(b"id:"):
+                self.last_id = line[3:].strip()
+        self.terminal |= name in (b"end", b"error")
         kind = name.partition(b"|")[0]
         if kind == b"messages":
             return _ClientEvents._message(event, name)
@@ -693,15 +698,48 @@ class ThreadOnRuntime:
             )
 
         async def events() -> AsyncIterator[bytes]:
-            readable = _ClientEvents()
             try:
-                async for chunk in response.aiter_bytes():
-                    if sent := readable.feed(chunk):
-                        yield sent
-                if rest := readable.rest():
-                    yield rest
+                for attempt in range(2):
+                    readable = _ClientEvents()
+                    try:
+                        if attempt:
+                            current = await client.send(
+                                client.build_request("GET", path, params=query, headers=headers),
+                                stream=True,
+                            )
+                        else:
+                            current = response
+                        try:
+                            if current.is_error:
+                                logger.warning(
+                                    "Run stream replay refused",
+                                    extra={"status": current.status_code},
+                                )
+                                return
+                            async for chunk in current.aiter_bytes():
+                                if sent := readable.feed(chunk):
+                                    yield sent
+                            if rest := readable.rest():
+                                yield rest
+                            return
+                        finally:
+                            await current.aclose()
+                    except httpx2.TransportError as exc:
+                        logger.info(
+                            "Upstream thread stream closed prematurely",
+                            extra={
+                                "thread_id": self.thread.thread_id,
+                                "path": path,
+                                "error_type": type(exc).__name__,
+                            },
+                        )
+                        if attempt or "/runs/" not in path or readable.terminal:
+                            return
+                        if readable.last_id:
+                            headers["last-event-id"] = readable.last_id.decode("ascii")
+                        else:
+                            headers.setdefault("last-event-id", "-")
             finally:
-                await response.aclose()
                 await client.aclose()
 
         return StreamingResponse(

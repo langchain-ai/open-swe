@@ -1329,3 +1329,46 @@ async def test_info_caches_successful_reads_for_five_minutes(
     fourth = await dashboard.request("GET", "/info")
     assert fourth.status_code == 200
     assert len(mda.sent("GET", "/info")) == 3
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        f"/threads/{THREAD}/stream?stream_mode=lifecycle&stream_modes=lifecycle",
+        f"/threads/{THREAD}/runs/{RUN}/stream",
+    ],
+)
+async def test_upstream_stream_drop_ends_cleanly_without_flushing_partial_event(
+    mda: Mda, dashboard: Dashboard, path: str
+) -> None:
+    complete = b"event: values\ndata: {}\nid: 1-0\n\n"
+
+    class _DroppedStream(httpx2.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield complete
+            yield b'id: 2-0\nevent: values\ndata: {"trun'
+            raise httpx2.RemoteProtocolError(
+                "peer closed connection without sending complete message body"
+                " (incomplete chunked read)"
+            )
+
+    await _thread(SHARED)
+    route_path = path.partition("?")[0]
+    error = b'id: 2-0\nevent: error\ndata: {"message":"failed"}\n\n'
+    replies = iter(
+        [
+            httpx2.Response(
+                200, stream=_DroppedStream(), headers={"content-type": "text/event-stream"}
+            ),
+            httpx2.Response(200, content=error, headers={"content-type": "text/event-stream"}),
+        ]
+    )
+    mda.answers[("GET", route_path)] = lambda _: next(replies)
+    response = await dashboard.request("GET", path)
+    assert response.status_code == 200
+    if "/runs/" in path:
+        assert response.content == complete + error
+        assert mda.sent("GET", route_path)[-1][1].headers["last-event-id"] == "1-0"
+    else:
+        assert response.content == complete
+        assert len(mda.sent("GET", route_path)) == 1
