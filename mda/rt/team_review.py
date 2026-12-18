@@ -5,7 +5,6 @@ import logging
 
 import httpx2
 from langsmith import trace
-from pydantic import BaseModel, Field
 from runtime_api.endpoint import call
 from runtime_api.models import (
     GATEWAY_MODEL_ROUTE_HEADER,
@@ -16,8 +15,8 @@ from runtime_api.models import (
 from runtime_api.operations import RunRequest
 from runtime_api.team_review import (
     TEAM_REVIEW_ASSIGNMENTS,
-    TEAM_REVIEW_MAX_OUTPUT_TOKENS,
     TeamReviewAssignment,
+    dispatch_team_review,
 )
 
 from rt.backend import OpenSweBackend
@@ -27,16 +26,6 @@ logger = logging.getLogger(__name__)
 
 _PARALLELISM = 8
 _CALL_TIMEOUT_SECONDS = 120
-
-
-class _Block(BaseModel):
-    type: str
-    text: str = ""
-
-
-class _Message(BaseModel):
-    model: str
-    content: list[_Block] = Field(max_length=32)
 
 
 class TeamReview:
@@ -103,7 +92,7 @@ class TeamReview:
         ):
             try:
                 async with asyncio.timeout(_CALL_TIMEOUT_SECONDS):
-                    result = await cls.dispatch(client, assignment)
+                    result = await dispatch_team_review(client, assignment)
             except (TimeoutError, httpx2.HTTPError, ValueError) as exc:
                 logger.warning(
                     "Team shadow reviewer call unavailable",
@@ -111,25 +100,3 @@ class TeamReview:
                 )
                 result = {"status": "unavailable"}
             span.end(outputs=result)
-
-    @staticmethod
-    async def dispatch(
-        client: httpx2.AsyncClient, assignment: TeamReviewAssignment
-    ) -> dict[str, str]:
-        reply = await client.post(
-            "/anthropic/v1/messages",
-            json={
-                "model": assignment.model.removeprefix("anthropic:"),
-                "max_tokens": TEAM_REVIEW_MAX_OUTPUT_TOKENS,
-                "system": assignment.instructions,
-                "messages": [{"role": "user", "content": assignment.changes}],
-            },
-        )
-        reply.raise_for_status()
-        message = _Message.model_validate_json(reply.content)
-        findings = "\n".join(block.text for block in message.content if block.type == "text")
-        return {
-            "status": "completed",
-            "returned_model": message.model,
-            "findings": findings[:16000],
-        }

@@ -10,10 +10,13 @@ import logging
 import os
 import tomllib
 from collections.abc import Iterable, Mapping
+from contextlib import AsyncExitStack
 from pathlib import Path
 from tempfile import mkdtemp
 from typing import Any, Literal, TypedDict
+from uuid import UUID
 
+import yaml
 from dotenv import load_dotenv
 from langgraph_sdk import get_client
 from langsmith import Client, aevaluate
@@ -25,6 +28,10 @@ from evals.reviewer.target import get_langgraph_url
 logger = logging.getLogger(__name__)
 
 CONFIG_PATH = Path(__file__).with_name("config.toml")
+_LANGSMITH_ENDPOINTS = {
+    "prod": "https://api.smith.langchain.com",
+    "dev": "https://dev.api.smith.langchain.com",
+}
 DEFAULT_LANGSMITH_PROJECT = "open-swe-evals"
 ScoreMode = Literal["all_findings", "surfaced_findings"]
 _VALID_SCORE_MODES: set[str] = {"all_findings", "surfaced_findings"}
@@ -184,6 +191,42 @@ def _apply_langsmith_project(project: str | None) -> None:
     os.environ.setdefault("LANGSMITH_TRACING", "true")
 
 
+class DatasetSource:
+    def __init__(self, workspace_id: UUID, dataset_id: UUID, endpoint: str) -> None:
+        self.workspace_id = workspace_id
+        self.dataset_id = dataset_id
+        self.endpoint = endpoint
+
+    @classmethod
+    async def load(cls, path: Path) -> DatasetSource:
+        raw = yaml.safe_load(await asyncio.to_thread(path.read_text, encoding="utf-8"))
+        keys = {"langsmith_env", "langsmith_tenant", "langsmith_dataset"}
+        if not isinstance(raw, dict) or set(raw) != keys:
+            raise ValueError(
+                "Expected langsmith_env, langsmith_tenant, and langsmith_dataset in the dataset config"
+            )
+        env = raw["langsmith_env"]
+        if not isinstance(env, str) or env not in _LANGSMITH_ENDPOINTS:
+            raise ValueError("langsmith_env must be prod or dev")
+        ids: list[UUID] = []
+        for key in ("langsmith_tenant", "langsmith_dataset"):
+            value = raw[key]
+            if not isinstance(value, str):
+                raise ValueError(f"{key} must be a UUID")
+            try:
+                ids.append(UUID(value))
+            except ValueError:
+                raise ValueError(f"{key} must be a UUID") from None
+        workspace_id, dataset_id = ids
+        return cls(workspace_id, dataset_id, _LANGSMITH_ENDPOINTS[env])
+
+    async def client(self) -> Client:
+        key = os.environ.get("REVIEWER_EVAL_LANGSMITH_API_KEY", "").strip()
+        if not key:
+            raise ValueError("Set REVIEWER_EVAL_LANGSMITH_API_KEY for the dataset workspace")
+        return Client(api_url=self.endpoint, api_key=key, workspace_id=str(self.workspace_id))
+
+
 async def cleanup_threads(thread_ids: Iterable[str]) -> None:
     """Delete LangGraph threads created during the eval.
 
@@ -228,7 +271,18 @@ async def main() -> None:
         type=Path,
         help="Save Harbor trial artifacts here (default: a temporary directory).",
     )
-    ap.add_argument("--dataset-name", dest="dataset_name")
+    dataset_options = ap.add_mutually_exclusive_group()
+    dataset_options.add_argument("--dataset-name", dest="dataset_name")
+    dataset_options.add_argument(
+        "--dataset-config", type=Path, help="Read a workspace-scoped LangSmith dataset from YAML."
+    )
+    ap.add_argument(
+        "--team-agent", help="Replay this shadow reviewer instead of the general reviewer."
+    )
+    ap.add_argument("--definition-repo", help="Repository containing the team reviewer definition.")
+    ap.add_argument(
+        "--definition-sha", help="Exact commit containing the team reviewer definition."
+    )
     ap.add_argument("--experiment-prefix", dest="experiment_prefix")
     ap.add_argument("--max-concurrency", dest="max_concurrency", type=int)
     ap.add_argument("--langgraph-url", dest="langgraph_url")
@@ -249,6 +303,24 @@ async def main() -> None:
         help="Skip deleting LangGraph threads after the experiment finishes.",
     )
     args = ap.parse_args()
+    try:
+        dataset_source = (
+            await DatasetSource.load(args.dataset_config) if args.dataset_config else None
+        )
+        dataset_client = await dataset_source.client() if dataset_source else None
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        ap.error(str(exc))
+    if args.limit is not None and args.limit < 1:
+        ap.error("--limit must be positive")
+    if args.team_agent:
+        if not args.definition_repo or not args.definition_sha:
+            ap.error("Team replay requires --definition-repo and --definition-sha")
+        if args.model_id or args.reasoning_effort or args.assistant_id or args.score_mode:
+            ap.error(
+                "Team replay uses the pinned team model and findings, not general reviewer overrides"
+            )
+    elif args.definition_repo or args.definition_sha:
+        ap.error("Definition options require --team-agent")
     config = _resolve_config(_config_from_args(args))
     # The eval process retargets LANGSMITH_PROJECT at the eval project; the local
     # server loads the same .env, so the original value is where its traces go.
@@ -264,7 +336,7 @@ async def main() -> None:
         "Starting reviewer eval: dataset=%s experiment_prefix=%s max_concurrency=%s "
         "model=%s effort=%s score_mode=%s project=%s "
         "assistant_id=%s langgraph_url=%s limit=%s",
-        dataset_name,
+        dataset_source.dataset_id if dataset_source else dataset_name,
         experiment_prefix,
         max_concurrency,
         config["model_id"],
@@ -278,14 +350,41 @@ async def main() -> None:
 
     from evals.reviewer.harbor_batch import HarborBatch
 
-    data = list(Client().list_examples(dataset_name=dataset_name, limit=args.limit or None))
-    batch = HarborBatch(
-        args.harbor_jobs_dir or Path(mkdtemp(prefix="robin-reviewer-eval-")),
-        concurrency=max_concurrency,
-        cleanup=not args.no_cleanup,
-    )
-    await batch.run(data)
+    if dataset_source and dataset_client:
+        data = list(
+            dataset_client.list_examples(dataset_id=dataset_source.dataset_id, limit=args.limit)
+        )
+    else:
+        data = list(Client().list_examples(dataset_name=dataset_name, limit=args.limit))
+    if not data:
+        raise ValueError("No examples found in the selected reviewer dataset")
+    team_metadata: dict[str, Any] = {}
+    async with AsyncExitStack() as stack:
+        if args.team_agent:
+            from evals.reviewer.team_replay import TeamReplay
+            from openswe.github.http import GitHubClient
+
+            token = os.environ.get("REVIEWER_EVAL_GITHUB_TOKEN", "").strip()
+            if not token:
+                ap.error(
+                    "Set REVIEWER_EVAL_GITHUB_TOKEN to a read-only GitHub token for team replay"
+                )
+            github = await stack.enter_async_context(GitHubClient.connect(token=token))
+            team = await TeamReplay.load(
+                github, args.team_agent, args.definition_repo, args.definition_sha, max_concurrency
+            )
+            await team.run(data)
+            batch = team
+            team_metadata = team.metadata
+        else:
+            batch = HarborBatch(
+                args.harbor_jobs_dir or Path(mkdtemp(prefix="robin-reviewer-eval-")),
+                concurrency=max_concurrency,
+                cleanup=not args.no_cleanup,
+            )
+            await batch.run(data)
     metadata = {
+        **team_metadata,
         "reviewer_selected_prs": len(data),
         "reviewer_errored_prs": len(batch.errors),
         "reviewer_unpublished_prs": sum(
@@ -295,6 +394,7 @@ async def main() -> None:
     results = await aevaluate(
         batch.replay,
         data=data,
+        client=dataset_client,
         evaluators=[judge_match],
         summary_evaluators=[aggregate_pr],
         experiment_prefix=experiment_prefix,
@@ -302,7 +402,10 @@ async def main() -> None:
         max_concurrency=max_concurrency,
         num_repetitions=1,
     )
-    await _record_costs(results.experiment_name, reviewer_project)
+    if dataset_source:
+        logger.info("Skipping cost collection for an explicitly scoped dataset workspace")
+    elif not args.team_agent:
+        await _record_costs(results.experiment_name, reviewer_project)
     if batch.errors:
         raise RuntimeError(
             f"{len(batch.errors)} reviewer trials errored; partial experiment: {results.experiment_name}"

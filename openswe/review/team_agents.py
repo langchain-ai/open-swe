@@ -136,6 +136,15 @@ class TeamAgentRegistry:
         return await cls._read(repo, None)
 
     @classmethod
+    async def from_commit(cls, repo: RepoClient, sha: str) -> TeamAgentRegistry:
+        if not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise ValueError("Expected a full team agent definition SHA")
+        registry = await cls._read(repo, sha)
+        if registry.sha != sha:
+            raise ValueError("Team agent definition SHA did not match the requested commit")
+        return registry
+
+    @classmethod
     async def references_changed(
         cls, repo: RepoClient, base_sha: str, changed: Sequence[str]
     ) -> bool:

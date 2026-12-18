@@ -45,7 +45,11 @@ timeout_sec = 2700
 
         project = Path(__file__).resolve().parents[2]
         env = {
-            **{k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"},
+            **{
+                k: v
+                for k, v in os.environ.items()
+                if k not in {"VIRTUAL_ENV", "REVIEWER_EVAL_LANGSMITH_API_KEY"}
+            },
             "PYTHONPATH": str(project),
             "REVIEWER_HARBOR_CLEANUP": "1" if self.cleanup else "0",
         }

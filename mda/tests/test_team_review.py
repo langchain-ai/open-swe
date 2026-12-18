@@ -2,8 +2,7 @@ import asyncio
 import json
 
 import httpx2
-from rt.team_review import TeamReview
-from runtime_api.team_review import TeamReviewAssignment
+from runtime_api.team_review import TeamReviewAssignment, dispatch_team_review
 
 _MODEL = "claude-sonnet-4-6"
 
@@ -33,7 +32,7 @@ async def test_tool_free_calls_overlap() -> None:
     ):
         first, second = await asyncio.gather(
             *(
-                TeamReview.dispatch(
+                dispatch_team_review(
                     client,
                     TeamReviewAssignment(
                         name=name,

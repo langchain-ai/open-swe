@@ -66,7 +66,7 @@ class TeamReviewPlanner:
 
     @staticmethod
     def assignment(
-        agent: TeamAgent, files: Sequence[Mapping[str, object]]
+        agent: TeamAgent, files: Sequence[Mapping[str, object]], *, replay: bool = False
     ) -> TeamReviewAssignment | None:
         if agent.config.mode != "shadow" or agent.config.model is None:
             return None
@@ -78,9 +78,9 @@ class TeamReviewPlanner:
             ):
                 return None
             paths = (old_name, name) if isinstance(old_name, str) else (name,)
-            if not any(agent.config.includes(path) for path in paths) or any(
-                agent.config.excludes(path) for path in paths
-            ):
+            if not replay and not any(agent.config.includes(path) for path in paths):
+                continue
+            if any(agent.config.excludes(path) for path in paths):
                 continue
             patch = file.get("patch")
             if not isinstance(patch, str) or not patch:
