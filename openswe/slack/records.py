@@ -82,6 +82,7 @@ class SlackThread(Base):
     solo_last_seen: Mapped[float | None] = mapped_column(default=None)
     # Set once someone else joined: untagged messages never route again.
     solo_blocked: Mapped[bool] = mapped_column(server_default="false", default=False)
+    listening_turn: Mapped[dict[str, int | bool | str] | None] = mapped_column(JSONB, default=None)
     # Unset with ``kickoff_expires_at`` set once the kickoff message was removed.
     kickoff_ts: Mapped[str | None] = mapped_column(default=None)
     kickoff_expires_at: Mapped[datetime | None] = mapped_column(default=None)
@@ -104,11 +105,39 @@ class SlackThread(Base):
         return _live(self.kickoff_expires_at)
 
     @classmethod
-    async def find(cls, channel_id: str, thread_ts: str) -> Self | None:
-        async with postgres.session() as session:
+    async def find(
+        cls, channel_id: str, thread_ts: str, *, session: AsyncSession | None = None
+    ) -> Self | None:
+        async with postgres.session(session) as session:
             return await session.scalar(
                 select(cls).where(cls.channel_id == channel_id, cls.thread_ts == thread_ts)
             )
+
+    @classmethod
+    async def record_listening_turn(
+        cls,
+        channel_id: str,
+        thread_ts: str,
+        listening_turn: Mapping[str, int | bool | str],
+        *,
+        session: AsyncSession,
+    ) -> None:
+        await SlackChannel.ensure(session, channel_id)
+        upsert = insert(cls).values(
+            id=uuid7(),
+            channel_id=channel_id,
+            thread_ts=thread_ts,
+            listening_turn=dict(listening_turn),
+        )
+        await session.execute(
+            upsert.on_conflict_do_update(
+                index_elements=[cls.channel_id, cls.thread_ts],
+                set_={
+                    "listening_turn": upsert.excluded.listening_turn,
+                    "updated_at": func.clock_timestamp(),
+                },
+            )
+        )
 
     @classmethod
     async def another_robin_started(

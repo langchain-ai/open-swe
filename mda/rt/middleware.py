@@ -615,6 +615,8 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
     async def abefore_agent(self, state: RunState, runtime: Runtime) -> dict[str, object] | None:
         turn_git(self._backend.run).carry(state)
         update, opened = await self._before_agent(state, runtime)
+        if update is not None and update.get("jump_to") == "end":
+            return self._carrying(state, update)
         held = {**state.get(STATE_KEY, {}), **_held(update)}
         run = self._backend.run
         external = run.sandbox.external
@@ -737,6 +739,9 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
                         memory_guidance=memory_guidance,
                     ),
                 )
+            if prepared.jump_to == "end":
+                binding.abandon()
+                return _apply(prepared), False
             await loading
             self._prepared_inbox.get(self._backend.run).keep(prepared.inbox)
             # What the backend's preparation writes wins over where a turn starts from.

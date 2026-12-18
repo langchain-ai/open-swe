@@ -104,9 +104,9 @@ async def defer(scope: str, key: str, *, ttl: timedelta) -> None:
         )
 
 
-async def release(scope: str, key: str) -> None:
+async def release(scope: str, key: str, *, connection: AsyncConnection | None = None) -> None:
     """Give a claim back, so the event's next delivery is handled."""
-    async with transaction() as conn:
+    async with nullcontext(connection) if connection is not None else transaction() as conn:
         await conn.execute(
             text("DELETE FROM event_claim WHERE scope = :scope AND key = :key"),
             {"scope": scope, "key": key},

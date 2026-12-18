@@ -18,7 +18,7 @@ from fastapi import HTTPException
 from langchain_core.messages.content import create_text_block
 from pydantic import JsonValue
 from runtime_api.loop import VISIBLE_FROM
-from runtime_api.slack import SlackMessageOrigin, SlackNotice, SlackTurnPrompt
+from runtime_api.slack import AUTOMATIC_TURN, SlackMessageOrigin, SlackNotice, SlackTurnPrompt
 from runtime_api.slack_content import SlackContent
 
 from openswe.dashboard.agent_access_tokens import RobinNotAvailable
@@ -52,6 +52,7 @@ from openswe.slack.allowed_bots import AllowedSlackBot, resolve_allowed_slack_bo
 from openswe.slack.channels import SlackChannel
 from openswe.slack.dm import DmOrigin, dm_thread_title, is_concierge_thread, is_dm_channel
 from openswe.slack.failures import SlackRequestError, report_slack_failure
+from openswe.slack.human_first import SlackHumanFirst
 from openswe.slack.parsed_message import ParsedSlackMessage
 from openswe.slack.payloads import SlackChannelContext
 from openswe.slack.request import SlackRequest
@@ -126,6 +127,7 @@ async def _dispatch_or_queue_slack_run(
     interrupt_active_run: bool,
     trigger_ts: str,
     concierge_message_ts: str = "",
+    automatic_ts: int = 0,
 ) -> dict[str, Any]:
     """Dispatch Slack turns using their channel's interruption policy."""
     if isinstance(run_input, list):
@@ -152,6 +154,7 @@ async def _dispatch_or_queue_slack_run(
                     }
                 ),
                 "slack_concierge_message_ts": concierge_message_ts,
+                **({AUTOMATIC_TURN: automatic_ts} if automatic_ts else {}),
             },
             client=client,
             multitask_strategy="interrupt" if interrupt_active_run else "enqueue",
@@ -595,6 +598,7 @@ async def process_slack_mention(
 class SlackRunOutcome(StrEnum):
     STARTED = "started"
     FOLDED = "folded"
+    STOOD_DOWN = "stood_down"
     FAILED = "failed"
 
 
@@ -1662,15 +1666,25 @@ async def _process_slack_mention_impl(
         return SlackRunOutcome.STARTED
     if status_shown is not None:
         await asyncio.wait({status_shown})
+    automatic_ts = (
+        SlackHumanFirst.timestamp(original_message_ts)
+        if request.automatic_listening_turn and not request.explicit_request
+        else 0
+    )
+    if automatic_ts and not await SlackHumanFirst(channel_id, thread_ts).offer(
+        automatic_ts, thread_id
+    ):
+        return SlackRunOutcome.STOOD_DOWN
     try:
         run = await _dispatch_or_queue_slack_run(
             langgraph_client,
             thread_id,
             run_input,
             configurable,
-            interrupt_active_run=interrupt_active_run,
+            interrupt_active_run=interrupt_active_run and not automatic_ts,
             trigger_ts=event_ts,
             concierge_message_ts=receipt_ts,
+            automatic_ts=automatic_ts,
         )
     except Exception:
         common.logger.exception("Slack run dispatch failed", extra={"agent_thread_id": thread_id})

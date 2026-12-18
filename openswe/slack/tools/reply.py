@@ -10,6 +10,7 @@ import httpx2
 from langchain_core.messages import BaseMessage
 from langchain_core.messages.content import create_text_block
 from langgraph.config import get_config
+from runtime_api.slack import AUTOMATIC_TURN
 from runtime_api.tool_messages import MessageView
 
 from openswe import event_claims
@@ -42,6 +43,7 @@ from openswe.slack.client import (
 )
 from openswe.slack.events import claim_slack_event
 from openswe.slack.http import SLACK_REQUEST_ERRORS, SlackClient, SlackRequestError, slack_error
+from openswe.slack.human_first import SlackHumanFirst
 from openswe.slack.markdown import markdown_blocks, markdown_to_mrkdwn
 from openswe.slack.orphan import (
     dashboard_handoff_message,
@@ -214,6 +216,10 @@ async def send_slack_reply(
     )
 
     triggering_user_id = _triggering_user_id(cfg)
+    trigger = (config.get("metadata") or {}).get(AUTOMATIC_TURN)
+    listening = SlackHumanFirst.of_run(cfg) if type(trigger) is int else None
+    if listening is not None and listening.location != (channel_id, post_thread_ts):
+        listening = None
     async with slack_thread_mutation_lock(
         channel_id, thread_ts, purpose="ownership" if automation else None
     ):
@@ -224,6 +230,12 @@ async def send_slack_reply(
                 triggering_user_id = delivery.triggering_user_id
             except DeliveryRefused as exc:
                 return {"success": False, "error": str(exc)}
+        if (
+            listening is not None
+            and type(trigger) is int
+            and not await listening.can_post(trigger, run_id)
+        ):
+            return {"success": False, "error": "Robin stood down in this Slack thread"}
         if not automation and state and run_id:
             conflict = await _stale_reply_guard(state, channel_id, post_thread_ts, run_id)
             if conflict is not None:
@@ -307,6 +319,8 @@ async def send_slack_reply(
                 "message_chars": len(message),
                 "hint": _slack_reply_failure_hint(exc.code),
             }
+        if message_ts and listening is not None and type(trigger) is int:
+            await listening.posted(trigger)
         if message_ts and cfg.source == "slack" and not (str(thread_ts) == "0"):
             try:
                 await _handle_kickoff(

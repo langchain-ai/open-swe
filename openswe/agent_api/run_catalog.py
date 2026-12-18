@@ -31,6 +31,7 @@ from runtime_api.catalog import (
 )
 from runtime_api.models import FallbackModels, model_spec
 from runtime_api.skills import RunSkills
+from runtime_api.slack import AUTOMATIC_TURN
 
 from openswe.agent_api.connections import operation_connections
 from openswe.agent_api.git_metadata import trace_actor
@@ -510,7 +511,11 @@ class RunCatalog:
 
     async def _pre_prepare(self, catalog: Catalog) -> dict[str, JsonValue] | None:
         """Ready an eligible follow-up agent turn during ``start_run`` so MDA skips ``/agent-api/prepare``."""
-        if self.kind.assistant_id != "agent" or self.agent_turn is None:
+        if (
+            self.kind.assistant_id != "agent"
+            or self.agent_turn is None
+            or AUTOMATIC_TURN in self.run.metadata
+        ):
             return None
         from openswe.server import PrepareAgentRunMiddleware
 

@@ -44,6 +44,7 @@ from managed_deepagents._steering import TAKEABLE_METADATA_KEY
 from pydantic import BaseModel, JsonValue, TypeAdapter
 from pydantic_core import from_json
 from runtime_api.provenance import Provenance
+from runtime_api.slack import AUTOMATIC_TURN
 
 from openswe import dispatch
 from openswe.agent_api.client import (
@@ -112,6 +113,7 @@ _TOKEN_METADATA_KEYS: Final = (
     "dashboard_ttft_started_at_ms",
     "dashboard_submitted_at_ms",
     "dashboard_client",
+    AUTOMATIC_TURN,
     "slack_trigger_ts",
     "slack_trigger",
     # Whether that message queued behind a run still going in its thread, so its reports
@@ -1246,6 +1248,7 @@ class MdaRuntime:
                 and not thread_metadata.get("model_route")
                 and configurable.get("model_selection") != "explicit"
                 and configurable.get("source") != "incidents_agent"
+                and AUTOMATIC_TURN not in token_metadata
             )
             else None
         )

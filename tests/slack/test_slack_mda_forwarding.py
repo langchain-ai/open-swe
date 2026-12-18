@@ -2,6 +2,7 @@
 the channel API answers what MDA's Slack channel asks about them."""
 
 import asyncio
+import importlib
 import json
 import uuid
 from collections.abc import Awaitable, Callable
@@ -14,6 +15,7 @@ import pytest
 from fastapi import BackgroundTasks, FastAPI, HTTPException
 from pydantic import JsonValue
 from runtime_api.slack import (
+    AUTOMATIC_TURN,
     SLACK_MOVE_MARKER,
     ActOnSlackMessage,
     SlackTurnPrompt,
@@ -23,6 +25,7 @@ from starlette.datastructures import URL
 from starlette.requests import Request
 
 from openswe import dispatch, event_claims
+from openswe.agent_api.runs import run_config
 from openswe.agent_api.tokens import verify_runtime_token
 from openswe.database import postgres
 from openswe.mda_channels import api as channel_api
@@ -37,12 +40,14 @@ from openswe.slack import routes as slack_routes
 from openswe.slack import webhook as slack_service
 from openswe.slack.allowed_bots import AllowedSlackBot
 from openswe.slack.channels import SlackChannel
+from openswe.slack.client import SlackThreadLock
 from openswe.slack.dm import CONCIERGE_TS
+from openswe.slack.human_first import SlackHumanFirst
 from openswe.slack.payloads import SlackChannelContext
 from openswe.slack.request import SlackRequest
 from openswe.threads.identity import ThreadIdentity
 from openswe.threads.index import IndexedThread, ThreadStatus
-from openswe.threads.runtimes import MdaRuntime
+from openswe.threads.runtimes import MdaRun, MdaRuntime
 from openswe.threads.store import THREADS
 from openswe.users import User
 from openswe.users.models import UserIdentity
@@ -616,6 +621,185 @@ async def test_a_listening_channels_message_is_one(
     answered = await _facts(_api(monkeypatch), text="the nightly build is red")
 
     assert answered.json()["listening_channel"] is True
+
+
+@pytest.mark.parametrize("stage", ["handoff", "pending", "running", "posted"])
+async def test_human_first_in_a_listening_slack_thread(
+    monkeypatch: pytest.MonkeyPatch, facts: dict[str, AsyncMock | Mock], stage: str
+) -> None:
+    facts["listening"].return_value = True
+    facts["solo"].return_value = True
+    facts["owned"].return_value = _MDA_THREAD
+    monkeypatch.setattr(slack_channel.AskChannelMessage, "for_robin", AsyncMock(return_value=True))
+    monkeypatch.setattr(MdaRuntime, "trace_access", AsyncMock(return_value=({}, None)))
+    prepare = _prepared(monkeypatch, interrupts=True, prompt=_PROMPT)
+    prepare.return_value[0].configurable["slack_thread"] = {"channel_id": "C1", "thread_ts": "1.2"}
+    monkeypatch.setattr(event_claims, "claim", _PERSISTENT_EVENT_CLAIM)
+    trigger = 1_200_000
+    active = MdaRun(
+        run_id="auto",
+        status="pending" if stage == "pending" else "running",
+        created_at=datetime.now(UTC),
+        metadata={AUTOMATIC_TURN: trigger},
+    )
+    explicit = MdaRun(run_id="explicit", status="running", created_at=datetime.now(UTC))
+    monkeypatch.setattr(
+        MdaRuntime,
+        "recent_runs",
+        AsyncMock(return_value=[explicit, active] if stage == "pending" else [explicit]),
+    )
+    monkeypatch.setattr(MdaRuntime, "run", AsyncMock(return_value=active))
+    cancel = AsyncMock(return_value=True)
+    monkeypatch.setattr(MdaRuntime, "cancel", cancel)
+    app = _api(monkeypatch)
+
+    opened = await _start(app, listening_channel=True, explicit_mention=False, text="Build is red")
+    assert opened["run"] is not None and opened["interrupts"] is False
+    assert opened["run"]["metadata"][AUTOMATIC_TURN] == trigger
+    token = verify_runtime_token(opened["run"]["context"]["__run_token"])
+    config = run_config(token)
+    config["configurable"]["run_id"] = "auto"
+    reply_tool = importlib.import_module("openswe.slack.tools.reply")
+    monkeypatch.setattr(reply_tool, "get_config", lambda: config)
+    monkeypatch.setattr(
+        reply_tool,
+        "get_active_slack_thread",
+        AsyncMock(
+            return_value={
+                "channel_id": "C1",
+                "thread_ts": "1.2",
+            }
+        ),
+    )
+    monkeypatch.setattr(reply_tool, "restore_slack_thinking_status", AsyncMock())
+    monkeypatch.setattr(reply_tool, "get_slack_permalink", AsyncMock(return_value=None))
+    monkeypatch.setattr(reply_tool, "_handle_kickoff", AsyncMock())
+    posting, acknowledge, intake_waiting = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    acquire = SlackThreadLock.acquire
+
+    async def signal_intake(lock: SlackThreadLock) -> None:
+        if posting.is_set():
+            intake_waiting.set()
+        await acquire(lock)
+
+    monkeypatch.setattr(SlackThreadLock, "acquire", signal_intake)
+
+    async def post(*_args: object, **_kwargs: object) -> str:
+        posting.set()
+        await acknowledge.wait()
+        return "1.4"
+
+    monkeypatch.setattr(reply_tool, "post_slack_thread_reply_with_ts", post)
+    coordinator = SlackHumanFirst("C1", "1.2")
+    if stage in {"running", "posted"}:
+        assert await coordinator.starts(trigger, "auto")
+    ignored = await _facts(
+        app,
+        message_ts="1.21",
+        reply_thread_ts="1.2",
+        explicit_mention=False,
+        user_id="UBOT",
+        bot_id="B1",
+        bot_app_id="A2",
+        text="A bot said something",
+    )
+    assert ignored.json()["listening_channel"] is True
+    cancel.assert_not_awaited()
+
+    async def human_reply() -> httpx.Response:
+        return await _facts(
+            app,
+            message_ts="1.3",
+            reply_thread_ts="1.2",
+            explicit_mention=False,
+            subtype="file_share" if stage == "pending" else "",
+            user_id="U2",
+            text="<@U3> I fixed the build",
+        )
+
+    async with asyncio.timeout(5):
+        if stage == "posted":
+            async with asyncio.TaskGroup() as tasks:
+                posted = tasks.create_task(reply_tool.send_slack_reply("Checking", "progress"))
+                await posting.wait()
+                answered = tasks.create_task(human_reply())
+                await intake_waiting.wait()
+                acknowledge.set()
+            assert posted.result()["success"] is True
+            assert answered.result().json()["listening_channel"] is True
+            cancel.assert_not_awaited()
+            return
+        if stage == "pending":
+            monkeypatch.setattr(slack_routes, "is_listening_channel", facts["listening"])
+            response, tasks, _ = await _webhook(
+                _mention(
+                    type="message",
+                    subtype="file_share",
+                    ts="1.3",
+                    thread_ts="1.2",
+                    text="<@U3> I fixed the build",
+                    user="U2",
+                )
+            )
+            assert response == {"status": "ignored", "reason": "Message addressed to another user"}
+            assert tasks.tasks == []
+            active.status = "interrupted"
+        suppressed = (await human_reply()).json()
+        assert not (suppressed["listening_channel"] or suppressed["solo_followup"])
+        acknowledge.set()
+        assert not (await reply_tool.send_slack_reply("Late reply", "progress"))["success"]
+        assert not posting.is_set()
+
+    if stage in {"pending", "running"}:
+        cancel.assert_awaited_once_with(_MDA_THREAD, "auto")
+        active.status = "interrupted"
+    else:
+        cancel.assert_not_awaited()
+        assert not await coordinator.starts(trigger, "auto")
+
+    await _facts(app, message_ts="1.25", reply_thread_ts="1.2", text="<@BOT> older mention")
+    waiting = await _facts(
+        app,
+        message_ts="1.35",
+        reply_thread_ts="1.2",
+        explicit_mention=False,
+        text="Still fixed",
+    )
+    assert not waiting.json()["listening_channel"]
+    await _facts(app, message_ts="1.5", reply_thread_ts="1.2", text="<@BOT> verify the build")
+    resumed = await _start(
+        app,
+        msg_id="msg_resume",
+        message_ts="1.5",
+        reply_thread_ts="1.2",
+        text="<@BOT> verify the build",
+    )
+    assert resumed["run"] is not None and resumed["interrupts"] is True
+    assert AUTOMATIC_TURN not in resumed["run"]["metadata"]
+    assert (await human_reply()).json()["listening_channel"] is True
+    active.status = "running"
+    later_reply = await _facts(
+        app,
+        message_ts="1.7",
+        reply_thread_ts="1.2",
+        explicit_mention=False,
+        text="I verified it",
+    )
+    assert later_reply.json()["listening_channel"] is True
+    assert cancel.await_count == (0 if stage == "handoff" else 1)
+    if stage == "handoff":
+        assert (
+            await _start(
+                app,
+                msg_id="msg_late",
+                message_ts="1.6",
+                reply_thread_ts="1.2",
+                listening_channel=True,
+                explicit_mention=False,
+                text="Did anyone verify it?",
+            )
+            == _NO_RUN
+        )
 
 
 async def test_personal_listening_applies_to_the_opted_in_sender_only(

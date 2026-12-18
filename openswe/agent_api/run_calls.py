@@ -106,6 +106,7 @@ from runtime_api.provenance import Provenance
 from runtime_api.reports import REPORTED, REPORTS, Reports, ReportsTaken
 from runtime_api.skills import SKILLS, RunSkills, SkillsRequest
 from runtime_api.slack import (
+    AUTOMATIC_TURN,
     SLACK_MOVE,
     SLACK_MOVED,
     SlackMoved,
@@ -176,6 +177,7 @@ from openswe.schedules.delivery_outcomes import AutomationRunDelivery
 from openswe.server import AgentMcpCatalog, code_name
 from openswe.slack.blocks import block_payload, section
 from openswe.slack.channel_moves import prepare_channel_move, record_channel_move
+from openswe.slack.human_first import SlackHumanFirst
 from openswe.slack.run_timing import REPLY_TOOL, SlackRunTimeline
 from openswe.slack.tools.reply import send_slack_reply
 from openswe.threads.attachments import InlineImage, PendingAttachment
@@ -473,10 +475,20 @@ class TokenRun:
         """
         from openswe.agent_api.client import StartedRun
 
-        invocation_id = RunConfig.from_config(self.config).invocation_id
+        cfg = RunConfig.from_config(self.config)
+        invocation_id = cfg.invocation_id
         inflight_route = (
             StartedRun.take_inflight_route(invocation_id) if invocation_id is not None else None
         )
+        trigger = self.run.metadata.get(AUTOMATIC_TURN)
+        if (
+            type(trigger) is int
+            and (listening := SlackHumanFirst.of_run(cfg)) is not None
+            and not await listening.starts(trigger, self.run_id)
+        ):
+            if inflight_route is not None:
+                inflight_route.cancel()
+            return Prepared(jump_to="end")
         bind_later = request.in_sandbox and request.bind_later
         preparation = await self.kind.preparation(
             self.config,

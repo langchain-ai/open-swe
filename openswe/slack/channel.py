@@ -21,6 +21,7 @@ from uuid import UUID, uuid7
 from fastapi import HTTPException
 from pydantic import JsonValue
 from runtime_api.slack import (
+    AUTOMATIC_TURN,
     SLACK_MOVE_MARKER,
     ActOnSlackClick,
     ActOnSlackMessage,
@@ -58,6 +59,7 @@ from openswe.slack.breakout import BreakoutCommand, process_slack_breakout, web_
 from openswe.slack.breakout_links import notify_web_breakout
 from openswe.slack.client import SlackThreadMappingError
 from openswe.slack.dm import CONCIERGE_TS, is_dm_channel
+from openswe.slack.human_first import SlackHumanFirst
 from openswe.slack.parsed_message import ParsedSlackMessage, SlackAction
 from openswe.slack.payloads import SlackChannelContext, SlackEventEnvelope, SlackInteraction
 from openswe.slack.records import lookup_slack_thread_id
@@ -134,8 +136,9 @@ async def slack_message_facts(
         if message.bot_id
         else None
     )
+    channel_listens = not dm and await is_listening_channel(message.channel_id)
     listening = not dm and (
-        await is_listening_channel(message.channel_id)
+        channel_listens
         or (
             not message.bot_id
             and message.subtype != "bot_message"
@@ -168,6 +171,11 @@ async def slack_message_facts(
                 user_id=message.user_id,
                 explicit_mention=False,
             )
+    conversation = await _conversation(message, CONCIERGE_TS if concierge else message.thread_ts)
+    if channel_listens and await SlackHumanFirst(
+        message.channel_id, message.thread_ts
+    ).observe_message(message, common.SLACK_BOT_USER_ID):
+        listening = solo_followup = False
     if (
         (listening or solo_followup)
         and not (message.explicit_mention or message.bot_id)
@@ -192,7 +200,7 @@ async def slack_message_facts(
         allowed_bot=allowed_bot is not None,
         bot_name=(allowed_bot.name.strip() or "Bot") if allowed_bot is not None else "",
         solo_followup=solo_followup,
-        conversation=await _conversation(message, CONCIERGE_TS if concierge else message.thread_ts),
+        conversation=conversation,
     )
 
 
@@ -459,6 +467,11 @@ async def _start_slack_turn(call: ChannelCall, turn: StartSlackTurn) -> SlackTur
             ).allows_operations:
                 _no_run("edit in an ineligible channel", **fields)
                 return SlackTurnStarted()
+            if (
+                await is_listening_channel(turn.channel_id)
+                and await SlackHumanFirst(turn.channel_id, turn.thread_ts).quiet()
+            ):
+                return SlackTurnStarted()
             # The agent hears of the correction: a note for the run in progress, or a turn.
             request = request.model_copy(
                 update={"message_update": True, "event_ts": turn.event_ts or turn.message_ts}
@@ -472,9 +485,20 @@ async def _start_slack_turn(call: ChannelCall, turn: StartSlackTurn) -> SlackTur
                 review_card=turn.review_card,
             )
     run_thread = request.thread_id or conversation
+    automatic_ts = (
+        SlackHumanFirst.timestamp(turn.message_ts)
+        if turn.kind == "turn"
+        and turn.listening_channel
+        and not turn.explicit_mention
+        and not (turn.bot_id or turn.bot_app_id)
+        and await is_listening_channel(turn.channel_id)
+        else 0
+    )
     try:
         with apm_span("slack_turn.prepare_run", tags):
-            start = await _prepare_run(run_thread, request, repo, read=read)
+            start = await _prepare_run(
+                run_thread, request, repo, read=read, automatic_ts=automatic_ts
+            )
     except Exception as exc:  # noqa: BLE001 - the person hears about it instead
         await service.notify_slack_processing_error(request, repo.repo if repo else None, exc)
         _no_run("building the run failed", **fields)
@@ -868,6 +892,7 @@ async def _prepare_run(
     *,
     read: SlackTurnRead | None = None,
     metadata: dict[str, JsonValue] | None = None,
+    automatic_ts: int = 0,
 ) -> SlackTurnStarted:
     prompt = None
     if request.by_the_way is not None:
@@ -895,13 +920,15 @@ async def _prepare_run(
                     TRIGGER_KEY: SlackRunTimeline.trigger_of(prepared.input),
                     "slack_concierge_message_ts": prepared.concierge_message_ts,
                     **(metadata or {}),
+                    **({AUTOMATIC_TURN: automatic_ts} if automatic_ts else {}),
                 },
                 source="slack",
                 origin=request.origin,
             ),
             index.get(thread_id),
         )
-    if SlackRunTimeline.queues_behind(interrupts=prepared.interrupts, thread=indexed):
+    interrupts = prepared.interrupts and not automatic_ts
+    if SlackRunTimeline.queues_behind(interrupts=interrupts, thread=indexed):
         run_config["metadata"][QUEUED_KEY] = True
     with apm_span("slack_turn.prepare_run.payload", {}):
         async with shared_thread_reads(seed=indexed):
@@ -922,5 +949,9 @@ async def _prepare_run(
         metadata=channel_run_metadata(cast(dict[str, JsonValue], rewritten["metadata"])),
         webhook=COMPLETION_WEBHOOK_URL or None,
     )
+    if automatic_ts and not await SlackHumanFirst(request.channel_id, request.thread_ts).offer(
+        automatic_ts, thread_id
+    ):
+        return SlackTurnStarted()
     await channel_run_starting(thread_id)
-    return SlackTurnStarted(run=run, interrupts=prepared.interrupts, prompt=prompt)
+    return SlackTurnStarted(run=run, interrupts=interrupts, prompt=prompt)

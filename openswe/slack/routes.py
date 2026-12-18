@@ -45,6 +45,7 @@ from openswe.slack.failures import (
     answer_slack_request,
     run_slack_task,
 )
+from openswe.slack.human_first import SlackHumanFirst
 from openswe.slack.parsed_message import ParsedSlackMessage, SlackAction
 from openswe.slack.payloads import (
     SlackBlockAction,
@@ -562,8 +563,9 @@ class SlackEventsDelivery:
                 return ignored("No user-visible message changes")
 
         in_dm_channel = event.channel_type == "im" or is_dm_channel(channel_context)
+        channel_listens = not in_dm_channel and await is_listening_channel(channel_id)
         listening_channel = not in_dm_channel and (
-            await is_listening_channel(channel_id)
+            channel_listens
             or (
                 not event.is_from_bot
                 and not updated_message.is_from_bot
@@ -627,6 +629,29 @@ class SlackEventsDelivery:
                     reviewable_link,
                 )
 
+        suppress_automatic = False
+        if (
+            channel_listens
+            and user_id
+            and not (
+                event.is_from_bot
+                or updated_message.is_from_bot
+                or event.app_id
+                or updated_message.app_id
+            )
+        ):
+            listening = SlackHumanFirst(channel_id, thread_ts)
+            if is_message_update and await listening.quiet():
+                return ignored("Robin stood down in this Slack thread")
+            if event.type in {"message", "app_mention"} and event.subtype in {
+                "",
+                "file_share",
+                "thread_broadcast",
+            }:
+                suppress_automatic = await listening.observe(
+                    original_message_ts, reply_thread_ts=reply_thread_ts, explicit=explicit_mention
+                )
+
         is_direct_message = not is_message_update and in_dm_channel and bool(user_id)
         leading_mention = re.match(r"\s*<@([^>]+)>", text)
         if (
@@ -679,6 +704,8 @@ class SlackEventsDelivery:
                 channel_id=channel_id, thread_ts=thread_ts, message_ts=original_message_ts
             )
         ):
+            in_listening_channel = solo_followup = False
+        if suppress_automatic:
             in_listening_channel = solo_followup = False
         if not (in_listening_channel or solo_followup):
             suggest_review()
@@ -829,6 +856,10 @@ class SlackEventsDelivery:
                     or in_listening_channel
                     or solo_followup,
                     listening_channel=listening_channel,
+                    automatic_listening_turn=channel_listens
+                    and in_listening_channel
+                    and not explicit_mention
+                    and allowed_bot is None,
                     explicit_mention=explicit_mention,
                     concierge_mode=in_concierge_mode,
                     reply_thread_ts=reply_thread_ts if in_concierge_mode else "",

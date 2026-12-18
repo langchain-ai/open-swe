@@ -36,6 +36,7 @@ SEND_TRACE_ID_KEY: Final = "slack_send_trace_id"
 SEND_DOTTED_ORDER_KEY: Final = "slack_send_dotted_order"
 # The project the channel traced it in, which may not be the one the backend traces runs in.
 SEND_PROJECT_KEY: Final = "slack_send_project"
+AUTOMATIC_TURN: Final = "slack_automatic_turn_ts"
 
 
 class SlackMessageOrigin(BaseModel):

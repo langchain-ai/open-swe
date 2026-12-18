@@ -538,11 +538,17 @@ def test_a_turn_leaves_out_what_the_thread_already_holds(monkeypatch: pytest.Mon
     earlier = cast(list[ChannelRun], asyncio.run(slack.start_turn(_event(), _thread())))
     held = {"messages": cast(Mapping[str, Any], earlier[0]["input"])["messages"]}
 
-    again = cast(list[ChannelRun], asyncio.run(slack.start_turn(_event(), _thread(held))))
+    monkeypatch.setattr(
+        f"{__name__}._HISTORY",
+        [*_HISTORY, {"ts": "171.3", "user": "U2", "text": "I fixed the build"}],
+    )
+    mention = _event(text="<@UBOT> verify the build", message_ts="171.4")
+    again = cast(list[ChannelRun], asyncio.run(slack.start_turn(mention, _thread(held))))
 
     prompt = _texts(cast(Mapping[str, Any], again[0]["input"]))
     assert "the build is red" not in prompt
-    assert "@openswe and the tests too" in prompt
+    assert "I fixed the build" in prompt
+    assert "@openswe verify the build" in prompt
 
 
 def test_a_private_threads_prompt_quotes_and_shows_only_its_people(

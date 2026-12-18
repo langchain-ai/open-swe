@@ -56,6 +56,7 @@ class SlackRequest(BaseModel):
     turn_context: str = ""
     treat_all_messages_as_mentions: bool = False
     listening_channel: bool = False
+    automatic_listening_turn: bool = False
     message_update: bool = False
     concierge_mode: bool = False
     web_only: bool = False
