@@ -8,10 +8,10 @@ the backend's guards, which inspect the push and may need a person's approval, s
 the match here is wider than what they block. A command GitHub refused the sandbox's
 token for gets the sandbox a fresh one. Tool errors become results the model
 can act on. Where the catalog lists the checks, a file posing as an image is not
-attached and reading a file loads the ``AGENTS.md`` files above it. The transcript
-hears of each call alongside it, and a call that may change a checkout counts
-toward the turn's git evidence (``rt.git_evidence``). Code mode calls them through
-``code_tools``, so its calls meet the same checks.
+attached and reading a file loads the ``AGENTS.md`` files above it, or ``CLAUDE.md``
+where a folder has none. The transcript hears of each call alongside it, and a call
+that may change a checkout counts toward the turn's git evidence (``rt.git_evidence``).
+Code mode calls them through ``code_tools``, so its calls meet the same checks.
 """
 
 import asyncio

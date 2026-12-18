@@ -29,7 +29,7 @@ Steps, in order:
      When working on an existing PR the user gave you, call `link_pull_request` with its URL once so the thread tracks it.
 
     Follow the repository's PR title and description conventions.
-    Inspect `AGENTS.md`, PR templates, `.changelog/README.md`, and nearby docs before choosing the format.
+    Inspect `AGENTS.md` (or `CLAUDE.md` where a folder has none), PR templates, `.changelog/README.md`, and nearby docs before choosing the format.
     If none exist, use a concise title and description focused on why the change is needed and how it addresses the request.
 
    `open_pull_request` appends a `## References` section automatically for plans and Slack thread backlinks on all repos, plus originating Linear/GitHub issue references on private repos.

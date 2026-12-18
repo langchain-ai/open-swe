@@ -70,23 +70,26 @@ async def test_read_file_appends_applicable_agents_in_root_to_leaf_order() -> No
 
     assert isinstance(result.content, str)
     assert "<system-reminder>" in result.content
-    assert "Loaded applicable AGENTS.md instructions for `/repo/pkg/src/app.py`" in result.content
+    assert (
+        "Loaded applicable AGENTS.md / CLAUDE.md instructions for `/repo/pkg/src/app.py`"
+        in result.content
+    )
     assert result.content.index("Instructions from: /repo/AGENTS.md") < result.content.index(
         "Instructions from: /repo/pkg/AGENTS.md"
     )
     assert "root rules" in result.content
     assert "pkg rules" in result.content
     assert backend.reads == [
-        "/repo/AGENTS.md",
-        "/repo/pkg/AGENTS.md",
-        "/repo/pkg/src/AGENTS.md",
+        f"{folder}/{name}"
+        for folder in ("/repo", "/repo/pkg", "/repo/pkg/src")
+        for name in ("AGENTS.md", "CLAUDE.md")
     ]
 
     request.state["messages"] = [result]
     request.tool_call["args"]["file_path"] = "/repo/pkg/src/other.py"
     again = _tool_result(await SubdirAgentsReadMiddleware().awrap_tool_call(request, handler))
     assert again.content == "file content"
-    assert len(backend.reads) == 3
+    assert len(backend.reads) == 6
 
 
 @pytest.mark.parametrize("direct_read", [False, True])
@@ -116,6 +119,75 @@ async def test_agents_delivery_is_scoped_to_visible_conversation_history(direct_
         after_summary = _tool_result(await middleware.awrap_tool_call(resumed, handler))
         assert "system-reminder" in after_summary.content
         assert "pkg rules" in after_summary.content
+
+
+@pytest.mark.parametrize(
+    ("files", "read", "delivered"),
+    [
+        ({"CLAUDE.md": "claude rules"}, "a.py", "claude rules"),
+        ({"AGENTS.md": "agents rules", "CLAUDE.md": "claude rules"}, "a.py", "agents rules"),
+        ({"AGENTS.md": " \n", "CLAUDE.md": "claude rules"}, "a.py", None),
+        ({"AGENTS.md": RuntimeError("unavailable"), "CLAUDE.md": "claude rules"}, "a.py", None),
+        ({"AGENTS.md": "agents rules", "CLAUDE.md": "claude rules"}, "CLAUDE.md", "agents rules"),
+        ({"CLAUDE.md": "claude rules"}, "CLAUDE.md", None),
+    ],
+    ids=[
+        "no AGENTS.md",
+        "AGENTS.md wins",
+        "blank AGENTS.md",
+        "unreadable AGENTS.md",
+        "CLAUDE.md read beside AGENTS.md",
+        "CLAUDE.md read as its folder's file",
+    ],
+)
+async def test_claude_md_stands_in_only_for_a_missing_agents_md(
+    files: dict[str, str | Exception], read: str, delivered: str | None
+) -> None:
+    backend = FakeBackend(
+        {
+            f"/repo/{name}": FakeReadResult(content=found) if isinstance(found, str) else found
+            for name, found in files.items()
+        }
+    )
+    request = _request("read_file", {"file_path": f"/repo/{read}"}, backend)
+
+    async def handler(_req: object) -> ToolMessage:
+        return _ok("read_file")
+
+    result = _tool_result(await SubdirAgentsReadMiddleware().awrap_tool_call(request, handler))
+
+    assert ("<system-reminder>" in result.content) is (delivered is not None)
+    for rules in ("agents rules", "claude rules"):
+        assert (rules in result.content) is (rules == delivered), rules
+    request.state["messages"] = [result]
+    request.tool_call["args"]["file_path"] = "/repo/b.py"
+    again = _tool_result(await SubdirAgentsReadMiddleware().awrap_tool_call(request, handler))
+    assert again.content == "file content"
+
+
+@pytest.mark.parametrize(
+    ("args", "appended"),
+    [
+        ({}, False),
+        ({"offset": -1, "limit": "1000"}, False),
+        ({"limit": 5}, True),
+        ({"offset": 3}, True),
+    ],
+    ids=["whole file", "whole file in loose args", "first lines only", "from a later line"],
+)
+async def test_reading_an_instruction_file_appends_it_only_when_lines_were_skipped(
+    args: dict[str, object], appended: bool
+) -> None:
+    backend = FakeBackend({"/repo/AGENTS.md": FakeReadResult(content="agents rules")})
+    request = _request("read_file", {"file_path": "/repo/AGENTS.md", **args}, backend)
+
+    async def handler(_req: object) -> ToolMessage:
+        return _ok("read_file")
+
+    result = _tool_result(await SubdirAgentsReadMiddleware().awrap_tool_call(request, handler))
+
+    assert ("agents rules" in result.content) is appended
+    assert result.additional_kwargs["robin_loaded_agents"] == ["/repo/AGENTS.md"]
 
 
 @pytest.mark.parametrize(
@@ -189,7 +261,7 @@ async def test_parallel_reads_in_one_step_append_each_agents_file_once() -> None
     results = await asyncio.gather(*(read(name) for name in ("a.md", "b.md", "c.md")))
 
     assert sum("root rules" in str(result.content) for result in results) == 1
-    assert backend.reads == ["/repo/AGENTS.md"]
+    assert backend.reads == ["/repo/AGENTS.md", "/repo/CLAUDE.md"]
 
 
 async def test_the_next_step_does_not_inherit_a_previous_steps_claims() -> None:
@@ -233,7 +305,7 @@ async def test_instructions_are_looked_for_while_the_file_is_read() -> None:
 
     result = _tool_result(await middleware.awrap_tool_call(request, handler))
 
-    assert looked_while_reading == [["/repo/AGENTS.md"]]
+    assert looked_while_reading == [["/repo/AGENTS.md", "/repo/CLAUDE.md"]]
     assert "root rules" in result.content
 
 

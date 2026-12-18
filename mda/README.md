@@ -65,7 +65,7 @@ Every call is authenticated with the run token.
   Around every call: an `execute` whose command names `push`, `gh` or `pulls` or nests three shells is first put to the backend's push and pull request guards (`check_shell`), a match wider than what they block; they may refuse it, or let an approved push run as they fixed it.
   The backend's `background_execute` and `monitor` operations put their commands to the same guards.
   Tool errors become results.
-  Where the catalog lists the checks, a file posing as an image is not attached and reading a file loads the `AGENTS.md` files above it (`rt/validate_image_reads.py`, `rt/subdir_agents.py`).
+  Where the catalog lists the checks, a file posing as an image is not attached and reading a file loads the `AGENTS.md` files above it, or `CLAUDE.md` where a folder has none (`rt/validate_image_reads.py`, `rt/subdir_agents.py`).
   Commands get the backend's five-minute default timeout and a client-side deadline past it.
   The transcript hears of every call alongside it (`tool_started`, `tool_result`); each reply waits for the reports made before it.
   Code mode's calls skip the checks.

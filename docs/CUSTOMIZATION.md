@@ -488,6 +488,7 @@ If the file is missing or empty, it is silently skipped — no error is raised.
 Drop an `AGENTS.md` file in the root of any repository to add repo-specific instructions.
 The agent reads it from the sandbox at startup and appends it to the system prompt.
 This is the easiest way to encode conventions per-repo without modifying Robin's code.
+A folder with no `AGENTS.md` has its `CLAUDE.md` read instead, so a repository that keeps its rules only in `CLAUDE.md` needs no second file.
 
 ---
 

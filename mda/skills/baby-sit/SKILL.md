@@ -21,7 +21,7 @@ Always resolve the target to a canonical `https://github.com/<owner>/<repo>/pull
 
 ## Start or stop
 
-1. Read the repository's `AGENTS.md` and check the worktree before any possible code change.
+1. Read the repository's `AGENTS.md` (or its `CLAUDE.md` when it has none) and check the worktree before any possible code change.
 2. Fetch fresh PR state with `gh pr view` and the complete attached check set with `gh pr checks --json name,bucket,state,workflow,link`.
 3. On local/desktop runs, do not call `manage_baby_sit`.
    For `stop`, end the local workflow.

@@ -12,6 +12,7 @@ from collections.abc import Iterable
 
 import httpx2
 from deepagents.backends.protocol import SandboxBackendProtocol
+from runtime_api.agent_docs import AGENT_DOC_FILENAMES
 
 from openswe.utils.http_pool import pooled_transport
 
@@ -21,10 +22,6 @@ logger = logging.getLogger(__name__)
 # conventions doc; anything larger is probably accidental and would bloat
 # every reviewer prompt.
 _MAX_AGENTS_MD_BYTES = 64 * 1024
-
-# Filenames tried in order of preference. AGENTS.md is the cross-tool standard;
-# CLAUDE.md is the legacy Anthropic-specific filename still used by many repos.
-_AGENT_DOC_FILENAMES = ("AGENTS.md", "CLAUDE.md")
 
 
 def applicable_agents_md_paths(changed_files: Iterable[str]) -> list[str]:
@@ -72,7 +69,7 @@ async def fetch_agents_md(
         headers["Authorization"] = f"Bearer {token}"
 
     async with httpx2.AsyncClient(transport=pooled_transport(), timeout=timeout) as client:
-        for filename in _AGENT_DOC_FILENAMES:
+        for filename in AGENT_DOC_FILENAMES:
             url = f"https://api.github.com/repos/{owner}/{repo}/contents/{filename}"
             try:
                 response = await client.get(url, headers=headers, params={"ref": ref})
@@ -159,7 +156,7 @@ async def fetch_scoped_agents_md(
     directories = [posixpath.dirname(path) for path in applicable_agents_md_paths(changed_files)]
     if not directories:
         return {}
-    paths = [posixpath.join(d, name) for d in directories for name in _AGENT_DOC_FILENAMES]
+    paths = [posixpath.join(d, name) for d in directories for name in AGENT_DOC_FILENAMES]
     batches: list[list[str]] = []
     batch: list[str] = []
     batch_bytes = 0
@@ -201,7 +198,7 @@ async def fetch_scoped_agents_md(
             return None
     result: dict[str, str] = {}
     for directory in directories:
-        for name in _AGENT_DOC_FILENAMES:
+        for name in AGENT_DOC_FILENAMES:
             path = posixpath.join(directory, name)
             if path not in files:
                 continue

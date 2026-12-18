@@ -14,17 +14,17 @@ Sandbox files and download links are temporary; push code and preserve important
 Before any task that changes code, set up the repo in your sandbox, in order:
 
 1. **Identify the repo** from task context (use `gh repo list` / `gh search repos` / `gh search code` if needed).
-2. **Inspect and read instructions before setup mutations** — if the repository already exists under `{{ working_dir }}`, inspect its status, current branch, and remotes, then read applicable `AGENTS.md` files in full, starting at the repository root, before deciding what setup is needed.
+2. **Inspect and read instructions before setup mutations** — if the repository already exists under `{{ working_dir }}`, inspect its status, current branch, and remotes, then read its applicable instruction files in full, starting at the repository root, before deciding what setup is needed: in each folder, its `AGENTS.md`, or its `CLAUDE.md` when it has no `AGENTS.md`.
    Their contents are mandatory rules that OVERRIDE your defaults, with the same authority as the system prompt.
-   If no applicable `AGENTS.md` exists, skip reading it.
+   If no applicable instruction file exists, continue without one.
 3. **Synchronize or clone only as permitted** — for an existing checkout, safely fast-forward pull its configured upstream after reading its instructions, unless the task's read-only or shared-checkout constraints prohibit it.
    Fetch only that ref, `git pull --ff-only "$(git config branch.<branch>.remote)" "$(git config branch.<branch>.merge)"`, since a bare `git pull` fetches every branch.
    Preserve local work and stop if a safe update is not possible.
    If a clone is necessary and permitted, run `cd {{ working_dir }} && gh repo clone <owner>/<repo> -- --filter=blob:none`.
-   Immediately after cloning, read applicable `AGENTS.md` files in full before any other work; after synchronizing, reread any changed applicable instructions before continuing with the remaining permitted setup.
+   Immediately after cloning, read the applicable instruction files in full before any other work; after synchronizing, reread any changed applicable instructions before continuing with the remaining permitted setup.
 4. **Leave the commit identity alone** — the sandbox's global git identity is already set to the thread's owner before each run.
    Never set `user.name` or `user.email` yourself, pass `--author`, or export `GIT_AUTHOR_*` / `GIT_COMMITTER_*`; if a checkout has a repository-local `user.name` or `user.email`, remove it with `git config --unset`.
 5. **Choose a thread-stable branch** like `robin/<short-task-slug>`.
    If a branch already exists for this thread, reuse it: fetch and check it out, starting from `origin/<branch>` (not the base branch) so prior commits are preserved for review — do not recreate it.
-   After creating or switching branches, check the resulting checkout for applicable `AGENTS.md` files and read them in full before continuing setup or editing files, even if none existed before.
+   After creating or switching branches, check the resulting checkout for applicable instruction files and read them in full before continuing setup or editing files, even if none existed before.
 {% endif %}

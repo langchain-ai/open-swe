@@ -1,4 +1,5 @@
-"""Auto-load applicable ``AGENTS.md`` files after file reads, from the sandbox the read ran in."""
+"""Auto-load applicable ``AGENTS.md`` files, or ``CLAUDE.md`` where a folder has none, after
+file reads, from the sandbox the read ran in."""
 
 import asyncio
 import logging
@@ -6,14 +7,17 @@ import posixpath
 import re
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from typing import Any
+from typing import Any, Final
 
 from deepagents.backends.protocol import BackendProtocol
+from deepagents.middleware.filesystem import DEFAULT_READ_LIMIT, DEFAULT_READ_OFFSET
 from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.types import AgentState
 from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.types import Command
+from pydantic import TypeAdapter, ValidationError
+from runtime_api.agent_docs import AGENT_DOC_FILENAMES
 
 from rt.loop import visible_messages
 from rt.tracing import MIDDLEWARE_TRACE_POLICY
@@ -21,14 +25,16 @@ from rt.tracing import MIDDLEWARE_TRACE_POLICY
 logger = logging.getLogger(__name__)
 
 _READ_FILE = "read_file"
-_AGENTS_MD = "AGENTS.md"
 _MAX_AGENTS_LINES = 1_000
 _MAX_AGENTS_BYTES = 64 * 1024
 _DELIVERED_AGENTS = "robin_loaded_agents"
 _ABSENT_AGENTS = "robin_absent_agents"
-# Steps whose shared AGENTS.md lookups and claims are remembered; a step's parallel reads finish together.
+# Steps whose shared instruction lookups and claims are remembered; a step's parallel reads finish together.
 _MAX_CLAIMED_STEPS = 256
 _MISSING_FILE = re.compile(r"(?::\s*file_not_found|^File '.*' not found)$")
+_READ_BOUND: Final = TypeAdapter(int)
+
+type _Lookup = asyncio.Future[tuple[str, str] | None]
 
 
 def _tool_name(request: ToolCallRequest) -> str | None:
@@ -58,27 +64,34 @@ def _file_path(args: Mapping[str, Any]) -> str | None:
     return posixpath.normpath(path)
 
 
-def _candidate_agents_paths(file_path: str) -> list[str]:
+def _instruction_files_above(file_path: str) -> dict[str, list[str]]:
+    """The files that may hold each enclosing folder's instructions, outermost folder first."""
+    folders: list[str] = []
     current = posixpath.dirname(file_path)
-    candidates: list[str] = []
     while current and current != "/":
-        candidates.append(posixpath.join(current, _AGENTS_MD))
+        folders.append(current)
         parent = posixpath.dirname(current)
         if parent == current:
             break
         current = parent
-    candidates.reverse()
-    return [candidate for candidate in candidates if candidate != file_path]
+    return {
+        folder: [posixpath.join(folder, name) for name in AGENT_DOC_FILENAMES]
+        for folder in reversed(folders)
+    }
 
 
 def _extract_text(result: Any) -> str | None:
+    """The instructions a read found, ``""`` when the file has none to give, or ``None`` when
+    there is no such file. Raises ``ValueError`` when the read failed."""
     error = getattr(result, "error", None)
     if error:
-        return "" if isinstance(error, str) and _MISSING_FILE.search(error) else None
+        if isinstance(error, str) and _MISSING_FILE.search(error):
+            return None
+        raise ValueError(f"The read failed: {error}")
 
     file_data = getattr(result, "file_data", None)
     if file_data is None:
-        return None
+        raise ValueError("The read returned no file")
 
     if isinstance(file_data, Mapping):
         encoding = file_data.get("encoding")
@@ -88,9 +101,9 @@ def _extract_text(result: Any) -> str | None:
         content = getattr(file_data, "content", None)
 
     if encoding is not None and encoding != "utf-8":
-        return None
+        raise ValueError(f"The file is not UTF-8 text: {encoding}")
     if not isinstance(content, str):
-        return None
+        raise ValueError("The read returned no text")
     if not content.strip():
         return ""
 
@@ -100,13 +113,22 @@ def _extract_text(result: Any) -> str | None:
     return encoded[:_MAX_AGENTS_BYTES].decode("utf-8", errors="ignore") + "\n\n[truncated]"
 
 
-async def _read_agents_file(backend: BackendProtocol, path: str) -> str | None:
-    """The file's instructions, ``""`` when there are none to give, or ``None`` when the read failed."""
-    try:
-        return _extract_text(await backend.aread(path, offset=0, limit=_MAX_AGENTS_LINES))
-    except Exception:
-        logger.debug("subdir_agents: aread failed for %s", path, exc_info=True)
-        return None
+async def _read_instructions(backend: BackendProtocol, files: list[str]) -> tuple[str, str] | None:
+    """The first of a folder's ``files`` that exists and its instructions, or ``None`` when the
+    folder has none to give. Raises when a read the answer depends on failed."""
+    # Read together: most folders have neither file, so reading CLAUDE.md only once AGENTS.md
+    # is found missing would add a round trip to the file read.
+    reads = await asyncio.gather(
+        *(backend.aread(file, offset=0, limit=_MAX_AGENTS_LINES) for file in files),
+        return_exceptions=True,
+    )
+    for file, read in zip(files, reads, strict=True):
+        if isinstance(read, BaseException):
+            raise read
+        text = _extract_text(read)
+        if text is not None:
+            return (file, text) if text else None
+    return None
 
 
 def _system_reminder(file_path: str, loaded: Iterable[tuple[str, str]]) -> str:
@@ -114,7 +136,7 @@ def _system_reminder(file_path: str, loaded: Iterable[tuple[str, str]]) -> str:
     body = "\n\n".join(sections)
     return (
         "<system-reminder>\n"
-        f"Loaded applicable AGENTS.md instructions for `{file_path}`. "
+        f"Loaded applicable AGENTS.md / CLAUDE.md instructions for `{file_path}`. "
         "Follow these before editing files under their scopes; more deeply nested "
         "instructions take precedence.\n\n"
         f"{body}\n"
@@ -130,34 +152,34 @@ def _can_append_reminder(result: ToolMessage | Command) -> bool:
     )
 
 
-def _start_lookup(backend: BackendProtocol, path: str) -> asyncio.Future[str | None]:
-    lookup = asyncio.ensure_future(_read_agents_file(backend, path))
+def _start_lookup(backend: BackendProtocol, files: list[str]) -> _Lookup:
+    lookup = asyncio.ensure_future(_read_instructions(backend, files))
     lookup.add_done_callback(lambda task: task.cancelled() or task.exception())
     return lookup
 
 
-def _cancel(lookups: Iterable[asyncio.Future[str | None]]) -> None:
+def _cancel(lookups: Iterable[_Lookup]) -> None:
     for lookup in lookups:
         lookup.cancel()
 
 
 class _Step:
     """One model step's parallel reads: the lookups any of them started, shared so each
-    instruction file is read once, and the paths a successful read claimed to deliver."""
+    folder's instruction files are read once, and the folders a successful read claimed to deliver."""
 
     def __init__(self) -> None:
         self.claimed: set[str] = set()
-        self.lookups: dict[str, asyncio.Future[str | None]] = {}
+        self.lookups: dict[str, _Lookup] = {}
 
-    def lookup(self, backend: BackendProtocol, path: str) -> asyncio.Future[str | None]:
-        lookup = self.lookups.get(path)
+    def lookup(self, backend: BackendProtocol, folder: str, files: list[str]) -> _Lookup:
+        lookup = self.lookups.get(folder)
         if lookup is None:
-            lookup = self.lookups[path] = _start_lookup(backend, path)
+            lookup = self.lookups[folder] = _start_lookup(backend, files)
         return lookup
 
 
 class SubdirAgentsReadMiddleware(AgentMiddleware):
-    """Append applicable ancestor ``AGENTS.md`` files to ``read_file`` results."""
+    """Append the instructions of the folders above a file to its ``read_file`` result."""
 
     trace_policy = MIDDLEWARE_TRACE_POLICY
 
@@ -166,7 +188,7 @@ class SubdirAgentsReadMiddleware(AgentMiddleware):
     def __init__(self) -> None:
         super().__init__()
         # Parallel reads in one step all see the state from before it, so none sees what a
-        # sibling delivered. Each step shares its lookups, and the paths a read delivered.
+        # sibling delivered. Each step shares its lookups, and the folders a read delivered.
         self._steps: OrderedDict[tuple[str, str], _Step] = OrderedDict()
 
     def _step(self, request: ToolCallRequest) -> _Step | None:
@@ -199,17 +221,31 @@ class SubdirAgentsReadMiddleware(AgentMiddleware):
         return backend if isinstance(backend, BackendProtocol) else None
 
     @staticmethod
-    def _settled_paths(request: ToolCallRequest) -> set[str]:
-        """Paths the visible conversation already delivered or found without instructions."""
-        paths: set[str] = set()
+    def _settled_files(request: ToolCallRequest) -> tuple[set[str], set[str]]:
+        """Instruction files the visible conversation delivered, and those it found without instructions."""
+        delivered: set[str] = set()
+        absent: set[str] = set()
         for message in visible_messages(request.state):
             if not isinstance(message, ToolMessage) or message.status == "error":
                 continue
-            for key in (_DELIVERED_AGENTS, _ABSENT_AGENTS):
+            for key, paths in ((_DELIVERED_AGENTS, delivered), (_ABSENT_AGENTS, absent)):
                 recorded = message.additional_kwargs.get(key)
                 if isinstance(recorded, list):
                     paths.update(path for path in recorded if isinstance(path, str))
-        return paths
+        return delivered, absent
+
+    @staticmethod
+    def _shows_whole_file(request: ToolCallRequest) -> bool:
+        """Whether the read shows every line a reminder would carry, so a read of an
+        instruction file can stand in for its reminder. Its bounds count as ``read_file``
+        reads them: coerced to integers, with a negative offset starting at the top."""
+        args = _tool_args(request)
+        try:
+            offset = _READ_BOUND.validate_python(args.get("offset", DEFAULT_READ_OFFSET))
+            limit = _READ_BOUND.validate_python(args.get("limit", DEFAULT_READ_LIMIT))
+        except ValidationError:
+            return False
+        return offset <= 0 and limit >= _MAX_AGENTS_LINES
 
     async def awrap_tool_call(
         self,
@@ -221,21 +257,24 @@ class SubdirAgentsReadMiddleware(AgentMiddleware):
         file_path = _file_path(_tool_args(request))
         backend = self.backend(request)
         step = self._step(request)
+        folders = _instruction_files_above(file_path) if file_path is not None else {}
         # The instruction files are looked for while the file is read, not after. A step's
-        # reads share their lookups, and a read claims files for the step only once it
+        # reads share their lookups, and a read claims folders for the step only once it
         # succeeds, so a read that fails leaves them to a sibling.
-        lookups: dict[str, asyncio.Future[str | None]] = {}
-        if (
-            file_path is not None
-            and backend is not None
-            and posixpath.basename(file_path) != _AGENTS_MD
-        ):
-            settled = self._settled_paths(request) | (step.claimed if step else set())
-            for path in _candidate_agents_paths(file_path):
-                if path not in settled:
-                    lookups[path] = (
-                        step.lookup(backend, path) if step else _start_lookup(backend, path)
-                    )
+        lookups: dict[str, _Lookup] = {}
+        if backend is not None and folders:
+            delivered, absent = self._settled_files(request)
+            claimed = step.claimed if step else set()
+            for folder, files in folders.items():
+                if (
+                    folder in claimed
+                    or any(file in delivered for file in files)
+                    or all(file in absent for file in files)
+                ):
+                    continue
+                lookups[folder] = (
+                    step.lookup(backend, folder, files) if step else _start_lookup(backend, files)
+                )
         try:
             result = await handler(request)
         except BaseException:
@@ -250,34 +289,44 @@ class SubdirAgentsReadMiddleware(AgentMiddleware):
             if step is None:
                 _cancel(lookups.values())
             return result
-        content = result.content
-        if posixpath.basename(file_path) == _AGENTS_MD:
-            recorded = {_DELIVERED_AGENTS: [file_path]}
-        else:
-            paths = [path for path in lookups if step is None or path not in step.claimed]
+        claims = [folder for folder in lookups if step is None or folder not in step.claimed]
+        if step is not None:
+            step.claimed.update(claims)
+        try:
+            found = await asyncio.gather(
+                *(asyncio.shield(lookups[folder]) for folder in claims), return_exceptions=True
+            )
+        except BaseException:
             if step is not None:
-                step.claimed.update(paths)
-            try:
-                texts = await asyncio.gather(*(asyncio.shield(lookups[path]) for path in paths))
-            except BaseException:
-                if step is not None:
-                    step.claimed.difference_update(paths)
-                raise
-            read = list(zip(paths, texts, strict=True))
-            loaded = [(path, text) for path, text in read if text]
-            absent = [path for path, text in read if text == ""]
-            recorded = {
-                key: found
-                for key, found in (
-                    (_DELIVERED_AGENTS, [path for path, _ in loaded]),
-                    (_ABSENT_AGENTS, absent),
+                step.claimed.difference_update(claims)
+            raise
+        loaded: list[tuple[str, str]] = []
+        delivered_now: list[str] = []
+        absent_now: list[str] = []
+        for folder, instructions in zip(claims, found, strict=True):
+            if isinstance(instructions, BaseException):
+                logger.debug(
+                    "Reading a folder's instructions failed",
+                    extra={"folder": folder},
+                    exc_info=instructions,
                 )
-                if found
-            }
-            if not recorded:
-                return result
-            if loaded:
-                content = f"{content}\n\n{_system_reminder(file_path, loaded)}"
+            elif instructions is None:
+                absent_now.extend(folders[folder])
+            else:
+                path, text = instructions
+                delivered_now.append(path)
+                if path != file_path or not self._shows_whole_file(request):
+                    loaded.append((path, text))
+        recorded = {
+            key: paths
+            for key, paths in ((_DELIVERED_AGENTS, delivered_now), (_ABSENT_AGENTS, absent_now))
+            if paths
+        }
+        if not recorded:
+            return result
+        content = result.content
+        if loaded:
+            content = f"{content}\n\n{_system_reminder(file_path, loaded)}"
         return result.model_copy(
             update={
                 "content": content,
