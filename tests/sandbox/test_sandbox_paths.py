@@ -1,3 +1,4 @@
+import os
 import shlex
 import subprocess
 from pathlib import Path
@@ -162,3 +163,31 @@ async def test_a_workspace_checkout_is_found_from_another_work_dir(
     checkout = await resolve_checkout_dir(sandbox, str(tmp_path / "root"), "repo")
 
     assert checkout == str(tmp_path / "workspace" / "repo")
+
+
+async def test_configure_git_identity_skips_write_when_matching_and_fails_when_differing(
+    tmp_path: Path,
+) -> None:
+    config = tmp_path / "gitconfig"
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": str(config), "GIT_CONFIG_NOSYSTEM": "1"}
+
+    class _EnvShellBackend(_ShellBackend):
+        async def aexecute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
+            del timeout
+            result = subprocess.run(
+                ["bash", "-c", command], env=env, capture_output=True, text=True
+            )
+            return ExecuteResponse(
+                output=result.stdout + result.stderr, exit_code=result.returncode
+            )
+
+    backend = cast(SandboxBackendProtocol, _EnvShellBackend())
+    identity = GitIdentity(name="Robin", email="open-swe@users.noreply.github.com")
+
+    await configure_git_identity(backend, identity)
+    # Block writes to the config file; matching identity succeeds without writing.
+    (tmp_path / "gitconfig.lock").touch()
+    await configure_git_identity(backend, identity)
+
+    with pytest.raises(RuntimeError, match="Failed to configure sandbox Git identity"):
+        await configure_git_identity(backend, GitIdentity(name="Other", email="other@example.com"))

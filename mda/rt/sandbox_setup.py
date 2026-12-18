@@ -113,13 +113,12 @@ class SandboxSetup:
 
     @staticmethod
     def command(identity: GitIdentity) -> str:
-        """Try to ready the work dir, and require writing ``identity``."""
+        """Try to ready the work dir, and require ``identity`` to be configured."""
         work_dir = shlex.quote(WORK_DIR)
         return (
             f"mkdir -p {work_dir} && test -w {work_dir} || "
             f"echo Cannot prepare sandbox work directory {work_dir} >&2; "
-            f"git config --global user.name {shlex.quote(identity.name)} && "
-            f"git config --global user.email {shlex.quote(identity.email)}"
+            f"{identity.configure_command()}"
         )
 
     @staticmethod

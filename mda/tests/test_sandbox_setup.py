@@ -189,6 +189,36 @@ def test_a_bad_work_dir_does_not_prevent_writing_git_identity(
     assert _git("config", "--file", str(config), "user.name") == _IDENTITY.name
 
 
+def test_git_identity_setup_skips_write_when_matching_and_fails_closed_when_differing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work_dir = tmp_path / "workspace"
+    work_dir.mkdir()
+    monkeypatch.setattr("rt.sandbox_setup.WORK_DIR", str(work_dir))
+    config = tmp_path / "gitconfig"
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": str(config), "GIT_CONFIG_NOSYSTEM": "1"}
+
+    subprocess.run(["sh", "-c", SandboxSetup.command(_IDENTITY)], env=env, check=True)
+    # Block writes to the config file (simulating a full disk or lock failure).
+    (tmp_path / "gitconfig.lock").touch()
+
+    matching = subprocess.run(
+        ["sh", "-c", SandboxSetup.command(_IDENTITY)],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert matching.returncode == 0
+
+    differing = subprocess.run(
+        ["sh", "-c", SandboxSetup.command(GitIdentity(name="Other", email="other@example.com"))],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert differing.returncode != 0
+
+
 @pytest.mark.parametrize("recover", [True, False])
 async def test_cached_boot_failure_retries_once_and_runs_setup_on_recovery(recover: bool) -> None:
     attempts = 0

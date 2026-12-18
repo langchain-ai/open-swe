@@ -1,5 +1,6 @@
 """The thread's sandbox as both sides ready it: where its checkouts live and who commits in them."""
 
+import shlex
 from typing import Final
 
 from pydantic import BaseModel
@@ -18,3 +19,18 @@ class GitIdentity(BaseModel):
 
     name: str = GIT_NAME
     email: str = GIT_EMAIL
+
+    def configure_command(self) -> str:
+        """Shell command ensuring global ``user.name`` and ``user.email`` match this identity.
+
+        Reads each key before writing so a reused sandbox whose identity already matches does
+        not rewrite ``~/.gitconfig`` (avoiding lock contention and ``ENOSPC`` lock-write
+        failures on a full disk), while a missing or differing identity still fails closed if
+        writing fails.
+        """
+        return " && ".join(
+            f"{{ _git_val=$(git config --global --get {key} 2>/dev/null) "
+            f'&& [ "$_git_val" = {shlex.quote(value)} ] '
+            f"|| git config --global {key} {shlex.quote(value)}; }}"
+            for key, value in (("user.name", self.name), ("user.email", self.email))
+        )

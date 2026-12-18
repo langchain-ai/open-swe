@@ -363,10 +363,7 @@ _WORK_DIR_READY = "__open_swe_work_dir_ready__"
 
 async def configure_git_identity(sandbox_backend: SandboxBackendProtocol, git: GitIdentity) -> None:
     """Write ``git``, the thread owner's identity, and ready the provider's work dir in one command."""
-    identity = (
-        f"git config --global user.name {shlex.quote(git.name)} && "
-        f"git config --global user.email {shlex.quote(git.email)}"
-    )
+    identity = git.configure_command()
     work_dir = declared_work_dir(sandbox_backend)
     command = identity
     if work_dir is not None:
