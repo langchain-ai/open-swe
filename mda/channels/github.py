@@ -33,9 +33,11 @@ channel = channels.github(
     # App's installation token to: the token the handler reads issues and comments with
     # (``github.installation_token()``).
     # No security_events for now: robin-agent has it as read only, and asking for write
-    # kept deploy from renewing prod's token on the langchain-ai installation, past the
-    # 100 installations Agent Auth reports. Add it back once the App grants write.
+    # kept deploy from renewing prod's token. Add it back once the App grants write.
     app={
+        # Robin's App (the old public Open SWE App) is installed in thousands of accounts;
+        # Robin acts only in langchain-ai.
+        "accounts": ["langchain-ai"],
         "permissions": {
             "contents": "write",
             "pull_requests": "write",
@@ -44,7 +46,7 @@ channel = channels.github(
             "statuses": "read",
             "actions": "read",
             "workflows": "write",
-        }
+        },
     },
     # A new mention redirects the work in progress, as the backend's own dispatch did.
     multitask_strategy="interrupt",
