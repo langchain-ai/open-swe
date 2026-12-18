@@ -1682,9 +1682,24 @@ async def test_a_kept_tool_set_is_read_from_postgres_once_per_digest() -> None:
     from openswe.database import postgres
 
     tool_sets._read.clear()
-    digest = await ToolSet(
-        [ToolSpec(name="lookup", description="Look it up.", parameters={})]
-    ).keep()
+    # Declared in the tool's own argument order, which JSONB does not keep.
+    built = ToolSpec(
+        name="lookup",
+        description="Look it up.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "url": {"type": "string"},
+                "method": {"type": "string", "enum": ["GET", "POST"]},
+                "headers": {"type": "object", "additionalProperties": {"type": "string"}},
+                "data": {"type": "string"},
+                "params": {"type": "object"},
+                "timeout": {"type": "integer"},
+            },
+            "required": ["url"],
+        },
+    )
+    digest = await ToolSet([built]).keep()
 
     reads = 0
     session = postgres.session
@@ -1699,6 +1714,9 @@ async def test_a_kept_tool_set_is_read_from_postgres_once_per_digest() -> None:
         first = await ToolSet.kept(digest)
         again = await ToolSet.kept(digest)
         assert first is again
+        # Read back, the spec is the one built: a run sees the tool the same way whether
+        # it reads the kept set or receives the specs as built.
+        assert first.tools[0].model_dump_json() == built.model_dump_json()
         assert reads == 1
         # One no run reads any more is gone, and so never found again.
         with pytest.raises(ToolSetNotKeptError):
@@ -1709,6 +1727,43 @@ async def test_a_kept_tool_set_is_read_from_postgres_once_per_digest() -> None:
     assert [tool.name for tool in first.search("look it up")] == ["lookup"]
     assert await purge_tool_sets() == 0
     tool_sets._read.clear()
+
+
+def test_a_tool_set_reads_the_same_whatever_order_its_schema_keys_arrive_in() -> None:
+    from runtime_api.catalog import ToolSpec
+
+    from openswe.agent_api.tool_sets import ToolSet
+
+    def reversed_keys(value: object) -> object:
+        if isinstance(value, dict):
+            return {key: reversed_keys(value[key]) for key in reversed(list(value))}
+        if isinstance(value, list):
+            return [reversed_keys(item) for item in value]
+        return value
+
+    built = ToolSpec(
+        name="http_request",
+        description="Make an HTTP request.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "url": {"type": "string"},
+                "method": {"type": "string", "enum": ["GET", "POST"]},
+                "headers": {"type": "object"},
+                "data": {"type": "string"},
+                "params": {"type": "object"},
+                "timeout": {"type": "integer"},
+            },
+            "required": ["url", "method"],
+        },
+    )
+    # As a store that keeps objects but not their key order hands the spec back.
+    stored = ToolSpec.model_validate(reversed_keys(built.model_dump(mode="json")))
+
+    assert stored.model_dump_json() == built.model_dump_json()
+    assert ToolSet([stored]).digest == ToolSet([built]).digest
+    # Lists keep their order: it can mean something, as in ``enum``.
+    assert stored.parameters["required"] == ["url", "method"]
 
 
 def test_search_tools_ranks_name_matches_above_long_descriptions() -> None:

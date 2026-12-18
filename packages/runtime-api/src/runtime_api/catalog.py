@@ -8,9 +8,9 @@ run in, and what its middleware does around each model call.
 """
 
 from collections.abc import Mapping
-from typing import ClassVar, Final, Literal, Self
+from typing import ClassVar, Final, Literal, Self, cast
 
-from pydantic import BaseModel, Field, JsonValue, model_validator
+from pydantic import BaseModel, Field, JsonValue, field_validator, model_validator
 
 from runtime_api.connections import ConnectionRef
 from runtime_api.provenance import Provenance
@@ -84,6 +84,29 @@ class ToolSpec(BaseModel):
     runtime_runs: bool = False
     # Whether a call of it waits for the other calls of its turn to finish first.
     runs_last: bool = False
+
+    @field_validator("parameters")
+    @classmethod
+    def _keyed_as_kept(cls, parameters: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        """The schema with every object's keys in the order PostgreSQL's JSONB keeps them.
+
+        The backend keeps a run's tool specs in JSONB (``openswe.agent_api.tool_sets``),
+        which reorders keys, while a launched worker receives the specs as built. The model
+        sees the schema in key order, and a prompt that lists the same tool two ways
+        misses the prompt cache, so every copy of a spec lists its keys one way.
+        """
+        return cast(dict[str, JsonValue], _jsonb_key_order(parameters))
+
+
+def _jsonb_key_order(value: JsonValue) -> JsonValue:
+    """``value`` with every object's keys shortest first, then by their UTF-8 bytes, as
+    PostgreSQL's JSONB stores them."""
+    if isinstance(value, dict):
+        keys = sorted(value, key=lambda key: (len(key.encode()), key.encode()))
+        return {key: _jsonb_key_order(value[key]) for key in keys}
+    if isinstance(value, list):
+        return [_jsonb_key_order(item) for item in value]
+    return value
 
 
 class McpServerSpec(BaseModel):
