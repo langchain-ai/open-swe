@@ -26,7 +26,7 @@ FORCE_MESSAGE = "preview: force deployment"
 WORKFLOWS_MESSAGE = "preview: keep the published workflows"
 # GitHub refuses a push by the workflow's token that changes anything here.
 WORKFLOWS = ".github/workflows"
-TYPECHECK_IMAGE = "node:26-bookworm-slim"
+TYPECHECK_IMAGE = "node:26.15.1-bookworm-slim"
 TYPECHECK_SCRIPT = (
     "npx --yes pnpm@11.22.0 install --frozen-lockfile --ignore-scripts --ignore-pnpmfile"
     " && npx --yes pnpm@11.22.0 --filter open-swe-dashboard run typecheck"

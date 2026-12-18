@@ -2,7 +2,7 @@
 #
 # The backend this dashboard fronts is read from DASHBOARD_API_URL at runtime, so
 # one image serves any deployment. Set it in the deployment's environment.
-FROM node:26-alpine AS build
+FROM node:26.15.1-alpine AS build
 
 RUN npm install --global pnpm@11.22.0
 WORKDIR /app
@@ -30,7 +30,7 @@ RUN SOURCE_COMMIT="${SOURCE_COMMIT:-$GIT_SHA}" \
     VITE_DATADOG_VERSION="${SOURCE_COMMIT:-$GIT_SHA}" \
     pnpm --config.verify-deps-before-run=false --filter open-swe-dashboard run build
 
-FROM node:26-alpine
+FROM node:26.15.1-alpine
 
 WORKDIR /app
 COPY --from=build /app/ui/.output ./.output
