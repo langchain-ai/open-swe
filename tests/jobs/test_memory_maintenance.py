@@ -1,30 +1,31 @@
-import logging
 from typing import Any
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
-from langsmith.schemas import AgentContext, FileEntry
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langchain_core.messages import AIMessage
+from langsmith.schemas import AgentContext, AgentEntry, Entry, FileEntry, SkillEntry
 from langsmith.utils import LangSmithConflictError
 
 from openswe import memory_maintenance
-from openswe.memory_maintenance import AGENTS_MD, Cleaned, Outcome
+from openswe.memory_maintenance import AGENTS_MD, Outcome
 
-_BEFORE = (
-    "# Conventions\n\n"
-    '- "push p" means prod.\n'
-    '- "push p" means production.\n'
-    "- 2026-03-01 09:12 UTC: the deploy failed and was retried.\n"
-)
-_AFTER = '# Conventions\n\n- "push p" means prod.\n'
+_BEFORE = "Shared conventions and alert details"
+_TOPIC = "memories/agent/alerts.md"
+_AFTER = "For alerts see /memories/agent/alerts.md"
 _HEAD = "abc123def456"
 
 
 class _Hub:
     """The MDA deployment's Context Hub repository, as the LangSmith client shows it."""
 
-    def __init__(self, content: str | None, *, conflict: bool = False) -> None:
+    def __init__(
+        self, content: str | None, *, topics: dict[str, Entry] | None = None, conflict: bool = False
+    ) -> None:
         self.content = content
         self.conflict = conflict
+        self.topics = topics or {}
         self.kwargs: dict[str, Any] = {}
         self.pulled: list[str] = []
         self.pushed: list[dict[str, Any]] = []
@@ -37,7 +38,7 @@ class _Hub:
     async def pull_agent(self, identifier: str) -> AgentContext:
         self.pulled.append(identifier)
         files = {} if self.content is None else {AGENTS_MD: FileEntry(content=self.content)}
-        return AgentContext(commit_id=uuid4(), commit_hash=_HEAD, files=files)
+        return AgentContext(commit_id=uuid4(), commit_hash=_HEAD, files={**files, **self.topics})
 
     async def push_agent(self, identifier: str, *, files: Any, parent_commit: str) -> str:
         self.pushed.append({"repo": identifier, "files": files, "parent_commit": parent_commit})
@@ -49,22 +50,43 @@ class _Hub:
         self.closed = True
 
 
-class _Model:
-    def __init__(self, answer: Cleaned | Exception) -> None:
-        self.answer = answer
-        self.asked: list[Any] = []
-
-    def built(self, *_args: Any, **_kwargs: Any) -> _Model:
+class _Model(GenericFakeChatModel):
+    def bind_tools(self, *_args: object, **_kwargs: object) -> _Model:
         return self
 
-    def with_structured_output(self, _schema: Any) -> _Model:
-        return self
-
-    async def ainvoke(self, messages: Any, *, config: Any) -> Cleaned:
-        self.asked.append(messages)
-        if isinstance(self.answer, Exception):
-            raise self.answer
-        return self.answer
+    @classmethod
+    def edits(cls, hot: str, topic: str = _TOPIC) -> _Model:
+        return cls(
+            messages=iter(
+                [
+                    AIMessage(
+                        content="",
+                        tool_calls=[
+                            {
+                                "name": "write_file",
+                                "args": {"file_path": "/" + topic, "content": "Alert details"},
+                                "id": "topic",
+                            }
+                        ],
+                    ),
+                    AIMessage(
+                        content="",
+                        tool_calls=[
+                            {
+                                "name": "edit_file",
+                                "args": {
+                                    "file_path": "/" + AGENTS_MD,
+                                    "old_string": _BEFORE,
+                                    "new_string": hot,
+                                },
+                                "id": "hot",
+                            }
+                        ],
+                    ),
+                    "Done",
+                ]
+            )
+        )
 
 
 @pytest.fixture
@@ -76,89 +98,72 @@ def workspace(monkeypatch: pytest.MonkeyPatch) -> str:
     return workspace
 
 
-def _wire(monkeypatch: pytest.MonkeyPatch, hub: _Hub, model: _Model) -> None:
+@pytest.mark.parametrize(
+    ("mode", "conflict", "outcome"),
+    [("edit", False, "saved"), ("edit", True, "conflict"), ("propose", False, "proposed")],
+)
+async def test_curate_shared_files_in_one_commit(
+    monkeypatch: pytest.MonkeyPatch,
+    workspace: str,
+    mode: memory_maintenance.Mode,
+    conflict: bool,
+    outcome: Outcome,
+) -> None:
+    hub = _Hub(_BEFORE, conflict=conflict)
     monkeypatch.setattr(memory_maintenance, "AsyncClient", hub)
-    monkeypatch.setattr(memory_maintenance, "make_model", model.built)
-
-
-async def test_edit_mode_saves_the_cleanup_as_a_commit_on_the_version_it_read(
-    monkeypatch: pytest.MonkeyPatch, workspace: str
-) -> None:
-    hub, model = _Hub(_BEFORE), _Model(Cleaned(content=_AFTER, summary="Merged a duplicate."))
-    _wire(monkeypatch, hub, model)
-
-    assert await memory_maintenance.maintain("edit") == "saved"
-
-    assert hub.kwargs["api_key"] == "lsv2_test" and hub.kwargs["workspace_id"] == workspace
-    assert hub.pulled == ["open-swe-mda-test"]
-    assert hub.pushed == [
-        {
-            "repo": "open-swe-mda-test",
-            "files": {AGENTS_MD: FileEntry(content=_AFTER)},
-            "parent_commit": _HEAD,
-        }
-    ]
-    [[system, human]] = model.asked
-    assert "AGENTS.md" in system.content and _BEFORE in human.content
-    assert hub.closed
-
-
-async def test_propose_mode_logs_the_cleanup_and_saves_nothing(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, workspace: str
-) -> None:
-    hub = _Hub(_BEFORE)
-    _wire(monkeypatch, hub, _Model(Cleaned(content=_AFTER, summary="Dropped a timeline.")))
-
-    with caplog.at_level(logging.INFO, logger=memory_maintenance.__name__):
-        assert await memory_maintenance.maintain("propose") == "proposed"
-
-    assert hub.pushed == []
-    [proposal] = [r for r in caplog.records if "proposes" in r.getMessage()]
-    assert (proposal.before_chars, proposal.after_chars) == (len(_BEFORE), len(_AFTER))  # type: ignore[attr-defined]
-    assert proposal.summary == "Dropped a timeline."  # type: ignore[attr-defined]
-    assert proposal.removed_lines == 2  # type: ignore[attr-defined]
-    # What the cleanup removes is what must not end up in logs.
-    assert "means production" not in str(vars(proposal))
-    assert "the deploy failed" not in str(vars(proposal))
+    monkeypatch.setattr(memory_maintenance, "make_model", lambda *a, **kw: _Model.edits(_AFTER))
+    assert await memory_maintenance.maintain(mode) == outcome
+    assert hub.closed and hub.kwargs["workspace_id"] == workspace
+    assert hub.pushed == (
+        []
+        if mode == "propose"
+        else [
+            {
+                "repo": "open-swe-mda-test",
+                "files": {
+                    AGENTS_MD: FileEntry(content=_AFTER),
+                    _TOPIC: FileEntry(content="Alert details"),
+                },
+                "parent_commit": _HEAD,
+            }
+        ]
+    )
 
 
 @pytest.mark.parametrize(
-    ("content", "outcome"),
+    ("hot", "topic"),
     [
-        (_BEFORE, "unchanged"),
-        (_BEFORE + "- Robin only acts on langchain-ai repositories.\n", "rejected"),
-        ("", "rejected"),
-        ("  \n", "rejected"),
+        ("x" * 2801, _TOPIC),
+        (_AFTER, "memories/user/private.md"),
+        (_AFTER, "memories/agent/linked.md"),
+        (_AFTER, "memories/agent/shared/existing.md"),
+        (_AFTER, "memories/agent/skill/nested/new.md"),
     ],
 )
-async def test_the_file_only_ever_gets_shorter(
-    monkeypatch: pytest.MonkeyPatch, workspace: str, content: str, outcome: Outcome
+async def test_rejects_the_entire_unsafe_change(
+    monkeypatch: pytest.MonkeyPatch, workspace: str, hot: str, topic: str
 ) -> None:
-    hub = _Hub(_BEFORE)
-    _wire(monkeypatch, hub, _Model(Cleaned(content=content, summary="")))
-
-    assert await memory_maintenance.maintain("edit") == outcome
-
-    assert hub.pushed == []
-
-
-async def test_a_run_saving_between_pull_and_push_wins_until_the_next_day(
-    monkeypatch: pytest.MonkeyPatch, workspace: str
-) -> None:
-    hub = _Hub(_BEFORE, conflict=True)
-    _wire(monkeypatch, hub, _Model(Cleaned(content=_AFTER, summary="")))
-
-    assert await memory_maintenance.maintain("edit") == "conflict"
-
-    assert len(hub.pushed) == 1 and hub.closed
+    hub = _Hub(
+        _BEFORE,
+        topics={
+            "memories/agent/linked.md": AgentEntry(repo_handle="linked"),
+            "memories/agent/shared": AgentEntry(repo_handle="shared"),
+            "memories/agent/shared/existing.md": FileEntry(content="Linked content"),
+            "memories/agent/skill": SkillEntry(repo_handle="skill"),
+        },
+    )
+    monkeypatch.setattr(memory_maintenance, "AsyncClient", hub)
+    monkeypatch.setattr(memory_maintenance, "make_model", lambda *a, **kw: _Model.edits(hot, topic))
+    assert await memory_maintenance.maintain("edit") == "rejected"
+    assert not hub.pushed
 
 
 async def test_a_model_failure_fails_the_job_without_touching_the_file(
     monkeypatch: pytest.MonkeyPatch, workspace: str
 ) -> None:
     hub = _Hub(_BEFORE)
-    _wire(monkeypatch, hub, _Model(TimeoutError("The model timed out")))
-
+    monkeypatch.setattr(memory_maintenance, "AsyncClient", hub)
+    monkeypatch.setattr(memory_maintenance, "make_model", Mock(side_effect=TimeoutError))
     with pytest.raises(TimeoutError):
         await memory_maintenance.maintain("edit")
 
@@ -184,12 +189,12 @@ async def test_nothing_is_asked_without_a_mode_a_repository_and_a_file(
 ) -> None:
     if repo is None:
         monkeypatch.delenv("ROBIN_MEMORY_HUB_REPO")
-    hub, model = _Hub(content), _Model(Cleaned(content=_AFTER, summary=""))
-    _wire(monkeypatch, hub, model)
+    hub = _Hub(content)
+    monkeypatch.setattr(memory_maintenance, "AsyncClient", hub)
 
     assert await memory_maintenance.maintain(mode) == outcome
 
-    assert model.asked == [] and hub.pushed == []
+    assert hub.pushed == []
     assert hub.pulled == (["open-swe-mda-test"] if outcome == "missing" else [])
 
 

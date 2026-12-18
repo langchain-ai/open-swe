@@ -250,9 +250,9 @@ ENV.var(
 )
 ENV.var(
     "ROBIN_MEMORY_MAINTENANCE",
-    "What the daily memory maintenance job does with Robin's shared /memories/agent/AGENTS.md "
-    "in ROBIN_MEMORY_HUB_REPO: `off` (the default) nothing, `propose` logs the cleanup it "
-    "would save, `edit` saves it.",
+    "What the daily memory maintenance job does with Robin's shared /memories/agent/ files "
+    "in ROBIN_MEMORY_HUB_REPO: `off` (the default) nothing, `propose` reports validated changes "
+    "without saving, `edit` commits them.",
 )
 ENV.var(
     "MDA_DEPLOYMENT_ID",
