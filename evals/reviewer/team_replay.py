@@ -4,9 +4,11 @@ import asyncio
 import os
 import re
 from collections.abc import Mapping
-from typing import Any, Literal
+from typing import Literal, TypedDict
+from uuid import UUID
 
 import httpx2
+from langsmith import get_current_run_tree
 from langsmith.schemas import Example
 from pydantic import BaseModel, ConfigDict, Field
 from runtime_api.models import (
@@ -44,7 +46,7 @@ class _Findings(BaseModel):
     findings: list[_Finding] = Field(max_length=50)
 
 
-async def _normalize(raw: str) -> list[dict[str, Any]]:
+async def _normalize(raw: str) -> list[dict[str, object]]:
     if not raw.strip():
         raise ValueError("Team reviewer returned no text")
     parser = make_model(JUDGE_MODEL, temperature=0.0, max_tokens=4096).with_structured_output(
@@ -73,6 +75,13 @@ async def _normalize(raw: str) -> list[dict[str, Any]]:
     return [finding.model_dump() for finding in result.findings]
 
 
+class _ReplayOutput(TypedDict):
+    pr_url: str
+    returned_model: str
+    comments: list[dict[str, object]]
+    publish_completed: bool
+
+
 class TeamReplay:
     def __init__(self, github: GitHubClient, agent: TeamAgent, sha: str, concurrency: int) -> None:
         if concurrency < 1:
@@ -81,8 +90,8 @@ class TeamReplay:
         self.agent = agent
         self.sha = sha
         self.slots = asyncio.Semaphore(concurrency)
-        self.outputs: dict[str, dict[str, Any]] = {}
-        self.errors: dict[str, Failure] = {}
+        self.outputs: dict[UUID, _ReplayOutput] = {}
+        self.errors: dict[UUID, Failure] = {}
 
     @classmethod
     async def load(
@@ -100,7 +109,7 @@ class TeamReplay:
         return cls(github, agent, registry.sha, concurrency)
 
     @property
-    def metadata(self) -> dict[str, Any]:
+    def metadata(self) -> dict[str, object]:
         return {
             "team_reviewer": self.agent.name,
             "definition_sha": self.sha,
@@ -112,8 +121,8 @@ class TeamReplay:
 
     async def run(self, examples: list[Example]) -> None:
         urls = [example.inputs.get("pr_url") for example in examples]
-        if not all(isinstance(url, str) and url for url in urls) or len(set(urls)) != len(urls):
-            raise ValueError("Expected a unique PR URL for every team replay example")
+        if not all(isinstance(url, str) and url for url in urls):
+            raise ValueError("Expected a PR URL for every team replay example")
         key = os.environ.get("LANGSMITH_GATEWAY_API_KEY", "").strip()
         if not key:
             raise ValueError("Set LANGSMITH_GATEWAY_API_KEY for team replay")
@@ -133,30 +142,29 @@ class TeamReplay:
             asyncio.TaskGroup() as group,
         ):
             for example in examples:
-                group.create_task(self._trial(client, example.inputs))
+                group.create_task(self._trial(client, example))
 
-    async def _trial(self, client: httpx2.AsyncClient, inputs: Mapping[str, Any]) -> None:
-        url = inputs["pr_url"]
+    async def _trial(self, client: httpx2.AsyncClient, example: Example) -> None:
         async with self.slots:
             stage = Stage.COMPARISON
             try:
-                assignment = await self._assignment(inputs)
+                assignment = await self._assignment(example.inputs)
                 stage = Stage.REVIEW
                 async with asyncio.timeout(120):
                     result = await dispatch_team_review(client, assignment, require_complete=True)
                 stage = Stage.NORMALIZE
                 async with asyncio.timeout(120):
                     comments = await _normalize(result["findings"])
-                self.outputs[url] = {
-                    "pr_url": url,
+                self.outputs[example.id] = {
+                    "pr_url": example.inputs["pr_url"],
                     "returned_model": result["returned_model"],
                     "comments": comments,
                     "publish_completed": True,
                 }
             except Exception as exc:
-                self.errors[url] = Failure.capture(stage, exc)
+                self.errors[example.id] = Failure.capture(stage, exc)
 
-    async def _assignment(self, inputs: Mapping[str, Any]) -> TeamReviewAssignment:
+    async def _assignment(self, inputs: Mapping[str, object]) -> TeamReviewAssignment:
         repo, base, head = (inputs.get(key) for key in ("repo", "base_sha", "head_sha"))
         if not isinstance(repo, str) or not _REPO.fullmatch(repo):
             raise ValueError("Expected a benchmark repository in owner/repo format")
@@ -176,8 +184,10 @@ class TeamReplay:
             )
         return assignment
 
-    async def replay(self, inputs: dict[str, Any]) -> dict[str, Any]:
-        url = inputs["pr_url"]
-        if url in self.errors:
-            raise RuntimeError(f"Team replay failed ({self.errors[url].describe()})")
-        return self.outputs[url]
+    async def replay(self, inputs: dict[str, object]) -> _ReplayOutput:
+        run = get_current_run_tree()
+        if run is None or (example_id := run.reference_example_id) is None:
+            raise RuntimeError("Team replay scoring requires a dataset example ID")
+        if example_id in self.errors:
+            raise RuntimeError(f"Team replay failed ({self.errors[example_id].describe()})")
+        return self.outputs[example_id]
