@@ -1467,6 +1467,9 @@ async def api_plugin_threads(
     bot: Annotated[str | None, Query(pattern=r"^(\*|[A-Z0-9]{1,32}:[A-Z0-9]{1,32})$")] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_THREAD_PAGE)] = 25,
     offset: Annotated[int, Query(ge=0, le=10_000)] = 0,
+    owned: Annotated[
+        bool, Query(description="Only threads owned by the signed-in person.")
+    ] = False,
 ) -> ThreadPageModel:
     """Threads from ``source`` the person may read, most recently updated first.
 
@@ -1476,7 +1479,7 @@ async def api_plugin_threads(
     :meth:`openswe.plugins.threads.PluginThreads.may_read`.
     """
     with _as_http():
-        return await plugin.threads.page(source, bot=bot, limit=limit, offset=offset)
+        return await plugin.threads.page(source, bot=bot, limit=limit, offset=offset, owned=owned)
 
 
 @router.get("/{installation_id}/bots")

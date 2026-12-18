@@ -89,9 +89,14 @@ export function useThreads(
   loadMore: () => void
 } {
   const host = usePluginHost()
-  const { source, bot, limit } = options
+  const { source, bot, limit, owned } = options
   // Keyed by the options, so other options start from an empty list.
-  const key = JSON.stringify([source, bot ?? null, limit ?? null])
+  const key = JSON.stringify([
+    source,
+    bot ?? null,
+    limit ?? null,
+    owned ?? false,
+  ])
   const [list, setList] = useState<{
     key: string
     threads: ThreadSummary[]
@@ -104,7 +109,7 @@ export function useThreads(
     let live = true
     const refresh = async () => {
       try {
-        const page = await host.threads.list({ source, bot, limit })
+        const page = await host.threads.list({ source, bot, limit, owned })
         if (!live) return
         setList((prev) =>
           prev?.key === key
@@ -122,12 +127,12 @@ export function useThreads(
       live = false
       window.clearInterval(timer)
     }
-  }, [host, key, source, bot, limit, refreshMs])
+  }, [host, key, source, bot, limit, owned, refreshMs])
 
   const loadMore = () => {
     const next = current?.next
     if (next === null || next === undefined) return
-    host.threads.list({ source, bot, limit, offset: next }).then(
+    host.threads.list({ source, bot, limit, owned, offset: next }).then(
       (page) =>
         setList((prev) =>
           prev?.key === key

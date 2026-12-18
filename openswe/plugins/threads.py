@@ -10,6 +10,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, Self
+from uuid import UUID
 
 from pydantic import BaseModel, JsonValue
 
@@ -216,6 +217,7 @@ class PluginThreads:
 
     login: str
     email: str | None
+    user_id: UUID
 
     def may_read(self, metadata: Mapping[str, object]) -> bool:
         """Whether this person's plugin may read a thread with ``metadata``.
@@ -246,7 +248,7 @@ class PluginThreads:
         ]
 
     async def page(
-        self, source: ThreadSource, *, bot: str | None, limit: int, offset: int
+        self, source: ThreadSource, *, bot: str | None, limit: int, offset: int, owned: bool
     ) -> ThreadPageModel:
         """Threads from ``source`` the person may read, most recently updated first.
 
@@ -259,9 +261,21 @@ class PluginThreads:
             metadata["trigger_kind"] = SLACK_BOT_TRIGGER_KIND
             if bot != ANY_BOT:
                 metadata[TRIGGERING_BOT_KEY] = bot
-        found = await THREADS.search(
-            index.ThreadSearch(metadata=metadata, sort_by="updated_at", limit=limit, offset=offset)
+        search = (
+            index.OwnedThreadSearch(
+                metadata=metadata,
+                sort_by="updated_at",
+                limit=limit,
+                offset=offset,
+                owner_id=self.user_id,
+                owner_login=self.login,
+            )
+            if owned
+            else index.ThreadSearch(
+                metadata=metadata, sort_by="updated_at", limit=limit, offset=offset
+            )
         )
+        found = await THREADS.search(search)
         names = await self._bot_names(found)
         return ThreadPageModel(
             threads=[

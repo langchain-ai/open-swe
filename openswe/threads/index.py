@@ -9,7 +9,7 @@ import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Final, Literal, Self
-from uuid import uuid7
+from uuid import UUID, uuid7
 
 from langgraph_sdk.schema import ThreadSelectField
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError
@@ -398,6 +398,22 @@ class ThreadSearch(BaseModel):
                 text(f"SELECT count(*) FROM thread_index WHERE {where}"), params
             )
         return int(counted or 0)
+
+
+class OwnedThreadSearch(ThreadSearch):
+    owner_id: UUID
+    owner_login: str
+
+    def _where(self) -> tuple[str, dict[str, object]]:
+        where, params = super()._where()
+        params["owner"] = json.dumps({"owner_user_id": str(self.owner_id)})
+        params["owner_login"] = self.owner_login.strip().lower()
+        return (
+            f"{where} AND (metadata @> CAST(:owner AS jsonb) OR "
+            "(metadata->>'owner_user_id' IS NULL AND "
+            "lower(btrim(metadata->>'owner_login')) = :owner_login))",
+            params,
+        )
 
 
 async def has_sandbox(sandbox_id: str) -> bool:

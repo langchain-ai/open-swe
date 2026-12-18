@@ -157,7 +157,9 @@ class InstalledPlugin:
         """Agent threads, read only as this person may read them."""
         self.require(PluginPermission.THREADS_READ)
         return PluginThreads(
-            login=self.login or self.user.github_login or f"user:{self.user.id}", email=self.email
+            login=self.login or self.user.github_login or f"user:{self.user.id}",
+            email=self.email,
+            user_id=self.user.id,
         )
 
     @property

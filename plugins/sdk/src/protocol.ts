@@ -253,6 +253,8 @@ export type ThreadSource =
 
 export interface ThreadListOptions {
   source: ThreadSource
+  /** Only threads owned by the person using the app. */
+  owned?: boolean
   /**
    * Only threads one allowlisted Slack bot started, by its `key` from
    * `threads.bots()`, or any bot's with `"*"`. Bots post as `slack`.

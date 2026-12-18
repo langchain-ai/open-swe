@@ -525,6 +525,7 @@ const { threads } = await host.threads.list({ source: "slack", bot: bots[0].key 
 ```
 
 A list names one `source`: `dashboard`, `web`, `github`, `slack`, `linear`, `schedule`, `api`, `claude_code`, or `incidents_agent`, the investigations Robin starts in new incident channels.
+Pass `owned: true` to restrict the list to threads owned by the person using the app.
 Threads come most recently updated first, 1 to 50 a page.
 A page leaves out threads the person can't read, so it may hold fewer than asked for; keep paging until `nextOffset` is `null`.
 Plugin chats, review chats and other threads kept out of the dashboard's lists stay out of these too.

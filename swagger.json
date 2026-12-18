@@ -19707,6 +19707,18 @@
               "title": "Offset",
               "type": "integer"
             }
+          },
+          {
+            "description": "Only threads owned by the signed-in person.",
+            "in": "query",
+            "name": "owned",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Only threads owned by the signed-in person.",
+              "title": "Owned",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {

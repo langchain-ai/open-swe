@@ -2,6 +2,7 @@
 
 import json
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
@@ -82,6 +83,7 @@ async def test_a_plugin_reads_no_thread_without_threads_read() -> None:
         _ = plugin.threads
     calls = [
         plugin_routes.api_plugin_threads(plugin, "incidents_agent"),
+        plugin_routes.api_plugin_threads(plugin, "dashboard", owned=True),
         plugin_routes.api_plugin_thread("inc-1", plugin),
         plugin_routes.api_plugin_thread_messages("inc-1", plugin),
         plugin_routes.api_plugin_thread_artifact("inc-1", plugin),
@@ -172,6 +174,32 @@ async def test_a_page_short_of_unreadable_threads_still_points_past_them() -> No
     assert page.next_offset == 2
     last = await plugin_routes.api_plugin_threads(bob, "slack", limit=2, offset=2)
     assert last.next_offset is None
+
+
+async def test_owned_pages_skip_other_owners_before_counting_offsets() -> None:
+    bob = await _plugin("bob", "2", ["threads:read"])
+    await _thread("old-dashboard", {"visibility": "private", "owner_login": " Bob "})
+    await _thread(
+        "pre-link-dashboard",
+        {
+            "source": "dashboard",
+            "visibility": "private",
+            "owner_user_id": str(bob.user.id),
+            "owner_login": f"user:{bob.user.id}",
+        },
+    )
+    await _thread("other-owner", {"source": "dashboard", "owner_login": "ada"})
+    await _thread(
+        "same-login-different-owner",
+        {"source": "dashboard", "owner_login": "bob", "owner_user_id": str(uuid4())},
+    )
+
+    first = await plugin_routes.api_plugin_threads(bob, "dashboard", limit=1, owned=True)
+    assert [t.thread_id for t in first.threads] == ["pre-link-dashboard"]
+    assert first.next_offset == 1
+    rest = await plugin_routes.api_plugin_threads(bob, "dashboard", limit=2, offset=1, owned=True)
+    assert [t.thread_id for t in rest.threads] == ["old-dashboard"]
+    assert rest.next_offset is None
 
 
 def _state(_thread: object, *, select: list[str] | None = None) -> dict[str, JsonValue]:
@@ -283,7 +311,7 @@ async def test_messages_and_artifact_read_only_as_their_person_may(
 
 
 def test_only_system_owned_public_incident_threads_widen_the_dashboard() -> None:
-    bob = PluginThreads(login="bob", email=None)
+    bob = PluginThreads(login="bob", email=None, user_id=uuid4())
     assert bob.may_read(_incident())
     assert not bob.may_read(_incident(visibility="private"))
     assert not bob.may_read(_incident(owner_type="user"))
