@@ -8,11 +8,11 @@
     "ios": "expo run:ios",
     "dev": "expo start --dev-client",
     "internal": "pnpm run build:internal && pnpm run upload:internal",
-    "build:internal": "mkdir -p dist && npx eas-cli build --platform ios --profile ${PROFILE:-preview} --local --output dist/robin-${PROFILE:-preview}.ipa --non-interactive --freeze-credentials",
-    "upload:internal": "npx eas-cli upload --platform ios --build-path dist/robin-${PROFILE:-preview}.ipa --non-interactive",
+    "build:internal": "profile=${PROFILE:-preview}; case \"$profile\" in preview|development) credentials_flag=--refresh-ad-hoc-provisioning-profile ;; *) credentials_flag=--freeze-credentials ;; esac; mkdir -p dist && eas build --platform ios --profile \"$profile\" --local --output \"dist/robin-$profile.ipa\" --non-interactive \"$credentials_flag\"",
+    "upload:internal": "eas upload --platform ios --build-path \"dist/robin-${PROFILE:-preview}.ipa\" --non-interactive",
     "dev-client": "PROFILE=development pnpm run internal",
-    "ota": "npx eas-cli update --channel ${PROFILE:-preview} --environment ${PROFILE:-preview} --platform ios --message \"${MESSAGE:-$(git log -1 --format=%s)}\" --non-interactive",
-    "devices": "npx eas-cli device:create",
+    "ota": "eas update --channel \"${PROFILE:-preview}\" --environment \"${PROFILE:-preview}\" --platform ios --message \"${MESSAGE:-$(git log -1 --format=%s)}\" --non-interactive",
+    "devices": "eas device:create",
     "typecheck": "tsc --noEmit",
     "format": "oxfmt",
     "format:check": "oxfmt --check"
@@ -56,6 +56,7 @@
   },
   "devDependencies": {
     "@types/react": "19.3.4",
+    "eas-cli": "28.4.1",
     "typescript": "~6.0.3"
   }
 }

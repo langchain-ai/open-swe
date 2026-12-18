@@ -6,11 +6,13 @@
   "build": {
     "development": {
       "developmentClient": true,
-      "distribution": "internal"
+      "distribution": "internal",
+      "ios": { "enterpriseProvisioning": "adhoc" }
     },
     "preview": {
       "distribution": "internal",
-      "channel": "preview"
+      "channel": "preview",
+      "ios": { "enterpriseProvisioning": "adhoc" }
     },
     "production": {
       "autoIncrement": true,

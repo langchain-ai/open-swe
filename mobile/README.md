@@ -25,9 +25,32 @@ Only iOS is supported.
 To run on an iPhone without Xcode attached, install the development client from EAS: `pnpm dev-client` builds it on this machine and uploads it for an install link (register the device first with `pnpm devices`).
 Then `pnpm dev` starts the dev server it loads JavaScript from; rebuild the client only when native code or app config changes.
 
-`pnpm internal` builds an internal (ad hoc) `.ipa` for the `preview` profile (`PROFILE=production pnpm internal` for another) on this machine, so no source code is uploaded to EAS; only the finished `.ipa` goes up, and EAS hosts its install page and QR code.
-A tester's device must be registered with `pnpm devices` before the build that should install on it.
-Builds and uploads never prompt: they use the signing credentials already on EAS and fail instead of asking, so set those up once with `npx eas-cli credentials`.
+`pnpm internal` builds an internal (ad hoc) `.ipa` for `preview` on this machine (`pnpm dev-client` uses `development`).
+Only the finished `.ipa` is uploaded to EAS, which hosts its install page and QR code.
+Both profiles refresh the managed provisioning profile before building.
+EAS includes eligible iPhones and iPads enrolled with Expo, including devices not yet registered with Apple, and registers their UDIDs with Apple as needed.
+Run `pnpm devices` to enroll a new device or choose **Developer Portal** to import an Apple-registered device that Expo doesn't know about.
+An ad hoc build cannot install on a device that hasn't been enrolled or is still being processed by Apple.
+
+### Build in GitHub Actions
+
+**Robin: build internal iOS app** runs `preview` after mobile build inputs change on `main`.
+Run it manually on `main` to pick `preview` or `development`, for example after enrolling a tester.
+The upload step logs the EAS install link.
+
+Before the first run:
+
+- The workflow reads `EXPO_TOKEN` from the `robin-mobile` item in the Internal Infrastructure 1Password vault (`deployments/secrets/internal/robin-mobile/EXPO_TOKEN.enc.yaml`).
+  Rotate it with `./langdev secrets set internal robin-mobile EXPO_TOKEN`, using an Expo robot token with the Developer role (Release Manager if credentials protection is on).
+- Set up the Apple distribution certificate and a team App Store Connect API key with provisioning access on the Robin Expo project using `pnpm exec eas credentials --platform ios`.
+  Store the API key for submissions so EAS CLI can also use it for the profile refresh.
+  This workflow does not submit to the App Store.
+- In the Expo project settings, disable **Unauthenticated access to internal builds** to require Expo sign-in for download links.
+- The default runner is `blacksmith-6vcpu-macos-26`.
+  If Blacksmith macOS is not enabled for this repository, set the GitHub Actions variable `ROBIN_MOBILE_MACOS_RUNNER` to `macos-latest`, used by the Robin desktop release workflow.
+
+Installed preview and production builds take JavaScript-only changes over the air: `pnpm ota` publishes the current JavaScript to the `preview` channel (`PROFILE=production` for production, `MESSAGE=...` to describe it, otherwise the last commit's subject).
+Builds download an update when they launch and run it from the next launch.
 
 Installed preview and production builds take JavaScript-only changes over the air: `pnpm ota` publishes the current JavaScript to the `preview` channel (`PROFILE=production` for production, `MESSAGE=...` to describe it, otherwise the last commit's subject).
 Builds download an update when they launch and run it from the next launch.
@@ -43,12 +66,12 @@ At launch you can either:
 
 ## What it does
 
-| Screen | What it shows |
-| --- | --- |
-| Sidebar | The dashboard's sidebar in a drawer that slides over a thread from the left (or opens from its toolbar): Robin's name, Pinned, then recent threads by day (the dashboard's recency sections) or by repository, each section folding under its header, rows marked running, failed or unread, with a long-press menu; sections fold with an animation and a haptic tick. Liquid Glass buttons float at the bottom: settings (a glass panel with your avatar, name and spend against your tightest gateway cap, as the dashboard's sidebar meter shows it, how threads are organized, and sign out), search, and a new thread. Picking a thread replaces the one shown |
-| New agent | The page the app opens on: the thread screen with the id `new`, as on the dashboard: the composer, with the repository (or none, picked in a bottom sheet with a search field), visibility and model (Auto, or a model when the workspace allows picking one) under its field, as grey pills with a chevron (`ComposerPill`), the same as the follow-up model menu. Sending gives the same screen the new thread's id with `router.setParams`, so it stays mounted and shows the prompt at once |
-| Agent | The live transcript: your messages, grouped tool activity, the to-do card, agent replies, a Changes card and a follow-up composer that shrinks to one line while you read back through the transcript, with the model menu, grouped by provider under each provider's mark (queued behind the run while the agent works, when the send button with an empty field stops the run, handing your queued follow-ups back to the field; a model changed there switches the thread to it, as on the dashboard) |
-| Changes | The pull request header, Fix up and Review (approve, request changes or comment), check status, the description, and the diff read as the review walkthrough's narrated steps (each with only its part of every file) or file by file, with unmodified lines that open and close; Discussion, a swipe or segment away, has a comment box, the open inline conversations and the timeline of comments, reviews and pushes, as on the dashboard |
+| Screen    | What it shows                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Sidebar   | The dashboard's sidebar in a drawer that slides over a thread from the left (or opens from its toolbar): Robin's name, Pinned, then recent threads by day (the dashboard's recency sections) or by repository, each section folding under its header, rows marked running, failed or unread, with a long-press menu; sections fold with an animation and a haptic tick. Liquid Glass buttons float at the bottom: settings (a glass panel with your avatar, name and spend against your tightest gateway cap, as the dashboard's sidebar meter shows it, how threads are organized, and sign out), search, and a new thread. Picking a thread replaces the one shown |
+| New agent | The page the app opens on: the thread screen with the id `new`, as on the dashboard: the composer, with the repository (or none, picked in a bottom sheet with a search field), visibility and model (Auto, or a model when the workspace allows picking one) under its field, as grey pills with a chevron (`ComposerPill`), the same as the follow-up model menu. Sending gives the same screen the new thread's id with `router.setParams`, so it stays mounted and shows the prompt at once                                                                                                                                                                      |
+| Agent     | The live transcript: your messages, grouped tool activity, the to-do card, agent replies, a Changes card and a follow-up composer that shrinks to one line while you read back through the transcript, with the model menu, grouped by provider under each provider's mark (queued behind the run while the agent works, when the send button with an empty field stops the run, handing your queued follow-ups back to the field; a model changed there switches the thread to it, as on the dashboard)                                                                                                                                                             |
+| Changes   | The pull request header, Fix up and Review (approve, request changes or comment), check status, the description, and the diff read as the review walkthrough's narrated steps (each with only its part of every file) or file by file, with unmodified lines that open and close; Discussion, a swipe or segment away, has a comment box, the open inline conversations and the timeline of comments, reviews and pushes, as on the dashboard                                                                                                                                                                                                                        |
 
 Archiving an agent resolves its thread.
 
