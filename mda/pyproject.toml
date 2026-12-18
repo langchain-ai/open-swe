@@ -12,7 +12,7 @@ dependencies = [
     "langchain-fireworks>=1.8.1,<2.0.0",
     # Gemini models the dashboard offers; it arrived only through deepagents before.
     "langchain-google-genai>=4.6.0",
-    "langchain-openai>=1.8.10,<2.0.0",
+    "langchain-openai>=1.8.11,<2.0.0",
     "langchain-quickjs>=0.4.2,<0.5.0",
     "langsmith>=0.17.0",
     "httpx2>=2.12.0",
