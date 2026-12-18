@@ -26,6 +26,8 @@ from langchain.agents.middleware.tool_search import DISPATCH_TOOL_NAME
 from langchain.agents.middleware.types import AgentState, ModelRequest, ModelResponse
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
+    AnyMessage,
+    HumanMessage,
     SystemMessage,
     ToolCall,
     ToolMessage,
@@ -774,13 +776,32 @@ class RunCodeInterpreter(CodeInterpreterMiddleware):
         listing = self._listing().text
         if not listing or listing == latest_with_id(visible_messages(state), _CODE_TOOLS):
             return None
-        message = harness_message(
+        return {"messages": [self._listing_message(listing)]}
+
+    @staticmethod
+    def _listing_message(listing: str) -> HumanMessage:
+        return harness_message(
             listing,
             message_id=f"{_CODE_TOOLS}{uuid.uuid4()}",
             source="code_tools",
             provenance=Provenance(kind="context", sender="run:code-tools"),
         )
-        return {"messages": [message]}
+
+    def _model_messages(self, messages: list[AnyMessage], listing: str) -> list[AnyMessage]:
+        """Keep only the current reference, in place when already in model history."""
+        references = [
+            i for i, message in enumerate(messages) if (message.id or "").startswith(_CODE_TOOLS)
+        ]
+        current = (
+            references[-1]
+            if listing and references and messages[references[-1]].text == listing
+            else None
+        )
+        hidden = set(references) - {current}
+        projected = [message for i, message in enumerate(messages) if i not in hidden]
+        if listing and current is None:
+            projected.append(self._listing_message(listing))
+        return projected
 
     def _listing(self) -> _CodeToolsListing:
         """The tools code mode calls, as the message that lists them."""
@@ -834,18 +855,26 @@ class RunCodeInterpreter(CodeInterpreterMiddleware):
     async def awrap_model_call(self, request: ModelRequest, handler: ModelHandler) -> ModelResponse:
         if not await self._runs_code(request.state):
             tools = [tool for tool in request.tools if getattr(tool, "name", None) != _EVAL_TOOL]
-            return await handler(request.override(tools=tools))
+            messages = (
+                self._model_messages(request.messages, "")
+                if self._listed_in_messages
+                else request.messages
+            )
+            return await handler(request.override(tools=tools, messages=messages))
         if not self._listed_in_messages:
             return await super().awrap_model_call(request, handler)
         prompt = self._prepare_for_call(request)
-        reference = self._listing().reference
-        if reference:
-            prompt = prompt.removesuffix(reference).replace(
+        listing = self._listing()
+        if listing.reference:
+            prompt = prompt.removesuffix(listing.reference).replace(
                 "documented in the API reference below.",
-                'listed in the latest `<dynamic-context kind="run" id="code-tools">` message.',
+                'listed in the `<dynamic-context kind="run" id="code-tools">` message.',
             )
         return await handler(
-            request.override(system_message=self._extend(request.system_message, prompt))
+            request.override(
+                system_message=self._extend(request.system_message, prompt),
+                messages=self._model_messages(request.messages, listing.text),
+            )
         )
 
     async def aafter_agent(self, state: REPLState, runtime: Runtime) -> dict[str, object] | None:

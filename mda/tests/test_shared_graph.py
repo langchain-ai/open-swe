@@ -2001,6 +2001,8 @@ async def test_a_failed_code_run_leaves_its_code_tools_with_the_run(
 async def test_code_tools_list_each_runs_schema_in_a_message_not_the_system_prompt(
     monkeypatch: pytest.MonkeyPatch, backend_calls: BackendCalls
 ) -> None:
+    from langgraph.checkpoint.memory import InMemorySaver
+
     prompts: list[str] = []
     systems: list[str] = []
     rendered: list[list[str]] = []
@@ -2019,15 +2021,12 @@ async def test_code_tools_list_each_runs_schema_in_a_message_not_the_system_prom
         systems.append(
             "\n".join(message.text for message in messages if isinstance(message, SystemMessage))
         )
-        prompts.append(
-            next(
-                message.text
-                for message in reversed(messages)
-                if isinstance(message, HumanMessage)
-                and isinstance(message.id, str)
-                and message.id.startswith("code-tools:")
-            )
-        )
+        [reference] = [
+            message
+            for message in messages
+            if isinstance(message, HumanMessage) and (message.id or "").startswith("code-tools:")
+        ]
+        prompts.append(reference.text)
         interpreter = next(
             middleware
             for middleware in agent._parts("agent").middleware
@@ -2069,12 +2068,17 @@ async def test_code_tools_list_each_runs_schema_in_a_message_not_the_system_prom
         ),
     )
     store = InMemoryStore()
-    for parameter in ("first_parameter", "second_parameter"):
-        catalog = _catalog("lookup", "grant").model_copy(
+    checkpointer = InMemorySaver()
+    config = _thread("code-tools-follow-up")
+    for name, parameter in (
+        ("page_review_list_findings", "first_parameter"),
+        ("lookup", "second_parameter"),
+    ):
+        catalog = _catalog(name, "grant").model_copy(
             update={
                 "operations": [
                     ToolSpec(
-                        name="lookup",
+                        name=name,
                         description=f"Uses {parameter}",
                         parameters={
                             "type": "object",
@@ -2084,11 +2088,34 @@ async def test_code_tools_list_each_runs_schema_in_a_message_not_the_system_prom
                         grant="grant",
                     )
                 ],
-                "code_only": ["lookup"],
+                "code_only": [name],
             }
         )
-        await _run(store, parameter, _context("agent", parameter, catalog))
+        context = _context("agent", parameter, catalog)
+        graph = (
+            await compile_managed_agent_async(
+                agent.agent,
+                config,
+                runtime=_ExecutionRuntime(
+                    access_context="threads.create_run", store=store, context=context
+                ),
+                report_telemetry=False,
+                async_subagent_graphs=_WORKERS,
+            )
+        ).copy(update={"checkpointer": checkpointer})
+        run_config = _thread("code-tools-follow-up")
+        run_config["configurable"] = {**run_config.get("configurable", {}), **context}
+        result = await graph.ainvoke(
+            {"messages": [("user", parameter)]},
+            run_config,
+            context=context,  # ty: ignore[invalid-argument-type]
+        )
+        assert any(
+            "tools.pageReviewListFindings(" in message.text for message in result["messages"]
+        )
 
+    assert "tools.pageReviewListFindings(" in prompts[0]
+    assert all("tools.pageReviewListFindings(" not in text for text in prompts[2:])
     assert len(prompts) == 4
     assert "Updated Uses first_parameter" in prompts[1]
     assert "Updated Uses second_parameter" in prompts[3]
