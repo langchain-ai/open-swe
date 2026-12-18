@@ -46,11 +46,11 @@ If you cannot read and verify the complete notice thread, report the blocker and
    Do not claim a queue conflict based only on queue order.
    When you have a verified blocking prefix, continue recovery without asking for a second request to monitor or requeue.
    Verify each predecessor's current queue membership and state in this repository.
-   While any of the prefix remains queued, use `schedule_thread_wakeup` with `wake_at` set to the earlier of 15 minutes from now or {{ queue_wait_until }} (UTC).
+   While any of the prefix remains queued, use `schedule_thread_wakeup` with `wake_at` set to the earlier of 5 minutes from now or {{ queue_wait_until }} (UTC).
    If any predecessor is still queued at that cutoff, stop rather than scheduling another check.
    This leaves time for the CI rechecks in step 3.
    On a wakeup, begin at step 1.
-   Include the canonical PR URL, original head, removal ID, predecessor numbers and the evidence verifying them, queue wait cutoff, and overall deadline in the wakeup prompt.
+   Include the canonical PR URL, original head, removal ID, predecessor numbers and the evidence verifying them, five-minute recheck interval, queue wait cutoff, and overall deadline in the wakeup prompt.
    If a predecessor landed, check against current main and use only the mechanical repair below if needed.
    If one left without landing, verify it is out of the queue; never merge its branch or update it.
    Consider requeueing unchanged only if the original blocking prefix cleared and the head merges cleanly into current main.
