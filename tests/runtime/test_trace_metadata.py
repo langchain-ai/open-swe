@@ -252,6 +252,7 @@ async def test_catalog_snapshots_only_effective_feature_flags(
         "model_selection_enabled": False,
         "fable_enabled": False,
         "expedited_review_enabled": False,
+        "baby_sit_on_auto_merge_enabled": False,
         "slack_follow_up_suggestions": False,
         "human_review_auto_merge_enabled": True,
         "slack_bot_trigger_mode": "false" if enabled is False else "mentions",

@@ -786,6 +786,53 @@ class _QueueRemovals(GraphqlNode):
     nodes: list[QueueRemoval | None]
 
 
+class MergeReadyStatus(BaseModel):
+    viewer_id: int = Field(validation_alias=AliasPath("viewer", "databaseId"))
+    private: bool = Field(validation_alias=AliasPath("repository", "isPrivate"))
+    permission: str | None = Field(validation_alias=AliasPath("repository", "viewerPermission"))
+    author_id: int | None = Field(
+        None, validation_alias=AliasPath("repository", "pullRequest", "author", "databaseId")
+    )
+    enabler_id: int | None = Field(
+        None,
+        validation_alias=AliasPath(
+            "repository", "pullRequest", "autoMergeRequest", "enabledBy", "databaseId"
+        ),
+    )
+    head_repo: str | None = Field(
+        None,
+        validation_alias=AliasPath("repository", "pullRequest", "headRepository", "nameWithOwner"),
+    )
+    state: str = Field(validation_alias=AliasPath("repository", "pullRequest", "state"))
+    draft: bool = Field(validation_alias=AliasPath("repository", "pullRequest", "isDraft"))
+    queued: bool = Field(validation_alias=AliasPath("repository", "pullRequest", "isInMergeQueue"))
+    merge_state: str = Field(
+        validation_alias=AliasPath("repository", "pullRequest", "mergeStateStatus")
+    )
+    mergeable: str | None = Field(
+        None, validation_alias=AliasPath("repository", "pullRequest", "mergeable")
+    )
+    review_decision: str | None = Field(
+        None, validation_alias=AliasPath("repository", "pullRequest", "reviewDecision")
+    )
+    head: str = Field(validation_alias=AliasPath("repository", "pullRequest", "headRefOid"))
+    head_ref: str = Field(
+        "", validation_alias=AliasPath("repository", "pullRequest", "headRefName")
+    )
+    base: str = Field(validation_alias=AliasPath("repository", "pullRequest", "baseRefName"))
+
+    def allows(self, author: int, repository: str) -> bool:
+        return (
+            self.private
+            and self.permission in {"WRITE", "MAINTAIN", "ADMIN"}
+            and self.state == "OPEN"
+            and not self.draft
+            and self.viewer_id == self.author_id == author
+            and (self.head_repo or "").lower() == repository.lower()
+            and (self.enabler_id == author or (self.queued and self.enabler_id is None))
+        )
+
+
 class _CIPull(GraphqlNode):
     state: _GraphqlPullState
     head_ref_oid: str
@@ -1128,6 +1175,35 @@ class PullRequestClient:
         if not isinstance(payload, dict):
             raise ValueError("GitHub answered the pull request without an object")
         return payload
+
+    async def merge_ready_status(self) -> MergeReadyStatus | None:
+        data = await self.repo.graphql(
+            """query MergeReady($owner: String!, $repo: String!, $number: Int!) {
+              viewer { databaseId }
+              repository(owner: $owner, name: $repo) {
+                isPrivate viewerPermission
+                pullRequest(number: $number) {
+                  state isDraft isInMergeQueue mergeStateStatus mergeable reviewDecision
+                  headRefOid headRefName baseRefName
+                  headRepository { nameWithOwner }
+                  author { ... on User { databaseId } }
+                  autoMergeRequest { enabledBy { ... on User { databaseId } } }
+                }
+              }
+            }""",
+            {"number": self.number},
+        )
+        repo = data.get("repository")
+        if not isinstance(repo, Mapping) or not isinstance(repo.get("pullRequest"), Mapping):
+            return None
+        return MergeReadyStatus.model_validate(data)
+
+    async def update_branch(self, expected_head_sha: str) -> None:
+        """Ask GitHub to merge the PR's base branch into its head, pinned to ``expected_head_sha``."""
+        await self.repo.put(
+            f"pulls/{self.number}/update-branch",
+            {"expected_head_sha": expected_head_sha},
+        )
 
     async def head_checks(self) -> HeadChecks:
         """The pull request's state and the check runs on its head, read over GraphQL so

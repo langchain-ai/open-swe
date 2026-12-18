@@ -469,6 +469,7 @@ class RunCatalog:
                 "model_routing_split": defaults.model_routing_split,
                 "fable_enabled": defaults.fable_enabled,
                 "expedited_review_enabled": defaults.expedited_review_enabled,
+                "baby_sit_on_auto_merge_enabled": defaults.baby_sit_on_auto_merge_enabled,
                 "human_review_auto_merge_enabled": defaults.human_review_auto_merge_enabled,
                 "slack_bot_trigger_mode": mode if mode in {"true", "false"} else "mentions",
             },

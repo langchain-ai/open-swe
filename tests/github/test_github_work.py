@@ -300,6 +300,16 @@ def _review(action: str = "submitted", body: str = "") -> dict:
             )
             for action in ("enqueued", "dequeued")
         ],
+        *[
+            pytest.param(
+                "pull_request",
+                {"action": action},
+                _FACTS,
+                ("wake_merge_queue", "update_baby_sit_watch"),
+                id=action,
+            )
+            for action in ("auto_merge_enabled", "auto_merge_disabled")
+        ],
         pytest.param(
             "pull_request_review_comment",
             {

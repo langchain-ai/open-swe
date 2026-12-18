@@ -25,7 +25,7 @@ from openswe.analytics.shared_spend import SAMPLE_JOB as GATEWAY_SPEND_SAMPLE
 from openswe.analytics.shared_spend import SAMPLE_SCHEDULE as GATEWAY_SPEND_SCHEDULE
 from openswe.analytics.shared_spend import SharedKeySpend
 from openswe.announcements.delivery import ANNOUNCEMENT_TASK, deliver_announcement
-from openswe.baby_sit import WATCH_JOB_KIND, evaluate_watch
+from openswe.baby_sit import WATCH_JOB_KIND, MergeReady, evaluate_watch
 from openswe.background_tasks import CRON_KIND as BACKGROUND_TASKS
 from openswe.background_tasks import monitor_background_tasks
 from openswe.completion import complete_unannounced_runs
@@ -91,6 +91,7 @@ from openswe.routing.channel_rules import JOIN_JOB as CHANNEL_RULE_JOIN
 from openswe.routing.channel_rules import KICKOFF_JOB as CHANNEL_RULE_KICKOFF
 from openswe.routing.channel_rules import RuleChannel
 from openswe.sandboxes.thread_sandbox import ThreadSandbox
+from openswe.slack.client import GitHubPrRef
 
 __all__ = ["WORKER"]
 from openswe.execution_images import EXECUTION_IMAGES
@@ -211,6 +212,29 @@ async def _monitors(job: Job) -> bool:
     if not polling:
         await job.stop()
     return polling
+
+
+@_sandbox_work("merge_ready_watch")
+async def _merge_ready(job: Job) -> str:
+    owner, repo = _text(job, "owner"), _text(job, "repo")
+    number, user_id, installation = (
+        job.payload["number"],
+        _text(job, "user_id"),
+        job.payload["installation"],
+    )
+    if (
+        not owner
+        or not repo
+        or not isinstance(number, int)
+        or not user_id
+        or not isinstance(installation, int)
+    ):
+        return "ignored"
+    return await MergeReady.start(
+        GitHubPrRef(owner, repo, number, f"https://github.com/{owner}/{repo}/pull/{number}"),
+        UUID(user_id),
+        installation,
+    )
 
 
 @_sandbox_work(WATCH_JOB_KIND)

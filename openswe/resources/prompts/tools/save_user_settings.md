@@ -17,6 +17,10 @@ Supported profile fields:
 - `progress_updates`: `quiet` (default), `balanced` or `detailed`; how much Robin writes in the dashboard while it works, before its answer.
 - `default_repo`, `base_branch`, `branch_prefix`: repository/branch defaults; null clears them.
 - `auto_fix_ci`: boolean preference.
+- `baby_sit_on_auto_merge`: off by default (requires the global `baby_sit_on_auto_merge_enabled` feature flag).
+  When the author enables GitHub Merge when ready on their own non-draft, same-repository private PR, allow Robin to watch in a private thread, rerun proven flaky jobs and update a clean stale branch from its base when necessary.
+  GitHub controls merging.
+  Only enable on explicit request.
 - `auto_human_review_enabled`: allow automatic review picks (default true); false opts out, but people can still explicitly name the user as a reviewer.
 - `review_request_dms_enabled`: Slack DMs when Robin picks, reminds, or releases the user as a reviewer (default true); false stops those DMs, but the GitHub review request is still sent.
 - Server-backed personal flags exposed by `read_user_settings` may also be toggled by name; flags on the user account require an existing Robin user record.

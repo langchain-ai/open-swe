@@ -798,6 +798,9 @@ class GitHubClient:
     async def post(self, path: str, json: Mapping[str, object]) -> object:
         return _json_or_none(await self.request("POST", path, json=dict(json)))
 
+    async def put(self, path: str, json: Mapping[str, object]) -> object:
+        return _json_or_none(await self.request("PUT", path, json=dict(json)))
+
     async def patch(self, path: str, json: Mapping[str, object]) -> object:
         return _json_or_none(await self.request("PATCH", path, json=dict(json)))
 
@@ -1220,6 +1223,9 @@ class RepoClient:
 
     async def post(self, path: str, json: Mapping[str, object]) -> object:
         return await self.github.post(f"repos/{self.full_name}/{path}", json)
+
+    async def put(self, path: str, json: Mapping[str, object]) -> object:
+        return await self.github.put(f"repos/{self.full_name}/{path}", json)
 
     async def patch(self, path: str, json: Mapping[str, object]) -> object:
         return await self.github.patch(f"repos/{self.full_name}/{path}", json)

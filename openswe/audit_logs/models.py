@@ -86,6 +86,7 @@ class AuditLog(BaseModel):
             changes = self.enrichments.settings_changes = {}
         for field in (
             "concierge_mode",
+            "baby_sit_on_auto_merge",
             "experimental_proactivity",
             "experimental_background_callbacks",
             "experimental_side_chat",

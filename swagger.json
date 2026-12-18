@@ -9556,6 +9556,18 @@
       "SettingsUpdate": {
         "description": "Global settings; omitted fields use their built-in defaults.",
         "properties": {
+          "baby_sit_on_auto_merge_enabled": {
+            "agent_feature_flag": true,
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baby Sit On Auto Merge Enabled"
+          },
           "concise_walkthrough_enabled": {
             "agent_feature_flag": true,
             "anyOf": [

@@ -134,6 +134,9 @@ class SettingsUpdate(BaseModel):
     expedited_review_enabled: bool | None = Field(
         default=None, json_schema_extra={"agent_feature_flag": True}
     )
+    baby_sit_on_auto_merge_enabled: bool | None = Field(
+        default=None, json_schema_extra={"agent_feature_flag": True}
+    )
     slack_bot_trigger_mode: Literal["mentions", "true", "false"] | None = None
     slack_follow_up_suggestions: bool | None = Field(
         default=None, json_schema_extra={"agent_feature_flag": True}
@@ -421,6 +424,7 @@ def _default_settings() -> dict[str, Any]:
         "slack_bot_trigger_mode": "mentions",
         "fable_enabled": False,
         "expedited_review_enabled": False,
+        "baby_sit_on_auto_merge_enabled": False,
         "human_review_auto_merge_enabled": True,
         "human_review_auto_assign_minutes": 120,
         "sandbox_github_budget_mode": "observe",
@@ -956,6 +960,17 @@ class Settings(Mapping[str, Any]):
         """Whether the experimental expedited Slack review is switched on."""
         value = self.get("expedited_review_enabled")
         return value if isinstance(value, bool) else False
+
+    @property
+    def baby_sit_on_auto_merge_enabled(self) -> bool:
+        """Whether opted-in authors' Merge when ready PRs start an automatic baby-sit watch."""
+        value = self.get("baby_sit_on_auto_merge_enabled")
+        return value if isinstance(value, bool) else False
+
+    def require_personal_flags(self, patch: Mapping[str, object]) -> None:
+        """Reject personal opt-ins whose deployment-wide feature is switched off."""
+        if patch.get("baby_sit_on_auto_merge") is True and not self.baby_sit_on_auto_merge_enabled:
+            raise ValueError("baby_sit_on_auto_merge is not enabled on this deployment")
 
     @property
     def human_review_auto_merge_enabled(self) -> bool:

@@ -274,6 +274,7 @@ async def test_private_read_exposes_all_ordinary_settings_only_for_requester(
                 "default_thread_model": "",
                 "default_thread_effort": "",
                 "progress_updates": "quiet",
+                "baby_sit_on_auto_merge": False,
                 "experimental_proactivity": False,
             },
             "preferences": {

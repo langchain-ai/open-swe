@@ -1095,3 +1095,289 @@ async def test_a_blocked_run_stops_the_watch_that_would_wake_its_thread(
     assert notify.await_args.kwargs["notice"] == SlackNotice(
         kind="baby_sit_stopped", key=f"acme/repo#7:{watch.created_at}"
     )
+
+
+def test_baby_sit_dispatch_config_blocks_direct_user_tools() -> None:
+    from openswe.run_config import RunConfig
+    from openswe.tools.access import direct_user_run
+
+    watch = baby_sit.BabySitWatch(
+        key="acme/repo#7",
+        thread_id="thread-1",
+        owner="acme",
+        repo="repo",
+        pr_number=7,
+        pr_url="https://github.com/acme/repo/pull/7",
+        run_config={"source": "dashboard", "github_login": "ada"},
+    )
+    configurable = watch.dispatch_config()
+    assert configurable["watch_key"] == "acme/repo#7"
+    assert direct_user_run(RunConfig.parse(configurable)) is False
+
+
+def test_merge_ready_status_enforces_author_private_same_repo_intent() -> None:
+    from openswe.github.pull_request_status import MergeReadyStatus
+
+    def _status(**overrides: object) -> MergeReadyStatus:
+        pr: dict[str, object] = {
+            "state": "OPEN",
+            "isDraft": False,
+            "isInMergeQueue": False,
+            "mergeStateStatus": "BEHIND",
+            "mergeable": "MERGEABLE",
+            "reviewDecision": "APPROVED",
+            "headRefOid": "head-1",
+            "headRefName": "feat",
+            "baseRefName": "main",
+            "headRepository": {"nameWithOwner": "Acme/Repo"},
+            "author": {"databaseId": 1},
+            "autoMergeRequest": {"enabledBy": {"databaseId": 1}},
+        }
+        pr.update(overrides)
+        return MergeReadyStatus.model_validate(
+            {
+                "viewer": {"databaseId": 1},
+                "repository": {
+                    "isPrivate": overrides.get("isPrivate", True),
+                    "viewerPermission": overrides.get("viewerPermission", "WRITE"),
+                    "pullRequest": pr,
+                },
+            }
+        )
+
+    assert _status().allows(1, "acme/repo") is True
+    assert _status(autoMergeRequest=None, isInMergeQueue=True).allows(1, "acme/repo") is True
+    assert _status(autoMergeRequest=None, isInMergeQueue=False).allows(1, "acme/repo") is False
+    assert (
+        _status(autoMergeRequest={"enabledBy": {"databaseId": 2}}).allows(1, "acme/repo") is False
+    )
+    assert _status(isDraft=True).allows(1, "acme/repo") is False
+    assert _status(isPrivate=False).allows(1, "acme/repo") is False
+    assert _status(viewerPermission="READ").allows(1, "acme/repo") is False
+    assert _status(headRepository={"nameWithOwner": "fork/repo"}).allows(1, "acme/repo") is False
+
+
+@pytest.mark.parametrize("merge_state", ["BEHIND", "BLOCKED"])
+async def test_merge_ready_updates_clean_branch_without_creating_thread_or_running_agent(
+    registry_db: None, monkeypatch: pytest.MonkeyPatch, merge_state: str
+) -> None:
+    from openswe.dashboard.personal_settings import patch_personal_settings
+    from openswe.dashboard.settings import SettingsUpdate, upsert_instance_settings
+    from openswe.jobs import kinds, queue
+    from openswe.threads import runs
+    from openswe.users import User
+
+    monkeypatch.setenv("ALLOWED_GITHUB_USERS", "ada")
+    user = await User.sign_in("github", "1", login="ada")
+    monkeypatch.setattr(
+        github_app, "get_github_app_installation_token", AsyncMock(return_value="t")
+    )
+    monkeypatch.setattr(
+        "openswe.dashboard.profiles.get_valid_access_token", AsyncMock(return_value="u")
+    )
+    create, dispatch, update_branch = AsyncMock(), AsyncMock(), AsyncMock()
+    monkeypatch.setattr(runs, "create_dashboard_thread_record", create)
+    monkeypatch.setattr(baby_sit, "dispatch_agent_run", dispatch)
+    monkeypatch.setattr(PullRequestClient, "update_branch", update_branch)
+    pr = {
+        "state": "OPEN",
+        "headRefOid": "head-1",
+        "headRefName": "feat",
+        "baseRefName": "main",
+        "mergeStateStatus": merge_state,
+        "mergeable": "MERGEABLE",
+        "reviewDecision": "APPROVED",
+        "headRepository": {"nameWithOwner": "Acme/Repo"},
+        "author": {"databaseId": 1},
+        "isDraft": False,
+        "isInMergeQueue": False,
+        "autoMergeRequest": {"enabledBy": {"databaseId": 1}},
+    }
+    monkeypatch.setattr(
+        RepoClient,
+        "graphql",
+        AsyncMock(
+            return_value={
+                "viewer": {"databaseId": 1},
+                "repository": {"isPrivate": True, "viewerPermission": "WRITE", "pullRequest": pr},
+            }
+        ),
+    )
+    monkeypatch.setattr(PullRequestClient, "ci", _ci([_check_run(1, "build", "success")]))
+    monkeypatch.setattr(RequiredCheck, "for_branch", AsyncMock(return_value={RequiredCheck("new")}))
+    payload = {
+        "action": "auto_merge_enabled",
+        "installation": {"id": 42},
+        "sender": {"id": 1, "type": "User"},
+        "repository": {"owner": {"login": "Acme"}, "name": "Repo", "private": True},
+        "pull_request": {
+            "number": 7,
+            "draft": False,
+            "user": {"id": 1},
+            "head": {"repo": {"full_name": "Acme/Repo"}},
+        },
+    }
+
+    with pytest.raises(ValueError, match="not enabled"):
+        await patch_personal_settings("ada", {"baby_sit_on_auto_merge": True})
+    assert await baby_sit.handle_pull_request_webhook(payload) == "ignored"
+
+    await upsert_instance_settings(SettingsUpdate(baby_sit_on_auto_merge_enabled=True))
+    assert await baby_sit.handle_pull_request_webhook(payload) == "ignored"
+    await patch_personal_settings("ada", {"baby_sit_on_auto_merge": True})
+    assert await baby_sit.handle_pull_request_webhook(payload) == "scheduled"
+    job = await queue.get(f"merge_ready_watch:acme/repo#7:{user.id}")
+    assert job is not None
+
+    pr["autoMergeRequest"] = {"enabledBy": {"databaseId": 2}}
+    assert await kinds._merge_ready(job) == "ignored"
+    update_branch.assert_not_awaited()
+
+    pr["autoMergeRequest"] = {"enabledBy": {"databaseId": 1}}
+    monkeypatch.setattr(PullRequestClient, "ci", _ci([]))
+    assert await kinds._merge_ready(job) == "watching"
+    update_branch.assert_not_awaited()
+
+    monkeypatch.setattr(PullRequestClient, "ci", _ci([_check_run(1, "build", "success")]))
+    assert await kinds._merge_ready(job) == "updated"
+    update_branch.assert_awaited_once_with("head-1")
+    create.assert_not_awaited()
+    dispatch.assert_not_awaited()
+
+    # Duplicate enable / re-evaluation on same head does not double-update and sets green_at.
+    assert await kinds._merge_ready(job) == "watching"
+    watch = await baby_sit.WATCHES.get("acme/repo#7")
+    assert watch is not None and watch.merge_ready is not None
+    assert watch.merge_ready.refreshes == 1
+    assert watch.thread_id == ""
+    assert watch.green_at != ""
+    update_branch.assert_awaited_once()
+
+
+async def test_merge_ready_lazily_creates_thread_on_failure_and_handles_retarget_dequeue_and_killswitch(
+    registry_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openswe.dashboard.personal_settings import patch_personal_settings
+    from openswe.dashboard.settings import SettingsUpdate, upsert_instance_settings
+    from openswe.jobs import kinds, queue
+    from openswe.notifications.service import AppNotification
+    from openswe.threads import runs
+    from openswe.users import User
+
+    monkeypatch.setenv("ALLOWED_GITHUB_USERS", "ada")
+    user = await User.sign_in("github", "1", login="ada")
+    await upsert_instance_settings(SettingsUpdate(baby_sit_on_auto_merge_enabled=True))
+    await patch_personal_settings("ada", {"baby_sit_on_auto_merge": True})
+    monkeypatch.setattr(
+        github_app, "get_github_app_installation_token", AsyncMock(return_value="t")
+    )
+    monkeypatch.setattr(
+        "openswe.dashboard.profiles.get_valid_access_token", AsyncMock(return_value="u")
+    )
+    create, dispatch, notify = AsyncMock(), AsyncMock(), AsyncMock()
+    monkeypatch.setattr(runs, "create_dashboard_thread_record", create)
+    monkeypatch.setattr(baby_sit, "dispatch_agent_run", dispatch)
+    monkeypatch.setattr(AppNotification, "send", notify)
+    pr = {
+        "state": "OPEN",
+        "headRefOid": "head-1",
+        "headRefName": "feat",
+        "baseRefName": "main",
+        "mergeStateStatus": "BLOCKED",
+        "mergeable": "MERGEABLE",
+        "reviewDecision": "APPROVED",
+        "headRepository": {"nameWithOwner": "Acme/Repo"},
+        "author": {"databaseId": 1},
+        "isDraft": False,
+        "isInMergeQueue": False,
+        "autoMergeRequest": {"enabledBy": {"databaseId": 1}},
+    }
+    monkeypatch.setattr(
+        RepoClient,
+        "graphql",
+        AsyncMock(
+            return_value={
+                "viewer": {"databaseId": 1},
+                "repository": {"isPrivate": True, "viewerPermission": "WRITE", "pullRequest": pr},
+            }
+        ),
+    )
+    ci_state = [_check_run(1, "build", "failure")]
+    monkeypatch.setattr(
+        PullRequestClient,
+        "ci",
+        AsyncMock(
+            side_effect=lambda *a, **kw: PullRequestCI(
+                state="open",
+                merged=False,
+                head_sha=str(pr["headRefOid"]),
+                head_ref="feat",
+                base_ref=str(pr["baseRefName"]),
+                checks=CommitCI(runs=list(ci_state), statuses=[]),
+                queued=bool(pr["isInMergeQueue"]),
+            )
+        ),
+    )
+    payload = {
+        "action": "auto_merge_enabled",
+        "installation": {"id": 42},
+        "sender": {"id": 1, "type": "User"},
+        "repository": {"owner": {"login": "Acme"}, "name": "Repo", "private": True},
+        "pull_request": {
+            "number": 7,
+            "draft": False,
+            "user": {"id": 1},
+            "head": {"repo": {"full_name": "Acme/Repo"}},
+        },
+    }
+    assert await baby_sit.handle_pull_request_webhook(payload) == "scheduled"
+    job = await queue.get(f"merge_ready_watch:acme/repo#7:{user.id}")
+    assert job is not None
+
+    # Failing CI lazily opens one private thread, sets watch_key, and does not spend refresh budget.
+    assert await kinds._merge_ready(job) == "dispatched"
+    create.assert_awaited_once()
+    assert create.await_args is not None
+    assert create.await_args.kwargs["visibility"] == "private"
+    dispatch.assert_awaited_once()
+    assert dispatch.await_args is not None
+    assert dispatch.await_args.kwargs["on_behalf_of"] == user.id
+    assert dispatch.await_args.args[2]["watch_key"] == "acme/repo#7"
+    watch = await baby_sit.WATCHES.get("acme/repo#7")
+    assert watch is not None and watch.merge_ready is not None
+    assert watch.merge_ready.refreshes == 0
+    first_thread_id = watch.merge_ready.thread_id
+    assert first_thread_id != ""
+
+    # Retargeting base branch replaces the obsolete watch atomically and reuses the author's thread.
+    pr["baseRefName"] = "release"
+    ci_state[:] = [_check_run(2, "build", "success")]
+    pr["mergeStateStatus"] = "CLEAN"
+    assert await kinds._merge_ready(job) == "watching"
+    retargeted = await baby_sit.WATCHES.get("acme/repo#7")
+    assert retargeted is not None and retargeted.merge_ready is not None
+    assert retargeted.merge_ready.base == "release"
+    assert retargeted.merge_ready.thread_id == first_thread_id
+    create.assert_awaited_once()
+
+    # Entering the merge queue stays quiet; eviction notifies the author instead of stopping silently.
+    pr["autoMergeRequest"] = None
+    pr["isInMergeQueue"] = True
+    assert await baby_sit.wake_watch("Acme", "Repo", 7) == "watching"
+    assert await baby_sit.evaluate_watch("acme/repo#7") == "queued"
+    pr["isInMergeQueue"] = False
+    assert await baby_sit.wake_watch("Acme", "Repo", 7) == "watching"
+    assert await baby_sit.evaluate_watch("acme/repo#7") == "stopped"
+    assert await baby_sit.WATCHES.get("acme/repo#7") is None
+    notify.assert_awaited_once()
+    assert "merge queue" in notify.await_args.kwargs["body"]
+
+    # Restart, then turning the instance feature flag off acts as an immediate killswitch.
+    pr["autoMergeRequest"] = {"enabledBy": {"databaseId": 1}}
+    assert await kinds._merge_ready(job) == "watching"
+    assert await baby_sit.WATCHES.get("acme/repo#7") is not None
+    await upsert_instance_settings(SettingsUpdate(baby_sit_on_auto_merge_enabled=False))
+    assert await baby_sit.handle_pull_request_webhook(payload) == "ignored"
+    assert await baby_sit.wake_watch("Acme", "Repo", 7) == "watching"
+    assert await baby_sit.evaluate_watch("acme/repo#7") == "stopped"
+    assert await baby_sit.WATCHES.get("acme/repo#7") is None

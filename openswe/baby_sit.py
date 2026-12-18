@@ -8,14 +8,16 @@ from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid7
 
+import httpx2
 from pydantic import BaseModel, ConfigDict, Field
 from runtime_api.slack import SlackNotice
 from sqlalchemy import Row, Select, func, literal, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 
 from openswe import event_claims
+from openswe.dashboard.settings_cache import cached_settings
 from openswe.database import postgres
 from openswe.dispatch import dispatch_agent_run
 from openswe.github.app import get_github_app_installation_token
@@ -28,17 +30,32 @@ from openswe.github.ci import (
     is_completed_ci_payload,
 )
 from openswe.github.comments import post_github_comment
-from openswe.github.http import GitHubAppUnavailable, GitHubClient, read_result
-from openswe.github.pull_request_status import PullRequestCI, PullRequestClient, QueueRemoval
+from openswe.github.http import (
+    GitHubAppUnavailable,
+    GitHubClient,
+    GitHubError,
+    GitHubSignInRequired,
+    ReadResult,
+    read_result,
+)
+from openswe.github.pull_request_status import (
+    MergeReadyStatus,
+    PullRequestCI,
+    PullRequestClient,
+    QueueRemoval,
+)
 from openswe.github.pull_requests import PullRequest
 from openswe.github.repositories import Repository
 from openswe.human_review.requests import HumanReviewRequest
 from openswe.input_messages import InputMessageContext, SystemIdentity
 from openswe.jobs import queue
+from openswe.notifications.service import AppNotification
 from openswe.prompts import prompt
 from openswe.slack.client import GitHubPrRef, post_slack_thread_reply
 from openswe.source_context import SourceContext
 from openswe.tasks.store import Task, TaskMembership
+from openswe.users import User, is_authorized_github_login
+from openswe.utils.dashboard_links import dashboard_thread_url
 from openswe.utils.json_types import JsonObject
 from openswe.utils.time import now_iso, parse_iso
 
@@ -52,8 +69,11 @@ WATCH_SCHEDULE = "*/10 * * * *"
 # is rechecked hourly and a pending or failing one every half hour.
 READY_RECHECK = timedelta(hours=1)
 PENDING_RECHECK = timedelta(minutes=30)
+# How long a head with no CI at all waits for its first check before counting as checkless.
+FIRST_CHECK_GRACE = timedelta(minutes=30)
 # A pull request nobody pushed to for this long is waiting on people, not CI.
 IDLE_LIMIT = timedelta(days=3)
+MAX_REFRESHES_PER_WATCH = 3
 MAX_RETRIES_PER_HEAD = 3
 MAX_DEQUEUES_PER_HEAD = 3
 MAX_DELIVERY_IDS = 50
@@ -114,11 +134,147 @@ async def _watch_lock(key: str, *, wait: timedelta = timedelta(0)) -> AsyncItera
             logger.warning("Failed to release baby-sit lock for %s", key, exc_info=True)
 
 
+class MergeReady(BaseModel):
+    author_id: int
+    user_id: UUID
+    base: str
+    thread_id: str = ""
+    refresh_head: str = ""
+    refresh_reason: str = ""
+    refreshes: int = 0
+
+    @staticmethod
+    async def author(user_id: UUID) -> User | None:
+        if not (await cached_settings()).baby_sit_on_auto_merge_enabled:
+            return None
+        user = await User.get(user_id)
+        if (
+            user
+            and user.github_login
+            and user.typed_preferences.baby_sit_on_auto_merge
+            and await is_authorized_github_login(user.github_login, strict=True)
+        ):
+            return user
+        return None
+
+    @staticmethod
+    async def read_status(login: str, ref: GitHubPrRef) -> ReadResult[MergeReadyStatus]:
+        try:
+            async with GitHubClient.as_user(login) as github:
+                result = await read_result(
+                    github.repo(ref.owner, ref.repo).pull_request(ref.number).merge_ready_status()
+                )
+        except GitHubSignInRequired:
+            return ReadResult(None, "forbidden")
+        if result.value is None:
+            return ReadResult(None, "missing" if result.status == "ok" else result.status)
+        return ReadResult(result.value, result.status)
+
+    @staticmethod
+    async def update_branch(login: str, ref: GitHubPrRef, *, expected_head_sha: str) -> None:
+        async with GitHubClient.as_user(login) as github:
+            await (
+                github.repo(ref.owner, ref.repo)
+                .pull_request(ref.number)
+                .update_branch(expected_head_sha)
+            )
+
+    @classmethod
+    async def start(cls, ref: GitHubPrRef, user_id: UUID, installation_id: int) -> str:
+        user = await cls.author(user_id)
+        if not user or not (author_id := user.github_id) or not user.github_login:
+            return "ignored"
+        result = await cls.read_status(user.github_login, ref)
+        if result.status == "transient":
+            raise BabySitError("Cannot verify Merge when ready yet")
+        status = result.value
+        if (
+            not status
+            or status.enabler_id != author_id
+            or not status.allows(author_id, f"{ref.owner}/{ref.repo}")
+        ):
+            return "ignored"
+        key = watch_key(ref.owner, ref.repo, ref.number)
+        async with _watch_lock(key, wait=WATCH_LOCK_WAIT):
+            existing = await WATCHES.get(key)
+            if existing and existing.active:
+                if existing.merge_ready is None:
+                    return "ignored"
+                if (
+                    existing.merge_ready.user_id == user.id
+                    and existing.merge_ready.base == status.base
+                ):
+                    existing.green_at = ""
+                    existing.checked_at = ""
+                    existing.installation_id = installation_id
+                    return await _evaluate_watch(await WATCHES.save(existing), fresh=True)
+
+            same_owner = (
+                existing is not None
+                and existing.merge_ready is not None
+                and existing.merge_ready.user_id == user.id
+            )
+            carried_thread = (
+                existing.merge_ready.thread_id
+                if same_owner and existing and existing.merge_ready
+                else ""
+            )
+            now = now_iso()
+            watch = BabySitWatch(
+                key=key,
+                active=True,
+                merge_ready=cls(
+                    author_id=author_id,
+                    user_id=user.id,
+                    base=status.base,
+                    thread_id=carried_thread,
+                ),
+                task_id=existing.task_id if same_owner and existing and carried_thread else None,
+                thread_id=carried_thread,
+                owner=ref.owner.lower(),
+                repo=ref.repo.lower(),
+                pr_number=ref.number,
+                pr_url=ref.url,
+                head_sha=status.head,
+                head_ref=status.head_ref,
+                installation_id=installation_id,
+                run_config={
+                    "source": "dashboard",
+                    "github_login": user.github_login,
+                    "user_id": str(user.id),
+                },
+                source_context=SourceContext(),
+                head_moved_at=now,
+                queued=status.queued,
+                cron_id=existing.cron_id if same_owner and existing else None,
+                created_at=existing.created_at if same_owner and existing else now,
+                updated_at=now,
+            )
+            watch = await WATCHES.save(watch)
+            try:
+                watch.cron_id = await _ensure_watch_job(key)
+                watch = await WATCHES.save(watch)
+            except Exception:
+                if existing is None:
+                    try:
+                        await queue.cancel_key(_watch_job_key(key))
+                    except Exception:
+                        logger.warning(
+                            "Failed to roll back baby-sit job",
+                            extra={"watch_key": key},
+                            exc_info=True,
+                        )
+                    await WATCHES.delete(key)
+                raise
+            return await _evaluate_watch(watch, fresh=True)
+
+
 class BabySitState(BaseModel):
     """A watch's working state, kept on its pull request at ``task_state["baby_sit"]``."""
 
     model_config = ConfigDict(extra="ignore")
 
+    merge_ready: MergeReady | None = None
     active: bool = True
     head_sha: str = ""
     head_ref: str = ""
@@ -171,6 +327,8 @@ class BabySitWatch(BabySitState):
 
     async def belongs_to(self, thread_id: str) -> bool:
         """Whether ``thread_id`` is part of the task this watch works for."""
+        if self.merge_ready is not None:
+            return bool(self.merge_ready.thread_id) and thread_id == self.merge_ready.thread_id
         context = await TaskMembership.context_for_thread(thread_id)
         return context is not None and context.task.id == self.task_id
 
@@ -234,12 +392,12 @@ class BabySitWatch(BabySitState):
                 "thread_id": self.thread_id,
                 "repo": {"owner": self.owner, "name": self.repo},
                 "pr_number": self.pr_number,
-                "baby_sit_watch_key": self.key,
+                "watch_key": self.key,
             }
         )
         return configurable
 
-    async def dispatch(self, message: str) -> None:
+    async def dispatch(self, message: str, *, on_behalf_of: UUID | None = None) -> None:
         configurable = self.dispatch_config()
         await dispatch_agent_run(
             self.thread_id,
@@ -247,11 +405,319 @@ class BabySitWatch(BabySitState):
             configurable,
             source=str(configurable.get("source") or "github"),
             origin="github",
+            on_behalf_of=on_behalf_of,
             thread_title=None,
             context=_WATCHER_CONTEXT,
             systems=[_WATCHER],
             metadata={},
             multitask_strategy="enqueue",
+        )
+
+    async def ensure_merge_ready_thread(self, intent: MergeReady, user: User) -> str:
+        """Open the private recovery thread lazily, only when an agent run is needed."""
+        if intent.thread_id:
+            self.thread_id = intent.thread_id
+            return intent.thread_id
+        from openswe.threads.runs import create_dashboard_thread_record
+
+        if not user.github_login:
+            raise BabySitError("PR author has no linked GitHub login")
+        title = f"Merge when ready: {self.key}"
+        thread_id = str(uuid7())
+        await create_dashboard_thread_record(
+            thread_id,
+            login=user.github_login,
+            repo_config={"owner": self.owner, "name": self.repo},
+            prompt=None,
+            title=title,
+            visibility="private",
+            acts_as_person=True,
+            extra_metadata={
+                "admin_thread": False,
+                "owner_user_id": str(user.id),
+                "pr_url": self.pr_url,
+                "pr_number": self.pr_number,
+            },
+        )
+        intent.thread_id = thread_id
+        self.thread_id = thread_id
+        await self.join_task(title=title)
+        await WATCHES.save(self)
+        return thread_id
+
+    async def notify_merge_ready(
+        self, user: User | None, *, reason_key: str, title: str, body: str
+    ) -> None:
+        if user is None:
+            return
+        thread_id = self.merge_ready.thread_id if self.merge_ready is not None else ""
+        url = (dashboard_thread_url(thread_id) if thread_id else "") or self.pr_url
+        try:
+            await AppNotification.send(
+                user,
+                key=f"merge-ready:{self.key}:{self.head_sha[:12]}:{reason_key}",
+                title=title,
+                body=body,
+                url=url,
+                fallback_text=f"{title}: {body} ({url})",
+            )
+        except Exception:
+            logger.warning(
+                "Failed to send merge-ready notification",
+                extra={"watch_key": self.key, "reason": reason_key},
+                exc_info=True,
+            )
+
+    async def finish_merge_ready(
+        self, user: User | None, *, reason_key: str, title: str, body: str
+    ) -> str:
+        await self.stop()
+        await self.notify_merge_ready(user, reason_key=reason_key, title=title, body=body)
+        return "stopped"
+
+    async def refresh_merge_ready_branch(
+        self,
+        intent: MergeReady,
+        user: User,
+        *,
+        reason: str,
+        mergeable: str | None,
+    ) -> str:
+        if not user.github_login:
+            await self.stop()
+            return "stopped"
+        if mergeable == "UNKNOWN":
+            self.checked_at = ""
+            self.green_at = ""
+            await WATCHES.save(self)
+            return "pending"
+        if intent.refreshes >= MAX_REFRESHES_PER_WATCH:
+            return await self.finish_merge_ready(
+                user,
+                reason_key="refresh_limit",
+                title=f"Merge when ready stopped for {self.key}",
+                body=f"Branch update limit ({MAX_REFRESHES_PER_WATCH}) reached for {self.key}.",
+            )
+        prev_head = intent.refresh_head
+        prev_reason = intent.refresh_reason
+        prev_refreshes = intent.refreshes
+        prev_dispatched = self.dispatched_at
+        intent.refresh_head = self.head_sha
+        intent.refresh_reason = reason
+        intent.refreshes += 1
+        self.dispatched_at = now_iso()
+        self.green_at = ""
+        await WATCHES.save(self)
+        ref = GitHubPrRef(self.owner, self.repo, self.pr_number, self.pr_url)
+        try:
+            await intent.update_branch(user.github_login, ref, expected_head_sha=self.head_sha)
+        except GitHubSignInRequired:
+            await self.stop()
+            return "stopped"
+        except GitHubError as exc:
+            status_code = exc.response.status_code
+            if status_code == 422 and "expected head sha" in exc.message.lower():
+                intent.refresh_head = prev_head
+                intent.refresh_reason = prev_reason
+                intent.refreshes = prev_refreshes
+                self.dispatched_at = prev_dispatched
+                self.checked_at = ""
+                await WATCHES.save(self)
+                return "pending"
+            if 500 <= status_code < 600 or exc.rate_limited:
+                intent.refresh_head = prev_head
+                intent.refresh_reason = prev_reason
+                intent.refreshes = prev_refreshes
+                self.dispatched_at = prev_dispatched
+                self.checked_at = ""
+                return await _record_evaluation_error(
+                    self, "branch update temporarily unavailable", retryable=True
+                )
+            logger.info(
+                "GitHub refused merge-ready branch update",
+                extra={"watch_key": self.key, "status_code": status_code},
+            )
+            detail = (
+                f"GitHub denied permission to update {self.key}."
+                if status_code in {401, 403, 404}
+                else f"Could not cleanly update {self.key} from `{intent.base}`."
+            )
+            return await self.finish_merge_ready(
+                user,
+                reason_key="refresh_refused",
+                title=f"Merge when ready stopped for {self.key}",
+                body=detail,
+            )
+        except httpx2.TransportError:
+            logger.warning(
+                "Merge-ready branch update transport failed",
+                extra={"watch_key": self.key},
+                exc_info=True,
+            )
+            intent.refresh_head = prev_head
+            intent.refresh_reason = prev_reason
+            intent.refreshes = prev_refreshes
+            self.dispatched_at = prev_dispatched
+            self.checked_at = ""
+            return await _record_evaluation_error(
+                self, "branch update temporarily unavailable", retryable=True
+            )
+        return "updated"
+
+    async def evaluate_merge_ready(
+        self, intent: MergeReady, pull: PullRequestClient, ci: PullRequestCI, *, fresh: bool
+    ) -> str:
+        user = await intent.author(intent.user_id)
+        if (
+            not user
+            or user.github_id != intent.author_id
+            or not user.github_login
+            or user.github_login != self.run_config.get("github_login")
+        ):
+            await self.stop()
+            return "stopped"
+        ref = GitHubPrRef(self.owner, self.repo, self.pr_number, self.pr_url)
+        result = await intent.read_status(user.github_login, ref)
+        status = result.value
+        if status is None:
+            if result.status in {"missing", "forbidden"}:
+                await self.stop()
+                return "stopped"
+            return await _record_evaluation_error(
+                self, "cannot verify Merge when ready", retryable=result.status == "transient"
+            )
+        if not status.allows(intent.author_id, pull.repo.full_name) or status.base != intent.base:
+            if (
+                (self.queued or self.queue_removal(ci) is not None)
+                and not status.queued
+                and status.enabler_id is None
+                and status.state == "OPEN"
+                and not status.draft
+                and status.base == intent.base
+            ):
+                return await self.finish_merge_ready(
+                    user,
+                    reason_key="dequeued",
+                    title=f"Merge when ready stopped for {self.key}",
+                    body=f"{self.key} left the merge queue and needs your attention.",
+                )
+            await self.stop()
+            return "stopped"
+        if status.head != ci.head_sha or ci.base_ref != intent.base:
+            self.checked_at = ""
+            self.green_at = ""
+            await WATCHES.save(self)
+            return "pending"
+        self.queued = status.queued
+        if status.queued or ci.queued is True:
+            self.evaluation_errors = 0
+            await WATCHES.save(self)
+            return "queued"
+        if self.idle():
+            return await self.finish_merge_ready(
+                user,
+                reason_key="idle",
+                title=f"Merge when ready paused for {self.key}",
+                body=(
+                    f"No pushes, branch updates, or CI reruns happened on {self.key} "
+                    f"for {IDLE_LIMIT.days} days."
+                ),
+            )
+        checks = CommitChecks.of(ci.checks)
+        self.evaluation_errors = 0
+        self.forget_recovered(checks.failures)
+        failures = self.failures_to_send(checks.failures, has_pending=checks.has_pending)
+        if failures:
+            self.green_at = ""
+            if self.retry_count >= MAX_RETRIES_PER_HEAD:
+                return await self.finish_merge_ready(
+                    user,
+                    reason_key="retry_limit",
+                    title=f"Merge when ready stopped for {self.key}",
+                    body=(
+                        f"Flaky rerun limit ({MAX_RETRIES_PER_HEAD}) reached for {self.key} "
+                        f"at {self.head_sha[:12]}."
+                    ),
+                )
+            await self.ensure_merge_ready_thread(intent, user)
+            prev_sent = set(self.sent_failures)
+            prev_sent_head = self.sent_head_sha
+            prev_dispatched = self.dispatched_at
+            self.record_sent(failures)
+            await WATCHES.save(self)
+            try:
+                await self.dispatch(
+                    prompt(
+                        "runs/merge-ready",
+                        pr_url=self.pr_url,
+                        head=self.head_sha,
+                        author=intent.author_id,
+                        retries=self.retry_count,
+                        limit=MAX_RETRIES_PER_HEAD,
+                    ),
+                    on_behalf_of=intent.user_id,
+                )
+            except (Exception, asyncio.CancelledError) as exc:
+                self.sent_failures = prev_sent
+                self.sent_head_sha = prev_sent_head
+                self.dispatched_at = prev_dispatched
+                self.checked_at = ""
+                if isinstance(exc, asyncio.CancelledError):
+                    await asyncio.shield(WATCHES.save(self))
+                    raise
+                logger.warning(
+                    "Failed to dispatch merge-ready failure recovery",
+                    extra={"watch_key": self.key},
+                    exc_info=True,
+                )
+                return await _record_evaluation_error(
+                    self, "could not dispatch Merge when ready recovery"
+                )
+            return "dispatched"
+        if checks.has_pending or checks.failures or self.awaiting_first_check(checks):
+            self.green_at = ""
+            await WATCHES.save(self)
+            return "watching"
+        if (
+            checks.state == "blocked"
+            or status.merge_state == "DIRTY"
+            or status.mergeable == "CONFLICTING"
+        ):
+            return await self.finish_merge_ready(
+                user,
+                reason_key="blocked",
+                title=f"Merge when ready stopped for {self.key}",
+                body=f"Conflicts or blocked checks need your attention on {self.key}.",
+            )
+        refresh_reason = ""
+        if status.merge_state == "BEHIND":
+            refresh_reason = "GitHub requires a branch update"
+        elif status.merge_state == "BLOCKED" and intent.refresh_head != self.head_sha:
+            required = await RequiredCheck.for_branch(pull.repo, ci.base_ref, recent=True)
+            if required is None:
+                return await _record_evaluation_error(self, "required checks unavailable")
+            checks = await checks.with_required_apps(pull.repo, ci.head_sha, required, fresh=fresh)
+            if checks.has_pending:
+                self.green_at = ""
+                await WATCHES.save(self)
+                return "watching"
+            if checks.unreported(required):
+                refresh_reason = "Required checks are missing"
+        if refresh_reason and intent.refresh_head != self.head_sha:
+            return await self.refresh_merge_ready_branch(
+                intent, user, reason=refresh_reason, mergeable=status.mergeable
+            )
+        self.green_at = now_iso()
+        await WATCHES.save(self)
+        return "watching"
+
+    def awaiting_first_check(self, checks: CommitChecks) -> bool:
+        """Whether the head has no CI yet and may still be waiting for its first check."""
+        moved_at = parse_iso(self.head_moved_at)
+        return (
+            not (checks.runs or checks.statuses)
+            and moved_at is not None
+            and datetime.now(UTC) - moved_at < FIRST_CHECK_GRACE
         )
 
     def queue_removal(self, ci: PullRequestCI) -> QueueRemoval | None:
@@ -398,7 +864,7 @@ class BabySitWatches:
         row: Row[str, str, int, UUID | None, JsonObject | None, str | None],
     ) -> BabySitWatch:
         owner, repo, number, task_id, task_state, coordinator = row.tuple()
-        return BabySitWatch.model_validate(
+        watch = BabySitWatch.model_validate(
             {
                 **(task_state or {}).get(_STATE_KEY, {}),
                 "key": watch_key(owner, repo, number),
@@ -410,6 +876,9 @@ class BabySitWatches:
                 "pr_url": f"https://github.com/{owner}/{repo}/pull/{number}",
             }
         )
+        if watch.merge_ready is not None:
+            watch.thread_id = watch.merge_ready.thread_id
+        return watch
 
     @staticmethod
     async def _update(key: str, values: Mapping[str, object]) -> bool:
@@ -474,8 +943,11 @@ async def start_watch(
     key = watch_key(pr_ref.owner, pr_ref.repo, pr_ref.number)
     async with _watch_lock(key, wait=WATCH_LOCK_WAIT):
         existing = await WATCHES.get(key)
-        if existing and existing.active and not await existing.belongs_to(thread_id):
-            raise WatchOwnedElsewhere
+        if existing and existing.active:
+            if existing.merge_ready is not None and await existing.belongs_to(thread_id):
+                return existing
+            if existing.merge_ready is None and not await existing.belongs_to(thread_id):
+                raise WatchOwnedElsewhere
 
         now = now_iso()
         carried = existing if existing is not None and existing.head_sha == head_sha else None
@@ -545,6 +1017,8 @@ async def _notify_watch(
     An expedited review's thread only ever carries its card; returning ``False``
     hands terminal outcomes to the agent instead.
     """
+    if watch.merge_ready:
+        return False
     if await _review_card(watch) is not None:
         logger.info(
             "Suppressed baby-sit notice for an expedited review", extra={"watch_key": watch.key}
@@ -587,6 +1061,14 @@ async def _notify_watch(
 
 
 async def _finish_watch(watch: BabySitWatch, message: str) -> str:
+    if watch.merge_ready is not None:
+        user = await User.get(watch.merge_ready.user_id)
+        return await watch.finish_merge_ready(
+            user,
+            reason_key="stopped",
+            title=f"Merge when ready stopped for {watch.key}",
+            body=message,
+        )
     # The agent owning a Slack thread is the only thing that posts in it.
     notified = watch.source_context.slack_location is None and await _notify_watch(watch, message)
     if not notified:
@@ -707,7 +1189,15 @@ async def stop_after_refusal(thread_id: str) -> list[str]:
             )
             continue
         # Another agent run can't carry the note: it would be blocked the same way.
-        if not await _notify_watch(
+        if watch.merge_ready is not None:
+            user = await User.get(watch.merge_ready.user_id)
+            await watch.notify_merge_ready(
+                user,
+                reason_key="refused",
+                title=f"Merge when ready stopped for {watch.key}",
+                body="The model provider blocked Robin's recovery run for this pull request.",
+            )
+        elif not await _notify_watch(
             watch,
             f"*`/baby-sit` stopped:* the model provider blocked Robin's last run here, so "
             f"waking it for {watch.pr_url}'s CI would fail the same way. Pick a different "
@@ -764,7 +1254,7 @@ async def _evaluate_pull(watch: BabySitWatch, pull: PullRequestClient, *, fresh:
         }.get(result.status, f"pull request or CI status unavailable ({result.status})")
         return await _record_evaluation_error(watch, detail, retryable=result.status == "transient")
     if ci.state != "open":
-        if ci.merged and (watch.queued or watch.dequeue_id):
+        if watch.merge_ready is None and ci.merged and (watch.queued or watch.dequeue_id):
             return await _finish_watch(watch, f"*`/baby-sit`:* {watch.pr_url} merged.")
         await watch.stop()
         return "stopped"
@@ -772,6 +1262,8 @@ async def _evaluate_pull(watch: BabySitWatch, pull: PullRequestClient, *, fresh:
     head_sha = ci.head_sha
     watch.follow(head_sha, ci.head_ref)
     watch.checked_at = now_iso()
+    if watch.merge_ready:
+        return await watch.evaluate_merge_ready(watch.merge_ready, pull, ci, fresh=fresh)
     if ci.queued is None and watch.queued:
         watch.evaluation_errors = 0
         if watch.queue_unknown_reads < MAX_EVALUATION_ERRORS:
@@ -954,6 +1446,9 @@ async def handle_pull_request_webhook(payload: dict[str, Any]) -> str:
         "ready_for_review",
         "enqueued",
         "dequeued",
+        "auto_merge_enabled",
+        "auto_merge_disabled",
+        "converted_to_draft",
     } or not isinstance(repository, dict):
         return "ignored"
     owner = (repository.get("owner") or {}).get("login")
@@ -961,6 +1456,43 @@ async def handle_pull_request_webhook(payload: dict[str, Any]) -> str:
     number = pull.get("number") if isinstance(pull, dict) else None
     if not isinstance(owner, str) or not isinstance(repo, str) or not isinstance(number, int):
         return "ignored"
+    if payload.get("action") == "auto_merge_enabled" and isinstance(pull, dict):
+        if not (await cached_settings()).baby_sit_on_auto_merge_enabled:
+            return "ignored"
+        sender = payload.get("sender") or {}
+        author = sender.get("id")
+        installation = (payload.get("installation") or {}).get("id")
+        head = pull.get("head")
+        head_repo = head.get("repo") if isinstance(head, dict) else None
+        head_full_name = head_repo.get("full_name") if isinstance(head_repo, dict) else None
+        if (
+            repository.get("private") is not True
+            or pull.get("draft") is True
+            or (
+                isinstance(head_full_name, str)
+                and head_full_name.lower() != f"{owner}/{repo}".lower()
+            )
+            or sender.get("type") != "User"
+            or not isinstance(author, int)
+            or author != (pull.get("user") or {}).get("id")
+            or not isinstance(installation, int)
+        ):
+            return "ignored"
+        user = await User.for_identity("github", str(author))
+        if not user or not user.typed_preferences.baby_sit_on_auto_merge:
+            return "ignored"
+        await queue.coalesce(
+            "merge_ready_watch",
+            {
+                "owner": owner,
+                "repo": repo,
+                "number": number,
+                "user_id": str(user.id),
+                "installation": installation,
+            },
+            key=f"merge_ready_watch:{watch_key(owner, repo, number)}:{user.id}",
+        )
+        return "scheduled"
     return await wake_watch(owner, repo, number)
 
 

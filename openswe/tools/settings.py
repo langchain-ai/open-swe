@@ -15,6 +15,7 @@ from openswe.dashboard.repo_access import require_repo_access_for_user
 from openswe.dashboard.settings import (
     Settings,
     SettingsUpdate,
+    get_settings,
     upsert_instance_settings,
 )
 from openswe.dashboard.settings_records import INSTANCE_SETTINGS
@@ -181,6 +182,7 @@ class SettingsResource(StrEnum):
         return self.model.model_validate(values, strict=True)
 
     async def patch_personal(self, person: User, patch: JsonObject) -> None:
+        (await get_settings()).require_personal_flags(patch)
         cfg = configurable()
         current = await self.personal_values(person)
         update = self.validate({**current, **patch})

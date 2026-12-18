@@ -28,6 +28,7 @@ class UserPreferences(BaseModel):
     default_thread_model: str = ""
     default_thread_effort: str = ""
     progress_updates: ProgressUpdates = "quiet"
+    baby_sit_on_auto_merge: bool = False
     experimental_proactivity: bool = False
     # The private thread Robin's proactive check-ins report in, and when one last started.
     proactive_thread_id: str = ""
@@ -66,6 +67,9 @@ class AgentPreferencesPatch(BaseModel):
 
 class UserPreferencesPatch(AgentPreferencesPatch):
     concierge_mode: bool | None = None
+    baby_sit_on_auto_merge: bool | None = Field(
+        default=None, json_schema_extra={"agent_feature_flag": True}
+    )
     experimental_proactivity: bool | None = Field(
         default=None, json_schema_extra={"agent_feature_flag": True}
     )
