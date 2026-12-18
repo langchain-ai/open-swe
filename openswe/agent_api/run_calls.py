@@ -113,6 +113,7 @@ from runtime_api.slack import (
     SlackMoveRequest,
     SlackMoveResult,
 )
+from runtime_api.team_review import TEAM_REVIEW_ASSIGNMENTS, TeamReviewAssignments
 from runtime_api.tool_search import (
     LATE_TOOLS,
     RESOLVE,
@@ -522,6 +523,13 @@ class TokenRun:
             if decision is not None and decision.route is not None:
                 result = result.model_copy(update=decision.preclassified())
         return await self._asked_ahead(request, result)
+
+    async def team_review_assignments(self, _request: RunRequest) -> TeamReviewAssignments:
+        if self.kind.assistant_id != "reviewer":
+            return TeamReviewAssignments()
+        from openswe.review.team_review import TeamReviewPlanner
+
+        return await TeamReviewPlanner.plan(self.run.thread_id, RunConfig.from_config(self.config))
 
     async def _asked_ahead(self, request: Prepare, prepared: Prepared) -> Prepared:
         """``prepared``, with the inbox read ``request`` asks for the run's first model call,
@@ -1042,6 +1050,7 @@ CALLS.serve(BIND_SANDBOX, TokenRun.bind_sandbox)
 CALLS.serve(BROWSER, TokenRun.browser)
 CALLS.serve(SKILLS, TokenRun.skills)
 CALLS.serve(TOOL_SPECS, TokenRun.tool_specs)
+CALLS.serve(TEAM_REVIEW_ASSIGNMENTS, TokenRun.team_review_assignments)
 CALLS.serve(RESOLVE, TokenRun.resolve_tool)
 CALLS.serve(TOOL_SET, TokenRun.tool_set)
 CALLS.serve(LATE_TOOLS, TokenRun.late_tools)

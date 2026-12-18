@@ -136,6 +136,7 @@ from rt.outbox import OUTBOX_KEY, carry
 from rt.routing import Route
 from rt.sandbox_binding import SandboxBinding
 from rt.sandbox_setup import sandbox_setup
+from rt.team_review import TeamReview
 from rt.tools import STATE_KEY, run_id, tool_report
 from rt.tracing import MIDDLEWARE_TRACE_POLICY
 
@@ -145,6 +146,8 @@ _json = TypeAdapter(JsonValue)
 _json_object = TypeAdapter(dict[str, JsonValue])
 _json_dicts = TypeAdapter(list[dict[str, JsonValue]])
 _json_content = TypeAdapter(str | list[JsonValue])
+
+_SHADOW_REVIEW_GRACE_SECONDS: Final = 5
 
 DISPLAY_DESCRIPTION: Final = "display_description"
 LAUNCH_WORKER_TOOL: Final = "start_async_task"
@@ -557,6 +560,7 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
         self._pre_model = pre_model
         self._prepared_inbox = RunLocal(_PreparedInbox)
         self._inbox_ahead = RunLocal(_InboxAhead)
+        self._team_reviews = RunLocal(dict[str, asyncio.Task[None]])
 
     @property
     def _inbox(self) -> InboxSpec | None:
@@ -916,6 +920,15 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
 
     @hook_config(can_jump_to=["end"])
     async def abefore_model(self, state: RunState, runtime: Runtime) -> dict[str, object] | None:
+        try:
+            return await self._before_model_hook(state, runtime)
+        except Exception, asyncio.CancelledError:
+            await self._finish_team_review(cancel=True)
+            raise
+
+    async def _before_model_hook(
+        self, state: RunState, runtime: Runtime
+    ) -> dict[str, object] | None:
         await self._ensure_adopted(state)
         self._backend.outbox.adopt(state)
         if self._loop.rules.offload_conversation:
@@ -1032,8 +1045,22 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelResponse | ExtendedModelResponse:
         await self._ensure_adopted(request.state)
+        run = self._backend.run
         with self._labeled():
-            response = await self._call_model(request, handler)
+            if (
+                run.graph == "reviewer"
+                and (invocation_run := _current_run_id()) is not None
+                and not _run_attempt()
+                and invocation_run not in (tasks := self._team_reviews.get(run))
+            ):
+                tasks[invocation_run] = asyncio.create_task(
+                    TeamReview.run(self._backend, invocation_run)
+                )
+            try:
+                response = await self._call_model(request, handler)
+            except Exception, asyncio.CancelledError:
+                await self._finish_team_review(cancel=True)
+                raise
         update: dict[str, object] = {}
         # A web follow-up the run took just now moves its answers there before any tool the
         # reply calls, or a reply posted for the model, reads where they go.
@@ -1060,6 +1087,9 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
         try:
             with self._labeled():
                 result = await handler(request)
+        except Exception, asyncio.CancelledError:
+            await self._finish_team_review(cancel=True)
+            raise
         finally:
             ahead.calling -= 1
         if not ahead.calling and self._inbox is not None:
@@ -1084,6 +1114,22 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
         if isinstance(result.update, dict):
             return dataclasses.replace(result, update={**result.update, OUTBOX_KEY: carried})
         return result
+
+    async def _finish_team_review(self, *, cancel: bool = False) -> None:
+        run = self._backend.run
+        if (
+            run.graph == "reviewer"
+            and (invocation_run := _current_run_id()) is not None
+            and (task := self._team_reviews.get(run).get(invocation_run)) is not None
+        ):
+            if not cancel:
+                _, pending = await asyncio.wait((task,), timeout=_SHADOW_REVIEW_GRACE_SECONDS)
+                if not pending:
+                    if not task.cancelled():
+                        task.result()
+                    return
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     def _labeled(self) -> AbstractContextManager[None]:
         """Tag the call made inside with the person, repo and branch."""
@@ -1186,9 +1232,13 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
 
     @hook_config(can_jump_to=["model", "end"])
     async def aafter_model(self, state: RunState, runtime: Runtime) -> dict[str, object] | None:  # noqa: ARG002
-        await self._ensure_adopted(state)
-        self._backend.outbox.adopt(state)
-        return self._carrying(state, await self._after_model(state))
+        try:
+            await self._ensure_adopted(state)
+            self._backend.outbox.adopt(state)
+            return self._carrying(state, await self._after_model(state))
+        except Exception, asyncio.CancelledError:
+            await self._finish_team_review(cancel=True)
+            raise
 
     async def _after_model(self, state: RunState) -> dict[str, object] | None:
         last = state["messages"][-1] if state["messages"] else None
@@ -1198,15 +1248,20 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
         return _apply(await self._loop.after_model(state))
 
     async def aafter_agent(self, state: RunState, runtime: Runtime) -> dict[str, object] | None:  # noqa: ARG002
-        await self._ensure_adopted(state)
-        self._backend.outbox.adopt(state)
-        git = turn_git(self._backend.run)
-        git.finish()
-        update = await self._after_agent(state)
-        if carried := await git.carried_update():
-            update = {**(update or {}), **carried}
-        # What the backend has not taken by now waits in the thread's state for its next run.
-        return self._carrying(state, update)
+        try:
+            await self._ensure_adopted(state)
+            self._backend.outbox.adopt(state)
+            git = turn_git(self._backend.run)
+            git.finish()
+            update = await self._after_agent(state)
+            if carried := await git.carried_update():
+                update = {**(update or {}), **carried}
+            await self._finish_team_review()
+            # What the backend has not taken by now waits in the thread's state for its next run.
+            return self._carrying(state, update)
+        except Exception, asyncio.CancelledError:
+            await self._finish_team_review(cancel=True)
+            raise
 
     async def _after_agent(self, state: RunState) -> dict[str, object] | None:
         run = self._backend.run

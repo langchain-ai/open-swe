@@ -4200,6 +4200,116 @@ async def test_mda_retries_only_transient_errors_on_the_fallback(
         assert caught.value is error
 
 
+@pytest.mark.parametrize("shadow_completes", [True, False])
+async def test_shadow_review_does_not_block_the_primary_turn_and_has_bounded_teardown(
+    monkeypatch: pytest.MonkeyPatch, shadow_completes: bool
+) -> None:
+    from langchain.agents.middleware.types import ModelRequest, ModelResponse
+    from langgraph.runtime import Runtime
+
+    monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
+    monkeypatch.setattr("rt.middleware._current_run_id", lambda: "review-run")
+    monkeypatch.setattr("rt.middleware._run_attempt", lambda: 0)
+    context = RunContext.model_validate(
+        {"graph": "reviewer", "__run_token": "test", "__catalog": _NO_PLAN.model_dump(mode="json")}
+    )
+    middleware = BackendRunMiddleware(context.run().backend)
+    monkeypatch.setattr(middleware, "_ensure_adopted", AsyncMock())
+    monkeypatch.setattr(middleware, "_call_model", AsyncMock(return_value=ModelResponse(result=[])))
+    monkeypatch.setattr(middleware, "_after_agent", AsyncMock())
+    if not shadow_completes:
+        monkeypatch.setattr("rt.middleware._SHADOW_REVIEW_GRACE_SECONDS", 0)
+    started, release, finished, stopped = (asyncio.Event() for _ in range(4))
+
+    async def shadow(*_args: object) -> None:
+        started.set()
+        try:
+            await release.wait()
+            finished.set()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr("rt.middleware.TeamReview.run", shadow)
+    state: RunState = {"messages": []}
+    request = ModelRequest(model=FakeListChatModel(responses=["ok"]), messages=[], state=state)
+    async with asyncio.timeout(2):
+        try:
+            await middleware.awrap_model_call(request, AsyncMock())
+            await started.wait()
+            assert not stopped.is_set()
+            if shadow_completes:
+                release.set()
+            await middleware.aafter_agent(state, Runtime())
+            assert stopped.is_set()
+            assert finished.is_set() is shadow_completes
+        finally:
+            await middleware._finish_team_review(cancel=True)
+
+
+@pytest.mark.parametrize("hook", ["abefore_model", "aafter_model", "aafter_agent"])
+async def test_interrupted_review_hook_joins_shadow_cancellation(
+    monkeypatch: pytest.MonkeyPatch, hook: str
+) -> None:
+    from langchain.agents.middleware.types import ModelRequest, ModelResponse
+    from langgraph.runtime import Runtime
+
+    monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
+    monkeypatch.setattr("rt.middleware._current_run_id", lambda: "review-run")
+    monkeypatch.setattr("rt.middleware._run_attempt", lambda: 0)
+    context = RunContext.model_validate(
+        {"graph": "reviewer", "__run_token": "test", "__catalog": _NO_PLAN.model_dump(mode="json")}
+    )
+    middleware = BackendRunMiddleware(context.run().backend)
+    adopt = AsyncMock()
+    monkeypatch.setattr(middleware, "_ensure_adopted", adopt)
+    monkeypatch.setattr(middleware, "_call_model", AsyncMock(return_value=ModelResponse(result=[])))
+    shadow_started, hook_started, shadow_stopped = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    queued_dispatch = asyncio.Event()
+
+    async def shadow(*_args: object) -> None:
+        slot = asyncio.Semaphore(1)
+
+        async def active() -> None:
+            async with slot:
+                shadow_started.set()
+                try:
+                    await asyncio.Future()
+                finally:
+                    shadow_stopped.set()
+
+        async def queued() -> None:
+            async with slot:
+                queued_dispatch.set()
+
+        async with asyncio.TaskGroup() as group:
+            group.create_task(active())
+            group.create_task(queued())
+
+    async def pending_hook(*_args: object) -> None:
+        hook_started.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr("rt.middleware.TeamReview.run", shadow)
+    request = ModelRequest(
+        model=FakeListChatModel(responses=["ok"]), messages=[], state={"messages": []}
+    )
+    async with asyncio.timeout(2):
+        try:
+            await middleware.awrap_model_call(request, AsyncMock())
+            await shadow_started.wait()
+            adopt.side_effect = pending_hook
+            turn = asyncio.create_task(getattr(middleware, hook)(request.state, Runtime()))
+            await hook_started.wait()
+            turn.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await turn
+            assert shadow_stopped.is_set()
+            assert not queued_dispatch.is_set()
+        finally:
+            await middleware._finish_team_review(cancel=True)
+
+
 async def test_a_model_call_paused_for_a_connection_is_not_retried_on_the_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

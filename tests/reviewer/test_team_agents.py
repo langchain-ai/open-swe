@@ -10,6 +10,7 @@ _DEFAULT = "a" * 40
 _HEAD = "b" * 40
 _OWNERS = 'owners: ["@org/security", "@alice_octo"]'
 _MANIFEST = _OWNERS + "\n" + 'paths: ["src/*"]\nexclude: ["src/docs/*"]\nmode: shadow'
+_MANIFEST += "\nmodel: anthropic:claude-sonnet-4-6"
 _PREFIX = f"{TEAM_AGENTS_DIR}/security"
 
 
@@ -258,3 +259,105 @@ class TestTeamAgents:
         assert not TeamAgentConfig.parse_yaml(_MANIFEST.replace("shadow", "inactive")).matches(
             ["src/code.py"]
         )
+
+    @pytest.mark.parametrize("model", ["auto", "anthropic:claude-haiku-4-5", "openai:gpt-5"])
+    def test_execution_requires_a_pinned_supported_model(self, model: str) -> None:
+        with pytest.raises(ValueError, match="model"):
+            TeamAgentConfig.parse_yaml(_MANIFEST.replace("anthropic:claude-sonnet-4-6", model))
+
+    @pytest.mark.parametrize("mode", ["inactive", "active", "shadow"])
+    def test_model_is_required_only_in_shadow_mode(self, mode: str) -> None:
+        manifest = _MANIFEST.rsplit(chr(10), 1)[0].replace("mode: shadow", f"mode: {mode}")
+        if mode == "shadow":
+            with pytest.raises(ValueError, match="pinned model"):
+                TeamAgentConfig.parse_yaml(manifest)
+        else:
+            assert TeamAgentConfig.parse_yaml(manifest).model is None
+
+    def test_shadow_only_receives_matching_patches(self) -> None:
+        from openswe.review.team_agents import TeamAgent
+        from openswe.review.team_review import TeamReviewPlanner
+
+        config = TeamAgentConfig.parse_yaml(_MANIFEST)
+        agent = TeamAgent(
+            "team",
+            config,
+            (("INSTRUCTIONS.md", "Trusted instructions"),),
+            (("docs/models/payments.md", "Payments model"),),
+        )
+        changes = [
+            {
+                "filename": "new.py",
+                "previous_filename": "src/old.py",
+                "status": "renamed",
+                "patch": "in scope",
+            },
+            {
+                "filename": "src/new.py",
+                "previous_filename": "src/docs/old.py",
+                "status": "renamed",
+                "patch": "excluded source",
+            },
+            {"filename": "src/docs/new.py", "patch": "excluded destination"},
+            {"filename": "elsewhere.py", "patch": "other team"},
+        ]
+        assignment = TeamReviewPlanner.assignment(agent, changes)
+        assert assignment is not None
+        assert "Trusted instructions" in assignment.instructions
+        assert "Payments model" not in assignment.instructions
+        assert "Payments model" in assignment.changes
+        assert "in scope" in assignment.changes
+        assert "excluded" not in assignment.changes
+        assert "other team" not in assignment.changes
+        active = TeamAgent("team", config.model_copy(update={"mode": "active"}), agent.instructions)
+        assert TeamReviewPlanner.assignment(active, changes) is None
+
+    async def test_planner_does_not_redispatch_after_a_lost_reply(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from contextlib import asynccontextmanager
+
+        from openswe.github.http import Comparison
+        from openswe.review import team_review
+        from openswe.review.team_agents import TeamAgent
+        from openswe.run_config import RunConfig
+
+        agent = TeamAgent(
+            "team", TeamAgentConfig.parse_yaml(_MANIFEST), (("INSTRUCTIONS.md", "Review"),)
+        )
+        registry = AsyncMock(return_value=TeamAgentRegistry(_DEFAULT, (agent,)))
+        monkeypatch.setattr(TeamAgentRegistry, "from_default_branch", registry)
+        repo = AsyncMock(spec=RepoClient)
+        repo.compare.return_value = Comparison(
+            _DEFAULT, [{"filename": "src/code.py", "patch": "+x"}]
+        )
+        monkeypatch.setattr(
+            "openswe.reviewer.ensure_reviewer_github_token", AsyncMock(return_value="repo-token")
+        )
+
+        @asynccontextmanager
+        async def connect(*, token: str):
+            from unittest.mock import Mock
+
+            assert token == "repo-token"
+            yield Mock(repo=Mock(return_value=repo))
+
+        monkeypatch.setattr(team_review.GitHubClient, "connect", connect)
+        claim = AsyncMock(side_effect=[True, False])
+        monkeypatch.setattr(team_review.event_claims, "claim", claim)
+        cfg = RunConfig.model_validate(
+            {
+                "source": "github",
+                "repo": {"owner": "org", "name": "repo"},
+                "pr_number": 1,
+                "invocation_id": "run",
+                "base_sha": "c" * 40,
+                "head_sha": _HEAD,
+            }
+        )
+        first = await team_review.TeamReviewPlanner.plan("thread", cfg)
+        replay = await team_review.TeamReviewPlanner.plan("thread", cfg)
+        assert first.definition_sha == _DEFAULT and first.head_sha == _HEAD
+        assert len(first.assignments) == 1 and not replay.assignments
+        assert claim.await_count == 2 and claim.await_args_list[0] == claim.await_args_list[1]
+        repo.compare.assert_awaited_with("c" * 40, _HEAD)

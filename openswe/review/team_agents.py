@@ -14,7 +14,9 @@ from pydantic import (
     StringConstraints,
     ValidationError,
     field_validator,
+    model_validator,
 )
+from runtime_api.team_review import TeamReviewModel
 from yaml.tokens import AliasToken, AnchorToken
 
 from openswe.github.http import DirectoryEntry, RepoClient
@@ -50,6 +52,13 @@ class TeamAgentConfig(BaseModel):
     context_from: list[Glob] = Field(default_factory=list, max_length=_MAX_INSTRUCTION_FILES)
     mode: Literal["inactive", "shadow", "active"]
     triage: str | None = Field(default=None, max_length=4096)
+    model: TeamReviewModel | None = None
+
+    @model_validator(mode="after")
+    def require_shadow_model(self) -> TeamAgentConfig:
+        if self.mode == "shadow" and self.model is None:
+            raise ValueError("shadow mode requires a pinned model")
+        return self
 
     @field_validator("owners")
     @classmethod
@@ -73,10 +82,14 @@ class TeamAgentConfig(BaseModel):
 
     def matches(self, changed_paths: Sequence[str]) -> bool:
         return self.mode != "inactive" and any(
-            any(fnmatchcase(path, pattern) for pattern in self.paths)
-            and not any(fnmatchcase(path, pattern) for pattern in self.exclude)
-            for path in changed_paths
+            self.includes(path) and not self.excludes(path) for path in changed_paths
         )
+
+    def includes(self, path: str) -> bool:
+        return any(fnmatchcase(path, pattern) for pattern in self.paths)
+
+    def excludes(self, path: str) -> bool:
+        return any(fnmatchcase(path, pattern) for pattern in self.exclude)
 
     @classmethod
     def parse_yaml(cls, text: str) -> TeamAgentConfig:
