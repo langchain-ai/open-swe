@@ -57,13 +57,20 @@ def thread_model_choice(metadata: Mapping[str, object]) -> tuple[str | None, str
     first), then the requested `model`/`effort`, then the resolved values."""
     stored = metadata.get(THREAD_SETTINGS_KEY)
     settings = stored if isinstance(stored, Mapping) else {}
+    implicit_neon = not (
+        settings.get("explicit_model") is True or settings.get("requested_model") == NEON_MODEL_ID
+    )
     saved = (settings.get("model_id"), settings.get("effort"))
     recorded = (metadata.get("model"), metadata.get("effort"))
     for model, effort in (
         *((recorded, saved) if settings.get("model_routing_enabled") else (saved, recorded)),
         (metadata.get("resolved_model"), metadata.get("resolved_effort")),
     ):
-        if isinstance(model, str) and model in SUPPORTED_MODEL_IDS:
+        if (
+            isinstance(model, str)
+            and model in SUPPORTED_MODEL_IDS
+            and not (implicit_neon and model == NEON_MODEL_ID)
+        ):
             return model, normalize_model_choice(model, effort)[1]
     return None, None
 

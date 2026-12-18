@@ -4,7 +4,6 @@ Kept free of third-party imports so CI workflows and lightweight scripts can
 read the catalog and defaults directly without installing runtime dependencies.
 """
 
-import os
 from collections.abc import Mapping
 from typing import Final, NotRequired, TypedDict
 
@@ -21,10 +20,6 @@ class ModelOption(TypedDict):
 
 
 NEON_MODEL_ID: Final[str] = "google_genai:gemini-4-neon"
-NEON_ENABLED: Final[bool] = (
-    os.environ.get("LANGSMITH_GATEWAY_BASE_URL", "").strip().rstrip("/")
-    == "https://beta.gateway.smith.langchain.com"
-)
 
 _ALL_MODELS: list[ModelOption] = [
     {
@@ -148,9 +143,7 @@ DISABLED_MODEL_PREFIXES = ("google_genai:",)
 
 
 def model_is_disabled(model_id: str) -> bool:
-    return model_id.startswith(DISABLED_MODEL_PREFIXES) and not (
-        NEON_ENABLED and model_id == NEON_MODEL_ID
-    )
+    return model_id.startswith(DISABLED_MODEL_PREFIXES) and model_id != NEON_MODEL_ID
 
 
 SUPPORTED_MODELS = [m for m in _ALL_MODELS if not model_is_disabled(m["id"])]

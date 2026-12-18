@@ -9,6 +9,7 @@ import pytest
 from fastapi import HTTPException
 from pydantic import JsonValue
 from runtime_api.catalog import InboxSpec
+from runtime_api.model_catalog import NEON_MODEL_ID
 from sqlalchemy import func, select, update
 
 from openswe.dashboard.settings import Settings
@@ -130,6 +131,25 @@ async def test_worker_model_overrides_and_defaults(
         WORKSPACE_MODEL,
         "low",
     )
+    for selection in ({"model_routing_enabled": True}, {"model_routing_enabled": False}):
+        stale_neon = {
+            "model": NEON_MODEL_ID,
+            "effort": "xhigh",
+            "resolved_model": NEON_MODEL_ID,
+            "resolved_effort": "xhigh",
+            "agent_settings": {"model_id": NEON_MODEL_ID, "effort": "xhigh", **selection},
+        }
+        assert await service.model_choice(stale_neon, None, None) == (WORKSPACE_MODEL, "low")
+        assert await service.model_choice(stale_neon, NEON_MODEL_ID, None) == (
+            NEON_MODEL_ID,
+            "high",
+        )
+        for pin in ({"explicit_model": True}, {"requested_model": NEON_MODEL_ID}):
+            assert await service.model_choice(
+                {**stale_neon, "agent_settings": {**stale_neon["agent_settings"], **pin}},
+                None,
+                None,
+            ) == (NEON_MODEL_ID, "xhigh")
     with pytest.raises(ValueError, match="not supported"):
         await service.model_choice(metadata, None, "none")
 
