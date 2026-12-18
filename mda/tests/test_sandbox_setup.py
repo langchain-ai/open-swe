@@ -190,6 +190,51 @@ def test_a_bad_work_dir_does_not_prevent_writing_git_identity(
 
 
 @pytest.mark.parametrize("recover", [True, False])
+async def test_cached_boot_failure_retries_once_and_runs_setup_on_recovery(recover: bool) -> None:
+    attempts = 0
+    boot_gate = asyncio.Event()
+
+    async def boot() -> Boot:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return MagicMock(error="ResourceTimeoutError: not ready after 120s")
+        await boot_gate.wait()
+        return MagicMock(error=None if recover else "ResourceTimeoutError: still stopped")
+
+    sandbox = _sandbox("org/repo: main at b2, was a1\n")
+    setup = SandboxSetup()
+    setup.start(sandbox, _IDENTITY, boot, refresh=["org/repo"])
+
+    # Passive background waiter observes the initial failure without burning the retry.
+    with pytest.raises(SandboxUnavailableError, match="not ready after 120s"):
+        await setup.done(retry=False)
+    assert attempts == 1
+
+    # Concurrent real callers share a single retry attempt.
+    first = asyncio.create_task(setup.done())
+    second = asyncio.create_task(setup.done())
+    await asyncio.sleep(0)
+    boot_gate.set()
+
+    if recover:
+        await asyncio.gather(first, second)
+        assert attempts == 2
+        assert setup.refresh_report() == ["org/repo: main at b2, was a1"]
+        await setup.booted()
+        assert attempts == 2
+    else:
+        for task in (first, second):
+            with pytest.raises(SandboxUnavailableError, match="still stopped"):
+                await task
+        assert attempts == 2
+        # Does not retry a second time after the single retry failed.
+        with pytest.raises(SandboxUnavailableError, match="still stopped"):
+            await setup.booted()
+        assert attempts == 2
+
+
+@pytest.mark.parametrize("recover", [True, False])
 async def test_git_identity_setup_retries_one_execution_error(recover: bool) -> None:
     sandbox = _sandbox("")
     sandbox.aexecute.side_effect = [

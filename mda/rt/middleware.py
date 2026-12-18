@@ -633,7 +633,9 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
             record=run.trace.update,
         )
         if not external:
-            turn_git(run).start(files, held.get("work_dir"), sandbox_setup(run).done)
+            turn_git(run).start(
+                files, held.get("work_dir"), partial(sandbox_setup(run).done, retry=False)
+            )
         return self._carrying(state, update)
 
     @property
