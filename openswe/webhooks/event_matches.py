@@ -114,6 +114,8 @@ class EventMatch(Base):
     async def record(self, session: AsyncSession) -> bool:
         """Save in ``session``; ``False`` when the thread already owes or holds this delivery."""
         cls = type(self)
+        # PostgreSQL text columns reject NUL bytes, which sandbox monitor output can emit.
+        self.content = self.content.replace("\x00", "")
         await session.execute(delete(cls).where(cls.matched_at < func.now() - _RETAINED))
         recorded = await session.scalar(
             insert(cls)

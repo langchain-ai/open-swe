@@ -772,3 +772,18 @@ async def test_a_concurrent_sync_cannot_untrack_a_starting_monitor(
     assert running is True
     assert threads.metadata["running_monitors"] == [result["monitor_id"]]
     assert threads.metadata["monitor_requesters"] == {result["monitor_id"]: str(bob.id)}
+
+
+async def test_event_match_record_strips_nul_bytes_for_postgres(registry_db: None) -> None:
+    match = EventMatch(
+        thread_id="thread-nul",
+        source="sandbox",
+        delivery_id="mon-1:1",
+        content="before\x00after\x00",
+        run_config={"thread_id": "thread-nul"},
+    )
+    async with postgres.session() as session:
+        assert await match.record(session) is True
+
+    owed = await EventMatch.owed("thread-nul")
+    assert [row.content for row in owed] == ["beforeafter"]
