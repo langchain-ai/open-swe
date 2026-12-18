@@ -4,7 +4,7 @@ from uuid import UUID
 
 import pytest
 from deepagents.backends import FilesystemBackend
-from deepagents.backends.protocol import FileUploadResponse
+from deepagents.backends.protocol import FileUploadResponse, WriteResult
 from fastapi import HTTPException
 
 from openswe.skill_store.routes import api_list_organization_skills
@@ -53,11 +53,11 @@ async def test_skill_crud_is_scoped_to_its_owner_and_preserves_support_files(
     support = hub / f"robin-skills-user-{owner.id}" / "review" / "reference.md"
     support.write_text("Keep this")
     await update_skill("owner", "review", SkillUpdate(description="Updated"), user=owner)
+    assert support.read_text() == "Keep this"
     async with HubSkills.open(owner.id) as skills:
         assert (await skills.get("review"))["description"] == "Updated"
         await skills.delete(" review ")
         assert await skills.get("review") is None
-    assert support.read_text() == "Keep this"
     async with HubSkills.open() as skills:
         await skills.save(body, create=True)
     assert (hub / "robin-skills" / "review" / "SKILL.md").is_file()
@@ -104,6 +104,29 @@ async def test_skill_files_are_written_beside_skill_md_and_stay_inside_its_folde
     for path in ("../x", "/etc/passwd", "a//b", "SKILL.md", "a\\b", "./x", "e\u0301.md", "a:b"):
         with pytest.raises(ValueError, match="Invalid skill file path"):
             SkillFiles(files={path: "x"})
+
+
+async def test_a_new_skill_holds_only_its_own_files_after_a_delete_or_a_failed_create(
+    hub: Path,
+) -> None:
+    folder = hub / "robin-skills" / "review"
+    review = SkillCreate(name="review", description="Review")
+    old = SkillFiles(files={"scripts/old.sh": "echo old"})
+    async with HubSkills.open() as skills:
+        await skills.save(review, create=True, files=old)
+        await skills.delete("review")
+        assert not folder.exists(), "deleting a skill left its files behind"
+        failed = WriteResult(error="Hub unavailable")
+        with (
+            patch.object(skills.backend, "awrite", AsyncMock(return_value=failed)),
+            pytest.raises(HTTPException),
+        ):
+            await skills.save(review, create=True, files=old)
+        await skills.save(
+            review, create=True, files=SkillFiles(files={"scripts/new.sh": "echo new"})
+        )
+    kept = sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file())
+    assert kept == ["SKILL.md", "scripts/new.sh"], "a new skill kept an earlier one's files"
 
 
 async def test_a_skill_saved_with_windows_line_endings_can_be_edited() -> None:

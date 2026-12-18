@@ -214,6 +214,14 @@ class HubSkills:
             )
         if create and self.owner is None and len(await self.listed()) >= MAX_ORGANIZATION_SKILLS:
             raise HTTPException(409, "Skill limit reached")
+        # Files under a folder with no SKILL.md, such as those of a create that failed before
+        # writing it, belong to no skill and must not become the new one's.
+        if (
+            create
+            and (await self.backend.als(f"/{body.name}")).entries
+            and (await self.backend.adelete(f"/{body.name}")).error
+        ):
+            raise HTTPException(409, "Cannot save skill; reload and retry")
         # Files go first so a rejected file leaves the skill's instructions unchanged.
         if files and files.files:
             uploads = [(f"/{body.name}/{p}", text.encode()) for p, text in files.files.items()]
@@ -234,7 +242,7 @@ class HubSkills:
         existing = await self.get(name)
         if existing is None:
             raise HTTPException(404, "Skill not found")
-        if (await self.backend.adelete(f"/{existing['name']}/SKILL.md")).error:
+        if (await self.backend.adelete(f"/{existing['name']}")).error:
             raise HTTPException(409, "Cannot delete skill; reload and retry")
 
     @staticmethod

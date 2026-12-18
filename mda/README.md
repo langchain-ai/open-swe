@@ -220,8 +220,9 @@ Edits to the original skill do not change the copy.
 Changes to the automation prompt or triggers require reapproving or removing the attachment.
 Passing `attached_skill: null` removes the saved copy and pauses the automation; it does not recall a copy already loaded for a run.
 
-Dashboard Skills and authorized personal/org tools remain a thin file CRUD shim: fresh `ContextHubBackend` per request, async list/read/write/edit/delete of `<name>/SKILL.md`.
-Files have YAML name/description and instructions as body; edits/deletes leave support files alone.
+Dashboard Skills and authorized personal/org tools remain a thin file CRUD shim: fresh `ContextHubBackend` per request, async list/read/write/edit of `<name>/SKILL.md`, writes of the files beside it, and delete of the whole `<name>/` folder.
+`SKILL.md` has YAML name/description and instructions as body.
+Edits leave the other files alone, and a new skill starts from an empty folder.
 Organization writes remain admin-only, personal writes owner-only, with existing audit, limits and page response shapes.
 Updates use full-content `edit`; the public backend owns commit retries and rejects edits whose old text changed.
 Create/delete do not provide Robin-specific compare-and-swap guarantees: concurrent creation can upsert, and deletion can remove a newer version.
