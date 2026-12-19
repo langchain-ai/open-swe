@@ -374,18 +374,26 @@ def backend_tool(
     backend: OpenSweBackend,
     resolve: Callable[[str], Awaitable[ToolSpec | None]],
     close_code_names: Callable[[str], Awaitable[Sequence[str]]],
+    direct_name: Callable[[str, ToolRuntime], str | None],
 ) -> StructuredTool:
     """A tool the run's catalog leaves out, called as ``name``.
 
     The run calls it by the name ``search_tools`` gave, from code mode or directly;
-    ``resolve`` asks the backend which tool that is, with the run's grant of it, and for
-    a name that is none, ``close_code_names`` gives the nearest code names the run may call.
-    Made for no run in particular: the call finds its run.
+    ``resolve`` asks the backend which tool that is, with the run's grant of it. For a
+    name that is none, ``direct_name`` gives the tool the caller is offered as its own
+    tool call under that name, and failing that ``close_code_names`` gives the nearest
+    code names the run may call. Made for no run in particular: the call finds its run.
     """
 
     async def operate(runtime: ToolRuntime, **arguments: JsonValue) -> ToolMessage | Command:
         spec = await resolve(name)
         if spec is None:
+            if (direct := direct_name(name, runtime)) is not None:
+                msg = (
+                    f"{name} cannot be called from code; "
+                    f"call {direct} directly, as its own tool call"
+                )
+                raise UnresolvedToolError(msg)
             hint = "find the tool you want with search_tools"
             if near := await close_code_names(name):
                 named = " or ".join(f"tools.{code_name}" for code_name in near)

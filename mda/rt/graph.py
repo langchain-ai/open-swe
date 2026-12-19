@@ -151,7 +151,7 @@ def build_parts(
     )
     toolsets = RunToolsets(backend, files)
     # What the run calls that its catalog leaves out, as the backend names it.
-    backend_tools = BackendTools(backend)
+    backend_tools = BackendTools(backend, toolsets)
     skill_repos = RunSkillRepos(backend)
     org_skills = HubSkillRoute(skill_repos, personal=False)
     my_skills = HubSkillRoute(skill_repos, personal=True)

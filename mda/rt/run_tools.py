@@ -24,6 +24,7 @@ from langchain.agents.middleware import (
 )
 from langchain.agents.middleware.tool_search import DISPATCH_TOOL_NAME
 from langchain.agents.middleware.types import AgentState, ModelRequest, ModelResponse
+from langchain.tools import ToolRuntime
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
     AnyMessage,
@@ -293,6 +294,31 @@ class RunTools:
         searches = spec is not None and (spec.tools is None or SEARCH_TOOLS in spec.tools)
         return frozenset({DISPATCH_TOOL_NAME} | (set() if searches else {SEARCH_TOOLS}))
 
+    def withheld(self, state: Mapping[str, object], subagent: str | None) -> frozenset[str]:
+        """The tools a model call of the agent, or of ``subagent``, goes without: those the
+        run hides or leaves out, those the planned call hides, ``task`` in a run with no
+        subagents, and the tool search's tools it does without."""
+        hidden = self.hidden if subagent is None else self.excluded
+        planned = state.get("open_swe_call")
+        if isinstance(planned, dict):
+            hidden |= frozenset(ModelCall.model_validate(planned).hidden_tools)
+        if not self.subagents:
+            hidden |= {_TASK_TOOL}
+        return hidden | self.unsearched(subagent)
+
+    def direct_name(
+        self, name: str, graph_tools: Sequence[object], state: Mapping[str, object]
+    ) -> str | None:
+        """The tool code names as ``name`` that the agent's model call this turn offers it
+        as its own tool call, and that it may call, or None: the graph's ``graph_tools``
+        and the run's own, less what the call goes without."""
+        withheld = self.withheld(state, None) | self.disabled | {_EVAL_TOOL}
+        for tool in (*graph_tools, *self.offered):
+            own = getattr(tool, "name", None)
+            if own is not None and own not in withheld and name in {own, to_camel_case(own)}:
+                return own
+        return None
+
     async def connect(self) -> None:
         """Load the tools of the MCP servers the run connects to itself, once for the run.
 
@@ -383,17 +409,23 @@ class BackendTools:
     a call by name the run's tools don't have gets the same tool.
     """
 
-    def __init__(self, backend: OpenSweBackend) -> None:
+    def __init__(self, backend: OpenSweBackend, toolsets: RunToolsets) -> None:
         self._backend = backend
+        self._toolsets = toolsets
         self._tools: dict[str, BaseTool] = {}
 
     def tool(self, name: str) -> BaseTool:
         """The tool called as ``name``, whichever run calls it."""
         if name not in self._tools:
             self._tools[name] = backend_tool(
-                name, self._backend, self.resolve, self.close_code_names
+                name, self._backend, self.resolve, self.close_code_names, self.direct_name
             )
         return self._tools[name]
+
+    def direct_name(self, name: str, runtime: ToolRuntime) -> str | None:
+        """The tool the agent calls as ``name`` as its own tool call this turn, not from
+        code, or None. Code mode runs in the agent alone, never in a subagent."""
+        return self._toolsets.get().direct_name(name, runtime.tools, runtime.state)
 
     async def resolve(self, name: str) -> ToolSpec | None:
         """The tool the calling run calls as ``name``, caching only successful resolutions."""
@@ -463,18 +495,11 @@ class RunToolsMiddleware(AgentMiddleware):
     async def awrap_model_call(self, request: ModelRequest, handler: ModelHandler) -> ModelResponse:
         tools = await self._toolsets.load(request.state)
         if self._subagent is None:
-            hidden = tools.hidden
             own = tools.offered
         else:
-            hidden = tools.excluded
             spec = tools.subagents.get(self._subagent)
             own = [] if spec is None else tools.subagent_tools(spec)
-        planned = request.state.get("open_swe_call")
-        if isinstance(planned, dict):
-            hidden |= frozenset(ModelCall.model_validate(planned).hidden_tools)
-        if not tools.subagents:
-            hidden |= {_TASK_TOOL}
-        hidden |= tools.unsearched(self._subagent)
+        hidden = tools.withheld(request.state, self._subagent)
         offered = [
             self._described(tool, tools)
             if isinstance(tool, BaseTool) and tool.name in {_TASK_TOOL, SEARCH_TOOLS}

@@ -1502,6 +1502,84 @@ def test_finished_runs_release_their_tools_and_interpreters(
     assert not interpreter._ptc_tools_by_slot
 
 
+async def _thrown_from_code(
+    monkeypatch: pytest.MonkeyPatch, guesses: list[str], catalog: Catalog
+) -> dict[str, str]:
+    """What the agent read back from each script that called ``tools.<guess>``."""
+    seen: list[BaseMessage] = []
+    generate = GenericFakeChatModel._agenerate
+
+    async def answering(
+        model: GenericFakeChatModel,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: AsyncCallbackManagerForLLMRun | None = None,
+        **kwargs: object,
+    ) -> ChatResult:
+        seen[:] = messages
+        return await generate(model, messages, stop, run_manager)
+
+    monkeypatch.setattr(GenericFakeChatModel, "_agenerate", answering)
+    replies = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                ToolCall(name="eval", args={"code": f"await tools.{guess}({{}})"}, id=guess)
+            ],
+        )
+        for guess in guesses
+    ]
+    replies.append(AIMessage(content="done"))
+    monkeypatch.setattr(agent, "_DEFAULT_MODEL", GenericFakeChatModel(messages=iter(replies)))
+
+    await _run(InMemoryStore(), "direct-names", _context("agent", "token", catalog))
+
+    return {m.tool_call_id: m.text for m in seen if isinstance(m, ToolMessage)}
+
+
+@pytest.mark.usefixtures("backend_calls")
+async def test_code_mode_names_the_direct_tool_a_script_called(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A script that calls a tool the agent is offered as its own tool call is told to
+    call it directly: the graph's ``search_tools``, or the run's own ``reply``, which has
+    no code name, as ``slack_reply`` has none. A name that is no tool keeps the search
+    hint."""
+    catalog = _catalog("reply", "grant").model_copy(update={"search_tools": True})
+
+    thrown = await _thrown_from_code(
+        monkeypatch, ["searchTools", "search_tools", "reply", "notOne", "eval"], catalog
+    )
+
+    for guess, direct in (
+        ("searchTools", "search_tools"),
+        ("search_tools", "search_tools"),
+        ("reply", "reply"),
+    ):
+        assert f"{guess} cannot be called from code" in thrown[guess]
+        assert f"call {direct} directly" in thrown[guess]
+    for guess in ("notOne", "eval"):
+        assert f"{guess} is not one of this run's tools" in thrown[guess]
+        assert "directly" not in thrown[guess]
+
+
+@pytest.mark.usefixtures("backend_calls")
+async def test_code_mode_never_names_a_tool_the_planned_call_hides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tool the planned model call hides is not offered this turn, so a script that
+    calls it is not told to call it directly."""
+    catalog = _catalog("reply", "grant").model_copy(
+        update={"search_tools": True, "loop": LoopRules(hidden_tools=["search_tools", "reply"])}
+    )
+
+    thrown = await _thrown_from_code(monkeypatch, ["searchTools", "reply"], catalog)
+
+    for guess in ("searchTools", "reply"):
+        assert f"{guess} is not one of this run's tools" in thrown[guess]
+        assert "directly" not in thrown[guess]
+
+
 async def test_code_mode_calls_tools_its_catalog_leaves_out(
     monkeypatch: pytest.MonkeyPatch, backend_calls: BackendCalls
 ) -> None:
