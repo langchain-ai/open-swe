@@ -49,6 +49,39 @@ _OFFERED = [
 _HOSTED = ["/my-skills/", "/organization-skills/", "slack_reply", "open_pull_request", "browser"]
 
 
+@pytest.mark.parametrize(
+    ("model_id", "want_model_id", "want_reasoning_effort"),
+    [
+        pytest.param(None, "anthropic:claude-opus-5-5", None, id="not_set"),
+        pytest.param("  ", "anthropic:claude-opus-5-5", None, id="blank"),
+        pytest.param("openai:gpt-6.2-sol", "openai:gpt-6.2-sol", None, id="openai"),
+        pytest.param(
+            "fireworks:accounts/fireworks/models/kimi-k3p1-pro",
+            "fireworks:accounts/fireworks/models/kimi-k3p1-pro",
+            None,
+            id="model_without_medium_effort",
+        ),
+        pytest.param("xai:not-in-catalog", "xai:not-in-catalog", None, id="not_in_catalog"),
+    ],
+)
+def test_every_run_calls_the_model_model_id_names(
+    monkeypatch: pytest.MonkeyPatch,
+    model_id: str | None,
+    want_model_id: str,
+    want_reasoning_effort: str | None,
+) -> None:
+    if model_id is None:
+        monkeypatch.delenv("MODEL_ID", raising=False)
+    else:
+        monkeypatch.setenv("MODEL_ID", model_id)
+
+    models = StandaloneBackend("prompt").models
+
+    assert models.model.model_id == want_model_id
+    assert models.subagent_model.model_id == want_model_id
+    assert models.model.kwargs.get("reasoning_effort") == want_reasoning_effort
+
+
 @pytest.fixture
 def sandbox(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     monkeypatch.setattr(mda_runtime._CachedDefinitions, "_built", OrderedDict())

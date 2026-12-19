@@ -7,6 +7,7 @@ gateway credential, the shell guard and the run's skills. Anything else needs Ro
 backend, so it fails the call rather than pretending to have done it.
 """
 
+import os
 import threading
 from collections import OrderedDict
 from collections.abc import Mapping
@@ -18,7 +19,7 @@ from managed_deepagents.runtime import DEFAULT_DELETE_AFTER_STOP_SECONDS
 from pydantic import JsonValue
 from rt.backend import BackendCallError, RunContext
 from rt.kinds import Graph
-from runtime_api.catalog import Catalog, RunModels, SandboxCreate, SandboxSpec
+from runtime_api.catalog import Catalog, ModelSpec, RunModels, SandboxCreate, SandboxSpec
 from runtime_api.endpoint import API_PREFIX, Delivery, Handlers, UnknownEndpointError
 from runtime_api.loop import (
     GATEWAY_CREDENTIAL,
@@ -33,7 +34,12 @@ from runtime_api.loop import (
     Prepare,
     Prepared,
 )
-from runtime_api.models import DEFAULT_ANTHROPIC_MODEL, DEFAULT_MODEL_EFFORT, chosen_model
+from runtime_api.models import (
+    DEFAULT_ANTHROPIC_MODEL,
+    DEFAULT_MODEL_EFFORT,
+    chosen_model,
+    model_supports_effort,
+)
 from runtime_api.operations import CHECK_SHELL, RunRequest, ShellCheck, ShellVerdict
 from runtime_api.reports import REPORTS, Reports, ReportsTaken
 from runtime_api.skills import SKILLS, RunSkills, SkillsRequest
@@ -75,7 +81,7 @@ class StandaloneBackend:
 
     def __init__(self, system_prompt: str) -> None:
         self._system_prompt = system_prompt
-        model = chosen_model(DEFAULT_ANTHROPIC_MODEL, DEFAULT_MODEL_EFFORT)
+        model = self._deployment_model()
         self.models: Final = RunModels(model=model, subagent_model=model)
         self._catalog = Catalog(
             models=self.models,
@@ -139,6 +145,15 @@ class StandaloneBackend:
 
     async def _prepare(self, _context: None, _request: Prepare) -> Prepared:
         return Prepared(update={"rendered_system_prompt": self._system_prompt})
+
+    @staticmethod
+    def _deployment_model() -> ModelSpec:
+        """The model `MODEL_ID` names for every run, or the default one."""
+        model_id = os.environ.get("MODEL_ID", "").strip() or DEFAULT_ANTHROPIC_MODEL
+        effort = (
+            DEFAULT_MODEL_EFFORT if model_supports_effort(model_id, DEFAULT_MODEL_EFFORT) else None
+        )
+        return chosen_model(model_id, effort)
 
     @staticmethod
     async def _inbox(_context: None, _request: InboxRead) -> Inbox:
