@@ -269,8 +269,8 @@ Each Robin backend calls its own MDA deployment, created with `langsmith mda dep
 
 | Deployment | Backend it calls |
 |---|---|
-| `open-swe-mda-staging` | `open-swe-staging-v2` |
-| `open-swe-mda-preview` | `open-swe-preview` |
+| `robin-mda-dev` (dev LangSmith) | `robin-dev` |
+| `robin-mda-staging` (staging LangSmith) | `robin-staging` |
 | `open-swe-mda-prod` | `open-swe-v3` |
 
 Each deployment's configuration is `OPEN_SWE_BACKEND_URL`, `LANGSMITH_GATEWAY_API_KEY` and `MDA_SERVICE_SECRET`, in the project `.env` that `langsmith mda deploy` forwards as secrets, replacing any set before.
@@ -282,7 +282,7 @@ To deploy one by hand from the repository root, with `mda/.env` holding that dep
 
 ```bash
 cd mda
-MDA_LANGGRAPH_API_VERSION="$(cat langgraph-api-version.staging 2>/dev/null || cat langgraph-api-version)" uv run --locked ../../scripts/langsmith-mda deploy --name open-swe-mda-staging --deployment-type prod
+MDA_LANGGRAPH_API_VERSION="$(cat langgraph-api-version.robin-staging 2>/dev/null || cat langgraph-api-version)" LANGSMITH_ENDPOINT=https://beta.api.smith.langchain.com uv run --locked ../../scripts/langsmith-mda deploy --name robin-mda-staging --deployment-type prod --workspace-id 8f32dc68-61a1-439c-81d3-33511ef55527
 ```
 
 `../../scripts/langsmith-mda <command>` is `langsmith mda <command>`, with the `langsmith` CLI built from this checkout (`sdks/go/cmd/langsmith`; it needs Go).
@@ -308,7 +308,7 @@ MDA's dev server also refuses loopback webhooks, so the completion webhook (`COM
 
 `mda/langgraph-api-version` sets the Agent Server version Robin's MDA runs, so Robin can try a release before MDA's default moves to it.
 The deploys, `make dev-mda` and `tests/e2e/mda-dev.sh` pass it to the CLI as `MDA_LANGGRAPH_API_VERSION`; an empty file means MDA's default.
-A non-empty `mda/langgraph-api-version.<environment>` overrides it for that environment's deploy only, where `<environment>` is the deploy workflow's matrix name: `robin-staging` is the MDA behind beta Robin, `staging` is `open-swe-mda-staging`.
+A non-empty `mda/langgraph-api-version.<environment>` overrides it for that environment's deploy only, where `<environment>` is the deploy workflow's matrix name: `robin-staging` is the MDA behind beta Robin.
 
 ## Who a channel's run is for
 
@@ -470,7 +470,6 @@ Which conversations go where (`_decide` in `mda/rt/slack.py`):
 
 `langsmith mda deploy` registers each environment's own Slack app with Trigger Server from `MDA_SLACK_BOT_TOKEN_<ENV>` and `MDA_SLACK_SIGNING_SECRET_<ENV>` (repository secrets; an app can be registered to one deployment only).
 Trigger Server keeps an app once registered, so later deploys need neither.
-Preview deploys run labeled PRs' code and never get them: register the preview's app once from a trusted checkout, with `mda/.env` as above plus the preview app's `MDA_SLACK_BOT_TOKEN` and `MDA_SLACK_SIGNING_SECRET`, by running the hand deploy for `open-swe-mda-preview`.
 
 An environment's Slack conversations go to MDA once `langsmith mda deploy` has registered its Slack app (without a terminal it prints no Slack URLs).
 To keep an environment on the backend, leave its `MDA_SLACK_*_<ENV>` secrets out of its deploy and point its Slack app's URLs at the backend's `/webhooks/slack` and `/webhooks/slack/interactivity`.

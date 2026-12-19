@@ -52,8 +52,8 @@ case "$command" in
     fi
     ;;
   gh)
-    # The "Robin: Terminal-Bench" workflow, against staging; ROBIN_TB_REF picks its branch and
-    # ROBIN_TB_DATASET its Harbor dataset.
+    # The "Robin: Terminal-Bench" workflow; ROBIN_TB_DEPLOYMENT picks robin-staging (default) or
+    # robin-dev, ROBIN_TB_REF its branch and ROBIN_TB_DATASET its Harbor dataset.
     model="${1:-}"
     [ -n "$model" ] || usage
     shift
@@ -69,7 +69,7 @@ case "$command" in
     done
     [ $# -gt 0 ] && shift
     out="$(gh workflow run robin_terminal_bench.yml --ref "${ROBIN_TB_REF:-main}" \
-      -f model="$model" -f effort="$effort" -f dataset="${ROBIN_TB_DATASET:-terminal-bench@2.0}" -f tasks="${tasks[*]:-*}" -f harbor_args="$*")"
+      -f deployment="${ROBIN_TB_DEPLOYMENT:-robin-staging}" -f model="$model" -f effort="$effort" -f dataset="${ROBIN_TB_DATASET:-terminal-bench@2.0}" -f tasks="${tasks[*]:-*}" -f harbor_args="$*")"
     echo "$out"
     run_id="$(grep -oE 'actions/runs/[0-9]+' <<<"$out" | cut -d/ -f3 || true)"
     if [ -z "$run_id" ]; then

@@ -306,10 +306,10 @@ A task started from `http://localhost:3000` is a real run on that deployment, an
 
 `pnpm run build`, `pnpm run typecheck`, and `pnpm run test` run across the workspace through Turborepo (`pnpm --filter open-swe-dashboard run <script>` scopes one); `pnpm run lint` (oxlint) and `pnpm run format` / `pnpm run format:check` (oxfmt) run once from the root over every JS and TS file.
 
-## Test a PR in preview (LangChain maintainers)
+## Pre-release testing (LangChain maintainers)
 
-The shared [preview environment](https://open-swe-preview-cc53e8fbe667565d843d0843f84ee92c.us.langgraph.app/agents) is built from LangChain's internal monorepo, where Robin is developed, so pull requests in this repository are not previewed.
-Staging follows `main` and is for post-merge testing.
+Robin is developed in LangChain's internal monorepo, so pull requests in this repository are not previewed.
+Dev and staging follow `main` and are for post-merge testing.
 For local UI iteration against a deployed backend, see [Dashboard against a deployed backend](#dashboard-against-a-deployed-backend).
 
 ## Desktop app (experimental)

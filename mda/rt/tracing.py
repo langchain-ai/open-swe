@@ -110,8 +110,6 @@ _ROOT_AGENT: Final[dict[str, JsonValue]] = {**_HARNESS, "ls_agent_type": "root"}
 
 _ENVIRONMENTS: Final = {
     "open-swe-mda-prod": "production",
-    "open-swe-mda-staging": "staging",
-    "open-swe-mda-preview": "preview",
     "robin-mda-dev": "preview",
     "robin-mda-staging": "staging",
 }

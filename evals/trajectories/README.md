@@ -54,7 +54,9 @@ Each task runs in a LangSmith sandbox of its own, which the `robin` CLI attaches
 Point it at a deployment with a service key (`lsv2_sk_…`) from the deployment's workspace, which both creates the sandboxes and starts the threads:
 
 ```bash
-export ROBIN_EVAL_BACKEND_URL=https://staging.robin.langchain.dev
+export ROBIN_EVAL_BACKEND_URL=https://a-robin-st-production-e9d46-e84b9a36d9105b69828bfec418186664.staging.langgraph.app
+export LANGSMITH_ENDPOINT=https://beta.api.smith.langchain.com
+export LANGSMITH_WORKSPACE_ID=8f32dc68-61a1-439c-81d3-33511ef55527
 export ROBIN_EVAL_API_KEY=lsv2_sk_...
 export LANGSMITH_API_KEY="$ROBIN_EVAL_API_KEY"
 PYTHONPATH=. uvx --python 3.13 --from 'harbor[langsmith]==0.27.0' harbor run -p evals/trajectories/tasks -n 3 \
@@ -62,14 +64,13 @@ PYTHONPATH=. uvx --python 3.13 --from 'harbor[langsmith]==0.27.0' harbor run -p 
 ```
 
 The grader scores the outcome.
-Score the trajectory of each trial's thread with `evals.trajectories.score --thread <id> --project <staging project>`.
+Score the trajectory of each trial's thread with `evals.trajectories.score --thread <id> --project robin-mda-staging-production`.
 
 ### In CI
 
-`.github/workflows/robin_trajectory_evals.yml` runs each task three times against staging every night at 08:00 UTC and posts each task's pass rate to #team-robin-alerts.
-When preview deploys a PR labeled `robin-preview` that changes Robin's runtime or prompts (`open-swe/mda/`, `open-swe/openswe/resources/prompts/`), it runs the tasks against preview too and comments each task's pass rate on that PR, next to the last nightly's.
-It also runs on demand (Actions → "Robin: replay trajectory evals") against staging, or preview to measure a PR labeled `robin-preview` before it merges, and writes each trial's reward and trajectory scores to the job summary (`python -m evals.trajectories.report <job-dir>`).
-It loads a service key from 1Password (`CI secrets/robin-ci/ls-key`), which serves preview too, since staging and preview Robin share a workspace.
+`.github/workflows/robin_trajectory_evals.yml` runs each task three times against robin-staging (staging LangSmith) every night at 08:00 UTC and posts each task's pass rate to #team-robin-alerts.
+It also runs on demand (Actions → "Robin: replay trajectory evals") against robin-staging or robin-dev (dev LangSmith), and writes each trial's reward and trajectory scores to the job summary (`python -m evals.trajectories.report <job-dir>`).
+It loads a Workspace Admin service key from the deployment's workspace from 1Password (`CI secrets/robin-ci/staging-ls-key` or `dev-ls-key`).
 Harbor's LangSmith plugin also records each run as its own experiment on the `robin-trajectory-replays` dataset, with each trial's reward and latency, so runs compare side by side under Datasets & Experiments.
 The experiments have no token or cost figures, since those live in Robin's own traces rather than in Harbor.
-The report reads the traces with the workspace key Robin's MDA deploys use.
+The report reads the traces from the deployment's project (`robin-mda-staging-production` or `robin-mda-dev-production`) with the same key.

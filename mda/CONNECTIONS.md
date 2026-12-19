@@ -1,7 +1,7 @@
 # MDA connections setup
 
 The credentials this deployment reads from [MDA connections](https://docs.langchain.com/langsmith/managed-deep-agents-connections) (LangSmith Agent Auth), and how to create them.
-Run every step once for each environment: `staging`, `preview` and `prod`.
+Run every step once for each environment: `staging` (robin-staging), `preview` (robin-dev) and `prod`.
 Each backend setting is off until set, and unset keeps that credential on the backend, as before.
 
 | Slug | Owner | Read by | Backend setting |
@@ -20,7 +20,7 @@ From the repository root, with the environment's deploy key and LangSmith worksp
 The commands below run `langsmith mda`, with the `langsmith` CLI built from this checkout (`../scripts/langsmith-mda`, which needs Go):
 
 ```bash
-export ENV=staging DEPLOYMENT=open-swe-mda-staging
+export ENV=prod DEPLOYMENT=open-swe-mda-prod
 test -n "$LANGSMITH_API_KEY" && test -n "$LANGSMITH_WORKSPACE_ID" && echo ready
 ```
 
