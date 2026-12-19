@@ -872,7 +872,15 @@ class FreeformEvalMiddleware(_ModelCallGuard):
         return message.model_copy(update={"content": [*kept, *added]})
 
     @classmethod
-    def _for_openai(cls, messages: Sequence[AnyMessage], *, offered: bool) -> list[AnyMessage]:
+    def _for_openai(cls, request: ModelRequest, *, offered: bool) -> list[AnyMessage]:
+        """MDA counts markers on outer blocks; OpenAI reads them on nested output text."""
+        messages = request.messages
+        system = request.system_message
+        markers = [
+            block["prompt_cache_breakpoint"]
+            for block in (system.content if system and isinstance(system.content, list) else [])
+            if isinstance(block, dict) and "prompt_cache_breakpoint" in block
+        ]
         rewritten: list[AnyMessage] = []
         custom_ids: set[object] = set()
         for message in messages:
@@ -881,9 +889,16 @@ class FreeformEvalMiddleware(_ModelCallGuard):
                     message = cls._with_custom_calls(message)
                 custom_ids.update(block.get("call_id") for block in cls._custom_calls(message))
             elif isinstance(message, ToolMessage) and message.tool_call_id in custom_ids:
-                message = message.model_copy(
-                    update={"content": [{"type": _CUSTOM_TOOL_OUTPUT_TYPE, "output": message.text}]}
-                )
+                text = message.text
+                output: dict[str, object] = {"type": _CUSTOM_TOOL_OUTPUT_TYPE, "output": text}
+                if markers and text:
+                    part = {"type": "input_text", "text": text}
+                    if message is messages[-1] and len(markers) < 3:
+                        marker = {"prompt_cache_breakpoint": markers[-1]}
+                        output.update(marker)
+                        part.update(marker)
+                    output["output"] = [part]
+                message = message.model_copy(update={"content": [output]})
             rewritten.append(message)
         return rewritten
 
@@ -960,7 +975,7 @@ class FreeformEvalMiddleware(_ModelCallGuard):
             if isinstance(entry, BaseTool) and entry.name == _EVAL_TOOL:
                 tools[index], described = self._as_custom_tool(entry)
                 offered = True
-        messages = self._for_openai(request.messages, offered=offered)
+        messages = self._for_openai(request, offered=offered)
         response = await handler(request.override(tools=tools, messages=messages))
         return self._normalize_response(response, described=described)
 

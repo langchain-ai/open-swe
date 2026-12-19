@@ -357,7 +357,7 @@ class RunLoop:
                 provenance=Provenance(kind="context", sender=f"run:{key}"),
             )
             for key, text in guidance.latest(messages).items()
-            if key != "task-role" and text != visible_guidance.get(key)
+            if key not in {"task-role", "code-tools"} and text != visible_guidance.get(key)
         ]
         if context.instructions and context.instructions != latest_with_id(visible, _ROLE):
             added.append(

@@ -68,6 +68,7 @@ _TASK_TOOL: Final = "task"
 _EVAL_TOOL: Final = "eval"
 # Starts the id of the message listing the tools code mode calls.
 _CODE_TOOLS: Final = "code-tools:"
+_CODE_TOOLS_CONTEXT: Final = Provenance(kind="context", sender="run:code-tools")
 # The agent writes a tool result longer than TOOL_RESULT_INLINE_CHARS, `eval`'s included, to a
 # file. That is also the most read_file returns, and read_file pages only by whole lines, so a
 # longer line's tail is out of its reach. An eval cuts its result, and separately its console
@@ -809,23 +810,34 @@ class RunCodeInterpreter(CodeInterpreterMiddleware):
             listing,
             message_id=f"{_CODE_TOOLS}{uuid.uuid4()}",
             source="code_tools",
-            provenance=Provenance(kind="context", sender="run:code-tools"),
+            provenance=_CODE_TOOLS_CONTEXT,
         )
 
     def _model_messages(self, messages: list[AnyMessage], listing: str) -> list[AnyMessage]:
-        """Keep only the current reference, in place when already in model history."""
-        references = [
-            i for i, message in enumerate(messages) if (message.id or "").startswith(_CODE_TOOLS)
-        ]
-        current = (
-            references[-1]
-            if listing and references and messages[references[-1]].text == listing
-            else None
-        )
-        hidden = set(references) - {current}
-        projected = [message for i, message in enumerate(messages) if i not in hidden]
-        if listing and current is None:
-            projected.append(self._listing_message(listing))
+        """Pin the current reference after a summary, otherwise keep it in place."""
+        projected: list[AnyMessage] = []
+        current: AnyMessage | None = None
+        position = 0
+        for message in messages:
+            message_id = message.id or ""
+            if (
+                message_id.startswith("run-guidance:")
+                and Provenance.of(message) == _CODE_TOOLS_CONTEXT
+            ):
+                continue
+            if message_id.startswith(_CODE_TOOLS):
+                current = message
+                position = len(projected)
+            else:
+                projected.append(message)
+        if not listing:
+            return projected
+        if current is None or current.text != listing:
+            current = self._listing_message(listing)
+            position = len(projected)
+        if projected and projected[0].additional_kwargs.get("lc_source") == "summarization":
+            position = 1
+        projected.insert(position, current)
         return projected
 
     def _listing(self) -> _CodeToolsListing:

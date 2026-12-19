@@ -285,7 +285,10 @@ async def test_a_run_context_summarized_away_is_sent_again(
     backend, _ = _backend(monkeypatch, {}, LoopRules())
     loop = RunLoop(backend)
     history = [
-        HumanMessage(content="Review this PR", id="human-1"),
+        HumanMessage(
+            content='<dynamic-context kind="run" id="code-tools">Old tools</dynamic-context>',
+            id="code-tools:1",
+        ),
         HumanMessage(content="# Run context\nhead_sha: old", id="run-context:1"),
         HumanMessage(content="# Run context\nhead_sha: new", id="run-context:2"),
         HumanMessage(content='<dynamic-context kind="run" id="source">Slack</dynamic-context>'),

@@ -2122,6 +2122,16 @@ async def test_code_tools_list_each_runs_schema_in_a_message_not_the_system_prom
         assert message.text == prompts[-1]
         state["messages"] = [*messages, message]
         assert await interpreter.listing_before_model(state) is None
+        summary = HumanMessage("Earlier", additional_kwargs={"lc_source": "summarization"})
+        kept = HumanMessage("Continue", id="run-guidance:other")
+        stale = interpreter._listing_message("Old tools").model_copy(
+            update={"id": "run-guidance:old"}
+        )
+        compacted = interpreter._model_messages([summary, kept, stale], reference.text)
+        resumed = interpreter._model_messages([summary, kept, stale, message], reference.text)
+        assert interpreter._model_messages([summary, kept, stale, message], "") == [summary, kept]
+        assert [item.text for item in compacted] == [summary.text, reference.text, kept.text]
+        assert [item.text for item in resumed] == [item.text for item in compacted]
         if len(prompts) % 2:
             run = current_run()
             run.adopted = run.catalog.model_copy(

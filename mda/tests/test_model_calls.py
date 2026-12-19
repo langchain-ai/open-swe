@@ -58,6 +58,7 @@ from langchain_openai.chat_models.base import (
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.runtime import Runtime
 from langsmith.run_trees import RunTree
+from managed_deepagents._memory_instructions import append_memory_instructions
 from pydantic import SecretStr
 from rt.backend import Run, RunContext
 from rt.gateway import RUN_GATEWAY, GatewaySignInRequired
@@ -2896,22 +2897,35 @@ async def test_freeform_eval_stays_structured_on_non_openai_and_replays_cleanly(
     seen_openai: list[ModelRequest] = []
 
     async def capture_openai(req: ModelRequest) -> ModelResponse:
-        seen_openai.append(req)
+        seen_openai.append(append_memory_instructions(req, shared_memory="Shared"))
         return ModelResponse(result=[AIMessage(content="done")])
 
+    marker = {"prompt_cache_breakpoint": {"mode": "explicit"}}
+    system = SystemMessage(
+        content=[{"type": "text", "text": t, **marker} for t in ("Base", "Skills")]
+    )
     await _run_guards(
-        ModelRequest(model=_OPENAI, messages=history, tools=[eval_tool]),
+        ModelRequest(model=_OPENAI, messages=history, tools=[eval_tool], system_message=system),
         capture_openai,
     )
     bound_openai = _OPENAI.bind_tools(seen_openai[0].tools)
     assert isinstance(bound_openai, RunnableBinding)
-    openai_payload = _OPENAI._get_request_payload(seen_openai[0].messages, **bound_openai.kwargs)
+    assert seen_openai[0].system_message is not None
+    openai_payload = _OPENAI._get_request_payload(
+        [seen_openai[0].system_message, *seen_openai[0].messages], **bound_openai.kwargs
+    )
     items = openai_payload["input"]
     custom_calls = [item for item in items if item.get("type") == "custom_tool_call"]
     custom_outputs = [item for item in items if item.get("type") == "custom_tool_call_output"]
     assert [c["call_id"] for c in custom_calls] == ["call_1", "toolu_2"]
     assert custom_calls[1]["input"] == "// Check state\n1 + 1"
     assert [o["call_id"] for o in custom_outputs] == ["call_1", "toolu_2"]
+    assert json.dumps(items).count('"prompt_cache_breakpoint"') == 3
+    assert custom_outputs[0]["output"] == [{"type": "input_text", "text": tool_result.text}]
+    assert custom_outputs[1]["output"] == [
+        {"type": "input_text", "text": anthropic_result.text, **marker}
+    ]
+    assert "memory_mounts" in str(items[-1])
     assert not any(item.get("type") == "function_call" for item in items)
     assert not any(item.get("type") == "function_call_output" for item in items)
 
