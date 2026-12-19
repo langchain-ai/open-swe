@@ -9,6 +9,7 @@ and ``search_tools`` and code mode reach the rest, through ``runtime_api.tool_se
 A set never changes under its digest, so each process reads it once.
 """
 
+import asyncio
 import hashlib
 from collections import OrderedDict
 from collections.abc import Iterable, Sequence
@@ -39,7 +40,7 @@ PURGE_JOB: Final = "tool_sets_purge"
 PURGE_SCHEDULE: Final = "41 * * * *"
 # How many sets a process keeps read: a set never changes under its digest, so each
 # run's searches and lookups read it once, and a set may come to a megabyte.
-_READ_LIMIT: Final = 32
+_READ_LIMIT: Final = 128
 _DIGEST_CACHE_LIMIT: Final = 64
 _specs = TypeAdapter(list[ToolSpec])
 _digest_cache: OrderedDict[
@@ -92,12 +93,14 @@ class ToolSet:
     def _canonical(self) -> bytes:
         return _Digested(tools=self.tools, excluded=self.excluded).model_dump_json().encode()
 
+    def _hash(self) -> str:
+        return hashlib.sha256(self._canonical()).hexdigest()
+
     @cached_property
     def _index(self) -> ToolIndex:
         return ToolIndex(self.tools, self.excluded)
 
-    @property
-    def digest(self) -> str:
+    def _cached_digest(self) -> tuple[tuple[tuple[int, ...], tuple[str, ...]], str | None]:
         key = (tuple(id(tool) for tool in self.tools), tuple(self.excluded))
         if (entry := _digest_cache.get(key)) is not None:
             cached_tools, cached_digest = entry
@@ -105,12 +108,21 @@ class ToolSet:
                 a is b for a, b in zip(cached_tools, self.tools, strict=True)
             ):
                 _digest_cache.move_to_end(key)
-                return cached_digest
-        value = hashlib.sha256(self._canonical()).hexdigest()
+                return key, cached_digest
+        return key, None
+
+    def _remember_digest(self, key: tuple[tuple[int, ...], tuple[str, ...]], value: str) -> str:
         _digest_cache[key] = (tuple(self.tools), value)
         while len(_digest_cache) > _DIGEST_CACHE_LIMIT:
             _digest_cache.popitem(last=False)
         return value
+
+    @property
+    def digest(self) -> str:
+        key, cached = self._cached_digest()
+        if cached is not None:
+            return cached
+        return self._remember_digest(key, self._hash())
 
     async def keep(self) -> str:
         """Keep this set, and return the digest a run's token names it by.
@@ -118,7 +130,12 @@ class ToolSet:
         Most runs start with a set already kept, which costs only marking it as still
         in use; only a new set is sent to the database.
         """
-        digest = self.digest
+        key, cached = self._cached_digest()
+        digest = (
+            cached
+            if cached is not None
+            else self._remember_digest(key, await asyncio.to_thread(self._hash))
+        )
 
         async def _persist() -> str:
             cls = KeptToolSet
@@ -131,13 +148,15 @@ class ToolSet:
                 kept = marked.rowcount > 0 or await conn.scalar(
                     select(cls.id).where(cls.digest == digest)
                 )
-                if not kept:
+            if not kept:
+                dumped = await asyncio.to_thread(_specs.dump_python, self.tools, mode="json")
+                async with postgres.transaction() as conn:
                     await conn.execute(
                         insert(cls)
                         .values(
                             id=uuid7(),
                             digest=digest,
-                            tools=_specs.dump_python(self.tools, mode="json"),
+                            tools=dumped,
                             excluded=self.excluded,
                         )
                         .on_conflict_do_nothing(index_elements=[cls.digest])
@@ -145,6 +164,12 @@ class ToolSet:
             return digest
 
         return await ttl_cache.cached(f"tool-set-kept:{digest}", _LOCAL_KEPT_TTL_SECONDS, _persist)
+
+    @classmethod
+    def _from_stored(cls, tools: list[JsonValue], excluded: list[str]) -> Self:
+        kept = cls(_specs.validate_python(tools), excluded)
+        _ = kept._index
+        return kept
 
     @classmethod
     async def kept(cls, digest: str) -> Self:
@@ -163,7 +188,7 @@ class ToolSet:
             ).one_or_none()
         if row is None:
             raise ToolSetNotKeptError(digest)
-        kept = cls(_specs.validate_python(row.tools), row.excluded)
+        kept = await asyncio.to_thread(cls._from_stored, row.tools, row.excluded)
         _read[digest] = kept
         while len(_read) > _READ_LIMIT:
             _read.popitem(last=False)

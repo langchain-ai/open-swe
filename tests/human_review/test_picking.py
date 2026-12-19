@@ -82,7 +82,7 @@ async def test_strict_codeowners_fetch_distinguishes_missing_from_unreadable(
         status, text="", request=httpx2.Request("GET", "https://api.github.com")
     )
     monkeypatch.setattr(github_http, "github_request", AsyncMock(return_value=response))
-    repo = github_http.GitHubClient(MagicMock()).repo("lc", "repo")
+    repo = github_http.GitHubClient(MagicMock(headers={})).repo("lc", "repo")
     if status in {403, 429, 500}:
         with pytest.raises(repo_files.RepoFileUnreadableError):
             await CodeOwners.fetch(repo, "main", strict=True)

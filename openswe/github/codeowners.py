@@ -1,14 +1,17 @@
 """A repository's CODEOWNERS file: who owns each path, by GitHub's last-match-wins rule."""
 
+import asyncio
 import re
+from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Self
+from typing import Final, Self
 
 from openswe.github.http import RepoClient
 from openswe.github.org_membership import team_members
 
 CODEOWNERS_PATHS = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
 CODEOWNERS_MAX_CHARS = 3_000_000
+_PARSED_LIMIT: Final = 32
 
 
 def _segment(segment: str) -> str:
@@ -97,5 +100,17 @@ class CodeOwners:
         for path in CODEOWNERS_PATHS:
             content = await repo.read_file(path, ref, max_chars=CODEOWNERS_MAX_CHARS, strict=strict)
             if content is not None:
-                return cls.parse(content)
+                key = (repo.github.credential, repo.full_name.lower(), content)
+                cached = _parsed_cache.get(key)
+                if cached is not None and isinstance(cached, cls):
+                    _parsed_cache.move_to_end(key)
+                    return cached
+                parsed = await asyncio.to_thread(cls.parse, content)
+                _parsed_cache[key] = parsed
+                while len(_parsed_cache) > _PARSED_LIMIT:
+                    _parsed_cache.popitem(last=False)
+                return parsed
         return None
+
+
+_parsed_cache: OrderedDict[tuple[str, str, str], CodeOwners] = OrderedDict()

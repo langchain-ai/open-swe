@@ -1156,18 +1156,38 @@ async def test_native_queue_accepts_merge_and_squash_methods(method: str, accept
 
 
 async def test_merge_file_matches_git_and_refuses_conflicts(monkeypatch) -> None:
+    import subprocess
+
     base = b"a\nb\nc\nd\ne\nf\n"
     ours, theirs = b"A\nb\nc\nd\ne\nf\n", b"a\nb\nc\nd\ne\nF\n"
 
     assert await merge_file(base, ours, theirs) == b"A\nb\nc\nd\ne\nF\n"
-    spawn, crashes = asyncio.create_subprocess_exec, iter([True])
+    run, crashes = subprocess.run, iter([True])
 
-    async def crash_once(*args: str, **kwargs: object) -> asyncio.subprocess.Process:
-        if next(crashes, False):
-            return await spawn("sh", "-c", "kill -SEGV $$", **kwargs)
-        return await spawn(*args, **kwargs)
+    def crash_once(
+        args: list[str],
+        *,
+        stdin: int | None = None,
+        stdout: int | None = None,
+        stderr: int | None = None,
+        env: dict[str, str] | None = None,
+        cwd: str | None = None,
+        timeout: float | None = None,
+        check: bool = False,
+    ) -> subprocess.CompletedProcess[bytes]:
+        cmd = ["sh", "-c", "kill -SEGV $$"] if next(crashes, False) else args
+        return run(
+            cmd,
+            stdin=stdin,
+            stdout=stdout,
+            stderr=stderr,
+            env=env,
+            cwd=cwd,
+            timeout=timeout,
+            check=check,
+        )
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", crash_once)
+    monkeypatch.setattr(subprocess, "run", crash_once)
     assert await merge_file(base, ours, theirs) == b"A\nb\nc\nd\ne\nF\n"
     monkeypatch.undo()
     assert await merge_file(base, ours, b"X\nb\nc\nd\ne\nf\n") is None
