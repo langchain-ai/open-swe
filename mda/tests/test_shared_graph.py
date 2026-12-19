@@ -2208,8 +2208,20 @@ async def test_code_tools_list_each_runs_schema_in_a_message_not_the_system_prom
     ]
 
 
+@pytest.mark.parametrize(
+    "search_from_code",
+    [
+        # The code arm calls `search_tools` from code alone.
+        {"code_only": ["get_thread", "manage_feature_flags", "search_tools"]},
+        # The default mix offers it to the model and to code alike.
+        {"code_only": ["get_thread", "manage_feature_flags"], "also_from_code": ["search_tools"]},
+    ],
+)
 async def test_rare_code_tools_are_listed_by_purpose_and_search_gives_their_schema(
-    monkeypatch: pytest.MonkeyPatch, backend_calls: BackendCalls, kept_tools: KeptTools
+    monkeypatch: pytest.MonkeyPatch,
+    backend_calls: BackendCalls,
+    kept_tools: KeptTools,
+    search_from_code: dict[str, list[str]],
 ) -> None:
     """A rare tool is listed by what it does alone; searching its code name returns its schema."""
     monkeypatch.setattr(search_tools, "_read", OrderedDict())
@@ -2262,7 +2274,7 @@ async def test_rare_code_tools_are_listed_by_purpose_and_search_gives_their_sche
     catalog = _catalog("lookup", "grant").model_copy(
         update={
             "operations": [rare, common],
-            "code_only": ["get_thread", "manage_feature_flags", "search_tools"],
+            **search_from_code,
             "search_tools": True,
             "tool_set": "brief-listing",
         }

@@ -260,7 +260,7 @@ class RunTools:
                 *in_code,
                 *(
                     t
-                    for t in tools
+                    for t in self.by_name.values()
                     if t.name in catalog.also_from_code
                     and t.name not in self.disabled
                     and t not in in_code
