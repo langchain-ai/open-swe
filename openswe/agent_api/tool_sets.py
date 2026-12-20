@@ -15,6 +15,7 @@ from collections import OrderedDict
 from collections.abc import Iterable, Sequence
 from datetime import datetime, timedelta
 from functools import cached_property
+from time import perf_counter
 from typing import Final, Self, cast
 from uuid import UUID, uuid7
 
@@ -25,6 +26,7 @@ from sqlalchemy import ForeignKey, delete, func, select, update
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.orm import Mapped, mapped_column
 
+from openswe.agent_api.tool_set_build import ToolSetBuild
 from openswe.database import postgres
 from openswe.database.orm import NOW, Base
 from openswe.users.models import User
@@ -93,8 +95,16 @@ class ToolSet:
     def _canonical(self) -> bytes:
         return _Digested(tools=self.tools, excluded=self.excluded).model_dump_json().encode()
 
-    def _hash(self) -> str:
-        return hashlib.sha256(self._canonical()).hexdigest()
+    def _hash(self, build: ToolSetBuild | None = None) -> str:
+        start = perf_counter()
+        canonical = self._canonical()
+        serialized = perf_counter()
+        digest = hashlib.sha256(canonical).hexdigest()
+        if build is not None:
+            build.took("serialize", serialized - start)
+            build.took("hash", perf_counter() - serialized)
+            build.counted("serialized_bytes", len(canonical))
+        return digest
 
     @cached_property
     def _index(self) -> ToolIndex:
@@ -124,46 +134,58 @@ class ToolSet:
             return cached
         return self._remember_digest(key, self._hash())
 
-    async def keep(self) -> str:
+    async def keep(self, build: ToolSetBuild | None = None) -> str:
         """Keep this set, and return the digest a run's token names it by.
 
         Most runs start with a set already kept, which costs only marking it as still
-        in use; only a new set is sent to the database.
+        in use; only a new set is sent to the database. ``build`` takes what each step cost.
         """
-        key, cached = self._cached_digest()
-        digest = (
-            cached
-            if cached is not None
-            else self._remember_digest(key, await asyncio.to_thread(self._hash))
-        )
+        build = build if build is not None else ToolSetBuild()
+        with build.blocking(), build.step("digest_lookup"):
+            key, cached = self._cached_digest()
+        build.counted("digest_cached", int(cached is not None))
+        if cached is not None:
+            digest = cached
+        else:
+            # Longer than serializing and hashing took: the rest is the wait for a thread.
+            with build.step("hash_thread"):
+                digest = self._remember_digest(key, await asyncio.to_thread(self._hash, build))
 
         async def _persist() -> str:
             cls = KeptToolSet
-            async with postgres.transaction() as conn:
-                marked = await conn.execute(
-                    update(cls)
-                    .where(cls.digest == digest, cls.updated_at < func.now() - _MARKED_WITHIN)
-                    .values(updated_at=NOW)
-                )
-                kept = marked.rowcount > 0 or await conn.scalar(
-                    select(cls.id).where(cls.digest == digest)
-                )
-            if not kept:
-                dumped = await asyncio.to_thread(_specs.dump_python, self.tools, mode="json")
+            with build.step("mark"):
                 async with postgres.transaction() as conn:
-                    await conn.execute(
-                        insert(cls)
-                        .values(
-                            id=uuid7(),
-                            digest=digest,
-                            tools=dumped,
-                            excluded=self.excluded,
-                        )
-                        .on_conflict_do_nothing(index_elements=[cls.digest])
+                    marked = await conn.execute(
+                        update(cls)
+                        .where(cls.digest == digest, cls.updated_at < func.now() - _MARKED_WITHIN)
+                        .values(updated_at=NOW)
                     )
+                    kept = marked.rowcount > 0 or await conn.scalar(
+                        select(cls.id).where(cls.digest == digest)
+                    )
+            build.kept = "marked" if marked.rowcount > 0 else "found"
+            if not kept:
+                build.kept = "inserted"
+                with build.step("dump_thread"):
+                    dumped = await asyncio.to_thread(_specs.dump_python, self.tools, mode="json")
+                with build.step("insert"):
+                    async with postgres.transaction() as conn:
+                        await conn.execute(
+                            insert(cls)
+                            .values(
+                                id=uuid7(),
+                                digest=digest,
+                                tools=dumped,
+                                excluded=self.excluded,
+                            )
+                            .on_conflict_do_nothing(index_elements=[cls.digest])
+                        )
             return digest
 
-        return await ttl_cache.cached(f"tool-set-kept:{digest}", _LOCAL_KEPT_TTL_SECONDS, _persist)
+        with build.step("keep"):
+            return await ttl_cache.cached(
+                f"tool-set-kept:{digest}", _LOCAL_KEPT_TTL_SECONDS, _persist
+            )
 
     @classmethod
     def _from_stored(cls, tools: list[JsonValue], excluded: list[str]) -> Self:

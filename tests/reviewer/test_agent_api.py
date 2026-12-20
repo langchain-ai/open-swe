@@ -1674,6 +1674,91 @@ async def test_mda_catalog_leaves_integrations_and_code_mode_to_mda(
 
 
 @pytest.mark.usefixtures("registry_db")
+async def test_a_starting_run_tags_what_keeping_its_tool_set_cost(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The span that times the tool set says where the time went, in numbers alone, and
+    the set kept is the one an unmeasured build describes."""
+    import sys
+    from types import ModuleType, SimpleNamespace
+
+    from openswe.agent_api.run_catalog import RunCatalog
+    from openswe.agent_api.tool_sets import ToolSet
+    from openswe.tools import fetch_url, http_request
+    from openswe.utils import ttl_cache
+
+    class Span:
+        def __init__(self) -> None:
+            self.tags: dict[str, object] = {}
+            self.open = True
+
+        def set_tag(self, key: str, value: object) -> None:
+            assert self.open
+            self.tags[key] = value
+
+        def __enter__(self) -> Span:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            self.open = False
+
+    spans: list[Span] = []
+
+    def trace(name: str, service: str, resource: str) -> Span:
+        spans.append(Span())
+        return spans[-1]
+
+    module = ModuleType("ddtrace.trace")
+    module.tracer = SimpleNamespace(trace=trace)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "ddtrace", ModuleType("ddtrace"))
+    monkeypatch.setitem(sys.modules, "ddtrace.trace", module)
+    surface = ToolSurface(base_tools=[http_request, fetch_url])
+    await surface.prepare()
+    unmeasured = ToolSet(
+        RunCatalog.specs_for(surface.tools, surface.catalog(), {}, from_code=True),
+        RunCatalog(RunKind(), RUN, surface, {})._excluded(),
+    )
+
+    kept: list[object] = []
+    for forget in (False, False, True):
+        if forget:
+            ttl_cache.clear()
+        catalog = RunCatalog(RunKind(), RUN, surface, {})
+        assert await catalog._keep_tool_set() == unmeasured.digest
+        assert catalog.tool_set().tools == unmeasured.tools
+        kept.append(spans[-1].tags["tool_set.kept"])
+
+    assert (await ToolSet.kept(unmeasured.digest)).tools == unmeasured.tools
+    # Sent to the database once, then known to this process, then found kept by another.
+    assert kept == ["inserted", "known", "found"]
+    first = spans[0].tags
+    assert first["tool_set.tools"] == len(unmeasured.tools)
+    hits, misses = first["tool_set.spec_cache_hits"], first["tool_set.spec_cache_misses"]
+    assert isinstance(hits, int) and isinstance(misses, int)
+    assert hits + misses == len(unmeasured.tools)
+    assert first["tool_set.serialized_bytes"] == len(unmeasured._canonical())
+    assert {
+        "tool_set.blocking_ms",
+        "tool_set.blocking_cpu_ms",
+        "tool_set.gc_gen2",
+        "tool_set.describe_ms",
+        "tool_set.specs_ms",
+        "tool_set.hash_thread_ms",
+        "tool_set.mark_ms",
+        "tool_set.dump_thread_ms",
+        "tool_set.insert_ms",
+        "tool_set.keep_ms",
+    } <= first.keys()
+    # Counts, sizes and durations only: nothing of a tool or a person.
+    assert all(
+        type(value) in (int, float)
+        for tags in spans
+        for key, value in tags.tags.items()
+        if key != "tool_set.kept"
+    )
+
+
+@pytest.mark.usefixtures("registry_db")
 async def test_a_kept_tool_set_is_read_from_postgres_once_per_digest() -> None:
     from runtime_api.catalog import ToolSpec
 

@@ -9,7 +9,7 @@ and replayed once a parent span exists.
 import logging
 import time
 from collections.abc import AsyncIterator, Iterator
-from contextlib import AbstractContextManager, asynccontextmanager, contextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -45,8 +45,11 @@ _CURRENT: ContextVar[tuple[str, str] | None] = ContextVar("startup_phase", defau
 @contextmanager
 def apm_span(name: str, tags: dict[str, Any]) -> Iterator[None]:
     """Open a Datadog APM span (a no-op without ddtrace), timing it into any
-    ``RequestTimings`` being logged, since traces are sampled and logs are not."""
-    span: AbstractContextManager[object] = nullcontext()
+    ``RequestTimings`` being logged, since traces are sampled and logs are not.
+
+    ``tags`` is read again as the block ends, so the block can add what it learns.
+    """
+    traced = None
     try:
         from ddtrace.trace import tracer  # pyright: ignore[reportMissingImports]
     except ImportError:
@@ -59,11 +62,17 @@ def apm_span(name: str, tags: dict[str, Any]) -> Iterator[None]:
         for key, value in tags.items():
             if value is not None:
                 traced.set_tag(key, value)
-        span = traced
+    opened = len(tags)
     start = time.perf_counter()
     try:
-        with span:
-            yield
+        with traced if traced is not None else nullcontext():
+            try:
+                yield
+            finally:
+                if traced is not None and len(tags) > opened:
+                    for key, value in list(tags.items())[opened:]:
+                        if value is not None:
+                            traced.set_tag(key, value)
     finally:
         RequestTimings.record(name, (time.perf_counter() - start) * 1000)
 

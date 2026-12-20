@@ -13,6 +13,7 @@ from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
+from time import perf_counter
 from typing import Final
 from uuid import UUID
 
@@ -41,6 +42,7 @@ from openswe.agent_api.run_kinds import RunKind
 from openswe.agent_api.run_sandbox import RunSandbox
 from openswe.agent_api.runs import run_config
 from openswe.agent_api.tokens import AGENT_TURN_KEY, AgentTurnSettings, RemoteRun, RunSettings
+from openswe.agent_api.tool_set_build import ToolSetBuild
 from openswe.agent_api.tool_sets import ToolSet
 from openswe.dashboard.profiles import get_profile
 from openswe.dashboard.settings import Settings
@@ -149,6 +151,7 @@ class RunCatalog:
         self._sandbox_task = sandbox_task
         self._skills_task = skills_task
         self.feature_flags: dict[str, JsonValue] = {}
+        self.tool_set_build = ToolSetBuild()
 
     @staticmethod
     async def _resolve_skills(kind: RunKind, config: RunnableConfig) -> RunSkills | None:
@@ -254,8 +257,16 @@ class RunCatalog:
         return RunStart(catalog=catalog.model_copy(update={"tool_set": tools}), settings=settings)
 
     async def _keep_tool_set(self) -> str:
-        with apm_span("start_run.catalog.tool_set", {}):
-            return await self.tool_set().keep()
+        build = self.tool_set_build
+        tags: dict[str, float | int | str] = {}
+        with apm_span("start_run.catalog.tool_set", tags):
+            try:
+                # Nothing awaits from here to the digest lookup that ``keep`` starts with.
+                with build.blocking():
+                    tool_set = self.tool_set()
+                return await tool_set.keep(build)
+            finally:
+                tags.update(build.tags())
 
     def _backend_tools(self) -> dict[str, BaseTool]:
         return {name: tool for name, tool in self.surface.tools.items() if name not in _MDA_TOOLS}
@@ -286,13 +297,18 @@ class RunCatalog:
             **{name: surface.always_offered[name] for name in surface.disabled()},
             **self._backend_tools(),
         }
-        return self.specs_for(
-            tools,
-            surface.catalog(),
-            self.config,
-            from_code=surface.tool_mode != "traditional",
-            clients=self._client_tools,
-        )
+        build = self.tool_set_build
+        with build.step("describe"):
+            descriptions = surface.catalog()
+        with build.step("specs"):
+            return self.specs_for(
+                tools,
+                descriptions,
+                self.config,
+                from_code=surface.tool_mode != "traditional",
+                clients=self._client_tools,
+                build=build,
+            )
 
     @staticmethod
     def specs_for(
@@ -302,8 +318,11 @@ class RunCatalog:
         *,
         from_code: bool,
         clients: frozenset[str] = frozenset(),
+        build: ToolSetBuild | None = None,
     ) -> list[ToolSpec]:
         specs: list[ToolSpec] = []
+        mcp = hits = 0
+        injecting = building = 0.0
         for described in descriptions:
             tool = tools.get(described.name)
             if tool is None:
@@ -312,6 +331,8 @@ class RunCatalog:
             conn_key = tuple(connections)
             target = MCPTools.target(tool)
             is_client = described.name in clients
+            if target is not None:
+                mcp += 1
             cache_key = (
                 id(tool),
                 described.name,
@@ -325,8 +346,11 @@ class RunCatalog:
             if cached is not None and cached.parameters == described.parameters:
                 _SPEC_CACHE.move_to_end(cache_key)
                 specs.append(cached)
+                hits += 1
                 continue
+            started = perf_counter()
             injections = Injections.of(tool)
+            injected = perf_counter()
             spec = ToolSpec(
                 name=described.name,
                 description=described.description,
@@ -341,10 +365,19 @@ class RunCatalog:
                 runtime_runs=not is_client and runtime_runs(described.name),
                 runs_last=runs_last(described.name),
             )
+            injecting += injected - started
+            building += perf_counter() - injected
             _SPEC_CACHE[cache_key] = spec
             while len(_SPEC_CACHE) > _SPEC_CACHE_LIMIT:
                 _SPEC_CACHE.popitem(last=False)
             specs.append(spec)
+        if build is not None:
+            build.counted("tools", len(specs))
+            build.counted("mcp_tools", mcp)
+            build.counted("spec_cache_hits", hits)
+            build.counted("spec_cache_misses", len(specs) - hits)
+            build.took("specs_injections", injecting)
+            build.took("specs_construct", building)
         return specs
 
     def tool_set(self) -> ToolSet:
