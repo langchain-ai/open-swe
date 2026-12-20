@@ -49,7 +49,7 @@ dependencies = [
     "langchain-typesafe==0.1.0",
     "langchain-quickjs==0.4.3",
     "open-swe-runtime-api",
-    "publicsuffixlist==1.1.2.20261209",
+    "publicsuffixlist==1.1.2.20261216",
     "agent-client-protocol[http]==1.1.0",
 ]
 
