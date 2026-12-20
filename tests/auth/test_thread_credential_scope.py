@@ -622,7 +622,7 @@ async def test_unlinked_person_in_a_public_thread_still_loads_the_bot_kit(
     monkeypatch.setattr(server, "_run_mcp_tools", load)
 
     assert await server.integration_tools(unlinked()) == {"bot-tool": bot_tool}
-    load.assert_awaited_once_with("thread-1", None, connectable=False)
+    load.assert_awaited_once_with("thread-1", None, connectable=False, lookup="miss")
 
 
 @pytest.mark.asyncio

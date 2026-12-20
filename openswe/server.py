@@ -12,7 +12,7 @@ import time
 import warnings
 from collections.abc import Awaitable, Mapping, Sequence
 from functools import cache, cached_property
-from typing import Any, Final
+from typing import Any, Final, Literal
 from uuid import UUID
 
 from runtime_api.provenance import Provenance
@@ -905,49 +905,91 @@ def agent_tools_by_name() -> Mapping[str, BaseTool]:
     return {tool.name: tool for tool in built}
 
 
-# How long a process keeps the MCP tools it loaded for a person, or for the bot, and
-# for how many at once.
+# How long a process serves the MCP tools it listed for a person, or for the bot, as they
+# are; how long it still serves them while it lists them again in the background; and for
+# how many at once.
 _INTEGRATIONS_TTL_SECONDS: Final = 300.0
+_INTEGRATIONS_MAX_AGE_SECONDS: Final = 3600.0
 _INTEGRATIONS_LIMIT: Final = 128
+# When each was listed, on the monotonic clock.
 _integrations: dict[str | None, tuple[float, dict[str, BaseTool]]] = {}
 type _ListingKey = tuple[asyncio.AbstractEventLoop, str | None]
 _integration_loads: dict[_ListingKey, asyncio.Task[dict[str, BaseTool]]] = {}
+# What a tool call found kept: a current listing; one served while it is listed again;
+# one past its TTL that the caller would not take; one too old to serve; none; or one the
+# caller asked to replace.
+type IntegrationLookup = Literal["hit", "stale", "outdated", "expired", "miss", "fresh"]
 
 
 def _keep_integrations(key: str | None, tools: dict[str, BaseTool]) -> None:
-    """Keep ``tools`` for a while, dropping what expired and then the oldest past the limit."""
+    """Keep ``tools`` for a while, dropping what is too old to serve and then the oldest
+    past the limit."""
     now = time.monotonic()
-    for stale in [k for k, (expires, _tools) in _integrations.items() if expires <= now]:
-        del _integrations[stale]
+    for old in [
+        k
+        for k, (listed, _tools) in _integrations.items()
+        if now - listed >= _INTEGRATIONS_MAX_AGE_SECONDS
+    ]:
+        del _integrations[old]
     _integrations.pop(key, None)
     while len(_integrations) >= _INTEGRATIONS_LIMIT:
         del _integrations[next(iter(_integrations))]
-    _integrations[key] = (now + _INTEGRATIONS_TTL_SECONDS, tools)
+    _integrations[key] = (now, tools)
 
 
 async def integration_tools(
-    config: RunnableConfig, *, fresh: bool = False
+    config: RunnableConfig, *, fresh: bool = False, current: bool = False
 ) -> Mapping[str, BaseTool]:
     """The MCP tools the run may call, by name, loaded as its plan loads them; ``fresh``
-    lists them again rather than reuse what this replica kept."""
+    lists them again rather than reuse what this replica kept.
+
+    A listing past its TTL is still served, and listed again in the background: each tool
+    checks its connection as it runs, so an old listing can never reach one that was
+    disabled, moved or narrowed since. Its tools' schemas may be older than the ones the
+    run was shown, though, so a call one of them turns away asks again with ``current``,
+    which waits for that listing rather than take the one past its TTL."""
     try:
         login = await private_credential_login(config)
     except Exception:
         logger.exception("Cannot resolve thread credential scope; omitting MCP tools")
         return {}
     previous = _integrations.get(login)
-    if not fresh and previous is not None and previous[0] > time.monotonic():
+    lookup: IntegrationLookup = "fresh" if fresh else "miss"
+    age: float | None = None
+    if previous is not None:
+        age = time.monotonic() - previous[0]
+        if not fresh:
+            lookup = (
+                "hit"
+                if age < _INTEGRATIONS_TTL_SECONDS
+                else "expired"
+                if age >= _INTEGRATIONS_MAX_AGE_SECONDS
+                else "outdated"
+                if current
+                else "stale"
+            )
+    cfg = RunConfig.from_config(config)
+    logger.info(
+        "MCP tool listing looked up",
+        extra={
+            "thread_id": cfg.thread_id,
+            "mcp_listing_lookup": lookup,
+            "mcp_listing_age_seconds": None if age is None else round(age),
+        },
+    )
+    if previous is not None and lookup == "hit":
         return previous[1].copy()
 
     # Parallel calls can land together on a replica that didn't start the run.
     key = (asyncio.get_running_loop(), login)
     listing = _integration_loads.get(key)
     if listing is None:
-        cfg = RunConfig.from_config(config)
         listing = _integration_loads[key] = asyncio.create_task(
-            AgentMcpCatalog.for_call(cfg.thread_id or "", login)
+            AgentMcpCatalog.for_call(cfg.thread_id or "", login, lookup)
         )
         listing.add_done_callback(lambda done: AgentMcpCatalog.finish(key, done))
+    if previous is not None and lookup == "stale":
+        return previous[1].copy()
     return (await asyncio.shield(listing)).copy()
 
 
@@ -972,9 +1014,11 @@ async def _run_mcp_tools(
     *,
     listing_wait: float | None = None,
     connectable: bool = True,
+    lookup: IntegrationLookup | None = None,
 ) -> MCPTools:
-    """The MCP tools the run may use."""
-    async with aphase(thread_id, "factory.mcp_tools"):
+    """The MCP tools the run may use; ``lookup`` is what the tool call that lists them
+    found kept, which tells a listing a call waited for from a ``stale`` one it did not."""
+    async with aphase(thread_id, "factory.mcp_tools", lookup=lookup):
         return await _mcp_tools_for(
             credential_login, listing_wait=listing_wait, connectable=connectable
         )
@@ -984,10 +1028,12 @@ class AgentMcpCatalog:
     """Discovery in progress for an agent run, with the run's tool filters."""
 
     @staticmethod
-    async def for_call(thread_id: str, login: str | None) -> dict[str, BaseTool]:
+    async def for_call(
+        thread_id: str, login: str | None, lookup: IntegrationLookup
+    ) -> dict[str, BaseTool]:
         previous = _integrations.get(login)
         # Only the startup prompt needs the list of services the owner could connect.
-        tools = await _run_mcp_tools(thread_id, login, connectable=False)
+        tools = await _run_mcp_tools(thread_id, login, connectable=False, lookup=lookup)
         by_name = {tool.name: tool for tool in tools}
         if tools.reusable and _integrations.get(login) is previous:
             _keep_integrations(login, by_name)

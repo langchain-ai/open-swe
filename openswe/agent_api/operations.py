@@ -201,7 +201,7 @@ class Operation:
         self.tool = tool
         self.request = request
 
-    def _rejection(self, tool: BaseTool) -> str | None:
+    def rejection(self, tool: BaseTool) -> str | None:
         """Why the call's arguments don't fit ``tool``'s schema, naming what it accepts instead."""
         schema = tool_parameters(tool)
         additional = schema.get("additionalProperties")
@@ -268,7 +268,7 @@ class Operation:
             return OperationResult(
                 content=f"{request.name} is not one of this run's operations", status="error"
             )
-        if rejection := self._rejection(tool):
+        if rejection := self.rejection(tool):
             return OperationResult(content=rejection, status="error")
         if client is not None and (
             pending := await client.pending_result(

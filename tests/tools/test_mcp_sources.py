@@ -1,4 +1,5 @@
 import asyncio
+import time
 from datetime import timedelta
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -392,3 +393,98 @@ async def test_an_older_run_never_calls_a_replacement_server(remote, monkeypatch
     assert result.status == "success"
     sent.assert_awaited_once()
     assert sent.await_args.args[0].url == records["docs"].url
+
+
+async def test_a_parameter_added_since_this_replica_listed_the_tool_is_accepted(monkeypatch):
+    monkeypatch.setattr(server, "_integrations", {})
+    monkeypatch.setattr(server, "private_credential_login", AsyncMock(return_value="alice"))
+    monkeypatch.setattr(AgentKind, "credentials", AsyncMock())
+    monkeypatch.setattr(runtime, "_CATALOG_TTL", timedelta(0))
+    monkeypatch.setenv("REMOTE_RUNTIME_TOKEN_SECRET", "test-signing-secret")
+    kit = source(("managed_tools", str(uuid4())), {"docs": record("docs")})
+    monkeypatch.setattr(server.PersonalTools, "source", lambda self: kit)
+    parameters = ["query"]
+
+    async def discover(record):
+        return [
+            Tool(
+                name="search",
+                input_schema={
+                    "type": "object",
+                    "properties": {name: {"type": "string"} for name in parameters},
+                    "additionalProperties": False,
+                },
+            )
+        ]
+
+    monkeypatch.setattr(runtime, "_discover_tools", discover)
+    sent = AsyncMock(return_value=CallToolResult(content=[]))
+    fake_mcp_server(monkeypatch, call=sent)
+    config = {"configurable": {"thread_id": "thread"}}
+
+    # This replica lists the tool; then its server adds ``project``, and another replica
+    # shows a new run the tool with it.
+    listed_before = dict(await server.integration_tools(config))
+    parameters.append("project")
+
+    async def another_replica_lists():
+        return await server.AgentMcpCatalog.discover(
+            "thread",
+            {},
+            RunConfig.parse({}),
+            server._credential_scope({}),
+            listing_wait=1,
+            connectable=False,
+        )
+
+    # The shared listing is served as it was once more while it is replaced.
+    await another_replica_lists()
+    async with asyncio.timeout(5):
+        while "project" not in (shown := await another_replica_lists())[0].args:
+            await asyncio.sleep(0.01)
+    monkeypatch.setattr(runtime, "_CATALOG_TTL", timedelta(minutes=5))
+    run = RemoteRun(
+        thread_id="thread",
+        assistant_id="agent",
+        configurable={},
+        settings=RunSettings(
+            tools="kept",
+            mcp_targets=True,
+            agent=AgentTurnSettings(credential_login="alice", title_model_id="model"),
+        ),
+    )
+    caller = TokenRun(AgentKind(), run, "run")
+    monkeypatch.setattr(ToolSet, "kept", AsyncMock(return_value=caller._late_set(shown)))
+    spec = (await caller.resolve_tool(ToolLookup(name="mcp_docs_search"))).tool
+    assert spec and spec.grant
+    assert spec.parameters["properties"] == {
+        "query": {"type": "string"},
+        "project": {"type": "string"},
+    }
+    past_ttl = time.monotonic() - server._INTEGRATIONS_TTL_SECONDS - 1
+    server._integrations["alice"] = (past_ttl, listed_before)
+    listings = AsyncMock(side_effect=server._run_mcp_tools)
+    monkeypatch.setattr(server, "_run_mcp_tools", listings)
+
+    # The call waits for the listing the old one started rather than refuse ``project``.
+    accepted = await caller.operation(
+        RunOperation(
+            name=spec.name,
+            grant=spec.grant,
+            request_id="one",
+            arguments={"query": "robin", "project": "open-swe"},
+        )
+    )
+    assert accepted.status == "success"
+    assert sent.await_args.args[2] == {"query": "robin", "project": "open-swe"}
+    assert listings.await_count == 1
+
+    # An argument the tool still does not take is refused, without another listing.
+    refused = await caller.operation(
+        RunOperation(
+            name=spec.name, grant=spec.grant, request_id="two", arguments={"team": "robin"}
+        )
+    )
+    assert refused.status == "error" and "Unexpected arguments" in refused.content
+    assert listings.await_count == 1
+    sent.assert_awaited_once()

@@ -708,7 +708,7 @@ async def test_a_server_added_after_the_last_listing_still_runs_its_tools(monkey
     assert listings.await_count == 1
     assert await kind.tool(config, new.name) is new
     assert listings.await_count == 2
-    listings.assert_awaited_with("t", "alice", connectable=False)
+    listings.assert_awaited_with("t", "alice", connectable=False, lookup="fresh")
 
 
 @pytest.mark.parametrize("state", ["pending", "failed", "superseded"])
@@ -752,8 +752,8 @@ async def test_parallel_tool_calls_share_a_cold_listing_only_for_the_same_owner(
         backend, "private_credential_login", AsyncMock(side_effect=["alice", "alice", None])
     )
 
-    async def load(thread, login, *, connectable):
-        assert not connectable
+    async def load(thread, login, *, connectable, lookup):
+        assert not connectable and lookup == "miss"
         await asyncio.sleep(0)
         return runtime.MCPTools([SimpleNamespace(name=login or "bot")])
 
@@ -794,6 +794,57 @@ async def test_a_cancelled_call_leaves_another_call_its_listing(monkeypatch):
     assert list(await second) == ["current"]
     assert listings.await_count == 1
     assert not backend._integration_loads
+
+
+async def test_a_listing_past_its_ttl_is_served_while_it_is_listed_again(monkeypatch):
+    from openswe import server as backend
+
+    monkeypatch.setattr(backend, "_integrations", {})
+    monkeypatch.setattr(backend, "_INTEGRATIONS_TTL_SECONDS", 0.0)
+    monkeypatch.setattr(backend, "private_credential_login", AsyncMock(return_value="alice"))
+    release = asyncio.Event()
+    answers: list[Exception | runtime.MCPTools] = [
+        RuntimeError("unreachable"),
+        runtime.MCPTools([SimpleNamespace(name="new")]),
+    ]
+
+    async def load(*args, **kwargs):
+        await release.wait()
+        if isinstance(answer := answers.pop(0), Exception):
+            raise answer
+        return answer
+
+    async def listed_again():
+        release.set()
+        await asyncio.gather(*backend._integration_loads.values(), return_exceptions=True)
+        await asyncio.sleep(0)
+        assert not backend._integration_loads
+
+    listings = AsyncMock(side_effect=load)
+    monkeypatch.setattr(backend, "_run_mcp_tools", listings)
+    backend._keep_integrations("alice", {"old": SimpleNamespace(name="old")})
+    config = {"configurable": {"thread_id": "t"}}
+
+    # Neither call waits for the one listing they start.
+    first, second = await asyncio.wait_for(
+        asyncio.gather(*(backend.integration_tools(config) for _ in range(2))), 2
+    )
+    assert list(first) == list(second) == ["old"]
+    await listed_again()
+    assert listings.await_count == 1
+
+    # That listing failed, so the old one is served again while another replaces it.
+    assert list(await backend.integration_tools(config)) == ["old"]
+    await listed_again()
+    monkeypatch.setattr(backend, "_INTEGRATIONS_TTL_SECONDS", 300.0)
+    assert list(await backend.integration_tools(config)) == ["new"]
+    assert listings.await_count == 2
+
+    # A listing too old to serve is waited for.
+    monkeypatch.setattr(backend, "_INTEGRATIONS_TTL_SECONDS", 0.0)
+    monkeypatch.setattr(backend, "_INTEGRATIONS_MAX_AGE_SECONDS", 0.0)
+    answers.append(runtime.MCPTools([SimpleNamespace(name="newest")]))
+    assert list(await backend.integration_tools(config)) == ["newest"]
 
 
 async def test_the_bot_calls_its_own_kit_as_its_profile_with_robins_key(monkeypatch, remote):

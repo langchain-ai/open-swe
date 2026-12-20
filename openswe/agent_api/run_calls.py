@@ -46,6 +46,7 @@ from langchain_core.messages import (
     messages_from_dict,
 )
 from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import BaseTool
 from langgraph.runtime import Runtime
 from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 from runtime_api.catalog import JOINED_TASK_CONTEXT
@@ -174,7 +175,7 @@ from openswe.sandboxes.errors import SandboxUnreachableError
 from openswe.sandboxes.lifecycle import take_stale_boot
 from openswe.sandboxes.tool_runtime import ToolSurface
 from openswe.schedules.delivery_outcomes import AutomationRunDelivery
-from openswe.server import AgentMcpCatalog, code_name
+from openswe.server import AgentMcpCatalog, code_name, integration_tools
 from openswe.slack.blocks import block_payload, section
 from openswe.slack.channel_moves import prepare_channel_move, record_channel_move
 from openswe.slack.human_first import SlackHumanFirst
@@ -666,6 +667,22 @@ class TokenRun:
         await self.activity.tool_executed(request, is_error=result.status == "error")
         return Done()
 
+    async def _listed_now(self, tool: BaseTool, request: RunOperation) -> BaseTool | None:
+        """``tool``, or the one of its name as its server lists it now when ``tool`` would
+        turn the call's arguments away.
+
+        This replica may have served ``tool`` from a listing older than the one the run was
+        shown its parameters from, which a parameter the server has added since is not in.
+        """
+        if Operation(tool, request).rejection(tool) is None:
+            return tool
+        try:
+            return (await integration_tools(self.config, current=True)).get(request.name)
+        except Exception:  # noqa: BLE001
+            # The call is turned away as it was going to be.
+            logger.warning("Listing MCP tools again for a refused call failed", exc_info=True)
+            return tool
+
     async def operation(self, request: RunOperation) -> OperationResult:
         """Do the work of one of the run's tools: its arguments in, its result out."""
         if not self.run.granted(request.name, request.grant):
@@ -691,6 +708,8 @@ class TokenRun:
                         status="error",
                     )
         tool = offered or await self.kind.tool(self.config, request.name)
+        if offered is None and tool is not None and MCPTools.target(tool) is not None:
+            tool = await self._listed_now(tool, request)
         # A warm replica may have listed a replacement server under the same name.
         # A cold replica may never have seen the one this run was offered.
         target = self.run.mcp_target(request.grant)
