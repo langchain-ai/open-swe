@@ -737,6 +737,11 @@ ENV.var(
     default="200",
 )
 ENV.var(
+    "PROCESS_STATS_INTERVAL_SECONDS",
+    "Log the process's threads, tasks and memory every this many seconds; 0 disables.",
+    default="60",
+)
+ENV.var(
     "GC_FULL_COLLECTION_EVERY",
     "Middle-generation collections between full garbage collections (Python's own is 10); "
     "0 keeps Python's.",
