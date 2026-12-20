@@ -296,7 +296,13 @@ def test_cloud_terminal_keeps_the_shell_when_the_websocket_closes(monkeypatch) -
     sandbox = _Sandbox(reconnected=_FakeHandle([]), started=shell_handle)
     # Set once the server has cleaned up, so the test client doesn't cancel it midway.
     released = threading.Event()
-    client = SimpleNamespace(aclose=AsyncMock(side_effect=lambda: released.set()))
+    original_aclose = shell_handle.aclose
+
+    async def close_and_signal() -> None:
+        await original_aclose()
+        released.set()
+
+    monkeypatch.setattr(shell_handle, "aclose", close_and_signal)
     monkeypatch.setattr(
         terminal,
         "get_dashboard_terminal_sandbox",
@@ -304,7 +310,7 @@ def test_cloud_terminal_keeps_the_shell_when_the_websocket_closes(monkeypatch) -
     )
     monkeypatch.setattr(
         "openswe.sandboxes.providers.langsmith.connect_async_langsmith_sandbox",
-        AsyncMock(return_value=(client, sandbox)),
+        AsyncMock(return_value=sandbox),
     )
     app = FastAPI()
     app.include_router(terminal.router, prefix="/dashboard/api")
@@ -323,7 +329,6 @@ def test_cloud_terminal_keeps_the_shell_when_the_websocket_closes(monkeypatch) -
     assert shell_handle.closed
     assert not shell_handle.killed
     assert sandbox.runs[-1]["kill_on_disconnect"] is False
-    client.aclose.assert_awaited_once()
 
 
 @pytest.mark.parametrize("array_hook", [False, True])
@@ -462,8 +467,7 @@ def test_command_terminal_starts_only_after_a_command_frame(
 
     handle = Handle()
     sandbox = SimpleNamespace(run=AsyncMock(side_effect=[SimpleNamespace(success=True), handle]))
-    client = SimpleNamespace(aclose=AsyncMock())
-    connect = AsyncMock(return_value=(client, sandbox))
+    connect = AsyncMock(return_value=sandbox)
     monkeypatch.setattr(langsmith, "connect_async_langsmith_sandbox", connect)
     app = FastAPI()
     app.include_router(terminal.router, prefix="/dashboard/api")

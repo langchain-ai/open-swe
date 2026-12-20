@@ -2586,9 +2586,9 @@ class RepoClient:
         from openswe.github.repo_names import normalize_repo_full_name
         from openswe.merge_queue.git import CandidateGit
         from openswe.sandboxes.providers.langsmith import (
+            SANDBOX_CLIENTS,
             configure_sandbox_proxy,
             create_langsmith_sandbox,
-            get_async_sandbox_client,
         )
 
         repository = normalize_repo_full_name(self.full_name)
@@ -2616,8 +2616,8 @@ class RepoClient:
             yield git
         finally:
             try:
-                async with asyncio.timeout(30), get_async_sandbox_client() as client:
-                    await client.stop_sandbox(sandbox.id)
+                async with asyncio.timeout(30):
+                    await SANDBOX_CLIENTS.default_async_client().stop_sandbox(sandbox.id)
             except Exception:
                 logger.warning(
                     "Failed to stop candidate sandbox",

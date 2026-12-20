@@ -4,6 +4,7 @@ import asyncio
 import logging
 import secrets
 import shlex
+import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, Literal, NotRequired, TypedDict
@@ -27,6 +28,8 @@ from langsmith.sandbox import (
     AsyncSandboxClient,
     CommandTimeoutError,
     ResourceNotFoundError,
+    Sandbox,
+    SandboxClient,
     SandboxClientError,
     SandboxConnectionError,
     SandboxOperationError,
@@ -575,8 +578,97 @@ async def create_workspace_service_url(sandbox_id: str, port: int) -> str:
     return WorkspaceServiceURL.model_validate(response.json()).service_url
 
 
+type _ClientKey = tuple[str | None, str, tuple[tuple[str, str], ...]]
+
+
+class _SandboxClientPool:
+    """Shared ``AsyncSandboxClient`` and ``SandboxClient`` instances keyed by credentials.
+
+    Constructing a fresh client per call rebuilds its TLS trust store on the event
+    loop and discards pooled connections. Async clients are scoped to the running
+    event loop; sync clients are thread-safe and shared across threads.
+    """
+
+    def __init__(self) -> None:
+        self._async_clients: weakref.WeakKeyDictionary[
+            asyncio.AbstractEventLoop, dict[_ClientKey, AsyncSandboxClient]
+        ] = weakref.WeakKeyDictionary()
+        self._sync_clients: dict[_ClientKey, SandboxClient] = {}
+
+    @staticmethod
+    def _key(
+        api_key: str | None,
+        api_endpoint: str,
+        headers: Mapping[str, str],
+    ) -> _ClientKey:
+        return (api_key, api_endpoint, tuple(sorted(headers.items())))
+
+    def async_client(
+        self,
+        *,
+        api_key: str | None,
+        api_endpoint: str,
+        headers: Mapping[str, str],
+    ) -> AsyncSandboxClient:
+        loop = asyncio.get_running_loop()
+        clients = self._async_clients.setdefault(loop, {})
+        key = self._key(api_key, api_endpoint, headers)
+        client = clients.get(key)
+        if client is None:
+            client = clients[key] = AsyncSandboxClient(
+                api_key=api_key,
+                api_endpoint=api_endpoint,
+                headers=headers,
+            )
+        return client
+
+    def default_async_client(self) -> AsyncSandboxClient:
+        """Shared ``AsyncSandboxClient`` for the resolved sandbox LangSmith credentials."""
+        api = SandboxAPI.from_env()
+        return self.async_client(
+            api_key=api.api_key,
+            api_endpoint=api.endpoint,
+            headers=api.workspace_headers,
+        )
+
+    def sync_client(
+        self,
+        *,
+        api_key: str | None,
+        api_endpoint: str,
+        headers: Mapping[str, str],
+    ) -> SandboxClient:
+        key = self._key(api_key, api_endpoint, headers)
+        client = self._sync_clients.get(key)
+        if client is None:
+            client = self._sync_clients[key] = SandboxClient(
+                api_key=api_key,
+                api_endpoint=api_endpoint,
+                headers=headers,
+            )
+        return client
+
+    async def close(self) -> None:
+        """Close the running loop's async clients and all sync clients."""
+        loop = asyncio.get_running_loop()
+        for async_client in self._async_clients.pop(loop, {}).values():
+            await async_client.aclose()
+        sync_clients = list(self._sync_clients.values())
+        self._sync_clients.clear()
+        for sync_client in sync_clients:
+            sync_client.close()
+
+
+SANDBOX_CLIENTS = _SandboxClientPool()
+
+
 def get_async_sandbox_client() -> AsyncSandboxClient:
-    """Build an ``AsyncSandboxClient`` from the resolved sandbox LangSmith credentials."""
+    """Build an unshared ``AsyncSandboxClient`` owned by the caller.
+
+    Prefer ``SANDBOX_CLIENTS.default_async_client()`` for normal operations; use this
+    only when the caller must mutate or close the client independently (such as
+    ``capture_snapshot_with_tag``).
+    """
     api = SandboxAPI.from_env()
     return AsyncSandboxClient(
         api_key=api.api_key, api_endpoint=api.endpoint, headers=api.workspace_headers
@@ -619,21 +711,17 @@ async def capture_snapshot_with_tag(
 
 async def sandbox_exists(sandbox_id: str) -> bool:
     """Whether LangSmith still has the sandbox; raises when it cannot tell."""
-    async with get_async_sandbox_client() as client:
-        try:
-            await client.get_sandbox(name=sandbox_id)
-        except ResourceNotFoundError:
-            return False
+    client = SANDBOX_CLIENTS.default_async_client()
+    try:
+        await client.get_sandbox(name=sandbox_id)
+    except ResourceNotFoundError:
+        return False
     return True
 
 
-async def connect_async_langsmith_sandbox(sandbox_id: str) -> tuple[AsyncSandboxClient, Any]:
-    client = get_async_sandbox_client()
-    try:
-        return client, await _booted_sandbox(client, sandbox_id)
-    except Exception:
-        await client.aclose()
-        raise
+async def connect_async_langsmith_sandbox(sandbox_id: str) -> AsyncSandbox:
+    client = SANDBOX_CLIENTS.default_async_client()
+    return await _booted_sandbox(client, sandbox_id)
 
 
 async def create_langsmith_sandbox(
@@ -714,6 +802,29 @@ class TimeoutLangSmithSandbox(LangSmithSandbox):
     _git_identity_pending: str | None = None
     _git_identity: GitIdentity = GitIdentity()
     _git_identity_lock: asyncio.Lock | None = None
+    _shared_async_sandbox: AsyncSandbox | None = None
+
+    def __init__(
+        self,
+        sandbox: Sandbox,
+        *,
+        async_sandbox: AsyncSandbox | None = None,
+    ) -> None:
+        super().__init__(sandbox)
+        self._shared_async_sandbox = async_sandbox
+
+    def _aget_sandbox(self) -> AsyncSandbox:
+        # TODO: Pass `async_sandbox` directly to `LangSmithSandbox.__init__` once
+        # `langchain-ai/deepagents` accepts a borrowed async sandbox/client.
+        if self._shared_async_sandbox is not None:
+            return self._shared_async_sandbox
+        return super()._aget_sandbox()
+
+    async def aclose(self) -> None:
+        # Drop the borrowed reference without closing the process-wide pool; still
+        # close any private client the base class created on fallback.
+        self._shared_async_sandbox = None
+        await super().aclose()
 
     @property
     def sandbox(self) -> Any:
@@ -1104,6 +1215,17 @@ class LangSmithProvider(SandboxProvider):
                 msg = f"{name} must be >= 0, got {value}"
                 raise ValueError(msg)
 
+    def _wrap(self, sandbox: AsyncSandbox) -> TimeoutLangSmithSandbox:
+        sync_client = SANDBOX_CLIENTS.sync_client(
+            api_key=self._api_key,
+            api_endpoint=self._api_endpoint,
+            headers=self._headers,
+        )
+        return TimeoutLangSmithSandbox(
+            sandbox.to_sync(client=sync_client),
+            async_sandbox=sandbox,
+        )
+
     async def get_or_create(
         self,
         *,
@@ -1120,45 +1242,48 @@ class LangSmithProvider(SandboxProvider):
     ) -> SandboxBackendProtocol:
         """Get existing or create new LangSmith sandbox.
 
-        Provisioning runs natively async via ``AsyncSandboxClient``. The
-        resulting ``AsyncSandbox`` is converted to a sync ``Sandbox`` via
-        ``to_sync()`` so it satisfies the deepagents sync ``SandboxBackendProtocol``
-        that ``TimeoutLangSmithSandbox`` and the agent's file/execute tools expect.
+        Provisioning runs natively async via the shared ``AsyncSandboxClient``. The
+        resulting ``AsyncSandbox`` is converted to a sync ``Sandbox`` backed by the
+        shared ``SandboxClient`` so it satisfies the deepagents sync
+        ``SandboxBackendProtocol`` that ``TimeoutLangSmithSandbox`` and the agent's
+        file/execute tools expect.
         """
         if kwargs:
             msg = f"Received unsupported arguments: {list(kwargs.keys())}"
             raise TypeError(msg)
-        async with AsyncSandboxClient(
-            api_key=self._api_key, api_endpoint=self._api_endpoint, headers=self._headers
-        ) as client:
-            if sandbox_id:
-                sandbox = await _reuse_existing_sandbox(client, sandbox_id)
-                return TimeoutLangSmithSandbox(sandbox.to_sync())
+        client = SANDBOX_CLIENTS.async_client(
+            api_key=self._api_key,
+            api_endpoint=self._api_endpoint,
+            headers=self._headers,
+        )
+        if sandbox_id:
+            sandbox = await _reuse_existing_sandbox(client, sandbox_id)
+            return self._wrap(sandbox)
 
-            params = dict(create_params or {})
-            ExecutionConfiguration.check_create_param_keys(params)
-            if "mount_config" in params:
-                params["mount_config"] = SandboxCreate.mount_config_argument(params["mount_config"])
-            # A TTL in ``create_params`` overrides the one given; null keeps it.
-            if (idle := params.pop("idle_ttl_seconds", None)) is not None:
-                idle_ttl_seconds = idle
-            if (after_stop := params.pop("delete_after_stop_seconds", None)) is not None:
-                delete_after_stop_seconds = after_stop
-            try:
-                sandbox = await _create_sandbox_with_retry(
-                    lambda: client.create_sandbox(
-                        snapshot_id=snapshot_id or "",
-                        fs_capacity_bytes=fs_capacity_bytes,
-                        vcpus=vcpus,
-                        mem_bytes=mem_bytes,
-                        idle_ttl_seconds=idle_ttl_seconds,
-                        delete_after_stop_seconds=delete_after_stop_seconds,
-                        timeout=timeout,
-                        **params,
-                    )
+        params = dict(create_params or {})
+        ExecutionConfiguration.check_create_param_keys(params)
+        if "mount_config" in params:
+            params["mount_config"] = SandboxCreate.mount_config_argument(params["mount_config"])
+        # A TTL in ``create_params`` overrides the one given; null keeps it.
+        if (idle := params.pop("idle_ttl_seconds", None)) is not None:
+            idle_ttl_seconds = idle
+        if (after_stop := params.pop("delete_after_stop_seconds", None)) is not None:
+            delete_after_stop_seconds = after_stop
+        try:
+            sandbox = await _create_sandbox_with_retry(
+                lambda: client.create_sandbox(
+                    snapshot_id=snapshot_id or "",
+                    fs_capacity_bytes=fs_capacity_bytes,
+                    vcpus=vcpus,
+                    mem_bytes=mem_bytes,
+                    idle_ttl_seconds=idle_ttl_seconds,
+                    delete_after_stop_seconds=delete_after_stop_seconds,
+                    timeout=timeout,
+                    **params,
                 )
-            except Exception as e:
-                msg = f"Failed to create sandbox from snapshot '{snapshot_id}': {e}"
-                raise RuntimeError(msg) from e
+            )
+        except Exception as e:
+            msg = f"Failed to create sandbox from snapshot '{snapshot_id}': {e}"
+            raise RuntimeError(msg) from e
 
-            return TimeoutLangSmithSandbox(sandbox.to_sync())
+        return self._wrap(sandbox)

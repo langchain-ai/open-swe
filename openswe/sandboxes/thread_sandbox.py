@@ -160,7 +160,7 @@ class ThreadSandbox:
         (``replace_expired``). While a run of the thread still works in the sandbox, the
         deletion waits for it to finish.
         """
-        from openswe.sandboxes.providers.langsmith import get_async_sandbox_client
+        from openswe.sandboxes.providers.langsmith import SANDBOX_CLIENTS
 
         thread = await THREADS.get(self.thread_id)
         if (
@@ -175,12 +175,12 @@ class ThreadSandbox:
             logger.info("Sandbox kept: another thread uses it", extra=self._log)
             return
         self._forget()
-        async with get_async_sandbox_client() as client:
-            try:
-                await client.delete_sandbox(self.sandbox_id)
-            except ResourceNotFoundError:
-                logger.info("Thread sandbox was already deleted", extra=self._log)
-                return
+        client = SANDBOX_CLIENTS.default_async_client()
+        try:
+            await client.delete_sandbox(self.sandbox_id)
+        except ResourceNotFoundError:
+            logger.info("Thread sandbox was already deleted", extra=self._log)
+            return
         logger.info("Deleted thread sandbox", extra=self._log)
 
     def _forget(self) -> None:

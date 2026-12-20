@@ -224,11 +224,10 @@ class SnapshotBuild:
     @staticmethod
     async def release_builder_sandbox(sandbox_id: str) -> None:
         """Stop the builder so the platform reclaims it on its delete-after-stop window."""
-        from openswe.sandboxes.providers.langsmith import get_async_sandbox_client
+        from openswe.sandboxes.providers.langsmith import SANDBOX_CLIENTS
 
         try:
-            async with get_async_sandbox_client() as client:
-                await client.stop_sandbox(sandbox_id)
+            await SANDBOX_CLIENTS.default_async_client().stop_sandbox(sandbox_id)
         except Exception:
             logger.warning(
                 "Failed to stop builder sandbox", extra={"sandbox_id": sandbox_id}, exc_info=True

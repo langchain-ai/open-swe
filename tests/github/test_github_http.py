@@ -723,10 +723,11 @@ async def test_candidate_sandbox_keeps_credentials_in_proxy_and_stops_on_exit(
         side_effect=RuntimeError("Proxy unavailable") if outcome == "proxy_failure" else None
     )
     client = AsyncMock()
-    client.__aenter__.return_value = client
     monkeypatch.setattr(langsmith, "create_langsmith_sandbox", AsyncMock(return_value=sandbox))
     monkeypatch.setattr(langsmith, "configure_sandbox_proxy", configure)
-    monkeypatch.setattr(langsmith, "get_async_sandbox_client", Mock(return_value=client))
+    monkeypatch.setattr(
+        langsmith.SANDBOX_CLIENTS, "default_async_client", Mock(return_value=client)
+    )
 
     async def use_candidate() -> None:
         async with httpx2.AsyncClient(

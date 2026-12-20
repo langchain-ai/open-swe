@@ -11,13 +11,17 @@ from langsmith.sandbox import AsyncSandboxClient, ResourceNotFoundError
 
 from openswe.sandboxes.providers import langsmith as langsmith_provider
 from openswe.sandboxes.providers.langsmith import (
+    SANDBOX_CLIENTS,
     LangSmithCreateOptions,
     LangSmithProvider,
+    TimeoutLangSmithSandbox,
     _create_sandbox_with_retry,
     _reuse_existing_sandbox,
     capture_snapshot_with_tag,
+    connect_async_langsmith_sandbox,
     create_langsmith_sandbox,
     create_workspace_service_url,
+    sandbox_exists,
 )
 from openswe.sandboxes.providers.registry import SandboxGoneError
 
@@ -366,3 +370,139 @@ async def test_sandboxes_are_created_in_the_sandbox_workspace(
             "headers": {"X-Tenant-Id": "hosted-workspace"},
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_provider_reuses_async_and_sync_sandbox_clients_across_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async_clients: list[_AsyncClient] = []
+    sync_clients: list[_SyncClient] = []
+    to_sync_clients: list[object] = []
+
+    class _SyncClient:
+        def __init__(self, **kwargs: object) -> None:
+            self.kwargs = kwargs
+            self.closed = 0
+            sync_clients.append(self)
+
+        def to_async(self) -> object:
+            raise AssertionError("backend must reuse the existing AsyncSandbox")
+
+        def close(self) -> None:
+            self.closed += 1
+
+    class _SyncSandbox:
+        def __init__(self, name: str, client: _SyncClient) -> None:
+            self.name = name
+            self._client = client
+
+    class _AsyncSandbox:
+        def __init__(self, name: str) -> None:
+            self.name = name
+            self.status = "ready"
+            self.writes: list[tuple[str, bytes]] = []
+
+        def to_sync(self, *, client: _SyncClient | None = None) -> _SyncSandbox:
+            to_sync_clients.append(client)
+            assert client is not None
+            return _SyncSandbox(self.name, client)
+
+        async def write(self, path: str, content: bytes) -> None:
+            self.writes.append((path, content))
+
+    class _AsyncClient:
+        def __init__(self, **kwargs: object) -> None:
+            self.kwargs = kwargs
+            self.closed = 0
+            async_clients.append(self)
+
+        async def get_sandbox(self, *, name: str) -> _AsyncSandbox:
+            return _AsyncSandbox(name)
+
+        async def aclose(self) -> None:
+            self.closed += 1
+
+    monkeypatch.setenv("LANGSMITH_SANDBOX_ENDPOINT", "https://dev.api.smith.langchain.com")
+    monkeypatch.delenv("LANGSMITH_SANDBOX_WORKSPACE_ID", raising=False)
+    monkeypatch.setattr(langsmith_provider, "AsyncSandboxClient", _AsyncClient)
+    monkeypatch.setattr(langsmith_provider, "SandboxClient", _SyncClient)
+
+    try:
+        first = await LangSmithProvider(api_key="pool-key-1").get_or_create(sandbox_id="sb-1")
+        second = await LangSmithProvider(api_key="pool-key-1").get_or_create(sandbox_id="sb-2")
+
+        assert len(async_clients) == 1
+        assert len(sync_clients) == 1
+        assert async_clients[0].closed == 0
+        assert sync_clients[0].closed == 0
+        assert to_sync_clients == [sync_clients[0], sync_clients[0]]
+
+        assert isinstance(first, TimeoutLangSmithSandbox)
+        assert isinstance(second, TimeoutLangSmithSandbox)
+        write_result = await first.awrite("/workspace/hello.txt", "hi")
+        assert write_result.error is None
+        assert len(async_clients) == 1
+
+        # Closing an individual backend must leave the shared AsyncSandboxClient open.
+        await first.aclose()
+        assert async_clients[0].closed == 0
+
+        # Distinct credentials get their own pooled clients.
+        await LangSmithProvider(api_key="pool-key-2").get_or_create(sandbox_id="sb-3")
+        assert len(async_clients) == 2
+        assert len(sync_clients) == 2
+
+        await SANDBOX_CLIENTS.close()
+        assert [c.closed for c in async_clients] == [1, 1]
+        assert [c.closed for c in sync_clients] == [1, 1]
+
+        # Closing evicts the pool so subsequent calls construct fresh clients.
+        await LangSmithProvider(api_key="pool-key-1").get_or_create(sandbox_id="sb-4")
+        assert len(async_clients) == 3
+        assert len(sync_clients) == 3
+    finally:
+        await SANDBOX_CLIENTS.close()
+
+
+@pytest.mark.asyncio
+async def test_sandbox_helpers_reuse_shared_client_without_closing_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created: list[_AsyncClient] = []
+
+    class _AsyncSandbox:
+        def __init__(self, name: str) -> None:
+            self.name = name
+            self.status = "ready"
+
+    class _AsyncClient:
+        def __init__(self, **_: object) -> None:
+            self.closed = 0
+            created.append(self)
+
+        async def get_sandbox(self, *, name: str) -> _AsyncSandbox:
+            if name == "missing":
+                raise ResourceNotFoundError("not found")
+            return _AsyncSandbox(name)
+
+        async def aclose(self) -> None:
+            self.closed += 1
+
+    monkeypatch.setenv("LANGSMITH_SANDBOX_ENDPOINT", "https://dev.api.smith.langchain.com")
+    monkeypatch.setenv("LANGSMITH_SANDBOX_API_KEY", "helper-key")
+    monkeypatch.delenv("LANGSMITH_SANDBOX_WORKSPACE_ID", raising=False)
+    monkeypatch.setattr(langsmith_provider, "AsyncSandboxClient", _AsyncClient)
+
+    try:
+        assert await sandbox_exists("sb-1") is True
+        assert await sandbox_exists("missing") is False
+        connected = await connect_async_langsmith_sandbox("sb-1")
+        assert connected.name == "sb-1"
+        assert len(created) == 1
+        assert created[0].closed == 0
+
+        await SANDBOX_CLIENTS.close()
+        assert created[0].closed == 1
+    finally:
+        await SANDBOX_CLIENTS.close()

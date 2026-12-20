@@ -81,6 +81,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     from openswe.jobs.worker import WorkerShutdown
     from openswe.plugins.rooms import ROOMS as PLUGIN_ROOMS
     from openswe.review.styles import delete_analyzer_crons
+    from openswe.sandboxes.providers.langsmith import SANDBOX_CLIENTS
     from openswe.sandboxes.providers.registry import validate_sandbox_startup_config
     from openswe.slack.http import validate_slack_startup_config
     from openswe.threads.local_writes import LOCAL_WRITES
@@ -176,6 +177,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await PLUGIN_ROOMS.stop()
         await LISTENER.stop()
         await stop_worker()
+        await SANDBOX_CLIENTS.close()
         await close_http_pool()
         await database.close()
         # Spans still queued at exit would miss the LangSmith client's own flush.

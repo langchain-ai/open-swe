@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict
 from openswe.config import ENV
 from openswe.dashboard.profiles import get_profile
 from openswe.sandboxes.personal_access import personal_thread
-from openswe.sandboxes.providers.langsmith import get_async_sandbox_client
+from openswe.sandboxes.providers.langsmith import SANDBOX_CLIENTS
 from openswe.sandboxes.providers.langsmith_api import SandboxAPI
 from openswe.source_context import SourceContext
 from openswe.tasks.schemas import ThreadMetadata
@@ -232,32 +232,32 @@ class UserMount:
     async def serve(self, thread_id: str) -> Filer:
         """The owner's filer, booted and exporting their volume."""
         filer = await self.filer()
-        async with get_async_sandbox_client() as client:
-            server = await client.get_sandbox(name=str(filer.id))
-            if server.status == "provisioning":
-                server = await client.wait_for_sandbox(str(filer.id))
-            if str(server.id) != str(filer.id):
-                raise PermissionError("Unexpected filer identity")
-            await self.run(thread_id, server, "filer.sh")
+        client = SANDBOX_CLIENTS.default_async_client()
+        server = await client.get_sandbox(name=str(filer.id))
+        if server.status == "provisioning":
+            server = await client.wait_for_sandbox(str(filer.id))
+        if str(server.id) != str(filer.id):
+            raise PermissionError("Unexpected filer identity")
+        await self.run(thread_id, server, "filer.sh")
         return filer
 
     async def connect(self, thread_id: str, sandbox_id: str, filer: Filer) -> None:
-        async with get_async_sandbox_client() as client:
-            source = await client.get_sandbox(name=sandbox_id)
-            if not source.id:
-                raise PermissionError("Missing sandbox ID")
-            source_id = UUID(str(source.id))
-            if source.status == "provisioning":
-                source = await client.wait_for_sandbox(str(source_id))
-            if str(source.id) != str(source_id):
-                raise PermissionError("Unexpected client identity")
-            await self.api.request(
-                "POST",
-                f"/boxes/{filer.id}/links",
-                json={"source": str(source_id), "port": 2049},
-                timeout=15,
-            )
-            await self.run(thread_id, source, "client.sh", filer.hostname, str(source_id))
+        client = SANDBOX_CLIENTS.default_async_client()
+        source = await client.get_sandbox(name=sandbox_id)
+        if not source.id:
+            raise PermissionError("Missing sandbox ID")
+        source_id = UUID(str(source.id))
+        if source.status == "provisioning":
+            source = await client.wait_for_sandbox(str(source_id))
+        if str(source.id) != str(source_id):
+            raise PermissionError("Unexpected client identity")
+        await self.api.request(
+            "POST",
+            f"/boxes/{filer.id}/links",
+            json={"source": str(source_id), "port": 2049},
+            timeout=15,
+        )
+        await self.run(thread_id, source, "client.sh", filer.hostname, str(source_id))
 
     @staticmethod
     async def run(thread_id: str, box: AsyncSandbox, script: str, *args: str) -> None:

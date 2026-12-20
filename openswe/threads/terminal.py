@@ -432,7 +432,7 @@ async def _cloud_terminal(websocket: WebSocket, thread_id: str, session: dict[st
         return
 
     await websocket.accept(subprotocol=_CLOUD_TERMINAL_SUBPROTOCOL)
-    client = shell = None
+    shell = None
     # Pending command handshakes count toward the same limit as running terminals.
     try:
         await asyncio.wait_for(_CLOUD_TERMINAL_SLOTS.acquire(), timeout=0.01)
@@ -464,7 +464,7 @@ async def _cloud_terminal(websocket: WebSocket, thread_id: str, session: dict[st
         from openswe.sandboxes.providers.langsmith import connect_async_langsmith_sandbox
 
         session_key, offset = (None, None) if command_mode else _TerminalShell.requested(websocket)
-        client, sandbox = await connect_async_langsmith_sandbox(sandbox_id)
+        sandbox = await connect_async_langsmith_sandbox(sandbox_id)
         cwd = posixpath.join("/workspace", repo_name) if repo_name else "/workspace"
         if not (await sandbox.run(f"test -d {shlex.quote(cwd)}")).success:
             cwd = "/workspace"
@@ -564,11 +564,7 @@ async def _cloud_terminal(websocket: WebSocket, thread_id: str, session: dict[st
             if shell is not None:
                 await shell.release()
         finally:
-            try:
-                if client is not None:
-                    await client.aclose()
-            finally:
-                _CLOUD_TERMINAL_SLOTS.release()
+            _CLOUD_TERMINAL_SLOTS.release()
 
 
 @router.websocket("/threads/{thread_id}/terminal")

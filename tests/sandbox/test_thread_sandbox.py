@@ -57,7 +57,8 @@ class _Sandboxes:
 def sandboxes(monkeypatch: pytest.MonkeyPatch) -> _Sandboxes:
     sandboxes = _Sandboxes("own-box", "shared-box", "ext-box", "review-box")
     monkeypatch.setattr(
-        "openswe.sandboxes.providers.langsmith.get_async_sandbox_client", lambda: sandboxes
+        "openswe.sandboxes.providers.langsmith.SANDBOX_CLIENTS.default_async_client",
+        lambda: sandboxes,
     )
     monkeypatch.setattr(THREADS.copies, "start", MagicMock())
     copies = MagicMock(

@@ -10,7 +10,7 @@ from openswe.dashboard.agent_overrides import resolve_github_login
 from openswe.run_config import RunConfig
 from openswe.sandboxes.external import ExternalSandbox
 from openswe.sandboxes.paths import resolve_sandbox_work_dir
-from openswe.sandboxes.providers.langsmith import get_async_sandbox_client
+from openswe.sandboxes.providers.langsmith import SANDBOX_CLIENTS
 from openswe.sandboxes.state import (
     get_sandbox_backend,
     get_sandbox_metadata,
@@ -77,14 +77,14 @@ async def create_sandbox_file_download_url(
         logger.warning("Sandbox download request rejected", extra={"error": str(exc)})
         return {"error": str(exc)}
     backend = unwrap_sandbox_backend(backend_proxy)
-    async with get_async_sandbox_client() as client:
-        download = await client.generate_download_url(
-            backend.id,
-            path,
-            expires_in_seconds=expires_in_seconds,
-            content_type=content_type,
-            content_disposition=content_disposition,
-        )
+    client = SANDBOX_CLIENTS.default_async_client()
+    download = await client.generate_download_url(
+        backend.id,
+        path,
+        expires_in_seconds=expires_in_seconds,
+        content_type=content_type,
+        content_disposition=content_disposition,
+    )
     if unwrap_sandbox_backend(backend_proxy) is not backend:
         raise RuntimeError("sandbox changed while creating the download URL; retry")
 
