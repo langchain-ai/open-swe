@@ -41,12 +41,22 @@ _OFFERED = [
     "glob",
     "grep",
     "execute",
-    "schedule",
+    "create_schedule",
     "list_schedules",
-    "cancel_schedule",
+    "update_schedule",
+    "delete_schedule",
 ]
 # What only Robin's hosted deployment offers.
 _HOSTED = ["/my-skills/", "/organization-skills/", "slack_reply", "open_pull_request", "browser"]
+
+
+def test_the_prompt_starts_with_the_agent_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENT_NAME", "Jarvis")
+
+    prompt = StandaloneBackend.from_files()._system_prompt
+
+    assert prompt.startswith("You are Jarvis, your team's agent in Slack.\nYou work in a sandbox")
+    assert "Robin" not in prompt
 
 
 @pytest.mark.parametrize(

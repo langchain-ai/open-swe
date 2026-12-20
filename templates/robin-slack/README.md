@@ -21,7 +21,7 @@ LangSmith's agent setup sets them at deploy; set them in `.env` when you deploy 
 
 | Variable | What it sets | Without it |
 | --- | --- | --- |
-| `AGENT_NAME` | The Slack app's name, cut to Slack's 35 characters. Builds on LangSmith only: `langsmith mda deploy` names the app after the agent's ID. | `Robin MDA Template` |
+| `AGENT_NAME` | The name the agent calls itself, and the Slack app's name, cut to Slack's 35 characters. | `Assistant` |
 | `TOOL_KIT_ID` | The tool kit Robin uses. | No tools from LangSmith |
 | `LANGSMITH_GATEWAY_BASE_URL` | The model gateway. | The US prod gateway |
 | `MODEL_ID` | The model every run calls through the gateway, as `provider:model`, for example `openai:gpt-6.2-sol`. The provider is `anthropic`, `openai`, `fireworks` or `xai`, and its key must be in your workspace's secrets. | `anthropic:claude-opus-5-5` |
@@ -41,6 +41,7 @@ LangSmith's agent setup sets them at deploy; set them in `.env` when you deploy 
   Robin uses each tool as the person who asked, and asks them to connect a tool that is missing.
   Without `TOOL_KIT_ID`, Robin has no tools from LangSmith.
 - **Schedules:** ask Robin to follow up later or to repeat a task.
+  These are the MDA SDK's schedule tools: each schedule belongs to the person who asked, so someone who hasn't linked their Slack account to LangSmith can't make one.
 
 ## Replies when the model can't be reached
 

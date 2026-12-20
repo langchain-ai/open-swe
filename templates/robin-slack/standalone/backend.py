@@ -44,6 +44,8 @@ from runtime_api.operations import CHECK_SHELL, RunRequest, ShellCheck, ShellVer
 from runtime_api.reports import REPORTS, Reports, ReportsTaken
 from runtime_api.skills import SKILLS, RunSkills, SkillsRequest
 
+from standalone.agent_name import agent_name
+
 _PROMPT: Final = Path(__file__).with_name("system.md")
 # Reports with nothing for a backend to do here: the thread's checkpoints hold the
 # transcript, and a run that hits its step limit already says so in its final message,
@@ -76,6 +78,10 @@ _SANDBOX: Final = SandboxSpec(
 )
 
 
+def introduction(agent_name: str) -> str:
+    return f"You are {agent_name}, your team's agent in Slack."
+
+
 class StandaloneBackend:
     """What Robin's backend would answer this deployment's runs, from this process alone."""
 
@@ -104,7 +110,8 @@ class StandaloneBackend:
 
     @classmethod
     def from_files(cls) -> StandaloneBackend:
-        return cls(_PROMPT.read_text(encoding="utf-8").strip())
+        prompt = _PROMPT.read_text(encoding="utf-8").strip()
+        return cls(f"{introduction(agent_name())}\n{prompt}")
 
     def catalog(self, graph: Graph) -> Catalog:
         if graph != "agent":
