@@ -1,13 +1,25 @@
 ---
 name: baby-sit
-description: Monitor a GitHub pull request through CI and the merge queue, recover actionable removals, and rerun only evidence-backed flaky GitHub Actions jobs.
+description: Monitor a PR through CI and the merge queue, recover removals, and rerun only evidence-backed flaky jobs. Read before queueing a PR or enabling auto-merge.
 ---
 
 # Baby-sit a pull request
 
 Use this skill when the user invokes `/baby-sit`, asks in natural language to monitor, unblock, or fix CI on a pull request, or when a baby-sit failure wakeup invokes `/baby-sit --continue`.
+[Queue a pull request](#queue-a-pull-request) applies on its own whenever you send a PR to the merge queue or enable auto-merge; it doesn't start a watch.
 
 Robin's own checks (`Robin Approves`, `Robin Review`, `Robin Auto-fix`, `Open SWE Review`, `Open SWE Auto-fix`) are not CI: exclude them from failing, pending, and blocking checks, and never diagnose, rerun, or fix them.
+
+## Queue a pull request
+
+Before sending a PR to the merge queue or enabling auto-merge, check all CI on its current head, not just the branch's required checks: a check can be optional on the PR and still fail the queue's batch validation, which removes the PR and spends a run for the whole batch.
+Wait for relevant pending checks, fix failures the PR caused, and hold on failures you can't explain.
+When a non-required failure is demonstrably flaky or unrelated to the change, link the failing run and the evidence (for example, the same failure on the base branch) and proceed through the normal queue if the PR is otherwise eligible.
+Report the check that is still red; never call CI green, bypass required checks or skip batch validation.
+
+GitHub can leave a PR's mergeability at `UNKNOWN` indefinitely, and more polling doesn't change that.
+If it is still `UNKNOWN` after a bounded refresh while checks and review comments are otherwise settled, report the unresolved status as an external limitation and stop scheduling wakeups for it unless the user asks for another retry.
+Keep scheduling only for checks that are genuinely pending or comments you can act on.
 
 ## Inputs
 
@@ -72,7 +84,7 @@ Always resolve the target to a canonical `https://github.com/<owner>/<repo>/pull
      Otherwise report the specific blocker or ask for the missing decision; don't blindly retry.
 3. After a push, leave the watch running for the new head's CI.
    If CI is pending, let the watch resume when ready.
-   Before requeueing, repeat the fresh-state check, confirm the removal cause is resolved and complete current-head CI, required reviews and branch rules allow normal queue entry.
+   Before requeueing, repeat the fresh-state check, confirm the removal cause is resolved and complete current-head CI ([Queue a pull request](#queue-a-pull-request)), required reviews and branch rules allow normal queue entry.
    If not, report the blocker; do not bypass it.
 4. Use GitHub's `enqueuePullRequest` GraphQL mutation with the PR node ID and `expectedHeadOid` set to the verified current head.
    Never set `jump`, call a direct merge, bypass requirements, change shared queue policy, or silently switch identities if denied.
