@@ -4,9 +4,11 @@ import socket
 from collections.abc import Awaitable, Mapping
 
 import anyio
+import httpx2
 import pytest
 from langchain.tools import ToolRuntime
 from langchain_core.messages import ToolMessage
+from langchain_core.tools import StructuredTool
 from langgraph.errors import GraphInterrupt
 from managed_deepagents import CredentialStoreError
 from mcp.types import Tool
@@ -255,3 +257,112 @@ class _Listing:
 
     async def list_tools(self) -> list[Tool]:
         return self._tools
+
+
+async def test_a_timed_out_or_rate_limited_call_reports_its_cause_without_blaming_credentials(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    server = McpServer(
+        McpServerSpec(
+            name="notes",
+            url=_URL,
+            transport="streamable_http",
+            tools={"search": "mcp_notes_search"},
+            connection=ConnectionRef(slug="open-swe-mcp-notes", owner="agent"),
+        )
+    )
+    definition = Tool(name="search", input_schema={"type": "object"})
+    monkeypatch.setattr(mcp, "connections", _Connections("secret-bearer-token"))
+    monkeypatch.setattr(mcp, "_TIMEOUT_SECONDS", 0.05)
+
+    async def slow_tool(**_kwargs: object) -> tuple[str, None]:
+        await asyncio.sleep(1)
+        return ("never", None)
+
+    async def fake_as_tool(_definition: Tool, _client: object) -> StructuredTool:
+        return StructuredTool.from_function(
+            coroutine=slow_tool,
+            name="search",
+            description="search",
+            response_format="content_and_artifact",
+        )
+
+    monkeypatch.setattr(mcp, "as_langchain_tool", fake_as_tool)
+    with caplog.at_level(logging.WARNING, logger=mcp.__name__):
+        timeout_result = await server.call(definition, {}, "call-timeout")
+
+    assert timeout_result.status == "error"
+    assert "timed out" in str(timeout_result.content)
+    assert "credentials" not in str(timeout_result.content)
+    assert "secret-bearer-token" not in str(timeout_result.content)
+    assert "secret-bearer-token" not in caplog.text
+    [record] = caplog.records
+    assert (
+        record.__dict__["mcp_name"],
+        record.__dict__["tool_name"],
+        record.__dict__["error_type"],
+    ) == ("notes", "search", "TimeoutError")
+
+    request = httpx2.Request("POST", _URL)
+    rate_limit = ExceptionGroup(
+        "wrapped",
+        [
+            httpx2.HTTPStatusError(
+                "Bearer secret-bearer-token",
+                request=request,
+                response=httpx2.Response(429, request=request),
+            )
+        ],
+    )
+
+    async def rate_limited_tool(**_kwargs: object) -> tuple[str, None]:
+        raise rate_limit
+
+    async def fake_rate_limited(_definition: Tool, _client: object) -> StructuredTool:
+        return StructuredTool.from_function(
+            coroutine=rate_limited_tool,
+            name="search",
+            description="search",
+            response_format="content_and_artifact",
+        )
+
+    caplog.clear()
+    monkeypatch.setattr(mcp, "as_langchain_tool", fake_rate_limited)
+    with caplog.at_level(logging.WARNING, logger=mcp.__name__):
+        rate_result = await server.call(definition, {}, "call-429")
+
+    assert rate_result.status == "error"
+    assert "429" in str(rate_result.content) and "rate limited" in str(rate_result.content)
+    assert "credentials" not in str(rate_result.content)
+    assert "secret-bearer-token" not in str(rate_result.content)
+    assert "secret-bearer-token" not in caplog.text
+    [rate_record] = caplog.records
+    assert (
+        rate_record.__dict__["tool_name"],
+        rate_record.__dict__["error_type"],
+        rate_record.__dict__["cause_type"],
+        rate_record.__dict__["http_status"],
+    ) == ("search", "ExceptionGroup", "HTTPStatusError", 429)
+
+    async def connect_timeout_tool(**_kwargs: object) -> tuple[str, None]:
+        raise httpx2.ConnectTimeout("Bearer secret-bearer-token")
+
+    async def fake_connect_timeout(_definition: Tool, _client: object) -> StructuredTool:
+        return StructuredTool.from_function(
+            coroutine=connect_timeout_tool,
+            name="search",
+            description="search",
+            response_format="content_and_artifact",
+        )
+
+    caplog.clear()
+    monkeypatch.setattr(mcp, "as_langchain_tool", fake_connect_timeout)
+    with caplog.at_level(logging.WARNING, logger=mcp.__name__):
+        connect_result = await server.call(definition, {}, "call-connect")
+
+    assert connect_result.status == "error"
+    assert "Could not reach the MCP server" in str(connect_result.content)
+    assert "30s" not in str(connect_result.content)
+    assert "narrower query" not in str(connect_result.content)
+    assert "secret-bearer-token" not in str(connect_result.content)
+    assert "secret-bearer-token" not in caplog.text

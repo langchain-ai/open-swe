@@ -932,6 +932,54 @@ async def test_a_missing_credential_tells_the_model_what_to_do(status, expected)
         assert expected in runtime._call_failure(wrapped)
 
 
+def test_call_failure_distinguishes_timeouts_rate_limits_and_auth_without_leaking_secrets():
+    request = httpx2.Request("POST", "https://mcp.example/mcp?secret=top-secret-token")
+
+    def status_error(code: int) -> ExceptionGroup:
+        response = httpx2.Response(code, request=request)
+        return ExceptionGroup(
+            "wrapped",
+            [
+                httpx2.HTTPStatusError(
+                    f"Bearer top-secret-token {code}", request=request, response=response
+                )
+            ],
+        )
+
+    timeout_msg = runtime._call_failure(TimeoutError("secret-deadline"))
+    assert "timed out after 30s" in timeout_msg
+    assert "credentials" not in timeout_msg
+    assert "secret" not in timeout_msg
+
+    connect_timeout_msg = runtime._call_failure(httpx2.ConnectTimeout("secret-connect"))
+    assert "Could not reach the MCP server" in connect_timeout_msg
+    assert "30s" not in connect_timeout_msg
+    assert "narrower query" not in connect_timeout_msg
+    assert "secret" not in connect_timeout_msg
+
+    pool_timeout_msg = runtime._call_failure(httpx2.PoolTimeout("secret-pool"))
+    assert "Could not reach the MCP server" in pool_timeout_msg
+    assert "30s" not in pool_timeout_msg
+
+    rate_limit_msg = runtime._call_failure(status_error(429))
+    assert "429" in rate_limit_msg and "rate limited" in rate_limit_msg
+    assert "credentials" not in rate_limit_msg
+    assert "top-secret-token" not in rate_limit_msg
+
+    server_err_msg = runtime._call_failure(status_error(503))
+    assert "503" in server_err_msg
+    assert "credentials" not in server_err_msg
+
+    auth_msg = runtime._call_failure(status_error(401))
+    assert "401" in auth_msg and "credentials" in auth_msg
+    assert "top-secret-token" not in auth_msg
+
+    unknown_msg = runtime._call_failure(RuntimeError("Bearer top-secret-token"))
+    assert "MCP call failed" in unknown_msg
+    assert "credentials" not in unknown_msg
+    assert "top-secret-token" not in unknown_msg
+
+
 @pytest.mark.parametrize("private", [True, False])
 async def test_private_threads_load_the_kit_as_the_owner_and_others_as_the_bot(
     monkeypatch, private, remote

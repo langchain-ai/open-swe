@@ -33,9 +33,11 @@ from managed_deepagents import (
     CredentialStoreError,
     connections,
 )
+from mcp.shared.exceptions import MCPError
 from mcp.types import Tool
 from pydantic import JsonValue
 from runtime_api.catalog import McpServerSpec
+from runtime_api.mcp_errors import McpCallFailure
 from runtime_api.mcp_secrets import McpResult, Sessions
 
 from rt.backend import OpenSweBackend
@@ -132,9 +134,22 @@ class McpServer:
             raise McpServerError("not a connection this MCP server may send")
         return await connections.get(connection.slug, {"type": connection.owner})
 
-    def _client(self, credential: str) -> Client[SSETransport | StreamableHttpTransport]:
+    def _client(
+        self, credential: str, *, failure: McpCallFailure | None = None
+    ) -> Client[SSETransport | StreamableHttpTransport]:
         auth = _Credential(self.spec.header, credential)
-        factory = partial(_http_client, self.spec.url)
+
+        def factory(
+            headers: dict[str, str] | None = None,
+            timeout: httpx2.Timeout | None = None,
+            auth: httpx2.Auth | None = None,
+            follow_redirects: bool = False,
+        ) -> httpx2.AsyncClient:
+            client = _http_client(self.spec.url, headers, timeout, auth, follow_redirects)
+            if failure is not None:
+                client.event_hooks["response"].append(failure.record_response)
+            return client
+
         transport: SSETransport | StreamableHttpTransport = (
             SSETransport(
                 self.spec.url,
@@ -160,7 +175,7 @@ class McpServer:
                 extra={
                     "mcp_name": self.spec.name,
                     "error_type": type(exc).__name__,
-                    "cause_type": self._cause(exc),
+                    "cause_type": McpCallFailure.cause_type(exc),
                 },
             )
             return []
@@ -176,16 +191,6 @@ class McpServer:
                 continue
             allowed.append(tool)
         return allowed
-
-    @staticmethod
-    def _cause(error: BaseException) -> str | None:
-        """The type of what ``error`` was raised over, such as the ``ConnectTimeout`` the MCP
-        client reports as a timed-out request; its type alone, since its text can quote what
-        the request carried."""
-        cause = error.__cause__ or error.__context__
-        while isinstance(cause, BaseExceptionGroup) and cause.exceptions:
-            cause = cause.exceptions[0]
-        return None if cause is None else type(cause).__name__
 
     def unavailable(self, error: Exception) -> str:
         """Why the server's connection gave no credential, naming no secret."""
@@ -223,8 +228,9 @@ class McpServer:
             raise
         except Exception as exc:
             return failed(f"Error: {self.unavailable(exc)}")
+        failure = McpCallFailure()
         try:
-            tool = await as_langchain_tool(definition, self._client(credential))
+            tool = await as_langchain_tool(definition, self._client(credential, failure=failure))
             if not isinstance(tool, StructuredTool) or tool.coroutine is None:
                 raise ToolException("MCP tool has no async implementation")
             # Called directly so arguments LangChain reserves for itself reach the server.
@@ -234,15 +240,25 @@ class McpServer:
                 )
                 content, artifact = McpResult(content, artifact).withheld(held)
         except ToolException as exc:
-            # The server ran the tool and says it failed.
-            return failed(McpResult.scrub(str(exc)))
+            # The server ran the tool and says it failed when there is no transport cause.
+            if exc.__cause__ is None and failure.http_status is None:
+                return failed(McpResult.scrub(str(exc)))
+            logger.warning(
+                "MCP call failed",
+                extra=failure.log_fields(exc, mcp_name=self.spec.name, tool_name=definition.name),
+            )
+            return failed(
+                failure.message(exc, timeout_seconds=_TIMEOUT_SECONDS, mcp_error_type=MCPError)
+            )
         except Exception as exc:
             # What the request raised can quote what it carried, the credential included.
             logger.warning(
                 "MCP call failed",
-                extra={"mcp_name": self.spec.name, "error_type": type(exc).__name__},
+                extra=failure.log_fields(exc, mcp_name=self.spec.name, tool_name=definition.name),
             )
-            return failed("MCP call failed; check its connection and credentials")
+            return failed(
+                failure.message(exc, timeout_seconds=_TIMEOUT_SECONDS, mcp_error_type=MCPError)
+            )
         if not isinstance(content, str | list):
             return failed("Invalid MCP content")
         return ToolMessage(

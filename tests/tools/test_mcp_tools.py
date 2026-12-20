@@ -1,7 +1,11 @@
+import asyncio
 import json
+import logging
+from collections.abc import Callable
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import httpx2
 import mcp_types
 import pytest
 from fastapi import HTTPException
@@ -265,6 +269,189 @@ def test_connection_tool_pairs_cannot_collide():
     assert len(set(names)) == len(pairs)
     assert all(len(name) <= 64 for name in names)
     assert names[-1] == "mcp_example_search"
+
+
+async def test_a_timed_out_tool_call_reports_timeout_and_logs_error_type(
+    servers, monkeypatch, caplog
+):
+    servers.save(headers={"Authorization": "Bearer secret-token"}, allowed_tools=["search"])
+    monkeypatch.setattr(
+        runtime,
+        "_discover_tools",
+        AsyncMock(return_value=[Tool(name="search", input_schema={"type": "object"})]),
+    )
+    monkeypatch.setattr(runtime, "_TIMEOUT_SECONDS", 0.05)
+
+    async def slow_call(transport, name, arguments):
+        await asyncio.sleep(1)
+        return CallToolResult(content=[TextContent(type="text", text="late")])
+
+    fake_mcp_server(monkeypatch, call=slow_call)
+    (tool,) = await load(servers)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=runtime.__name__):
+        result = await tool.ainvoke(
+            {"name": tool.name, "args": {}, "id": "call-timeout", "type": "tool_call"}
+        )
+
+    assert result.status == "error"
+    assert "timed out" in result.content
+    assert "credentials" not in result.content
+    assert "secret-token" not in result.content
+    assert "secret-token" not in caplog.text
+    [record] = caplog.records
+    assert (
+        record.__dict__["mcp_name"],
+        record.__dict__["tool_name"],
+        record.__dict__["error_type"],
+    ) == ("example", "search", "TimeoutError")
+
+
+async def test_streamable_http_bare_429_503_and_tool_error_through_real_stack(
+    servers, monkeypatch, caplog
+):
+    """A bare 429 or 503 on tools/call is converted to JSON-RPC -32603 by StreamableHTTPTransport
+    and wrapped in ToolException by as_langchain_tool; the preserved HTTP status must still
+    surface rate-limit / server-error guidance without disturbing genuine isError=True replies."""
+    servers.save(headers={"Authorization": "Bearer secret-token"}, allowed_tools=["search"])
+    monkeypatch.setattr(
+        runtime,
+        "_discover_tools",
+        AsyncMock(return_value=[Tool(name="search", input_schema={"type": "object"})]),
+    )
+    tool_call_response: list[Callable[[int | str, httpx2.Request], httpx2.Response]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "GET":
+            return httpx2.Response(405, request=request)
+        if request.method == "DELETE":
+            return httpx2.Response(200, request=request)
+        payload = json.loads(request.content.decode())
+        method = payload.get("method")
+        if method == "server/discover":
+            return httpx2.Response(404, text="Not Found", request=request)
+        if method == "initialize":
+            return httpx2.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": payload["id"],
+                    "result": {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "mock", "version": "1.0"},
+                    },
+                },
+                headers={"mcp-session-id": "sess-1"},
+                request=request,
+            )
+        if method == "notifications/initialized":
+            return httpx2.Response(202, request=request)
+        assert method == "tools/call"
+        return tool_call_response.pop(0)(payload["id"], request)
+
+    def mock_http_client(
+        _url, headers=None, timeout=None, auth=None, follow_redirects=False
+    ) -> httpx2.AsyncClient:
+        return httpx2.AsyncClient(
+            headers=headers,
+            timeout=timeout,
+            auth=auth,
+            follow_redirects=follow_redirects,
+            transport=httpx2.MockTransport(handler),
+        )
+
+    monkeypatch.setattr(runtime, "mcp_http_client", mock_http_client)
+    (tool,) = await load(servers)
+
+    tool_call_response.append(
+        lambda _req_id, request: httpx2.Response(
+            429,
+            text="Slow down Bearer secret-token",
+            headers={"content-type": "text/plain"},
+            request=request,
+        )
+    )
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=runtime.__name__):
+        rate_limited = await tool.ainvoke(
+            {"name": tool.name, "args": {}, "id": "call-429", "type": "tool_call"}
+        )
+    assert rate_limited.status == "error"
+    assert "HTTP 429" in rate_limited.content and "rate limited" in rate_limited.content
+    assert "secret-token" not in rate_limited.content
+    assert "secret-token" not in caplog.text
+    [record] = caplog.records
+    assert (record.__dict__["tool_name"], record.__dict__["http_status"]) == ("search", 429)
+
+    tool_call_response.append(
+        lambda _req_id, request: httpx2.Response(
+            503,
+            text="Upstream unavailable",
+            headers={"content-type": "text/plain"},
+            request=request,
+        )
+    )
+    unavailable = await tool.ainvoke(
+        {"name": tool.name, "args": {}, "id": "call-503", "type": "tool_call"}
+    )
+    assert unavailable.status == "error"
+    assert "HTTP 503" in unavailable.content and "retry shortly" in unavailable.content
+
+    tool_call_response.append(
+        lambda req_id, request: httpx2.Response(
+            200,
+            json={
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32001, "message": "Request timed out"},
+            },
+            request=request,
+        )
+    )
+    rpc_timeout = await tool.ainvoke(
+        {"name": tool.name, "args": {}, "id": "call-rpc-timeout", "type": "tool_call"}
+    )
+    assert rpc_timeout.status == "error"
+    assert "still be running" in rpc_timeout.content
+    assert "30s" not in rpc_timeout.content
+
+    tool_call_response.append(
+        lambda _req_id, request: httpx2.Response(
+            404,
+            text="Session not found",
+            headers={"content-type": "text/plain"},
+            request=request,
+        )
+    )
+    expired_session = await tool.ainvoke(
+        {"name": tool.name, "args": {}, "id": "call-expired-session", "type": "tool_call"}
+    )
+    assert expired_session.status == "error"
+    assert "HTTP 404" in expired_session.content and "session expired" in expired_session.content
+    assert "verify its outcome before retrying" in expired_session.content
+    assert "server URL" not in expired_session.content
+    assert "sess-1" not in expired_session.content
+
+    tool_call_response.append(
+        lambda req_id, request: httpx2.Response(
+            200,
+            json={
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": "Invalid filter syntax"}],
+                    "isError": True,
+                },
+            },
+            request=request,
+        )
+    )
+    app_error = await tool.ainvoke(
+        {"name": tool.name, "args": {}, "id": "call-is-error", "type": "tool_call"}
+    )
+    assert app_error.status == "error"
+    assert "Invalid filter syntax" in str(app_error.content)
 
 
 _CHOICE = {

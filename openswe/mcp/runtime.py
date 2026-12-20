@@ -21,6 +21,7 @@ from langchain.mcp import as_langchain_tool
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from langsmith import tracing_context
 from pydantic import ValidationError
+from runtime_api.mcp_errors import McpCallFailure
 from runtime_api.mcp_secrets import HELD_SESSIONS, McpResult
 
 from mcp.shared.exceptions import MCPError
@@ -265,6 +266,8 @@ def _client(
     record: MCPConnection,
     tool: Tool | None = None,
     elicitation_handler: ElicitationHandler | None = None,
+    *,
+    failure: McpCallFailure | None = None,
 ) -> Client[SSETransport | StreamableHttpTransport]:
     """A client for ``record``; given the ``tool`` it will call, one that won't list tools
     and answers the server's forms with ``elicitation_handler``."""
@@ -278,6 +281,8 @@ def _client(
     ) -> httpx2.AsyncClient:
         client = mcp_http_client(record.url, headers, timeout, auth, follow_redirects)
         client.event_hooks["response"].append(record.check_response)
+        if failure is not None:
+            client.event_hooks["response"].append(failure.record_response)
         return client
 
     transport: SSETransport | StreamableHttpTransport
@@ -353,20 +358,16 @@ def _discovery_error(error: Exception) -> str:
     return f"Could not discover MCP tools ({unknown[0]}); check the URL and authentication headers"
 
 
-def _call_failure(error: BaseException) -> str:
-    """What the model should do about a failed call, from the HTTP status inside it."""
-    pending: list[BaseException] = [error]
-    while pending:
-        current = pending.pop()
-        if isinstance(current, BaseExceptionGroup):
-            pending.extend(current.exceptions)
-        elif isinstance(current, MCPCredentialMissing):
+def _call_failure(error: BaseException, *, failure: McpCallFailure | None = None) -> str:
+    """What the model should do about a failed call, without echoing request details."""
+    for current in McpCallFailure.iter_causes(error):
+        if isinstance(current, MCPCredentialMissing):
             if current.admin_only:
                 return prompt("tools/managed-tools-bot-not-connected")
             return prompt("tools/managed-tools-requester-not-connected")
-        if current.__cause__ is not None:
-            pending.append(current.__cause__)
-    return "MCP call failed; check its connection and credentials"
+    return (failure or McpCallFailure()).message(
+        error, timeout_seconds=_TIMEOUT_SECONDS, mcp_error_type=MCPError
+    )
 
 
 def _discovery_slots() -> asyncio.Semaphore:
@@ -439,6 +440,7 @@ def _wrap_tool(
     provenance: MCPToolProvenance,
 ) -> BaseTool:
     async def invoke(**arguments: Any) -> Any:
+        failure = McpCallFailure()
         try:
             for bound_source in sources:
                 if bound_source.namespace == namespace and bound_source.authorize is not None:
@@ -460,7 +462,9 @@ def _wrap_tool(
                 if record.answers_forms
                 else None
             )
-            fresh = await as_langchain_tool(definition, _client(record, definition, asker))
+            fresh = await as_langchain_tool(
+                definition, _client(record, definition, asker, failure=failure)
+            )
             if not isinstance(fresh, StructuredTool) or fresh.coroutine is None:
                 raise ToolException("MCP tool has no async implementation")
             if (
@@ -484,15 +488,24 @@ def _wrap_tool(
                         ) from None
                     if asker is not None and asker.asked:
                         raise ToolException(prompt("tools/mcp-choice-asked")) from None
-                    if isinstance(exc, ToolException):
+                    if not isinstance(exc, ToolException):
+                        raise
+                    if exc.__cause__ is None and failure.http_status is None:
                         raise ToolException(McpResult.scrub(str(exc))) from None
-                    raise
+                    logger.warning(
+                        "MCP call failed",
+                        extra=failure.log_fields(exc, mcp_name=name, tool_name=definition.name),
+                    )
+                    raise ToolException(_call_failure(exc, failure=failure)) from None
                 return McpResult(content, artifact).withheld(HELD_SESSIONS.get())
         except ToolException:
             raise
         except Exception as exc:
-            logger.warning("MCP call failed", extra={"mcp_name": name})
-            raise ToolException(_call_failure(exc)) from None
+            logger.warning(
+                "MCP call failed",
+                extra=failure.log_fields(exc, mcp_name=name, tool_name=definition.name),
+            )
+            raise ToolException(_call_failure(exc, failure=failure)) from None
 
     return _MCPTool.from_function(
         coroutine=invoke,
