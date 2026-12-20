@@ -146,6 +146,22 @@ class HubSkills:
             raise ValueError("Invalid Context Hub skill repository prefix")
         return f"-/{prefix}" if owner is None else f"-/{prefix}-user-{owner}"
 
+    @staticmethod
+    def split_skill_file(content: str) -> tuple[dict[object, object], str]:
+        """A SKILL.md's frontmatter and its instructions.
+
+        Raises:
+            ValueError: The file has no frontmatter, or it is not a mapping.
+            yaml.YAMLError: The frontmatter is not valid YAML.
+        """
+        parts = re.split(r"(?m)^---[ \t]*$", content.replace("\r\n", "\n"), maxsplit=2)
+        if len(parts) != 3 or parts[0]:
+            raise ValueError("Missing frontmatter")
+        metadata = yaml.safe_load(parts[1])
+        if not isinstance(metadata, dict):
+            raise ValueError("Frontmatter must be a mapping")
+        return metadata, parts[2].strip()
+
     async def get(self, name: str) -> dict[str, JsonValue] | None:
         name = SkillCreate(name=name, description="valid").name
         # The file's exact text, which ``save`` hands back as the edit's match: ``aread``
@@ -157,15 +173,13 @@ class HubSkills:
             raise HTTPException(503, "Cannot read skills Hub")
         try:
             content = download.content.decode("utf-8")
-            parts = re.split(r"(?m)^---[ \t]*$", content.replace("\r\n", "\n"), maxsplit=2)
-            if len(parts) != 3 or parts[0]:
-                raise ValueError("Missing frontmatter")
-            metadata = yaml.safe_load(parts[1])
-            if not isinstance(metadata, dict) or metadata.get("name") != name:
+            metadata, instructions = self.split_skill_file(content)
+            if metadata.get("name") != name:
                 raise ValueError("Skill name must match its folder")
-            body = SkillCreate(
-                name=name, description=metadata.get("description"), instructions=parts[2].strip()
-            )
+            description = metadata.get("description")
+            if not isinstance(description, str):
+                raise ValueError("Skill description must be text")
+            body = SkillCreate(name=name, description=description, instructions=instructions)
         except (UnicodeDecodeError, ValueError, yaml.YAMLError) as exc:
             raise HTTPException(409, f"Invalid skill file: {name}/SKILL.md") from exc
         return body.file_payload(content)
@@ -211,6 +225,16 @@ class HubSkills:
         if (old is None) != create:
             raise HTTPException(
                 409 if create else 404, "Skill already exists" if create else "Skill not found"
+            )
+        # Robin writes only `name` and `description`, so an edit would delete any other field,
+        # such as the Agent Skills spec's optional `license`, `compatibility`, `metadata` and
+        # `allowed-tools`. ``get`` has already read this frontmatter, so it parses.
+        if old is not None and set(self.split_skill_file(str(old["content"]))[0]) - {
+            "name",
+            "description",
+        }:
+            raise HTTPException(
+                409, "This skill's SKILL.md has fields Robin can't edit; edit it in LangSmith"
             )
         if create and self.owner is None and len(await self.listed()) >= MAX_ORGANIZATION_SKILLS:
             raise HTTPException(409, "Skill limit reached")

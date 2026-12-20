@@ -283,3 +283,30 @@ async def test_creator_input_automation_can_read_its_owners_skills(
         metadata.pop("automation_has_attached_skill")
         metadata.pop("automation_input")
         assert (await (await RunSkillStores.for_run(config)).listed()).personal_repo is None
+
+
+@pytest.mark.parametrize(
+    "frontmatter",
+    [
+        "name: review\ndescription: Review\nlicense: MIT\n",
+        "name: review\ndescription: Review\nmetadata: &meta\n  self: *meta\n",
+    ],
+    ids=["spec-field", "refers-to-itself"],
+)
+async def test_a_skill_with_fields_robin_cant_edit_is_listed_but_not_edited(
+    hub: Path, frontmatter: str
+) -> None:
+    folder = hub / "robin-skills" / "review"
+    folder.mkdir(parents=True)
+    original = f"---\n{frontmatter}---\n\nRead the diff\n"
+    (folder / "SKILL.md").write_text(original)
+    (hub / "robin-skills" / "approve").mkdir()
+    (hub / "robin-skills" / "approve" / "SKILL.md").write_text(
+        "---\nname: approve\ndescription: Approve\n---\n"
+    )
+    async with HubSkills.open() as skills:
+        assert [skill["name"] for skill in await skills.listed()] == ["approve", "review"]
+        with pytest.raises(HTTPException) as raised:
+            await skills.save(SkillCreate(name="review", description="Updated"), create=False)
+    assert raised.value.status_code == 409
+    assert (folder / "SKILL.md").read_text() == original
