@@ -591,6 +591,11 @@ ENV.var(
     "0 pings every checkout.",
     default="5",
 )
+ENV.var(
+    "POSTGRES_SLOW_CHECKOUT_MS",
+    "Log a PostgreSQL pool checkout at or above this duration in milliseconds; 0 disables.",
+    default="250",
+)
 ENV.var("ANALYTICS_POOL_SIZE", "PostgreSQL connection pool size per process.", default="5")
 ENV.var(
     "ANALYTICS_POOL_OVERFLOW", "PostgreSQL connections allowed beyond the pool size.", default="35"

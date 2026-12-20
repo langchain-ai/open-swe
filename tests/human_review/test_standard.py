@@ -3,7 +3,7 @@ from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, _Call, call, patch
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -707,7 +707,7 @@ async def test_auto_assign_times_the_committed_pick(
             )
             result = await _human_review_deadline(job)
             assert result == {"status": "rotating"}
-            reporter.record_latency.assert_not_called()
+            assert _auto_assign_latencies(reporter) == []
 
             assert wake.await_args is not None
             wake_id = wake.await_args.kwargs["reviewer_pick_wake_id"]
@@ -725,11 +725,22 @@ async def test_auto_assign_times_the_committed_pick(
             def_counter("open_swe_reviewer_auto_assign_results", METRIC_TIER_INFO),
             attributes={"trigger": source, "status": "picked" if trigger == "asked" else "woken"},
         )
-        reporter.record_latency.assert_called_once_with(
-            def_latency("open_swe_reviewer_auto_assign_latency", METRIC_TIER_INFO),
-            50.0 if trigger == "asked" else 80.0,
-            attributes={"trigger": source},
-        )
+        assert _auto_assign_latencies(reporter) == [
+            call(
+                def_latency("open_swe_reviewer_auto_assign_latency", METRIC_TIER_INFO),
+                50.0 if trigger == "asked" else 80.0,
+                attributes={"trigger": source},
+            )
+        ]
+
+
+def _auto_assign_latencies(reporter: Mock) -> list[_Call]:
+    """The auto-assign latency measurements, without the database's own checkout timings."""
+    return [
+        measurement
+        for measurement in reporter.record_latency.call_args_list
+        if measurement.args[0].name == "lg_api_open_swe_reviewer_auto_assign_latency"
+    ]
 
 
 def test_nothing_merges_without_an_approval() -> None:

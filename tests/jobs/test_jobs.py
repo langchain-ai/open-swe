@@ -3,7 +3,7 @@ import signal
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import FrameType
-from unittest.mock import Mock, call
+from unittest.mock import Mock, _Call, call
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -16,6 +16,15 @@ from openswe.jobs.queue import Hold, Job
 from openswe.jobs.worker import JobWorker, WorkerShutdown
 
 _PAST = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def _pickup_lags(reporter: Mock) -> list[_Call]:
+    """The job pickup-lag measurements, without the database's own checkout timings."""
+    return [
+        measurement
+        for measurement in reporter.record_latency.call_args_list
+        if measurement.args[0].name == "lg_api_open_swe_job_pickup_lag"
+    ]
 
 
 async def _due_now(job: Job) -> None:
@@ -100,7 +109,7 @@ async def test_a_reclaimed_wakeup_does_not_launch_a_second_run(
     assert await kinds.WORKER.run_due() == 1
     after = datetime.now(UTC)
 
-    [measurement] = reporter.record_latency.call_args_list
+    [measurement] = _pickup_lags(reporter)
     metric, seconds = measurement.args
     assert metric.name == "lg_api_open_swe_job_pickup_lag"
     assert (
@@ -198,8 +207,9 @@ async def test_a_failing_one_shot_backs_off_then_gives_up(
         else:
             assert remaining == []
     assert len(ran) == queue.MAX_ATTEMPTS
-    assert reporter.record_latency.call_count == queue.MAX_ATTEMPTS
-    for job, measurement in zip(ran, reporter.record_latency.call_args_list, strict=True):
+    pickups = _pickup_lags(reporter)
+    assert len(pickups) == queue.MAX_ATTEMPTS
+    for job, measurement in zip(ran, pickups, strict=True):
         metric, seconds = measurement.args
         assert metric.name == "lg_api_open_swe_job_pickup_lag"
         assert measurement.kwargs == {"attributes": {"kind": "probe"}}

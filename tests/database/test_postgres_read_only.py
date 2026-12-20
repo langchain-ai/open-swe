@@ -156,3 +156,75 @@ async def test_warm_leaves_every_pooled_connection_open(registry_db: None) -> No
     pool = postgres.engine().pool
     assert isinstance(pool, QueuePool)
     assert pool.checkedin() == pool.size()
+
+
+async def test_checkout_records_its_wait_and_whether_it_opened_a_connection(
+    registry_db: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    await postgres.close()
+    recorded: list[tuple[dict[str, float], dict[str, str]]] = []
+    monkeypatch.setattr(
+        postgres.OtlpMetrics,
+        "record_latencies",
+        lambda seconds, *, attributes: recorded.append((dict(seconds), dict(attributes))),
+    )
+    monkeypatch.setenv("POSTGRES_SLOW_CHECKOUT_MS", "0")
+    async with postgres.connection() as conn:
+        await conn.execute(text("SELECT 1"))
+    async with postgres.reads() as conn:
+        await conn.execute(text("SELECT 1"))
+
+    assert [list(seconds) for seconds, _ in recorded] == [
+        ["open_swe_postgres_checkout"],
+        ["open_swe_postgres_checkout"],
+    ]
+    # The first checkout opened the pool's connection; the second got it back.
+    assert [attributes for _, attributes in recorded] == [
+        {"pool_full": "false", "opened": "true", "outcome": "ok"},
+        {"pool_full": "false", "opened": "false", "outcome": "ok"},
+    ]
+    assert not any(record.getMessage() == "Slow PostgreSQL checkout" for record in caplog.records)
+
+
+async def test_slow_checkout_is_logged_with_the_pool_state(
+    registry_db: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    await postgres.close()
+    # Every reading of the clock is 0.3s after the last, so the checkout takes at least that.
+    ticks = iter(range(10_000))
+    monkeypatch.setattr(postgres, "monotonic", lambda: next(ticks) * 0.3)
+    monkeypatch.setenv("POSTGRES_SLOW_CHECKOUT_MS", "250")
+    async with postgres.connection():
+        pass
+
+    (slow,) = [r for r in caplog.records if r.getMessage() == "Slow PostgreSQL checkout"]
+    assert slow.__dict__["checkout_ms"] >= 250
+    assert slow.__dict__["pool_checked_out"] == 0
+    assert slow.__dict__["checkout_pool_full"] is False
+
+
+async def test_a_checkout_that_times_out_on_a_full_pool_is_recorded(
+    registry_db: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    await postgres.close()
+    monkeypatch.setenv("ANALYTICS_POOL_SIZE", "1")
+    monkeypatch.setenv("ANALYTICS_POOL_OVERFLOW", "0")
+    monkeypatch.setenv("ANALYTICS_POOL_TIMEOUT_SECONDS", "1")
+    recorded: list[dict[str, str]] = []
+    monkeypatch.setattr(
+        postgres.OtlpMetrics,
+        "record_latencies",
+        lambda seconds, *, attributes: recorded.append(dict(attributes)),
+    )
+    try:
+        async with postgres.connection():
+            with pytest.raises(postgres.PoolTimeoutError):
+                async with postgres.connection():
+                    pass
+    finally:
+        await postgres.close()
+
+    assert recorded[-1] == {"pool_full": "true", "opened": "false", "outcome": "timeout"}
+    (failed,) = [r for r in caplog.records if r.getMessage() == "PostgreSQL checkout failed"]
+    assert failed.__dict__["checkout_ms"] >= 1000
+    assert failed.__dict__["pool_checked_out"] == failed.__dict__["pool_limit"] == 1

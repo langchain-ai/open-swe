@@ -23,6 +23,7 @@ from sqlalchemy import (
 from sqlalchemy.engine import AdaptedConnection
 from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.exc import DisconnectionError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import (
     AsyncConnection,
     AsyncEngine,
@@ -32,6 +33,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.pool import ConnectionPoolEntry, QueuePool
 
 from openswe.config import ENV
+from openswe.utils.otlp_metrics import OtlpMetrics
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +45,9 @@ MIGRATION_DIR = Path(__file__).with_name("migrations")
 MIGRATION_LOCK = 557314367248862439
 # When the pool last took a connection back, in its record's ``info``.
 _RETURNED_AT = "openswe_returned_at"
+# When the connection was opened, in its record's ``info``.
+_OPENED_AT = "openswe_opened_at"
+_CHECKOUT_METRIC = "open_swe_postgres_checkout"
 
 
 def uri() -> str:
@@ -106,6 +111,7 @@ def engine() -> AsyncEngine:
 def _set_search_path(dbapi_connection: DBAPIConnection, record: ConnectionPoolEntry) -> None:
     # Once per connection instead of SET LOCAL in every transaction. Not as a
     # startup parameter, which PgBouncer refuses unless told to track it.
+    record.info[_OPENED_AT] = monotonic()
     if isinstance(dbapi_connection, AdaptedConnection):
         record.info["postgres_pid"] = dbapi_connection.driver_connection.get_server_pid()
     autocommit = dbapi_connection.autocommit
@@ -192,14 +198,81 @@ def _query_failed(context: ExceptionContext) -> None:
 
 
 @asynccontextmanager
+async def checkout() -> AsyncGenerator[AsyncConnection]:
+    """A pooled connection, timing how long it took to get one.
+
+    Getting one can mean waiting for the pool, once every connection it allows is out;
+    opening a new connection; or pinging one that sat idle. On a busy loop each of those
+    also waits its turn. The time goes to the ``open_swe_postgres_checkout`` histogram,
+    split by whether the pool was full, whether a connection was opened and how the
+    checkout ended, so a slow request can be told apart: queued for the pool, opening
+    connections, or a busy loop. A checkout that times out or fails is timed too: those
+    are the slowest of all.
+    """
+    pool = engine().pool
+    busy = pool.checkedout() if isinstance(pool, QueuePool) else 0
+    limit = pool.size() + pool._max_overflow if isinstance(pool, QueuePool) else 0  # noqa: SLF001
+    timing = _Checkout(started=monotonic(), pool_full=0 < limit <= busy, busy=busy, limit=limit)
+    got_one = False
+    try:
+        async with engine().connect() as conn:
+            got_one = True
+            opened_at = conn.info.get(_OPENED_AT)
+            timing.record(
+                "ok",
+                opened=isinstance(opened_at, float) and opened_at >= timing.started,
+                postgres_pid=conn.info.get("postgres_pid"),
+            )
+            yield conn
+    except Exception as error:
+        if not got_one:
+            timing.record("timeout" if isinstance(error, PoolTimeoutError) else "error")
+        raise
+
+
+@dataclass(frozen=True, slots=True)
+class _Checkout:
+    started: float
+    pool_full: bool
+    busy: int
+    limit: int
+
+    def record(self, outcome: str, *, opened: bool = False, postgres_pid: object = None) -> None:
+        waited = monotonic() - self.started
+        OtlpMetrics.record_latencies(
+            {_CHECKOUT_METRIC: waited},
+            attributes={
+                "pool_full": str(self.pool_full).lower(),
+                "opened": str(opened).lower(),
+                "outcome": outcome,
+            },
+        )
+        threshold = ENV.POSTGRES_SLOW_CHECKOUT_MS.get_int(250)
+        if outcome == "ok" and not 0 < threshold <= waited * 1000:
+            return
+        logger.warning(
+            "Slow PostgreSQL checkout" if outcome == "ok" else "PostgreSQL checkout failed",
+            extra={
+                "checkout_ms": round(waited * 1000, 2),
+                "checkout_outcome": outcome,
+                "checkout_pool_full": self.pool_full,
+                "checkout_opened": opened,
+                "pool_checked_out": self.busy,
+                "pool_limit": self.limit,
+                "postgres_pid": postgres_pid,
+            },
+        )
+
+
+@asynccontextmanager
 async def connection() -> AsyncIterator[AsyncConnection]:
-    async with engine().connect() as conn:
+    async with checkout() as conn:
         yield conn
 
 
 @asynccontextmanager
 async def transaction() -> AsyncIterator[AsyncConnection]:
-    async with engine().connect() as conn:
+    async with checkout() as conn:
         threshold = ENV.POSTGRES_SLOW_QUERY_MS.get_int(1000)
         pid = conn.info.get("postgres_pid")
         started = perf_counter()
@@ -224,7 +297,7 @@ async def reads() -> AsyncGenerator[AsyncConnection]:
     adds two round trips. Not for writes, or for reads that must lock or share a
     snapshot.
     """
-    async with engine().connect() as conn:
+    async with checkout() as conn:
         # Client-side for asyncpg: no statement is sent. The pool restores the
         # default isolation level when the connection is returned.
         await conn.execution_options(isolation_level="AUTOCOMMIT")
@@ -258,7 +331,7 @@ def untrusted_read_only_transaction() -> AbstractAsyncContextManager[AsyncConnec
 
 @asynccontextmanager
 async def _read_only_transaction(*, discard_connection: bool) -> AsyncIterator[AsyncConnection]:
-    async with engine().connect() as conn:
+    async with checkout() as conn:
         transaction = await conn.begin()
         try:
             await conn.execute(text("SET TRANSACTION READ ONLY"))
@@ -279,7 +352,7 @@ async def snapshot_transaction() -> AsyncIterator[AsyncConnection]:
     head version it already read, which is exactly the inconsistency a client
     reducing a snapshot plus a live event stream would double-apply.
     """
-    async with engine().connect() as conn:
+    async with checkout() as conn:
         transaction = await conn.begin()
         try:
             await conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
