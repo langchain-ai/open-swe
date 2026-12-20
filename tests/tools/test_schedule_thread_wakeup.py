@@ -556,3 +556,25 @@ async def test_queued_wakeups_run_even_when_late(
         assert run_input == original_input
         assert caplog.records == []
     assert payload["input"] == original_input
+
+
+async def test_a_wakeup_keeps_a_person_with_no_github_linked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep user_id and github_linked=False when a LangSmith-only user schedules a wakeup."""
+    from openswe.run_config import RunConfig
+
+    captured: dict[str, Any] = {}
+
+    async def fake_schedule_wakeup(**kwargs: Any) -> dict[str, Any]:
+        captured.update(kwargs)
+        return {"success": True, "cron_id": "cron-abc", "thread_id": kwargs["thread_id"]}
+
+    config = _config(github_login=None, user_id="user-1", github_linked=False)
+    monkeypatch.setattr("openswe.run_config.get_config", lambda: config)
+    monkeypatch.setattr(wakeup_tool, "_schedule_wakeup", fake_schedule_wakeup)
+
+    assert (await wakeup_tool.schedule_thread_wakeup(10))["success"] is True
+
+    woken = RunConfig.parse(captured["configurable"])
+    assert (woken.user_id, woken.github_linked, woken.github_login) == ("user-1", False, None)

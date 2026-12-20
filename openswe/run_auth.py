@@ -38,7 +38,7 @@ import logging
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Literal, Self
+from typing import TYPE_CHECKING, ClassVar, Literal, Self
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, JsonValue
@@ -62,6 +62,17 @@ class RunPerson(BaseModel):
     """The person a run acts for, under every name the run carries for them."""
 
     model_config = ConfigDict(frozen=True)
+
+    CARRIED_KEYS: ClassVar[frozenset[str]] = frozenset(
+        {
+            "user_id",
+            "github_linked",
+            "auth_provider",
+            "github_login",
+            "github_user_id",
+            "user_email",
+        }
+    )
 
     # Robin's ``users.id``, as the run config carries it.
     user_id: str | None = None
@@ -92,6 +103,16 @@ class RunPerson(BaseModel):
             github_linked=cfg.github_linked,
             email=cfg.user_email,
         )
+
+    @classmethod
+    def carried(cls, cfg: RunConfig) -> dict[str, JsonValue]:
+        """The keys that name ``cfg``'s person, for a later run started on their behalf."""
+        dumped = cfg.dump()
+        return {
+            key: dumped[key]
+            for key in cls.CARRIED_KEYS
+            if key in dumped and dumped[key] is not None
+        }
 
     def configure(self, configurable: dict[str, JsonValue]) -> None:
         """Write this person into a run config: their GitHub login, or, with none linked,

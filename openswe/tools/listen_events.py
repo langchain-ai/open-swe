@@ -12,6 +12,7 @@ from pydantic import JsonValue
 from openswe.github.pull_requests import PullRequest
 from openswe.github.repo_names import normalize_repo_full_name
 from openswe.github.repositories import Repository
+from openswe.run_auth import RunPerson
 from openswe.run_config import RunConfig
 from openswe.slack.client import parse_github_pr_url
 from openswe.threads.identity import ThreadIdentity
@@ -34,17 +35,11 @@ _MAX_FILTERS = 20
 _MAX_PER_THREAD = 5
 _MAX_INSTRUCTIONS_CHARS = 4_000
 _MAX_PAYLOAD_MATCH_CHARS = 4_000
-_CARRIED_CONFIG_KEYS = frozenset(
+_CARRIED_CONFIG_KEYS = RunPerson.CARRIED_KEYS | frozenset(
     {
         "thread_id",
         "source",
         "origin",
-        "github_login",
-        "user_id",
-        "github_linked",
-        "auth_provider",
-        "github_user_id",
-        "user_email",
         "repo",
         "slack_thread",
         "linear_issue",
