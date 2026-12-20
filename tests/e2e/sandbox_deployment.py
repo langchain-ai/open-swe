@@ -1,9 +1,9 @@
 """Deploys the E2E's Managed Deep Agents runtime as a sandbox deployment.
 
 With ``E2E_MDA_RUNTIME=sandbox`` the E2E runs every Open SWE thread on a sandbox
-deployment of the KVM sandbox harness (smith-go/sandboxes/ci/sandbox_services.py)
-instead of on ``langgraph dev`` (``mda-dev.sh``): the controller runs each thread's
-program in a sandbox of its own. This deploys it, as a user deploys Robin, with
+deployment of the kind sandbox stack (smith-go/sandboxes/ci/kind) instead of on
+``langgraph dev`` (``mda-dev.sh``): the controller runs each thread's program in a
+sandbox of its own. This deploys it, as a user deploys Robin, with
 ``mda deploy`` of a copy of the real ``mda/`` project that differs in three ways:
 
 - ``[tool.mda] runtime = "sandbox"``, which makes it a sandbox deployment.
@@ -29,8 +29,8 @@ relative paths of its local packages resolve.
     uv run --no-project python tests/e2e/sandbox_deployment.py ENV_DIR
 
 writes the exports shard N's backend and Playwright run with to ``ENV_DIR/N.env``,
-its harness's port among them. It reads the harness's suite env
-(``sandbox-e2e-services env``).
+its harness's port among them. It reads the stack's suite env
+(``stack.sh env``).
 """
 
 import ast
@@ -144,7 +144,7 @@ def build(shard: int, robin_url: str) -> Path:
 
 
 def deploy(project: Path, name: str) -> dict:
-    """``mda deploy`` of ``project`` to the harness (``mda_deploy.py``) as ``name``: the
+    """``mda deploy`` of ``project`` to the stack (``mda_deploy.py``) as ``name``: the
     deployment."""
     output = subprocess.run(
         [
