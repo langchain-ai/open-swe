@@ -25,14 +25,15 @@ LangSmith's agent setup sets them at deploy; set them in `.env` when you deploy 
 | `TOOL_KIT_ID` | The tool kit Robin uses. | No tools from LangSmith |
 | `LANGSMITH_GATEWAY_BASE_URL` | The model gateway. | The US prod gateway |
 | `MODEL_ID` | The model every run calls through the gateway, as `provider:model`, for example `openai:gpt-6.2-sol`. The provider is `anthropic`, `openai`, `fireworks` or `xai`, and its key must be in your workspace's secrets. | `anthropic:claude-opus-5-5` |
+| `AGENT_ICON` | The Slack app's icon: one of the 16 presets in `channels/icons/`, named `<bird>-<style>` (birds `jay`, `puffin`, `kiwi`, `tawny`, `swift`, `heron`, `gentoo`, `emperor`; styles `light`, `dark`). Any other value stops the build with the list. | `jay-light` |
 
 `template.json` tells LangSmith's agent setup what to set:
 
-- `deploy_variables`: the variable that takes each value the setup knows (`agent_name`, `tool_kit_id`, `gateway_base_url`, `model`).
+- `deploy_variables`: the variable that takes each value the setup knows (`agent_name`, `agent_icon`, `tool_kit_id`, `gateway_base_url`, `model`).
 - `tool_kit.servers`: the servers the setup puts in the tool kit it makes for `TOOL_KIT_ID`.
 - `build_variables`: the deployment variables this code reads while LangSmith builds it.
   The build gives the code no other variable.
-  The Slack app's name is set at build, so `AGENT_NAME` is listed.
+  The Slack app's name and icon are set at build, so `AGENT_NAME` and `AGENT_ICON` are listed.
 
 ## Tools
 

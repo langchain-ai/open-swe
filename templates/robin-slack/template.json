@@ -4,10 +4,11 @@
     "agent_name": "AGENT_NAME",
     "tool_kit_id": "TOOL_KIT_ID",
     "gateway_base_url": "LANGSMITH_GATEWAY_BASE_URL",
-    "model": "MODEL_ID"
+    "model": "MODEL_ID",
+    "agent_icon": "AGENT_ICON"
   },
   "tool_kit": {
     "servers": ["linear", "notion", "slack"]
   },
-  "build_variables": ["AGENT_NAME"]
+  "build_variables": ["AGENT_NAME", "AGENT_ICON"]
 }
