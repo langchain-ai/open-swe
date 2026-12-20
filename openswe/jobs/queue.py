@@ -95,7 +95,25 @@ class Job(BaseModel):
                 segments.append(segment)
             fields[index] = ",".join(segments)
         local = moment.astimezone(ZoneInfo(self.timezone))
-        return croniter(" ".join(fields), local).get_next(datetime).astimezone(UTC)
+        return (
+            croniter(self._preserve_day_wildcards(fields), local).get_next(datetime).astimezone(UTC)
+        )
+
+    @staticmethod
+    def _preserve_day_wildcards(fields: list[str]) -> str:
+        """Keep croniter 7's full-day-range behavior alongside wildcard steps."""
+        expression = " ".join(fields)
+        if len(fields) < 5:
+            return expression
+        month_day, week_day = fields[2], fields[4]
+        if "*" in (month_day, week_day) or not ("*" in month_day or "*" in week_day):
+            return expression
+        expanded, nth_weekdays = croniter.expand(expression)
+        if "*" in week_day and expanded[2] == list(range(1, 32)):
+            fields[2] = "*"
+        if "*" in month_day and not nth_weekdays and expanded[4] == list(range(7)):
+            fields[4] = "*"
+        return " ".join(fields)
 
     async def hold(self) -> Hold:
         """Renew this run's claim, unless the job was replaced or cancelled meanwhile."""
