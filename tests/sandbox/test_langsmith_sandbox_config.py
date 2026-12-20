@@ -38,16 +38,13 @@ async def test_create_langsmith_sandbox_derives_partial_cpu_memory_overrides(
     overrides: dict[str, int],
     expected_vcpus: int | None,
     expected_mem_bytes: int | None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider = MagicMock()
     provider.get_or_create = AsyncMock(return_value=AsyncMock())
-    with (
-        patch(
-            "openswe.sandboxes.providers.langsmith._get_sandbox_snapshot_config",
-            return_value=(100, 2, 200, 300, 400),
-        ),
-        patch("openswe.sandboxes.providers.langsmith.LangSmithProvider", return_value=provider),
-    ):
+    monkeypatch.setenv("DEFAULT_SANDBOX_VCPUS", "2")
+    monkeypatch.setenv("DEFAULT_SANDBOX_MEM_BYTES", "200")
+    with patch("openswe.sandboxes.providers.langsmith.LangSmithProvider", return_value=provider):
         await create_langsmith_sandbox(
             mem_bytes=overrides.get("mem_bytes"),
             vcpus=overrides.get("vcpus"),
@@ -161,24 +158,24 @@ def test_mount_config_argument_drops_only_nulls() -> None:
         assert SandboxCreate.mount_config_argument(kept) == kept
 
 
-def test_create_options_take_create_params_ttls_and_reject_other_keys() -> None:
-    with patch(
-        "openswe.sandboxes.providers.langsmith._get_sandbox_snapshot_config",
-        return_value=(100, 2, 200, 300, 400),
-    ):
-        options = LangSmithCreateOptions.resolve(
-            create_params={"idle_ttl_seconds": 600, "preserve_memory_on_stop": True}
-        )
-        assert (options.idle_ttl_seconds, options.delete_after_stop_seconds) == (600, 400)
-        assert options.extra_fields == {"preserve_memory_on_stop": True}
-        # A null TTL keeps the deployment's default.
-        options = LangSmithCreateOptions.resolve(
-            create_params={"idle_ttl_seconds": None, "delete_after_stop_seconds": None}
-        )
-        assert (options.idle_ttl_seconds, options.delete_after_stop_seconds) == (300, 400)
-        assert options.extra_fields == {}
-        with pytest.raises(ValueError, match="create_params cannot set region"):
-            LangSmithCreateOptions.resolve(create_params={"region": "us"})
+def test_create_options_take_create_params_ttls_and_reject_other_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DEFAULT_SANDBOX_IDLE_TTL_SECONDS", "300")
+    monkeypatch.setenv("DEFAULT_SANDBOX_DELETE_AFTER_STOP_SECONDS", "400")
+    options = LangSmithCreateOptions.resolve(
+        create_params={"idle_ttl_seconds": 600, "preserve_memory_on_stop": True}
+    )
+    assert (options.idle_ttl_seconds, options.delete_after_stop_seconds) == (600, 400)
+    assert options.extra_fields == {"preserve_memory_on_stop": True}
+    # A null TTL keeps the deployment's default.
+    options = LangSmithCreateOptions.resolve(
+        create_params={"idle_ttl_seconds": None, "delete_after_stop_seconds": None}
+    )
+    assert (options.idle_ttl_seconds, options.delete_after_stop_seconds) == (300, 400)
+    assert options.extra_fields == {}
+    with pytest.raises(ValueError, match="create_params cannot set region"):
+        LangSmithCreateOptions.resolve(create_params={"region": "us"})
 
 
 @pytest.mark.asyncio

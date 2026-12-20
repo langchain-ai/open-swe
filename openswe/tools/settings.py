@@ -5,6 +5,7 @@ from enum import StrEnum
 from uuid import UUID
 
 from pydantic import BaseModel
+from runtime_api.models import MODEL_PROVIDERS
 
 from openswe.audit_logs.tools import audit_tool
 from openswe.dashboard.agent_instructions import AGENT_INSTRUCTIONS, AgentInstructionsUpdate
@@ -16,6 +17,7 @@ from openswe.dashboard.settings import (
     Settings,
     SettingsUpdate,
     get_settings,
+    normalize_settings_for_response,
     upsert_instance_settings,
 )
 from openswe.dashboard.settings_records import INSTANCE_SETTINGS
@@ -36,6 +38,7 @@ from openswe.proactivity.heartbeat import ProactiveHeartbeat
 from openswe.review.approvals import ApprovalPolicy
 from openswe.review.enabled_repos import set_review_repo_enabled
 from openswe.review.styles import REVIEW_STYLES, ReviewStylePromptUpdate, effective_approval_mode
+from openswe.sandboxes.providers.langsmith import LangSmithCreateOptions
 from openswe.tools.access import Policy, access, ack
 from openswe.tools.admin_gate import actor_is_admin, configurable
 from openswe.tools.mcp_exposure import expose_mcp
@@ -100,7 +103,7 @@ class SettingsResource(StrEnum):
     def fields(self) -> frozenset[str]:
         match self:
             case self.FEATURE_FLAGS:
-                return feature_flag_names(SettingsUpdate)
+                return feature_flag_names(SettingsUpdate) | {"slack_bot_trigger_mode"}
             case self.REVIEW_SHADOW:
                 return frozenset(
                     (
@@ -313,17 +316,36 @@ async def read_settings(
             "user_id": str(person.id),
             "values": await selected.personal_values(person),
         }
-    store = EXECUTION_DEFAULTS.records if selected == selected.EXECUTION else INSTANCE_SETTINGS
-    snapshot = await store.snapshot()
-    values = (
-        Settings.normalize_stored_models(snapshot.value)
-        if selected == selected.INSTANCE
-        else snapshot.value
-    )
+    if selected == selected.EXECUTION:
+        snapshot = await EXECUTION_DEFAULTS.records.snapshot()
+        defaults = ExecutionDefaults.stored(snapshot.value)
+        values = defaults.model_dump(mode="json", exclude_unset=True)
+        vcpus, mem_bytes, fs_capacity_bytes = LangSmithCreateOptions.resolve_sizes(
+            **defaults.sandbox_resources()
+        )
+        effective: Mapping[str, object] = {
+            **defaults.model_dump(mode="json"),
+            "vcpus": vcpus,
+            "mem_bytes": mem_bytes,
+            "fs_capacity_bytes": fs_capacity_bytes,
+        }
+    else:
+        snapshot = await INSTANCE_SETTINGS.snapshot()
+        values = normalize_settings_for_response(snapshot.value)
+        settings = Settings.from_record(snapshot.value)
+        fallbacks = settings.fallbacks
+        effective = {
+            **settings,
+            "fallback_models": {
+                provider: fallbacks.for_provider(provider) for provider in MODEL_PROVIDERS
+            },
+        }
+    fields = sorted(selected.fields)
     return {
         **result,
         "scope": "execution" if selected == selected.EXECUTION else "instance",
-        "values": {key: values.get(key) for key in sorted(selected.fields)},
+        "values": {key: values.get(key) for key in fields},
+        "effective": {key: effective.get(key) for key in fields},
         "version": snapshot.version,
     }
 
@@ -377,7 +399,7 @@ async def patch_settings(
         raise ValueError("Settings changed; read the resource privately again before retrying")
     current = {
         key: value
-        for key, value in Settings.normalize_stored_models(snapshot.value).items()
+        for key, value in normalize_settings_for_response(snapshot.value).items()
         if key in SettingsUpdate.model_fields
     }
     update = SettingsUpdate.model_validate(selected.validate({**current, **patch}).model_dump())

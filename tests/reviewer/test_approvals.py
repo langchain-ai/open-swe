@@ -1,7 +1,6 @@
 """Approval criteria come from .robin (or legacy .open-swe) on the default branch; the repository's
 mode gates them."""
 
-from collections.abc import Callable
 from unittest.mock import AsyncMock, patch
 
 import httpx2
@@ -16,7 +15,6 @@ from openswe.review.approvals import (
 )
 from openswe.review.routes import api_delete_review_style, api_update_review_style_prompt
 from openswe.review.styles import REVIEW_STYLES, ReviewStylePromptUpdate
-from openswe.tools.manage_review_approval_mode import manage_review_approval_mode
 
 
 def _github(status: int, text: str = "", rules: dict[str, str | None] | None = None) -> AsyncMock:
@@ -187,28 +185,6 @@ async def test_only_admins_change_or_discard_a_mode(registry_db: None) -> None:
         await api_delete_review_style("o/r", {"sub": "reader"})
     assert error.value.status_code == 403
     assert await approval_mode_for("o", "r") == "approve"
-
-
-async def test_tool_rechecks_private_admin_and_repo_access(
-    registry_db: None, grant_tool_access: Callable[..., None]
-) -> None:
-    grant_tool_access(admin=True, admin_thread=True)
-    refused = await manage_review_approval_mode("set", "o/r", "approve")
-    assert "not available in this thread" in str(refused["error"])
-    grant_tool_access(admin=True, admin_surface=True)
-    with (
-        patch(
-            "openswe.run_config.get_config",
-            return_value={"configurable": {"github_login": "admin"}},
-        ),
-        patch(
-            "openswe.tools.manage_review_approval_mode.require_repo_access_for_user",
-            AsyncMock(side_effect=HTTPException(403, "No access")),
-        ),
-        pytest.raises(HTTPException),
-    ):
-        await manage_review_approval_mode("set", "private/repo", "approve")
-    assert await REVIEW_STYLES.get("private/repo") is None
 
 
 @pytest.mark.parametrize(

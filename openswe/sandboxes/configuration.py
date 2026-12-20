@@ -6,7 +6,15 @@ import re
 from collections.abc import Mapping
 from typing import ClassVar, Self, TypedDict
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationInfo, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    TypeAdapter,
+    ValidationInfo,
+    field_validator,
+)
 from runtime_api.catalog import SandboxCreate
 
 from openswe.config import ENV
@@ -17,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 # The validation context of a saved record (``ExecutionConfiguration.stored``).
 _STORED = {"stored": True}
+_TIMEOUT_SECONDS = TypeAdapter(int)
 DEFAULT_SANDBOX_IDLE_TTL_SECONDS = 2 * 60 * 60  # 2 hours
 
 
@@ -147,6 +156,13 @@ class ExecutionConfiguration(BaseModel):
                     extra={"create_param_keys": unknown},
                 )
                 params = {key: value for key, value in params.items() if key in cls.CREATE_PARAMS}
+        else:
+            for key in ("idle_ttl_seconds", "delete_after_stop_seconds"):
+                if (value := params.get(key)) is not None:
+                    try:
+                        _TIMEOUT_SECONDS.validate_python(value)
+                    except ValueError as exc:
+                        raise ValueError(f"create_params.{key} must be an integer or null") from exc
         return cls.validate_create_params(params)
 
     @classmethod

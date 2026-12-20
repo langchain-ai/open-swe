@@ -123,27 +123,6 @@ def _execute_client_grace_seconds() -> int:
     return _parse_optional_int("SANDBOX_EXECUTE_CLIENT_GRACE_SECONDS", 30)
 
 
-def _get_sandbox_snapshot_config() -> tuple[int, int, int, int, int]:
-    """Get sandbox snapshot configuration from environment."""
-    fs_capacity_bytes = _parse_optional_int(
-        "DEFAULT_SANDBOX_SNAPSHOT_FS_CAPACITY_BYTES", DEFAULT_SNAPSHOT_FS_CAPACITY_BYTES
-    )
-    vcpus = _parse_optional_int("DEFAULT_SANDBOX_VCPUS", DEFAULT_SANDBOX_VCPUS)
-    mem_bytes = _parse_optional_int("DEFAULT_SANDBOX_MEM_BYTES", DEFAULT_SANDBOX_MEM_BYTES)
-    idle_ttl_seconds = SandboxIdleTTL.seconds()
-    delete_after_stop_seconds = _parse_optional_int(
-        "DEFAULT_SANDBOX_DELETE_AFTER_STOP_SECONDS",
-        DEFAULT_SANDBOX_DELETE_AFTER_STOP_SECONDS,
-    )
-    return (
-        fs_capacity_bytes,
-        vcpus,
-        mem_bytes,
-        idle_ttl_seconds,
-        delete_after_stop_seconds,
-    )
-
-
 def get_sandbox_proxy_config(
     create_params: dict[str, Any] | None,
 ) -> dict[str, Any] | None:
@@ -167,6 +146,22 @@ class LangSmithCreateOptions(BaseModel):
     # Stored run profiles are digested with this field's name, so it keeps it.
     extra_fields: dict[str, JsonValue] = {}
 
+    @staticmethod
+    def resolve_sizes(
+        *,
+        vcpus: int | None = None,
+        mem_bytes: int | None = None,
+        fs_capacity_bytes: int | None = None,
+    ) -> tuple[int | None, int | None, int]:
+        if vcpus is None and mem_bytes is None:
+            vcpus = _parse_optional_int("DEFAULT_SANDBOX_VCPUS", DEFAULT_SANDBOX_VCPUS)
+            mem_bytes = _parse_optional_int("DEFAULT_SANDBOX_MEM_BYTES", DEFAULT_SANDBOX_MEM_BYTES)
+        if fs_capacity_bytes is None:
+            fs_capacity_bytes = _parse_optional_int(
+                "DEFAULT_SANDBOX_SNAPSHOT_FS_CAPACITY_BYTES", DEFAULT_SNAPSHOT_FS_CAPACITY_BYTES
+            )
+        return vcpus, mem_bytes, fs_capacity_bytes
+
     @classmethod
     def resolve(
         cls,
@@ -177,15 +172,13 @@ class LangSmithCreateOptions(BaseModel):
         fs_capacity_bytes: int | None = None,
         create_params: dict[str, Any] | None = None,
     ) -> LangSmithCreateOptions:
-        (
-            default_fs_capacity_bytes,
-            default_vcpus,
-            default_mem_bytes,
-            idle_ttl_seconds,
-            delete_after_stop_seconds,
-        ) = _get_sandbox_snapshot_config()
-        if mem_bytes is None and vcpus is None:
-            mem_bytes, vcpus = default_mem_bytes, default_vcpus
+        vcpus, mem_bytes, fs_capacity_bytes = cls.resolve_sizes(
+            vcpus=vcpus, mem_bytes=mem_bytes, fs_capacity_bytes=fs_capacity_bytes
+        )
+        idle_ttl_seconds = SandboxIdleTTL.seconds()
+        delete_after_stop_seconds = _parse_optional_int(
+            "DEFAULT_SANDBOX_DELETE_AFTER_STOP_SECONDS", DEFAULT_SANDBOX_DELETE_AFTER_STOP_SECONDS
+        )
         extra_fields = dict(create_params or {})
         ExecutionConfiguration.check_create_param_keys(extra_fields)
         # A TTL in ``create_params`` overrides the deployment's default; null keeps it.
@@ -195,9 +188,7 @@ class LangSmithCreateOptions(BaseModel):
             delete_after_stop_seconds = after_stop
         return cls(
             snapshot_id=snapshot_id or None,
-            fs_capacity_bytes=(
-                fs_capacity_bytes if fs_capacity_bytes is not None else default_fs_capacity_bytes
-            ),
+            fs_capacity_bytes=fs_capacity_bytes,
             vcpus=vcpus,
             mem_bytes=mem_bytes,
             idle_ttl_seconds=idle_ttl_seconds,

@@ -46,7 +46,7 @@ class ExecutionDefaultsStore:
                 )
             before, saved = snapshot.value, {**snapshot.value, **changes}
             try:
-                ExecutionDefaults.model_validate(saved)
+                settings = ExecutionDefaults.stored(saved)
             except ValueError:
                 raise ValueError(
                     "Invalid execution settings; inspect the resource privately"
@@ -54,8 +54,10 @@ class ExecutionDefaultsStore:
             await self.records.put("", saved, expected_version=expected_version)
         elif changes:
             before, saved = await self.records.patch("", changes)
+            settings = ExecutionDefaults.stored(saved)
         else:
             before = saved = await self.records.get() or {}
+            settings = ExecutionDefaults.stored(saved)
         if entry := current_audit_log.get():
             entry.enrichments.settings_scope = "execution"
             entry.enrichments.settings_changes = {
@@ -63,7 +65,6 @@ class ExecutionDefaultsStore:
                 for field, value in changes.items()
                 if before.get(field) != value
             }
-        settings = ExecutionDefaults.stored(saved)
         await Topic.SETTINGS.invalidate()
         from openswe.execution_images import EXECUTION_IMAGES
 

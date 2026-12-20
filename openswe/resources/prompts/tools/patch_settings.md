@@ -1,7 +1,9 @@
 Patch one typed Robin settings resource through dashboard validation and writers; never execute SQL.
 
-Use `read_settings(resource=..., schema_only=true)` to discover every supported field.
-Admins may change all global Defaults fields (`instance`), execution defaults (`execution`), repository opt-in/approval/full styles/instructions, and personal settings.
+Use `read_settings(resource=..., schema_only=true)` to discover every supported field; the `dashboard-ui-map` skill says what each setting does.
+Admins may change all global Defaults fields (`instance`, or its `feature_flags`, `review_shadow` and `review_apps` subsets), execution defaults (`execution`), repository opt-in/approval/full styles/instructions, and personal settings.
+Change shared settings only on an explicit request; if personal versus shared scope is unclear, ask first.
+`repository_approval` `approve` submits GitHub approvals, so set it only when explicitly asked; approval criteria live in the repository's `.open-swe/auto-approve-rules/` on its default branch and change by pull request.
 Repository resources require `repository="owner/name"`; `user_id` selects another person for admins only.
 
 Nonadmins may change only their own `profile`, `preferences`, `user_preferences` and `instructions` when the trusted run context sets `personal_settings_tools_enabled` to true (default off).

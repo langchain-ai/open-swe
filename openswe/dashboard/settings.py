@@ -676,6 +676,10 @@ class Settings(Mapping[str, Any]):
         """Resolve global defaults using the caller's connection."""
         return Settings({**_default_settings(), **await instance_record(session=session)})
 
+    @classmethod
+    def from_record(cls, record: Mapping[str, object] | None) -> Settings:
+        return cls({**_default_settings(), **_set_fields(record)})
+
     @staticmethod
     async def patch(changes: Mapping[str, object]) -> dict[str, object]:
         """Atomically merge ``changes`` into the instance record, validate, and persist."""

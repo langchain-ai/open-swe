@@ -49,4 +49,4 @@ Deployments sharing a bot login are not distinguishable by that scope; custom bo
 - [Approval selection and dismissal](../../openswe/github/pull_request_status.py): `PullRequestClient.withdraw_open_swe_approvals`.
 - [Recognized bot identities](../../openswe/github/org_membership.py): `OPEN_SWE_GITHUB_LOGINS`.
 - [Publication cleanup](../../openswe/tools/publish_review.py): `_publish_review_async`, `_withdraw_open_swe_approvals`.
-- [Approval-mode changes](../../openswe/tools/manage_review_approval_mode.py): `manage_review_approval_mode`.
+- [Approval-mode changes](../../openswe/tools/settings.py): `patch_settings` on the `repository_approval` resource.

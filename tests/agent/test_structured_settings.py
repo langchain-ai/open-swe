@@ -34,10 +34,15 @@ def private_admin(grant_tool_access: Callable[..., None], monkeypatch: pytest.Mo
     grant_tool_access(private=True, owner=True, admin=True, admin_surface=True, direct=True)
 
 
-async def test_all_global_fields_are_discoverable_and_roundtrip() -> None:
+async def test_all_global_fields_are_discoverable_and_roundtrip(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_FALLBACK_MODEL_ID", "anthropic:claude-opus-5-5")
     result = await read_settings("instance", schema_only=True)
     assert set(result["schema"]["properties"]) == set(SettingsUpdate.model_fields)
     dormant = {
+        "default_agent_model": "google_genai:gemini-4-carbon",
+        "default_agent_reasoning_effort": "high",
         "default_agent_routing_balanced_model": NEON_MODEL_ID,
         "default_agent_routing_balanced_reasoning_effort": "medium",
     }
@@ -51,7 +56,18 @@ async def test_all_global_fields_are_discoverable_and_roundtrip() -> None:
     )
     result = await read_settings("instance")
     assert result["values"]["fallback_models"] == {"anthropic": None}
+    assert result["effective"]["fallback_models"]["openai"] == "anthropic:claude-opus-5-5"
+    assert result["effective"]["fallback_models"]["anthropic"] is None
     version = result["version"]
+    with pytest.raises(ValueError):
+        await patch_settings(
+            "instance",
+            {
+                key: dormant[key]
+                for key in ("default_agent_model", "default_agent_reasoning_effort")
+            },
+            version,
+        )
     await patch_settings(
         "instance",
         {"org_guidelines": "Keep this", "review_browser_domains": ["EXAMPLE.COM"]},
@@ -69,17 +85,49 @@ async def test_all_global_fields_are_discoverable_and_roundtrip() -> None:
     version = (await read_settings("instance"))["version"]
     await patch_settings("instance", {"org_guidelines": None}, version)
     assert (await get_instance_settings())["org_guidelines"] is None
+    flags = await read_settings("feature_flags")
+    assert flags["values"]["slack_bot_trigger_mode"] is None
+    assert flags["effective"]["slack_bot_trigger_mode"] == "mentions"
+    await patch_settings("feature_flags", {"slack_bot_trigger_mode": "true"}, flags["version"])
+    assert (await get_instance_settings())["slack_bot_trigger_mode"] == "true"
+    assert (await get_instance_settings())["pr_summaries"] is False
 
 
-async def test_execution_schema_and_partial_write_preserve_defaults() -> None:
+async def test_execution_schema_and_partial_write_preserve_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DEFAULT_SANDBOX_VCPUS", "4")
+    monkeypatch.setenv("DEFAULT_SANDBOX_MEM_BYTES", "8589934592")
+    monkeypatch.setenv("DEFAULT_SANDBOX_SNAPSHOT_FS_CAPACITY_BYTES", "34359738368")
+    await EXECUTION_DEFAULTS.records.put("", {"create_params": {"retired_option": True}})
     assert set((await read_settings("execution", schema_only=True))["schema"]["properties"]) == set(
         ExecutionDefaults.model_fields
     )
     result = await read_settings("execution")
+    sizes = {"vcpus": 4, "mem_bytes": 8589934592, "fs_capacity_bytes": 34359738368}
+    assert {key: result["values"][key] for key in sizes} == dict.fromkeys(sizes)
+    assert {key: result["effective"][key] for key in sizes} == sizes
+    assert result["values"]["create_params"] == {}
+    with pytest.raises(ValueError):
+        await patch_settings(
+            "execution", {"create_params": {"retired_option": True}}, result["version"]
+        )
     await patch_settings("execution", {"prompt": "Robin guidance"}, result["version"])
     assert (await EXECUTION_DEFAULTS.load()).prompt == "Robin guidance"
     with pytest.raises(ValueError, match="Settings changed"):
         await patch_settings("execution", {"prompt": "stale"}, result["version"])
+
+
+@pytest.mark.parametrize("key", ["idle_ttl_seconds", "delete_after_stop_seconds"])
+async def test_execution_read_allows_repairing_a_saved_invalid_timeout(key: str) -> None:
+    invalid = {"create_params": {key: "30m"}}
+    with pytest.raises(ValueError, match=key):
+        ExecutionDefaults.model_validate(invalid)
+    await EXECUTION_DEFAULTS.records.put("", invalid)
+    result = await read_settings("execution")
+    assert result["values"]["create_params"] == {key: "30m"}
+    await patch_settings("execution", {"create_params": {key: 1800}}, result["version"])
+    assert (await EXECUTION_DEFAULTS.load()).create_params == {key: 1800}
 
 
 @pytest.mark.parametrize("changes", [{"not_a_setting": True}, {"pr_summaries": "yes"}, {}])
@@ -136,19 +184,21 @@ async def test_shared_admin_writes_are_ack_only_and_reads_refused(
     assert (await patch_settings("instance", {"org_guidelines": "no"}, "missing"))["ok"] is False
 
 
-async def test_shared_validation_does_not_echo_stored_values(
+async def test_shared_validation_does_not_echo_invalid_model_choices(
     grant_tool_access: Callable[..., None],
 ) -> None:
-    await INSTANCE_SETTINGS.put("", {"default_agent_model": "private-invalid-model"})
-    version = (await INSTANCE_SETTINGS.snapshot()).version
+    patch = {
+        "default_agent_model": "private-invalid-model",
+        "default_agent_reasoning_effort": "high",
+    }
     grant_tool_access(admin=True, sole=True)
     with pytest.raises(ValueError, match="Invalid settings patch") as error:
-        await patch_settings("instance", {"pr_summaries": False}, version)
+        await patch_settings("instance", patch, "missing")
     assert "private-invalid-model" not in str(error.value)
     assert "default_agent_model" not in str(error.value)
     grant_tool_access(private=True, owner=True, admin=True, admin_surface=True, direct=True)
     with pytest.raises(ValueError, match="unsupported agent model"):
-        await patch_settings("instance", {"pr_summaries": False}, version)
+        await patch_settings("instance", patch, "missing")
 
 
 @pytest.mark.parametrize("shared", [False, True])

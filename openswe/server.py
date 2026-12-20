@@ -270,14 +270,8 @@ from openswe.tools.admin_gate import (
     actor_has_admin_context,
     participant_is_admin,
 )
-from openswe.tools.execution_defaults import configure_execution_defaults, read_execution_defaults
-from openswe.tools.manage_feature_flags import manage_feature_flags
 from openswe.tools.manage_model_defaults import manage_model_defaults
-from openswe.tools.manage_review_approval_mode import manage_review_approval_mode
 from openswe.tools.manage_review_apps import manage_review_apps
-from openswe.tools.manage_review_repos import manage_review_repos
-from openswe.tools.manage_review_shadow import manage_review_shadow
-from openswe.tools.manage_sandbox_github_budget import manage_sandbox_github_budget
 from openswe.tools.merge_queue import (
     merge_queue_advisory_notify,
     merge_queue_advisory_quarantine,
@@ -642,7 +636,7 @@ CHANNEL_KICKOFF_EXCLUDED_TOOLS: frozenset[str] = frozenset(
         "unbind_slack_channel",
         "bind_slack_channel_prefix",
         "unbind_slack_channel_prefix",
-        "configure_execution_defaults",
+        "patch_settings",
         "publish_execution_image",
         "rebuild_execution_image",
         "snapshotctl",
@@ -728,8 +722,6 @@ ADMIN_TOOLS = (
     read_execution_image,
     rebuild_execution_image,
     snapshotctl,
-    read_execution_defaults,
-    configure_execution_defaults,
     save_organization_skill,
     delete_organization_skill,
     send_announcement,
@@ -855,13 +847,8 @@ AGENT_TOOLS: Final = (
     read_only_sql,
     execute_database_sql,
     write_database_rows,
-    manage_feature_flags,
     manage_model_defaults,
     manage_review_apps,
-    manage_review_approval_mode,
-    manage_review_shadow,
-    manage_sandbox_github_budget,
-    manage_review_repos,
     upgrade_app_installs,
     list_slack_bots,
     allow_slack_bot,

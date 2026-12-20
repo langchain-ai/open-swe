@@ -23,8 +23,8 @@ Adding a repository to image preloads does not bind it or grant workflow-start p
 
 ## Shared defaults and images
 
-`read_execution_defaults()` reads the configuration on an authorized private admin surface.
-`configure_execution_defaults` saves shared instructions, preloads, snapshot IDs, resources, setup and update scripts, and provider/proxy configuration.
+`read_settings(resource="execution")` reads the configuration on an authorized private admin surface.
+`patch_settings(resource="execution", ...)` saves shared instructions, preloads, snapshot IDs, resources, setup and update scripts, and provider/proxy configuration.
 Saving configuration does not build or publish an image, change integration bindings, or recreate existing sandboxes.
 
 Image tools operate on the one global execution image:

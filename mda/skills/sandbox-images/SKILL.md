@@ -19,8 +19,7 @@ Never publish an image or delete images without the corresponding explicit reque
 
 ## Configure, build, or publish
 
-Read `read_execution_defaults()` first on a private admin surface and preserve omitted settings.
-`configure_execution_defaults` saves instructions, preloads, snapshot IDs, resources, scripts, and provider/proxy configuration; **saving is not a build**.
+Read `read_settings(resource="execution")` first on a private admin surface; `patch_settings(resource="execution", ...)` with its `version` saves only the fields you pass: instructions, preloads, snapshot IDs, resources, scripts, and provider/proxy configuration; **saving is not a build**.
 The Defaults page has no build or update buttons; use the authorized image tools.
 
 - `read_execution_image()` reads the current image and private refresh diagnostics

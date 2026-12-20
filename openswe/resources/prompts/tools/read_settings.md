@@ -6,11 +6,10 @@ Read any typed Robin settings resource and its schema; never execute SQL.
   Nonadmins may read only themselves when the trusted run context enables `personal_settings_tools_enabled` (default off); this is not a persisted admin setting or a tool argument.
   Admins may select another person by immutable `user_id`.
   Credentials and identity records are never settings fields.
-- `feature_flags`, `review_shadow` and `review_apps` remain subset aliases for global settings.
+- `feature_flags` (agent-manageable flags and `slack_bot_trigger_mode`), `review_shadow` and `review_apps` are subsets of `instance`.
   There are no workspace overrides.
 - `schema_only=true` discovers the typed patch schema; authorization still applies.
-  Values for global/execution settings are stored overrides, not effective defaults.
-  Null resets a global setting to its built-in default.
+  For global/execution settings, `values` are stored overrides (null inherits the built-in default) and `effective` is what applies.
 - Global, execution, review opt-in and review-style reads return a `version` for atomic `patch_settings` writes.
   Personal settings and repository instructions use their existing validated partial writers without version tokens.
 - Reads require a private owner surface; shared sole-writer threads never grant read access.

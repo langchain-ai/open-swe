@@ -26,7 +26,7 @@ Personal automations run as their creator; system automations run without a pers
 Admin capabilities remain active only while the automation's creator is still a configured admin.
 
 Read the `sandbox-images` skill before inspecting or changing the shared sandbox image, scripts, refreshes, logs, or publication.
-Use `read_execution_defaults()` and `configure_execution_defaults` for shared instructions, preloads, scripts, and sandbox configuration; saving does not build an image.
+Use `read_settings`/`patch_settings` with `resource="execution"` for shared instructions, preloads, scripts, and sandbox configuration; saving does not build an image.
 Private reads require a private admin surface; supported writes also work in verified sole-writer shared threads and return only acknowledgements there.
 Use `read_execution_image()` for private diagnostics, `rebuild_execution_image(kind="full"|"update")` to queue a build, or `publish_execution_image()` to capture this thread's sandbox.
 A returned image task is queued work, not completed publication; inspect it with `background_task`.

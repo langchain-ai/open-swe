@@ -26,7 +26,7 @@ Managed Deep Agents creates it; the backend connects to it through `openswe/sand
 ### Using a custom sandbox snapshot
 
 New sandboxes use Robin's global execution image, falling back to the configured base or LangSmith's root snapshot when no image is set.
-Admins configure the base snapshot, shared instructions, preloads, scripts, and resources under **Defaults** (`/admin`) or with `configure_execution_defaults`.
+Admins configure the base snapshot, shared instructions, preloads, scripts, and resources under **Defaults** (`/admin`) or with `patch_settings(resource="execution", ...)`.
 Use `rebuild_execution_image` to build the image or `publish_execution_image()` to capture an explicitly provisioned thread sandbox; saving configuration alone does neither.
 Setup and update scripts receive space-delimited preload repository names in `ROBIN_REPOS`; `OPENSWE_REPOS` and `OPENSWE_WORKSPACE_REPOS` remain aliases for already-stored scripts.
 See [Defaults, routing, and sandbox images](reference/execution.md) for authorization and build details.
@@ -54,7 +54,7 @@ The backend mints it and hands it to the Managed Deep Agents deployment, which w
 Do not store GitHub access tokens as deployment environment variables.
 
 Every sandbox on the installation's token spends the installation's one hourly API quota, which Robin's reviews and approvals need too.
-An instance admin meters those calls under **Sandbox GitHub API budget** in **Defaults** (`/admin`), or with the `manage_sandbox_github_budget` tool (`openswe/github/sandbox_budget.py`):
+An instance admin meters those calls under **Sandbox GitHub API budget** in **Defaults** (`/admin`), or with `patch_settings(resource="instance", ...)` (`openswe/github/sandbox_budget.py`):
 
 - `off`: `api.github.com` is answered by the sandbox's proxy callback like every other GitHub host, and LangSmith's proxy keeps each answer for 5 minutes.
 - `observe` (the default): the sandbox's proxy config gives `api.github.com` its own callback with `full_request`, which LangSmith's proxy calls for every request.

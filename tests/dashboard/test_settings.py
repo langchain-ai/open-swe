@@ -19,8 +19,8 @@ from openswe.dashboard.execution_defaults import EXECUTION_DEFAULTS, ExecutionDe
 from openswe.dashboard.settings import SettingsUpdate, upsert_instance_settings
 from openswe.tools import access as tool_access
 from openswe.tools.access import Access
-from openswe.tools.execution_defaults import configure_execution_defaults, read_execution_defaults
 from openswe.tools.mcp_exposure import EXPOSED_TOOLS
+from openswe.tools.settings import patch_settings, read_settings
 from openswe.users.repository_defaults import RepositoryDefaults
 from openswe.utils.json_types import JsonObject
 from tests.support.models import TestModels
@@ -35,6 +35,14 @@ async def test_a_save_reaches_cached_reads_at_once(registry_db) -> None:
     )
     await settings.Settings.patch({"org_guidelines": "Updated policy"})
     assert (await settings_cache.cached_settings()).org_review_guidelines == "Updated policy"
+
+
+async def test_retired_gateway_override_is_not_returned(registry_db) -> None:
+    await settings.INSTANCE_SETTINGS.put("", {"gateway_enabled": False, "pr_summaries": False})
+    current = await settings.get_settings()
+    assert "gateway_enabled" not in current
+    assert "gateway_enabled" not in await settings.instance_record()
+    assert current["pr_summaries"] is False
 
 
 @pytest.mark.parametrize("model", ["google_genai:gemini-4-carbon", "google_genai:gemini-4-neon"])
@@ -281,30 +289,35 @@ def test_execution_defaults_reuse_sandbox_validation(changes: dict[str, object])
 
 
 @pytest.mark.parametrize(
-    "configure",
-    [configure_execution_defaults, EXPOSED_TOOLS["configure_execution_defaults"][0]],
+    "patch",
+    [patch_settings, EXPOSED_TOOLS["patch_settings"][0]],
     ids=["agent", "mcp"],
 )
 async def test_execution_defaults_tool_rechecks_admin_access_and_redacts_shared_results(
     registry_db,
     monkeypatch: pytest.MonkeyPatch,
-    configure: Callable[[ExecutionDefaults], Awaitable[dict[str, object]]],
+    patch: Callable[..., Awaitable[dict[str, object]]],
 ) -> None:
     entries: list[AuditLog] = []
     monkeypatch.setattr(AuditLog, "enrich_tool", AsyncMock())
     monkeypatch.setattr(audit_tools, "append_safely", AsyncMock(side_effect=entries.append))
     access = AsyncMock(return_value=Access(admin=True, admin_surface=True))
     monkeypatch.setattr(tool_access, "resolve_access", access)
-    await configure(ExecutionDefaults(prompt="Private instructions"))
-    assert (await read_execution_defaults())["prompt"] == "Private instructions"
+
+    async def version() -> str:
+        return (await EXECUTION_DEFAULTS.records.snapshot()).version
+
+    await patch("execution", {"prompt": "Private instructions"}, await version())
+    assert (await read_settings("execution"))["values"]["prompt"] == "Private instructions"
     access.return_value = Access(admin=True, sole=True)
-    assert await configure(ExecutionDefaults(vcpus=6)) == {
+    assert await patch("execution", {"vcpus": 6}, await version()) == {
         "ok": True,
+        "resource": "execution",
         "scope": "execution",
     }
-    assert (await read_execution_defaults())["ok"] is False
+    assert (await read_settings("execution"))["ok"] is False
     access.return_value = Access(sole=True)
-    assert (await configure(ExecutionDefaults(vcpus=1)))["ok"] is False
+    assert (await patch("execution", {"vcpus": 1}, await version()))["ok"] is False
     saved = await EXECUTION_DEFAULTS.load()
     assert saved.vcpus == 6
     assert [entry.operation_succeeded for entry in entries] == [True, True, False]

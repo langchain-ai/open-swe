@@ -2222,9 +2222,9 @@ async def test_code_tools_list_each_runs_schema_in_a_message_not_the_system_prom
     "search_from_code",
     [
         # The code arm calls `search_tools` from code alone.
-        {"code_only": ["get_thread", "manage_feature_flags", "search_tools"]},
+        {"code_only": ["get_thread", "manage_model_defaults", "search_tools"]},
         # The default mix offers it to the model and to code alike.
-        {"code_only": ["get_thread", "manage_feature_flags"], "also_from_code": ["search_tools"]},
+        {"code_only": ["get_thread", "manage_model_defaults"], "also_from_code": ["search_tools"]},
     ],
 )
 async def test_rare_code_tools_are_listed_by_purpose_and_search_gives_their_schema(
@@ -2238,15 +2238,15 @@ async def test_rare_code_tools_are_listed_by_purpose_and_search_gives_their_sche
     listings: list[str] = []
     outputs: list[str] = []
     rare = ToolSpec(
-        name="manage_feature_flags",
-        description="Read or set server-backed feature flags globally. " + "Details. " * 20,
+        name="manage_model_defaults",
+        description="Read or set Robin-wide default models. " + "Details. " * 20,
         parameters={
             "type": "object",
-            "properties": {"rare_flag_parameter": {"type": "string"}},
-            "required": ["rare_flag_parameter"],
+            "properties": {"rare_model_parameter": {"type": "string"}},
+            "required": ["rare_model_parameter"],
         },
-        code_name="manageFeatureFlags",
-        grant="flags-grant",
+        code_name="manageModelDefaults",
+        grant="models-grant",
     )
     common = ToolSpec(
         name="get_thread",
@@ -2275,7 +2275,7 @@ async def test_rare_code_tools_are_listed_by_purpose_and_search_gives_their_sche
 
     monkeypatch.setattr(GenericFakeChatModel, "_agenerate", generate)
     code = (
-        'const found = await tools.searchTools({ query: "manageFeatureFlags" });'
+        'const found = await tools.searchTools({ query: "manageModelDefaults" });'
         "JSON.stringify(found[0]);"
     )
     monkeypatch.setattr(
@@ -2294,16 +2294,13 @@ async def test_rare_code_tools_are_listed_by_purpose_and_search_gives_their_sche
     listing = listings[-1]
     # The common tool keeps its signature; the rare one is a line saying what it does.
     assert "tools.getThread(input: {" in listing and "common_thread_parameter" in listing
-    assert "tools.manageFeatureFlags(" not in listing and "rare_flag_parameter" not in listing
-    assert (
-        "- `tools.manageFeatureFlags`: Read or set server-backed feature flags globally\n]]>"
-        in listing
-    )
+    assert "tools.manageModelDefaults(" not in listing and "rare_model_parameter" not in listing
+    assert "- `tools.manageModelDefaults`: Read or set Robin-wide default models\n]]>" in listing
     assert 'await tools.searchTools({ query: "<name>" })' in listing
     # Searching its code name gives the schema to call it with.
-    found = next(output for output in outputs if "rare_flag_parameter" in output)
+    found = next(output for output in outputs if "rare_model_parameter" in output)
     match = json.loads(found.removeprefix("<result>").removesuffix("</result>"))
-    assert match["code_name"] == "manageFeatureFlags"
+    assert match["code_name"] == "manageModelDefaults"
     assert match["parameters"] == rare.parameters
 
 
@@ -3602,17 +3599,17 @@ async def test_rare_code_tools_are_listed_whole_without_a_search_to_find_them(
         agent, "_DEFAULT_MODEL", GenericFakeChatModel(messages=iter([AIMessage("done")]))
     )
     rare = ToolSpec(
-        name="manage_feature_flags",
-        description="Read or set server-backed feature flags globally.",
-        parameters={"type": "object", "properties": {"rare_flag_parameter": {"type": "string"}}},
-        code_name="manageFeatureFlags",
-        grant="flags-grant",
+        name="manage_model_defaults",
+        description="Read or set Robin-wide default models.",
+        parameters={"type": "object", "properties": {"rare_model_parameter": {"type": "string"}}},
+        code_name="manageModelDefaults",
+        grant="models-grant",
     )
     catalog = _catalog("lookup", "grant").model_copy(
-        update={"operations": [rare], "code_only": ["manage_feature_flags"]}
+        update={"operations": [rare], "code_only": ["manage_model_defaults"]}
     )
     await _run(InMemoryStore(), "whole-listing", _context("agent", "whole-listing", catalog))
 
-    assert "tools.manageFeatureFlags(input: {" in listings[-1]
-    assert "rare_flag_parameter" in listings[-1]
+    assert "tools.manageModelDefaults(input: {" in listings[-1]
+    assert "rare_model_parameter" in listings[-1]
     assert "searchTools" not in listings[-1]

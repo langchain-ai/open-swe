@@ -574,13 +574,13 @@ async def test_agent_includes_sql_only_on_private_admin_surfaces(
     from openswe.tools import execute_database_sql, read_only_sql
 
     monkeypatch.setenv("OPENSWE_ENV", "preview")
-    from openswe.tools.manage_feature_flags import manage_feature_flags
+    from openswe.tools.manage_model_defaults import manage_model_defaults
 
     captured = await _agent_catalog()
     tools = _tool_names(captured["tools"])
     assert read_only_sql.__name__ not in tools
     assert execute_database_sql.__name__ not in tools
-    assert manage_feature_flags.__name__ not in tools
+    assert manage_model_defaults.__name__ not in tools
 
     monkeypatch.setenv("CONFIGURED_ADMINS", "octocat")
     config = _base_config()
@@ -591,7 +591,7 @@ async def test_agent_includes_sql_only_on_private_admin_surfaces(
     tools = _tool_names(captured["tools"])
     assert read_only_sql.__name__ in tools
     assert execute_database_sql.__name__ in tools
-    assert manage_feature_flags.__name__ in tools
+    assert manage_model_defaults.__name__ in tools
     subagents = captured["subagents"]
     assert isinstance(subagents, list)
     general_purpose = next(item for item in subagents if item.name == "general-purpose")
@@ -599,7 +599,7 @@ async def test_agent_includes_sql_only_on_private_admin_surfaces(
     # SQL needs the parent; the subagent keeps the rest.
     assert read_only_sql.__name__ not in general_purpose.tools
     assert execute_database_sql.__name__ not in general_purpose.tools
-    assert manage_feature_flags.__name__ in general_purpose.tools
+    assert manage_model_defaults.__name__ in general_purpose.tools
 
     configurable["source"] = "slack"
     configurable["slack_thread"] = {
@@ -612,7 +612,7 @@ async def test_agent_includes_sql_only_on_private_admin_surfaces(
     tools = _tool_names(captured["tools"])
     assert read_only_sql.__name__ in tools
     assert execute_database_sql.__name__ in tools
-    assert manage_feature_flags.__name__ in tools
+    assert manage_model_defaults.__name__ in tools
 
     assert all(tool.__name__ in tools for tool in ADMIN_TOOLS)
 
@@ -621,7 +621,7 @@ async def test_agent_includes_sql_only_on_private_admin_surfaces(
     tools = _tool_names(captured["tools"])
     assert read_only_sql.__name__ not in tools
     assert execute_database_sql.__name__ not in tools
-    assert manage_feature_flags.__name__ not in tools
+    assert manage_model_defaults.__name__ not in tools
     assert all(tool.__name__ not in tools for tool in ADMIN_TOOLS)
 
     configurable["github_login"] = "octocat"
@@ -630,7 +630,7 @@ async def test_agent_includes_sql_only_on_private_admin_surfaces(
     tools = _tool_names(captured["tools"])
     assert read_only_sql.__name__ not in tools
     assert execute_database_sql.__name__ not in tools
-    assert manage_feature_flags.__name__ not in tools
+    assert manage_model_defaults.__name__ not in tools
 
 
 SLACK_TOOL_NAMES = {
