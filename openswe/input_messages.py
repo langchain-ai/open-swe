@@ -207,6 +207,12 @@ def input_message_text(content: object, *, human_only: bool = False) -> str | No
     return "\n\n".join(texts) or None
 
 
+def input_message_kinds(content: object) -> set[str]:
+    """What a serialized input message's envelopes say they are: ``human``, ``system`` or
+    ``context``. A person's message is ``human`` even when it carries no text."""
+    return {kind for message in _input_message_elements(content) if (kind := message.get("kind"))}
+
+
 def _reply_comment(reply: ElementTree.Element) -> str:
     if len(reply):
         return (reply.findtext("comment") or "").strip()

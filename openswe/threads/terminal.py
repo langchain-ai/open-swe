@@ -10,7 +10,7 @@ import secrets
 import shlex
 from collections.abc import AsyncIterator
 from typing import Any, Literal, Self
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Response, WebSocket, WebSocketDisconnect
 from langsmith.sandbox import AsyncCommandHandle, AsyncSandbox, SandboxOperationError
@@ -20,7 +20,7 @@ from openswe.audit_logs.middleware import audit_endpoint
 from openswe.dashboard.deps import SESSION_DEP
 from openswe.dashboard.oauth import decode_terminal_ticket, issue_terminal_ticket
 from openswe.threads.handlers import get_dashboard_terminal_sandbox
-from openswe.utils.thread_ops import langgraph_url
+from openswe.utils.thread_ops import LangGraphOrigin
 
 logger = logging.getLogger(__name__)
 
@@ -134,19 +134,9 @@ class TerminalCommand(BaseModel):
 
 
 def _cloud_terminal_websocket_url(thread_id: str) -> str:
-    parsed = urlsplit(langgraph_url())
-    if (
-        parsed.scheme not in {"http", "https"}
-        or not parsed.netloc
-        or parsed.username is not None
-        or parsed.password is not None
-        or parsed.query
-        or parsed.fragment
-    ):
-        raise HTTPException(500, "invalid LangGraph URL for cloud terminal")
-    path = f"{parsed.path.rstrip('/')}/dashboard/api/threads/{quote(thread_id, safe='')}/terminal"
-    scheme = "wss" if parsed.scheme == "https" else "ws"
-    return urlunsplit((scheme, parsed.netloc, path, "", ""))
+    return LangGraphOrigin.websocket_url(
+        f"/dashboard/api/threads/{quote(thread_id, safe='')}/terminal"
+    )
 
 
 def _cloud_terminal_session(websocket: WebSocket, thread_id: str) -> dict[str, Any]:

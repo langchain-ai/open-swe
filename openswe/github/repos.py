@@ -193,6 +193,45 @@ async def build_repo_payload(login: str, *, cache: bool = True) -> dict[str, Any
     return payload
 
 
+class RepoListing:
+    """The repos where Robin is installed that ``login`` can reach, as the dashboard lists
+    them.
+
+    Served from the per-login cache (stale-while-revalidate) unless refreshed, because
+    the fan-out over every installation takes 10s+ for users with hundreds of
+    accessible repos.
+    """
+
+    def __init__(self, login: str) -> None:
+        self.login = login
+
+    async def payload(self, *, refresh: bool = False) -> dict[str, Any]:
+        if not refresh:
+            try:
+                cached = await repo_cache.read_cached_repos(self.login, strict=True)
+            except repo_cache.RepoCacheUnreadable:
+                return await build_repo_payload(self.login, cache=False)
+            if cached is not None:
+                payload, age_ms = cached
+                swept_at_ms = payload.get("swept_at_ms")
+                if isinstance(swept_at_ms, int):
+                    age_ms = time.time() * 1000 - swept_at_ms
+                if age_ms > repo_cache.REPO_LIST_FRESH_MS:
+                    repo_cache.schedule_repo_cache_refresh(
+                        self.login, lambda: build_repo_payload(self.login)
+                    )
+                return payload
+        return await build_repo_payload(self.login)
+
+    async def full_names(self) -> list[str]:
+        """``owner/name`` of each repo the listing holds, archived ones left out."""
+        return [
+            repo["full_name"]
+            for repo in (await self.payload()).get("repositories", [])
+            if isinstance(repo.get("full_name"), str) and not repo.get("archived")
+        ]
+
+
 async def accessible_repo_full_names(login: str) -> frozenset[str]:
     """Lowercased ``owner/name`` of repos the user can access, bounded by the last full sweep."""
     payload = None

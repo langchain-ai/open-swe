@@ -1759,6 +1759,21 @@ class Runtimes:
         thread = await index.get(thread_id)
         return self.mda_runtime_for(thread.metadata if thread is not None else {})
 
+    async def puts_on_poorwill(self, login: str) -> bool:
+        """Whether ``login``'s new dashboard thread goes on the poorwill deployment: they
+        turned on ``poorwill_runtime``, and this backend has one."""
+        if not poorwill_runtime_configured():
+            return False
+        from openswe.dashboard.user_preferences import get_user_preferences
+
+        return bool((await get_user_preferences(login))["poorwill_runtime"])
+
+    async def dashboard_runtime(self, login: str) -> MdaRuntime:
+        """The MDA deployment ``login``'s new dashboard thread runs on."""
+        if await self.puts_on_poorwill(login) and (poorwill := self.poorwill_runtime):
+            return poorwill
+        return self.mda_runtime
+
     async def mda_of(self, thread_id: str) -> _MdaThreads:
         if not poorwill_runtime_configured():
             return self.mda

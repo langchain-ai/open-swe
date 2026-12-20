@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.requests import ClientDisconnect
 from starlette.routing import Route
 
+from openswe.acp.routes import router as acp_router
 from openswe.agent_api import server as agent_api_server
 from openswe.api.github_errors import add_github_error_handlers
 from openswe.api.health import router as health_router
@@ -238,6 +239,7 @@ def create_app() -> FastAPI:
     app.add_exception_handler(ClientDisconnect, _client_disconnected)
     app.add_exception_handler(SandboxCommandUnconfirmed, _sandbox_unconfirmed)
     app.include_router(dashboard_router)
+    app.include_router(acp_router)
     app.include_router(plan_router)
     app.include_router(workflow_approval_router)
     app.include_router(langsmith_channel_router)

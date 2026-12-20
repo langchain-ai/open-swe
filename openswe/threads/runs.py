@@ -18,7 +18,6 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, m
 from runtime_api.images import ImageResizer
 from runtime_api.provenance import Provenance
 
-from openswe.agent_api.client import poorwill_runtime_configured
 from openswe.agent_api.connections import SENDER_USER_KEY
 from openswe.bridge.local_access_policy import LocalAccess
 from openswe.config import ENV
@@ -80,6 +79,7 @@ from openswe.threads.creation import create_thread
 from openswe.threads.identity import ThreadIdentity
 from openswe.threads.index import MDA_TENANT_KEY, SandboxAlreadyBoundError, ThreadExistsError
 from openswe.threads.principals import STARTED_BY_ID, STARTED_BY_NAME, Principal, ThreadType
+from openswe.threads.runtimes import RUNTIMES
 from openswe.threads.side_chat import SideChat
 from openswe.threads.start_request import StartRequest
 from openswe.threads.store import MAC_THREAD, THREADS
@@ -410,21 +410,13 @@ async def create_dashboard_thread_record(
             title=initial_title,
             metadata=metadata,
             if_exists=if_exists,
-            poorwill=not acts_as_person and await _on_poorwill(login),
+            poorwill=not acts_as_person and await RUNTIMES.puts_on_poorwill(login),
         )
     except ThreadExistsError as exc:
         raise HTTPException(409, f"Thread {thread_id} already exists") from exc
     except SandboxAlreadyBoundError as exc:
         raise HTTPException(409, f"Sandbox {exc} is already bound to another thread") from exc
     return as_thread_dict(thread.as_langgraph())
-
-
-async def _on_poorwill(login: str) -> bool:
-    """Whether ``login``'s new dashboard thread goes on the poorwill deployment: they turned
-    on ``poorwill_runtime``, and this backend has one."""
-    if not poorwill_runtime_configured():
-        return False
-    return bool((await get_user_preferences(login))["poorwill_runtime"])
 
 
 async def _build_dashboard_configurable(

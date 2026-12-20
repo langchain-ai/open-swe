@@ -50,6 +50,7 @@ dependencies = [
     "langchain-quickjs==0.4.3",
     "open-swe-runtime-api",
     "publicsuffixlist==1.1.2.20261209",
+    "agent-client-protocol[http]==1.1.0",
 ]
 
 [project.optional-dependencies]

@@ -48,6 +48,7 @@ async def test_desktop_environments_advertise_the_dashboard_base_url(
     monkeypatch.setenv("OPENSWE_ALTERNATIVE_ENVS", "preview:https://preview.example")
     monkeypatch.setenv("DASHBOARD_LINK_BASE_URL", "https://smith.example/o/ws-1/robin/")
     monkeypatch.delenv("LANGSMITH_DESKTOP_OAUTH_CLIENT_ID", raising=False)
+    monkeypatch.setenv("LANGGRAPH_URL", "https://agent.example/base")
     app = FastAPI()
     app.include_router(router)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -59,6 +60,7 @@ async def test_desktop_environments_advertise_the_dashboard_base_url(
         "dashboard_base_url": "https://robin.example/robin",
         "dashboard_link_base_url": "https://smith.example/o/ws-1/robin",
         "langsmith_sign_in": None,
+        "acp_url": "wss://agent.example/base/acp",
     }
 
 

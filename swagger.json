@@ -2670,6 +2670,10 @@
       },
       "DesktopEnvironments": {
         "properties": {
+          "acp_url": {
+            "title": "Acp Url",
+            "type": "string"
+          },
           "dashboard_base_url": {
             "anyOf": [
               {
@@ -2719,7 +2723,8 @@
         },
         "required": [
           "environments",
-          "dashboard_origins"
+          "dashboard_origins",
+          "acp_url"
         ],
         "title": "DesktopEnvironments",
         "type": "object"

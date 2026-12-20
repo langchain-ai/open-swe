@@ -8,7 +8,9 @@ run already in flight.
 """
 
 import logging
+from urllib.parse import urlsplit, urlunsplit
 
+from fastapi import HTTPException
 from langgraph_sdk import get_client
 
 from openswe.config import ENV
@@ -20,6 +22,30 @@ logger = logging.getLogger(__name__)
 
 def langgraph_url() -> str:
     return ENV.LANGGRAPH_URL.get()
+
+
+class LangGraphOrigin:
+    """The LangGraph server's own origin.
+
+    WebSocket clients connect here directly: the dashboard's public origin can be a
+    proxy that forwards only plain HTTP.
+    """
+
+    @staticmethod
+    def websocket_url(path: str) -> str:
+        """``path``, already quoted, under the LangGraph URL's base path, as ``ws`` or ``wss``."""
+        parsed = urlsplit(langgraph_url())
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.netloc
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise HTTPException(500, "invalid LANGGRAPH_URL for WebSockets")
+        scheme = "wss" if parsed.scheme == "https" else "ws"
+        return urlunsplit((scheme, parsed.netloc, f"{parsed.path.rstrip('/')}{path}", "", ""))
 
 
 def langgraph_client():

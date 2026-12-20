@@ -179,6 +179,19 @@ export class ApiClient {
     return parsed.data
   }
 
+  /**
+   * The WebSocket URL of the backend's Agent Client Protocol agent. It is the LangGraph
+   * server's own, because the dashboard's origin may be a proxy that forwards no WebSockets.
+   */
+  async acpUrl(): Promise<string> {
+    const parsed = z
+      .object({ acp_url: z.string() })
+      .safeParse(await this.json("GET", "/desktop/environments"))
+    if (!parsed.success)
+      throw new ProtocolError("/desktop/environments response is malformed")
+    return parsed.data.acp_url
+  }
+
   /** Whether the server accepts this credential, for credentials that have no `/me` session. */
   async verifyMachine(): Promise<void> {
     await this.send("GET", "/threads?limit=1")

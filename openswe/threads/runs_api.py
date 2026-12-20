@@ -11,7 +11,8 @@ comes back as its HTTP status, never an SSE error frame, so the SDK can act on i
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Final, Literal
 
 import httpx2
@@ -665,6 +666,22 @@ class ThreadOnRuntime:
         if joined.status_code == 200:
             joined.headers[JOIN_HEADER] = f"{path}?{query}"
         return joined
+
+    @asynccontextmanager
+    async def held(
+        self, path: str, *, query: httpx2.QueryParams, last_event_id: str | None
+    ) -> AsyncGenerator[httpx2.Response]:
+        """A read held open on the thread's runtime, as the runtime answers it, for a reader
+        in the backend. Only for streams that carry no run config, which :meth:`stream`
+        strips before a client sees it."""
+        headers = {"accept": "text/event-stream"}
+        if last_event_id is not None:
+            headers["last-event-id"] = last_event_id
+        async with (
+            self._client(held=True) as client,
+            client.stream("GET", path, params=query, headers=headers) as response,
+        ):
+            yield response
 
     async def stream(
         self, path: str, *, query: httpx2.QueryParams | str, last_event_id: str | None

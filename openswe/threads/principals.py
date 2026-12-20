@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
 from fastapi import Depends, HTTPException, Request
+from starlette.requests import HTTPConnection
 
 from openswe.audit_logs.middleware import bind_actor
 from openswe.audit_logs.models import AuditLogEnrichments
@@ -73,7 +74,7 @@ class Principal:
         )
 
     @classmethod
-    async def of_langsmith_key(cls, request: Request, key: LangSmithApiKey) -> Principal:
+    async def of_langsmith_key(cls, request: HTTPConnection, key: LangSmithApiKey) -> Principal:
         """A service key is the bot; a personal access token is the Robin user behind it.
 
         The token gets exactly what that person's session would: the same path
@@ -95,7 +96,7 @@ class Principal:
         if user is None:
             raise HTTPException(403, _PAT_NEEDS_SIGN_IN)
         dashboard = DashboardPrincipal("langsmith", user.session_login, user.id, key.ls_user_id)
-        if request.url.path.startswith("/dashboard/api/"):
+        if isinstance(request, Request) and request.url.path.startswith("/dashboard/api/"):
             dashboard.authorize_path(request.url.path, request.method)
         try:
             await dashboard.authorize()
@@ -180,7 +181,7 @@ class Principal:
             raise HTTPException(404, "thread not found")
 
 
-def _bearer(request: Request) -> str:
+def _bearer(request: HTTPConnection) -> str:
     """The presented token: ``Authorization: Bearer``, else LangSmith's ``X-Api-Key``."""
     scheme, _, token = request.headers.get("Authorization", "").partition(" ")
     if scheme.strip().lower() == "bearer" and token.strip():
@@ -188,8 +189,9 @@ def _bearer(request: Request) -> str:
     return request.headers.get("X-Api-Key", "").strip()
 
 
-async def require_principal(request: Request) -> Principal:
-    """Resolve a bot key or person authenticated by Robin or LangSmith."""
+async def require_principal(request: HTTPConnection) -> Principal:
+    """Resolve a bot key or person authenticated by Robin or LangSmith, on a request or a
+    WebSocket's handshake."""
     token = _bearer(request)
     if token:
         key = await LANGSMITH_API_KEYS.verify(token)

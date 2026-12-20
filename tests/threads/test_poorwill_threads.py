@@ -177,13 +177,13 @@ async def test_a_poorwill_thread_has_no_tenant_and_is_written_with_the_backend_k
 async def test_a_new_dashboard_thread_goes_on_poorwill_only_for_who_turned_it_on(
     deployments: list[tuple[str, str, str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert not await runs._on_poorwill("alice")
+    assert not await runtimes.RUNTIMES.puts_on_poorwill("alice")
     saved = await user_preferences.set_user_preferences(
         "alice", UserPreferencesUpdate(default_visibility="private", poorwill_runtime=True)
     )
     assert saved["poorwill_runtime"] is True
-    assert await runs._on_poorwill("alice")
-    assert not await runs._on_poorwill("bob")
+    assert await runtimes.RUNTIMES.puts_on_poorwill("alice")
+    assert not await runtimes.RUNTIMES.puts_on_poorwill("bob")
 
     # Changing another preference keeps it.
     kept = await user_preferences.set_user_preferences(
@@ -193,7 +193,7 @@ async def test_a_new_dashboard_thread_goes_on_poorwill_only_for_who_turned_it_on
 
     # Without a poorwill deployment, it has no effect.
     monkeypatch.delenv("MDA_POORWILL_RUNTIME_URL")
-    assert not await runs._on_poorwill("alice")
+    assert not await runtimes.RUNTIMES.puts_on_poorwill("alice")
 
 
 @pytest.mark.usefixtures("user_records")

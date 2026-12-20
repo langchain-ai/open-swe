@@ -2,6 +2,7 @@ import { parseArgs } from "node:util"
 import { randomUUID } from "node:crypto"
 
 import pkg from "../package.json"
+import { AcpRelay } from "./acp.ts"
 import {
   ApiClient,
   ApiError,
@@ -28,6 +29,7 @@ Usage:
   robin logout                       Forget the session for the current backend
   robin auth status                  Show which credential is in use and check it
   robin run [options] [prompt...]    Start a cloud thread and wait for it to finish
+  robin acp                          Serve Robin to an Agent Client Protocol client on stdio
   robin --help | --version
 
 Run options:
@@ -340,6 +342,9 @@ export async function main(argv: readonly string[]): Promise<number> {
         return await authStatusCommand()
       fail("usage: robin auth status")
       return 2
+    case "acp":
+      // Stdout carries only the protocol's messages.
+      return await new AcpRelay(readConfig, out, note).run(console)
     case "run":
       return await runCommand({
         thread: values.thread,

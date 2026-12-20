@@ -14,6 +14,7 @@ from openswe.config import ENV
 from openswe.dashboard.langsmith_login import LANGSMITH_ORG_DISCOVERY
 from openswe.dashboard.langsmith_oauth import langsmith_issuer
 from openswe.utils.dashboard_links import DashboardLinks, PublicOrigin, dashboard_base_url
+from openswe.utils.thread_ops import LangGraphOrigin
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +77,9 @@ class DesktopEnvironments(BaseModel):
     # None while this deployment has no public application for the desktop app, which
     # then signs in through Robin's own session.
     langsmith_sign_in: DesktopLangSmithSignIn | None = None
+    # Where Agent Client Protocol clients open their WebSocket: the LangGraph server
+    # itself, since the dashboard's origin may be a proxy that forwards no WebSockets.
+    acp_url: str
 
 
 def alternative_environments() -> list[DesktopEnvironment]:
@@ -99,4 +103,5 @@ async def api_desktop_environments() -> DesktopEnvironments:
         dashboard_base_url=dashboard_base_url() or None,
         dashboard_link_base_url=DashboardLinks.base_url() or None,
         langsmith_sign_in=await DesktopLangSmithSignIn.configured(),
+        acp_url=LangGraphOrigin.websocket_url("/acp"),
     )

@@ -25,7 +25,6 @@ _write_cached_repos = repo_cache.write_cached_repos
 @pytest.fixture(autouse=True)
 def _no_repo_cache(monkeypatch) -> None:
     """Default every test to a cache miss with writes swallowed."""
-    monkeypatch.setattr(dashboard_routes, "read_cached_repos", AsyncMock(return_value=None))
     monkeypatch.setattr(repo_cache, "read_cached_repos", AsyncMock(return_value=None))
     monkeypatch.setattr(repo_cache, "write_cached_repos", AsyncMock(return_value=None))
 
@@ -448,14 +447,12 @@ async def test_list_repos_serves_stale_cache_and_schedules_refresh(
     cached = {"installations": [], "repositories": [{"full_name": "acme/api", "private": True}]}
     if recently_rechecked:
         cached["swept_at_ms"] = 0
-    age_ms = 0 if recently_rechecked else dashboard_routes.REPO_LIST_FRESH_MS + 1
-    monkeypatch.setattr(
-        dashboard_routes, "read_cached_repos", AsyncMock(return_value=(cached, age_ms))
-    )
+    age_ms = 0 if recently_rechecked else repo_cache.REPO_LIST_FRESH_MS + 1
+    monkeypatch.setattr(repo_cache, "read_cached_repos", AsyncMock(return_value=(cached, age_ms)))
     fetch = AsyncMock(return_value=([], []))
     monkeypatch.setattr(repos, "fetch_user_installations_and_repos", fetch)
     schedule = MagicMock()
-    monkeypatch.setattr(dashboard_routes, "schedule_repo_cache_refresh", schedule)
+    monkeypatch.setattr(repo_cache, "schedule_repo_cache_refresh", schedule)
 
     result = await dashboard_routes.list_repos(session={"sub": "octocat"})
 
@@ -492,7 +489,6 @@ async def test_doesnt_cache_a_listing_when_the_cache_was_unreadable(
     monkeypatch: pytest.MonkeyPatch, caller: str
 ) -> None:
     monkeypatch.setattr(repo_cache, "read_cached_repos", _read_cached_repos)
-    monkeypatch.setattr(dashboard_routes, "read_cached_repos", _read_cached_repos)
     monkeypatch.setattr(repo_cache.REPO_LIST_CACHE, "get", AsyncMock(side_effect=TimeoutError))
     monkeypatch.setattr(
         repos,

@@ -393,6 +393,10 @@ BACKGROUND_WORK_MONITOR_COMMAND = (
 BACKGROUND_WORK_MONITOR_DESCRIPTION = "errors in the dev server log"
 BACKGROUND_WORK_LISTENER_INSTRUCTIONS = "Recheck the build when CI finishes."
 INBOX_MARKER = "E2E_INBOX"
+# A run an ACP client starts: a command, then a reply.
+ACP_MARKER = "E2E_ACP"
+ACP_COMMAND = "echo acp-e2e"
+ACP_REPLY = "Robin answered over ACP."
 INBOX_EVENT_LINE = "INBOX_EVENT build finished"
 # Prints its event at once, then outlasts the spec without lingering on the host.
 INBOX_MONITOR_COMMAND = f'echo "{INBOX_EVENT_LINE}"; sleep 90'
@@ -1664,6 +1668,10 @@ SCRIPT_LIBRARY: dict[str, tuple[StepSpec, ...]] = {
         ),
     ),
     "hello": (_tool_step("Saying hi.", "slack_reply", {"message": "Hi!"}, "call-hello"),),
+    "acp": (
+        _tool_step("Checking the sandbox.", "execute", {"command": ACP_COMMAND}, "call-acp"),
+        StepSpec(content=ACP_REPLY),
+    ),
     # Woken because nobody signed up within 30 minutes.
     "human_review_assign": (
         _dynamic_step(_human_review_assign_step),
@@ -1905,6 +1913,7 @@ SCRIPT_RULES: tuple[ScriptRule, ...] = (
     ),
     ScriptRule("dictation", lambda ctx: "<dictation>" in ctx.last_text),
     ScriptRule("hello", lambda ctx: "E2E_HELLO" in ctx.last_text),
+    ScriptRule("acp", lambda ctx: ctx.human_count <= 1 and ACP_MARKER in ctx.first_text),
     ScriptRule("followup", lambda ctx: "E2E_FOLLOWUP" in ctx.last_text),
     ScriptRule("human_review_dismiss", lambda ctx: HUMAN_REVIEW_DISMISS_MARKER in ctx.last_text),
     ScriptRule(

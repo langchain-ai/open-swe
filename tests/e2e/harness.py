@@ -78,7 +78,7 @@ _SLACK_USERS["W123BOB"] = _SLACK_USERS["U_BOB"]
 _SLACK_USERS["W123ALICE"] = _SLACK_USERS["U_ALICE"]
 
 from langgraph_sdk import get_client  # noqa: E402
-from langgraph_sdk.errors import NotFoundError  # noqa: E402
+from langgraph_sdk.errors import ConflictError, NotFoundError  # noqa: E402
 
 from openswe.api.app import app  # noqa: E402
 from openswe.slack.records import lookup_slack_thread_id  # noqa: E402
@@ -170,7 +170,16 @@ async def _cancel_inflight_runs() -> None:
         try:
             for status in ("pending", "running"):
                 for run in await client.runs.list(thread_id, status=status, limit=100):
-                    await client.runs.cancel(thread_id, run["run_id"], wait=True)
+                    # Not cancel(wait=True), which a sandbox deployment refuses: cancel, then
+                    # wait for the run to end.
+                    try:
+                        await client.runs.cancel(thread_id, run["run_id"])
+                    except ConflictError:
+                        logger.info(
+                            "Run ended before the reset cancelled it",
+                            extra={"run_id": run["run_id"]},
+                        )
+                    await client.runs.join(thread_id, run["run_id"])
         except NotFoundError:
             # Deleted since the search, so nothing of it is left running. Raising
             # here aborted the reset before it cleared the durable PR state.
@@ -952,6 +961,20 @@ async def control_login(request: Request) -> JSONResponse:
     user = await _signed_in(login, email)
     grant = oauth_providers.grant(user.email or email)
     return JSONResponse({"ok": True, "login": login, "email": email, **grant})
+
+
+@app.post("/control/robin-session")
+async def control_robin_session(request: Request) -> JSONResponse:
+    """Mint the Robin session ``robin login`` would store for a test user, so a spec
+    can run the ``robin`` CLI as that person."""
+    from openswe.dashboard.oauth import issue_session
+
+    form = await request.json()
+    login = str(form.get("login", "dev-user"))
+    email = str(form.get("email", "dev@example.com"))
+    user = await _signed_in(login, email)
+    session = issue_session(login=login, email=email, avatar_url=None, user_id=str(user.id))
+    return JSONResponse({"session": session})
 
 
 @app.post("/control/langsmith")

@@ -84,6 +84,8 @@ class DashboardClient(StrEnum):
 
     DESKTOP = "desktop"
     WEB = "web"
+    # An Agent Client Protocol client, such as an editor, over ``/acp``.
+    ACP = "acp"
     OTHER = "other"
 
     @classmethod
