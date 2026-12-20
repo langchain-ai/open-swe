@@ -11,7 +11,12 @@ LOCAL_ACCESS_CLIENT = "desktop"
 LOCAL_ACCESS_ROOT = "local-access://approved-actions"
 """What the desktop app opens its approved-actions bridge with: the only bridge there is."""
 
-HEARTBEAT_INTERVAL_SECONDS = 20
+HEARTBEAT_INTERVAL_SECONDS = 45
+"""How often an open bridge is told to send a standalone heartbeat.
+
+Every claim poll refreshes the bridge as it starts, so this is only the fallback for a
+poll that is not getting through. It must stay below ``ALIVE_THRESHOLD_SECONDS``.
+"""
 ALIVE_THRESHOLD_SECONDS = 75
 
 WAIT_GRACE_SECONDS = 30
