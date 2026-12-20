@@ -13,6 +13,8 @@ interface Scenario {
   activity?: TaskActivity[]
   /** The thread state's pending `interrupt()`s, which pause a run that ended as `success`. */
   interrupts?: unknown[]
+  /** The thread state's messages. */
+  messages?: unknown[]
   /** Each run's status as MDA reports it, by run id; a run not listed succeeded. */
   runs?: Record<string, string>
   /** Answers a thread route (`GET /thread/state`, …) in place of the scenario, when it returns one. */
@@ -90,7 +92,7 @@ function fakeBackend(scenario: Scenario = {}): Backend {
       }
       if (route === "GET /thread/state")
         return Response.json({
-          values: { messages: [] },
+          values: { messages: scenario.messages ?? [] },
           interrupts: scenario.interrupts ?? [],
           tasks: [],
         })
@@ -316,6 +318,45 @@ describe("robin run", () => {
 
     expect(run.exitCode).toBe(1)
     expect(run.stderr).toContain("robin: run interrupted; see ")
+  })
+
+  test("fails a run that ended on the runtime's reply for a failed model call", async () => {
+    const reply = "Robin couldn't use this model: access was denied."
+    const backend = backendFor({
+      messages: [
+        { type: "human", content: "Do the task" },
+        {
+          type: "ai",
+          content: [{ type: "text", text: reply }],
+          response_metadata: { open_swe_model_failure: "model_access" },
+        },
+      ],
+    })
+
+    const run = await robin(backend)
+
+    expect(run.exitCode).toBe(1)
+    expect(run.stderr).toContain(`robin: ${reply}\n`)
+    expect(run.stderr).toContain("robin: run failed; see ")
+  })
+
+  test("completes a run whose last reply is the model's own", async () => {
+    const backend = backendFor({
+      messages: [
+        {
+          type: "ai",
+          content: "",
+          response_metadata: { open_swe_model_failure: "outage" },
+        },
+        { type: "human", content: "Try again" },
+        { type: "ai", content: "Done.", response_metadata: {} },
+      ],
+    })
+
+    const run = await robin(backend)
+
+    expect(run.exitCode).toBe(0)
+    expect(run.stderr).not.toContain("run failed")
   })
 
   test("Ctrl-C cancels the workers and the thread, then exits 130", async () => {

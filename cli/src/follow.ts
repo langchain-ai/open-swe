@@ -9,6 +9,13 @@ import { errorMessage } from "./json.ts"
 /** How the thread's last run ended. */
 export type RunStatus = "completed" | "failed" | "interrupted"
 
+/** How the task ended, with the runtime's reply when a model call it needed failed. */
+export interface TaskOutcome {
+  status: RunStatus
+  /** Set when the run ended as `success` on the runtime's reply for a failed model call. */
+  modelFailure: string | null
+}
+
 const MIN_RETRY_MS = 1_000
 const MAX_RETRY_MS = 30_000
 const MAX_RETRIES = 10
@@ -75,14 +82,24 @@ export async function followTask(
   thread: CoordinatorThread,
   runId: string | null,
   options: FollowOptions = {}
-): Promise<RunStatus> {
+): Promise<TaskOutcome> {
   const { runs } = await settled(thread, runId, options)
   const newest = runs.at(-1) ?? runId
   if (newest === null)
     throw new ProtocolError("the thread has no run to report on")
   const status = await retrying(() => thread.runStatus(newest), options)
   if (status !== "success")
-    return status === "interrupted" ? "interrupted" : "failed"
-  const waiting = await retrying(() => thread.waiting(), options)
-  return waiting ? "interrupted" : "completed"
+    return {
+      status: status === "interrupted" ? "interrupted" : "failed",
+      modelFailure: null,
+    }
+  const { waiting, modelFailure } = await retrying(
+    () => thread.ending(),
+    options
+  )
+  if (waiting) return { status: "interrupted", modelFailure: null }
+  // A run that could not call its model still ends as `success`, on a reply the
+  // runtime wrote saying so: the task was not done.
+  if (modelFailure !== null) return { status: "failed", modelFailure }
+  return { status: "completed", modelFailure: null }
 }

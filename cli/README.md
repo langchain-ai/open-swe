@@ -118,6 +118,7 @@ What happens:
    The CLI asks the backend about once a second whether the thread has anything left to run.
    If the backend can't answer, for example while it restarts, the CLI retries with backoff; it gives up after 10 retries in a row.
 1. Once the thread has nothing left to run, the CLI exits: 0 when the agent's last run completed, 1 when it failed, was cancelled, or stopped to wait for an answer, in which case it prints the run's status and the thread's URL to stderr.
+   A run that ends on Robin's own reply for a model call it could not make (the model gateway rejected the credential, the provider was down, or the provider refused) also exits 1, and prints that reply to stderr first: the run itself ends as `success`, so the person sees the reply, but the task wasn't done.
 
 The agent may hand parts of the work to task workers.
 While any worker is still running, the CLI notes each worker's dashboard link and state on stderr as it changes, and waits through the runs that workers' reports wake the agent for.

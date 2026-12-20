@@ -32,12 +32,63 @@ const activitySchema = z.object({
   workers: z.array(workerSchema),
 })
 
+const messageSchema = z.object({
+  type: z.string().nullish(),
+  content: z.unknown(),
+  response_metadata: z.record(z.string(), z.unknown()).nullish(),
+})
+
 const stateSchema = z.object({
+  values: z
+    .object({ messages: z.array(z.unknown()).nullish() })
+    .loose()
+    .nullish(),
   interrupts: z.array(z.unknown()).nullish(),
   tasks: z
     .array(z.object({ interrupts: z.array(z.unknown()).nullish() }))
     .nullish(),
 })
+
+/**
+ * The response metadata key the runtime marks its own reply with when it could not
+ * make a model call (`MODEL_FAILURE_REPLY_KEY` in runtime_api/model_errors.py): a
+ * rejected credential, an outage, or a refusal. The run still ends as `success`.
+ */
+const MODEL_FAILURE_REPLY_KEY = "open_swe_model_failure"
+
+/** How a settled thread stands once its last run ended as `success`. */
+export interface ThreadEnding {
+  /** Paused on `interrupt()`: only the state shows the pause. */
+  waiting: boolean
+  /** The runtime's reply for a model call it could not make, when that is the thread's last answer. */
+  modelFailure: string | null
+}
+
+function messageText(content: unknown): string {
+  if (typeof content === "string") return content
+  if (!Array.isArray(content)) return ""
+  return content
+    .map((block) =>
+      typeof block === "string"
+        ? block
+        : (stringAt(isRecord(block) ? block : null, "text") ?? "")
+    )
+    .join("")
+}
+
+/** The text of the thread's last AI message when the runtime wrote it for a failed model call. */
+function modelFailureReply(
+  messages: unknown[] | null | undefined
+): string | null {
+  for (let index = (messages?.length ?? 0) - 1; index >= 0; index -= 1) {
+    const parsed = messageSchema.safeParse(messages?.[index])
+    if (!parsed.success || parsed.data.type !== "ai") continue
+    const kind = parsed.data.response_metadata?.[MODEL_FAILURE_REPLY_KEY]
+    if (typeof kind !== "string" || !kind) return null
+    return messageText(parsed.data.content).trim() || kind
+  }
+  return null
+}
 
 const runSchema = z.object({ status: z.string() })
 
@@ -52,8 +103,8 @@ export type TaskActivity = z.infer<typeof activitySchema>
 /** One thread the CLI follows, as its coordinator and that coordinator's workers. */
 export interface CoordinatorThread {
   activity(after: string | null): Promise<TaskActivity>
-  /** Paused on `interrupt()`: its run ended as `success`, and only the state shows the pause. */
-  waiting(): Promise<boolean>
+  /** How the thread stands after its last run ended as `success`, read from its state. */
+  ending(): Promise<ThreadEnding>
   /** The status of one of the coordinator's runs, as its runtime reports it, such as `success` or `error`. */
   runStatus(runId: string): Promise<string>
   /** Cancels the workers still running, then the coordinator's own runs. */
@@ -256,17 +307,19 @@ export class ApiClient {
     return parsed.data
   }
 
-  async threadWaiting(threadId: string): Promise<boolean> {
+  async threadEnding(threadId: string): Promise<ThreadEnding> {
     const parsed = stateSchema.safeParse(
       await this.json("GET", `/threads/${encodeURIComponent(threadId)}/state`)
     )
     if (!parsed.success)
       throw new ProtocolError("thread state response is malformed")
-    const { interrupts, tasks } = parsed.data
-    return (
-      (interrupts?.length ?? 0) > 0 ||
-      (tasks ?? []).some((task) => (task.interrupts?.length ?? 0) > 0)
-    )
+    const { values, interrupts, tasks } = parsed.data
+    return {
+      waiting:
+        (interrupts?.length ?? 0) > 0 ||
+        (tasks ?? []).some((task) => (task.interrupts?.length ?? 0) > 0),
+      modelFailure: modelFailureReply(values?.messages),
+    }
   }
 
   async runStatus(threadId: string, runId: string): Promise<string> {
@@ -294,7 +347,7 @@ export class ApiClient {
   coordinator(threadId: string): CoordinatorThread {
     return {
       activity: (after) => this.taskActivity(threadId, after),
-      waiting: () => this.threadWaiting(threadId),
+      ending: () => this.threadEnding(threadId),
       runStatus: (runId) => this.runStatus(threadId, runId),
       stop: async () => {
         try {

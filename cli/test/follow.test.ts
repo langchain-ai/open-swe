@@ -19,7 +19,7 @@ function failingThread(cause: () => Error): {
         reads += 1
         throw cause()
       },
-      waiting: unreachable,
+      ending: unreachable,
       runStatus: unreachable,
       stop: async () => undefined,
     },
@@ -59,7 +59,7 @@ describe("followTask through backend failures", () => {
           if (failure !== undefined) throw failure
           return { runs: [], settled: true, workers: [] }
         },
-        waiting: async () => false,
+        ending: async () => ({ waiting: false, modelFailure: null }),
         runStatus: async () => "success",
         stop: async () => undefined,
       },
@@ -67,7 +67,7 @@ describe("followTask through backend failures", () => {
       { sleep: async () => undefined }
     )
 
-    expect(outcome).toBe("completed")
+    expect(outcome).toEqual({ status: "completed", modelFailure: null })
     expect(reads).toBe(3)
   })
 
