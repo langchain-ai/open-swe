@@ -747,5 +747,11 @@ ENV.var(
     "0 keeps Python's.",
     default="100",
 )
+ENV.var(
+    "GC_REFREEZE_AFTER_FULL_COLLECTION",
+    "Freeze what each full garbage collection leaves alive, so the next walks only what was "
+    "made since; cycles that die after being frozen are never freed.",
+    default="false",
+)
 ENV.var("DEBUG_TRACEMALLOC", "Start tracemalloc to attribute unclosed-session warnings.")
 ENV.var("DEBUG_TRACEMALLOC_FRAMES", "Frames tracemalloc records per allocation.", default="25")

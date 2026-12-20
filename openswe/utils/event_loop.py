@@ -12,12 +12,14 @@ and exports how long the loop took to answer each of its pings as the
 A garbage collection holds the loop the same way, whatever the loop was running
 when it began; ``GcPauses.watch`` logs each long one, and ``GcPauses.freeze_startup_objects``
 keeps everything startup made out of every later collection;
-``GcPauses.space_out_full_collections`` makes the full ones that remain rarer.
+``GcPauses.space_out_full_collections`` makes the full ones that remain rarer, and
+``GC_REFREEZE_AFTER_FULL_COLLECTION`` keeps what each of those finds alive out of the next.
 """
 
 import asyncio
 import gc
 import logging
+import math
 import os
 import sys
 import threading
@@ -41,6 +43,7 @@ _PING_INTERVAL_SECONDS: Final = 0.1
 _UNRECOVERED_REPORT_FACTOR: Final = 10
 _LOG_RECORD_FIELDS: Final = frozenset(vars(logging.makeLogRecord({})))
 _LAG_METRIC: Final = "open_swe_event_loop_lag"
+_FULL_COLLECTION: Final = 2
 
 
 def pin_single_event_loop() -> None:
@@ -208,10 +211,18 @@ def watch_for_stalls() -> Iterator[None]:
 
 
 class GcPauses:
-    """Times each collection from ``gc.callbacks``; the start and stop of one come in pairs."""
+    """Times each collection from ``gc.callbacks``; the start and stop of one come in pairs.
 
-    def __init__(self, threshold_seconds: float) -> None:
+    With ``refreeze``, whatever a full collection leaves alive joins startup's objects in
+    the permanent generation as that collection ends. A full collection then walks what
+    was made since the one before it, not everything made since startup, so its pause
+    stops growing with the process's age. A cycle that dies after it was frozen is
+    never freed.
+    """
+
+    def __init__(self, threshold_seconds: float, *, refreeze: bool = False) -> None:
         self._threshold = threshold_seconds
+        self._refreeze = refreeze
         self._started: float | None = None
 
     def __call__(self, phase: str, info: dict[str, int]) -> None:
@@ -222,6 +233,11 @@ class GcPauses:
         if started is None:
             return
         paused = time.perf_counter() - started
+        refroze = self._refreeze and info.get("generation") == _FULL_COLLECTION
+        if refroze:
+            # Only after a full collection is everything still tracked known to be
+            # reachable. The collector reads its lists no more once it calls back.
+            gc.freeze()
         if paused < self._threshold:
             return
         logger.warning(
@@ -232,18 +248,23 @@ class GcPauses:
                 "gc_collected": info.get("collected"),
                 "gc_uncollectable": info.get("uncollectable"),
                 "gc_frozen_objects": gc.get_freeze_count(),
+                "gc_refroze": refroze,
             },
         )
 
     @classmethod
     @contextmanager
     def watch(cls) -> Generator[None]:
-        """Log every garbage collection that lasts past ``GC_PAUSE_LOG_MS``."""
+        """Log every garbage collection that lasts past ``GC_PAUSE_LOG_MS``.
+
+        Under ``GC_REFREEZE_AFTER_FULL_COLLECTION``, also freeze what each full one leaves.
+        """
         threshold_ms = ENV.GC_PAUSE_LOG_MS.get_int(200)
-        if threshold_ms <= 0:
+        refreeze = ENV.GC_REFREEZE_AFTER_FULL_COLLECTION.get_bool()
+        if threshold_ms <= 0 and not refreeze:
             yield
             return
-        callback = cls(threshold_ms / 1000)
+        callback = cls(threshold_ms / 1000 if threshold_ms > 0 else math.inf, refreeze=refreeze)
         gc.callbacks.append(callback)
         try:
             yield
