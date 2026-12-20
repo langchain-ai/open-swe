@@ -1,4 +1,4 @@
-.PHONY: all format format-check lint typecheck mda-typecheck mda-test robin-slack-test test tests prompt-budget integration_tests help run dev dev-mda dev-ui postgres migration tunnel web build-dashboard desktop install-desktop install-checkout swagger cli hooks
+.PHONY: all format format-check lint typecheck mda-typecheck mda-test robin-slack-test robin-slack-export-test robin-slack-export-lock test tests prompt-budget integration_tests help run dev dev-mda dev-ui postgres migration tunnel web build-dashboard desktop install-desktop install-checkout swagger cli hooks
 
 # Default target executed when no arguments are given to make.
 all: help
@@ -160,6 +160,20 @@ mda-test:
 # templates/robin-slack plays mda/'s graph from its own project, with no Robin backend.
 robin-slack-test:
 	cd templates/robin-slack && uv run --locked --group test pytest $(PYTEST_ARGS)
+
+ROBIN_SLACK_EXPORT = uv run python ../scripts/assemble_copybara_export.py \
+	--export-file open-swe/templates/robin-slack/public/export.json \
+	--monorepo-path open-swe/templates/robin-slack
+
+robin-slack-export-test:
+	cd ../scripts && uv run python -m unittest test_render_copybara_automation
+	@out=$$(mktemp -d) && $(ROBIN_SLACK_EXPORT) --out "$$out" && cd "$$out" \
+		&& { uv lock --check || { echo "Run: make -C open-swe robin-slack-export-lock"; exit 1; }; } \
+		&& uv run --locked --group test pytest $(PYTEST_ARGS)
+
+robin-slack-export-lock:
+	@out=$$(mktemp -d) && $(ROBIN_SLACK_EXPORT) --out "$$out" && (cd "$$out" && uv lock) \
+		&& cp "$$out/uv.lock" templates/robin-slack/public/uv.lock
 
 ######################
 # HELP

@@ -1,0 +1,5 @@
+*.egg-info/
+.env
+.mda/
+.venv/
+__pycache__/

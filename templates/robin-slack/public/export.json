@@ -1,0 +1,83 @@
+{
+  "moves": [
+    {
+      "from": "open-swe/mda/rt",
+      "to": "vendor/open-swe-runtime/rt"
+    },
+    {
+      "from": "open-swe/mda/prompts",
+      "to": "vendor/open-swe-runtime/prompts"
+    },
+    {
+      "from": "open-swe/mda/memory.py",
+      "to": "vendor/open-swe-runtime/memory.py"
+    },
+    {
+      "from": "open-swe/mda/pyproject.toml",
+      "to": "vendor/open-swe-runtime/pyproject.toml"
+    },
+    {
+      "from": "open-swe/packages/runtime-api",
+      "to": "vendor/open-swe-runtime-api"
+    },
+    {
+      "from": "open-swe/vendor/langchain-quickjs",
+      "to": "vendor/langchain-quickjs"
+    },
+    {
+      "from": "open-swe/templates/robin-slack/public/uv.lock",
+      "to": "uv.lock"
+    },
+    {
+      "from": "open-swe/templates/robin-slack/public/.gitignore",
+      "to": ".gitignore"
+    }
+  ],
+  "replacements": [
+    {
+      "path": "pyproject.toml",
+      "before": "\"managed-deepagents>=0.10.4\"",
+      "after": "\"managed-deepagents==0.11.6\""
+    },
+    {
+      "path": "pyproject.toml",
+      "before": "managed-deepagents = { path = \"../../../sdks/managed-deepagents/packages/pypi\", editable = true }\n",
+      "after": ""
+    },
+    {
+      "path": "pyproject.toml",
+      "before": "open-swe-runtime = { path = \"../../mda\", editable = true }",
+      "after": "open-swe-runtime = { path = \"vendor/open-swe-runtime\", editable = true }"
+    },
+    {
+      "path": "pyproject.toml",
+      "before": "extra-paths = [\".\", \"../../mda\"]",
+      "after": "extra-paths = [\".\", \"vendor/open-swe-runtime\"]"
+    },
+    {
+      "path": "vendor/open-swe-runtime/pyproject.toml",
+      "before": "managed-deepagents = { path = \"../../sdks/managed-deepagents/packages/pypi\", editable = true }\n",
+      "after": ""
+    },
+    {
+      "path": "vendor/open-swe-runtime/pyproject.toml",
+      "before": "langchain-quickjs = { path = \"../vendor/langchain-quickjs\", editable = true }",
+      "after": "langchain-quickjs = { path = \"../langchain-quickjs\", editable = true }"
+    },
+    {
+      "path": "vendor/open-swe-runtime/pyproject.toml",
+      "before": "open-swe-runtime-api = { path = \"../packages/runtime-api\", editable = true }",
+      "after": "open-swe-runtime-api = { path = \"../open-swe-runtime-api\", editable = true }"
+    },
+    {
+      "path": "README.md",
+      "before": "1. Run `uv run ../../../scripts/langsmith-mda deploy`.\n   `scripts/langsmith-mda` runs `langsmith mda`, the mda CLI built from this checkout (needs Go), against the SDK the template installs.\n",
+      "after": "1. Run `uv run mda deploy`.\n"
+    },
+    {
+      "path": "README.md",
+      "before": "make -C ../.. robin-slack-test",
+      "after": "uv run --group test pytest"
+    }
+  ]
+}
