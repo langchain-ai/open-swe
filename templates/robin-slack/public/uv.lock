@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.14"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
@@ -361,7 +361,7 @@ name = "cffi"
 version = "2.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pycparser", marker = "(python_full_version < '3.15' and implementation_name != 'PyPy') or (implementation_name != 'PyPy' and platform_python_implementation != 'PyPy')" },
+    { name = "pycparser", marker = "implementation_name != 'PyPy'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/9e/ef/008a1939e372c06329a3fce4279c02f328488f3526744906eeec3da7ad5f/cffi-2.1.1.tar.gz", hash = "sha256:dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be", size = 530807, upload-time = "2026-08-03T21:21:18.939Z" }
 wheels = [
@@ -1187,7 +1187,7 @@ wheels = [
 
 [[package]]
 name = "langchain-fireworks"
-version = "1.8.1"
+version = "1.8.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -1196,9 +1196,9 @@ dependencies = [
     { name = "openai" },
     { name = "requests" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/44/89/c0d9e304c919776ff7d903aa14af301558ab46f25e025a91da8278588f4f/langchain_fireworks-1.8.1.tar.gz", hash = "sha256:fdde9edf9c7cc6fd7360fd206636e10e9536876a57c2987432dd157c892ae450", size = 224139, upload-time = "2026-12-11T23:18:01.808Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f8/c9/ec2d846e24890fd9aa953a8914e3efa50387a815816082f0bca726e1b32a/langchain_fireworks-1.8.2.tar.gz", hash = "sha256:a5fec42a75337f507b81ecd4c7c735472c05e5f04624d2d505fc0e1180ffa95e", size = 225939, upload-time = "2026-12-18T14:50:26.243Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/59/3e/b227f92c4ad1e0c91ccaa72513f17828a1bb9ab688a6a438cfa2bbf15356/langchain_fireworks-1.8.1-py3-none-any.whl", hash = "sha256:65b004efdbb90d4b6e249fec7990f3739dddf9a4b2d993c6397b57c78511888f", size = 36477, upload-time = "2026-12-11T23:18:00.931Z" },
+    { url = "https://files.pythonhosted.org/packages/9a/1e/b9ef81ee88c60eac69ed915d2595d7a2b300c9521f84d9f4715072427760/langchain_fireworks-1.8.2-py3-none-any.whl", hash = "sha256:8de934139d9c7cae490db5b2553224c9e8e2bed791945e9bb69bb8e411f56bd8", size = 36698, upload-time = "2026-12-18T14:50:25.012Z" },
 ]
 
 [[package]]
@@ -1693,11 +1693,11 @@ requires-dist = [
     { name = "jinja2", specifier = ">=3.1.6" },
     { name = "langchain", extras = ["mcp"], specifier = ">=1.7.0" },
     { name = "langchain-anthropic", specifier = ">=1.9.1" },
-    { name = "langchain-fireworks", specifier = ">=1.8.1,<2.0.0" },
+    { name = "langchain-fireworks", specifier = ">=1.8.2,<2.0.0" },
     { name = "langchain-google-genai", specifier = ">=4.6.0" },
     { name = "langchain-openai", specifier = ">=1.8.11,<2.0.0" },
     { name = "langchain-quickjs", editable = "vendor/langchain-quickjs" },
-    { name = "langsmith", specifier = ">=0.17.0" },
+    { name = "langsmith", specifier = ">=0.18.0" },
     { name = "managed-deepagents", specifier = ">=0.10.4" },
     { name = "markdownify", specifier = "==1.2.3" },
     { name = "mcp", specifier = ">=2.2.0" },

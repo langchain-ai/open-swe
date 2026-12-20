@@ -22,14 +22,14 @@ dependencies = [
     "langchain[mcp]>=1.7.0",
     # SealedStore and the mcp_oauth_entry check constraint enumerate FastMCP's OAuthProxy collections.
     "fastmcp==4.2.10",
-    "langgraph>=1.3.4",
+    "langgraph>=1.3.5",
     "markdownify>=1.2.3",
     "markdown-it-py==4.3.0",
     "langchain-anthropic>=1.9.1",
-    "langsmith[sandbox-auth]>=0.17.0",
+    "langsmith[sandbox-auth]>=0.18.0",
     "langchain-openai>=1.8.11,<2.0.0",
     "openai>=3.10.0",
-    "langchain-fireworks>=1.8.1",
+    "langchain-fireworks>=1.8.2",
     # langchain-fireworks 1.4.2 pins a pre-release fireworks-ai; opt in explicitly so uv resolves it.
     "fireworks-ai>=1.2.9",
     "langchain-google-genai>=4.6.0",
