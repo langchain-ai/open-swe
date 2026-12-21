@@ -155,6 +155,36 @@ def test_participant_blocks_are_restored_after_compaction(cut: dict[str, object]
     assert len(PrepareAgentRunMiddleware._participants_messages(state, [alice])) == 1
 
 
+@pytest.mark.parametrize(
+    ("surface", "data", "from_slack"),
+    [
+        ("slack", None, True),
+        ("web", None, False),
+        ("automation", {"relayed_from_thread": "other-thread"}, False),
+    ],
+)
+def test_slack_sender_describes_only_a_message_sent_from_slack(
+    surface: str, data: dict[str, str] | None, from_slack: bool
+) -> None:
+    context = {"sender_id": "user:mason", "surface": surface, "kind": "human"}
+    if data:
+        context["data"] = data
+    latest = HumanMessage(content=cast(str, human_input("post it", context)["content"]))
+    state = cast(PrepareRunState, {"messages": [_sender_message("user:sydney"), latest]})
+
+    assert PrepareAgentRunMiddleware._sent_from_slack(state) is from_slack
+    middleware = object.__new__(PrepareAgentRunMiddleware)
+    middleware._config = {
+        "configurable": {
+            "github_login": "mdrxy",
+            "slack_thread": {"channel_id": "C1", "triggering_user_name": "Sydney"},
+        }
+    }
+    slack = middleware._identity_config(state)["configurable"]["slack_thread"]
+    assert slack["channel_id"] == "C1"
+    assert ("triggering_user_name" in slack) is from_slack
+
+
 @pytest.mark.asyncio
 async def test_ttl_cache_single_flight_and_stale_while_error():
     ttl_cache.clear()

@@ -319,6 +319,7 @@ from openswe.utils.authorship import (
     resolve_participant_identities,
     resolve_triggering_user_identity,
 )
+from openswe.utils.dashboard_handoff import RELAYED_FROM_KEY
 from openswe.utils.dashboard_links import DashboardLinks, dashboard_plan_url
 from openswe.utils.deferred_model import make_deferred_error_model
 from openswe.utils.json_types import JsonObject, as_json_object, thread_metadata
@@ -1391,6 +1392,30 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
             None,
         )
 
+    def _identity_config(self, state: PrepareRunState) -> JsonObject:
+        """The run config to read the sender's identity from, minus a Slack sender not theirs."""
+        config = as_json_object(self._config)
+        if self._sent_from_slack(state):
+            return config
+        configurable = as_json_object(config.get("configurable"))
+        slack = {
+            key: value
+            for key, value in as_json_object(configurable.get("slack_thread")).items()
+            if not key.startswith("triggering_user")
+        }
+        return {**config, "configurable": {**configurable, "slack_thread": slack}}
+
+    @staticmethod
+    def _sent_from_slack(state: PrepareRunState) -> bool:
+        """Whether the newest person or Slack bot message came from Slack, not Web or a relay."""
+        for candidate in reversed(state.get("messages") or []):
+            provenance = Provenance.of(candidate) if isinstance(candidate, HumanMessage) else None
+            if provenance is not None and (
+                provenance.human or provenance.sender.startswith("system:slack-bot-")
+            ):
+                return provenance.surface in {None, "slack"}
+        return True
+
     @staticmethod
     def _participants_messages(
         state: PrepareRunState, participants: Sequence[ThreadParticipant]
@@ -1637,7 +1662,7 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
         )
         triggering_user_identity_task = (
             asyncio.create_task(
-                self._triggering_user_identity(as_json_object(self._config), resolving_token)
+                self._triggering_user_identity(self._identity_config(state), resolving_token)
             )
             if needs_identity
             else None
@@ -1723,7 +1748,7 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
             (external_sandbox or not self._sandbox_pending) and slack_files_pending(bound)
         ):
             identity_task = triggering_user_identity_task or asyncio.create_task(
-                self._triggering_user_identity(as_json_object(self._config), resolving_token)
+                self._triggering_user_identity(self._identity_config(state), resolving_token)
             )
             _identity, sandbox_backend = await self._attach_sandbox(identity_task, bound)
             if work_dir is None and isinstance(sandbox_backend, TimeoutLangSmithSandbox):
@@ -1850,11 +1875,8 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
         identity: asyncio.Task[CollaboratorIdentity | None] | None,
     ) -> list[ThreadParticipant]:
         """The thread's participants, when the turn has a sender to describe them to."""
-        bot_id = (
-            cfg.slack_thread.triggering_bot_id
-            if self._source == "slack" and cfg.slack_thread
-            else ""
-        )
+        slack_sender = cfg.slack_thread if self._sent_from_slack(state) else None
+        bot_id = slack_sender.triggering_bot_id if self._source == "slack" and slack_sender else ""
         subject_id = self._sender_subject_id(
             state, f"system:slack-bot-{bot_id}" if bot_id else None
         )
@@ -1862,8 +1884,7 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
             return []
         if self._profile_login and not bot_id:
             triggering_user_identity: CollaboratorIdentity | None = CollaboratorIdentity.of_sender(
-                self._profile_login,
-                cfg.slack_thread.triggering_user_name if cfg.slack_thread else "",
+                self._profile_login, slack_sender.triggering_user_name if slack_sender else ""
             )
         else:
             triggering_user_identity = await identity if identity is not None else None
@@ -1873,15 +1894,9 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
                 self._config or {},
                 triggering_user_identity,
                 sender_person_id=subject_id,
-                sender_display_name=(
-                    cfg.slack_thread.triggering_user_name if cfg.slack_thread else ""
-                ),
-                sender_timezone=(
-                    cfg.slack_thread.triggering_user_timezone if cfg.slack_thread else ""
-                ),
-                sender_slack_user_id=(
-                    cfg.slack_thread.triggering_user_id if cfg.slack_thread else ""
-                ),
+                sender_display_name=slack_sender.triggering_user_name if slack_sender else "",
+                sender_timezone=slack_sender.triggering_user_timezone if slack_sender else "",
+                sender_slack_user_id=slack_sender.triggering_user_id if slack_sender else "",
             )
 
     async def _recent_threads(self, cfg: RunConfig) -> str:
@@ -2000,8 +2015,14 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
         # Only eligible when ``turn.profile_user_id`` is present on dashboard/web/slack, where
         # the message envelope carries ``sender_id="user:<id>"``.
         subject_id = f"user:{turn.profile_user_id}"
+        configurable = config.get("configurable") or {}
+        slack_sender = (
+            cfg.slack_thread
+            if cfg.source == "slack" and not configurable.get(RELAYED_FROM_KEY)
+            else None
+        )
         sender_identity = CollaboratorIdentity.of_sender(
-            profile_login, cfg.slack_thread.triggering_user_name if cfg.slack_thread else ""
+            profile_login, slack_sender.triggering_user_name if slack_sender else ""
         )
         # Queued runs wait behind an active run that may consume owed inbox items first;
         # leave ``inbox`` unset so MDA reads the inbox at execution time.
@@ -2019,15 +2040,9 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
                 config,
                 sender_identity,
                 sender_person_id=subject_id,
-                sender_display_name=(
-                    cfg.slack_thread.triggering_user_name if cfg.slack_thread else ""
-                ),
-                sender_timezone=(
-                    cfg.slack_thread.triggering_user_timezone if cfg.slack_thread else ""
-                ),
-                sender_slack_user_id=(
-                    cfg.slack_thread.triggering_user_id if cfg.slack_thread else ""
-                ),
+                sender_display_name=slack_sender.triggering_user_name if slack_sender else "",
+                sender_timezone=slack_sender.triggering_user_timezone if slack_sender else "",
+                sender_slack_user_id=slack_sender.triggering_user_id if slack_sender else "",
             )
         )
         inbox_task = (
