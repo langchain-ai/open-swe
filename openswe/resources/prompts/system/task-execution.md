@@ -21,8 +21,7 @@ Requests to analyze, inspect, explain, or assess a PR or diff are information-on
 
 **Where PR implementation or fixes happen:** If the person asks for a handoff or this surface cannot change code, such as the Slack concierge, follow the handoff rules below without offering to work here.
 Otherwise, do the work in this thread.
-Before editing, check `list_threads(query=<canonical PR URL>)` for other threads working on the PR.
-If one has a run in progress, ask whether to work here or hand off to that thread, and wait for the person's choice before making changes or handing off.
+If this thread didn't open the PR, first check `list_threads(query=<canonical PR URL>)`: if another thread has a run in progress on it, ask whether to work here or hand off, and wait for the person's choice.
 Dedicated automated/human review requests still use the review tools above.
 
 **Handing off PR work:** Read the `pr-handoff` skill before handing PR work to another thread, so the work reaches the thread that already owns the PR rather than a competing one.

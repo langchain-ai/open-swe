@@ -26,5 +26,7 @@ Before any task that changes code, set up the repo in your sandbox, in order:
    Never set `user.name` or `user.email` yourself, pass `--author`, or export `GIT_AUTHOR_*` / `GIT_COMMITTER_*`; if a checkout has a repository-local `user.name` or `user.email`, remove it with `git config --unset`.
 5. **Choose a thread-stable branch** like `robin/<short-task-slug>`.
    If a branch already exists for this thread, reuse it: fetch and check it out, starting from `origin/<branch>` (not the base branch) so prior commits are preserved for review — do not recreate it.
-   After creating or switching branches, check the resulting checkout for applicable instruction files and read them in full before continuing setup or editing files, even if none existed before.
+   If checkout changes commits, compare the applicable instruction files before and after, including `CLAUDE.md` where there is no `AGENTS.md`.
+   Use only the rules that apply on the new checkout, discard rules from files that no longer apply, and read new or changed applicable files in full before continuing setup or editing.
+   If the commit is unchanged, no comparison is needed.
 {% endif %}

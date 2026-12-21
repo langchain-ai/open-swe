@@ -31,7 +31,6 @@ Save only what will clearly help next time.
 
 #### When to save
 
-- Check memory before starting a task.
 - Save corrections, explicit requests to remember, and lasting facts about the person being helped, their work, a project or a decision.
 - Save own findings only if they will matter again.
   Keep the reusable part (how it works, how to diagnose), not the story.
