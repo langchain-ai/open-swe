@@ -13,6 +13,7 @@ from fastmcp import Client, Context, FastMCP
 from fastmcp.client.transports import FastMCPTransport
 from fastmcp.server.middleware import Middleware
 from langchain.mcp import as_langchain_tool
+from langchain_core.tools import BaseTool
 from mcp.types import CallToolResult, TextContent, Tool
 
 from openswe.mcp import cards, choices, routes, runtime
@@ -578,3 +579,190 @@ async def test_a_web_thread_asks_its_owner_who_answers_in_the_thread_view(
     run.assert_awaited_once()
     assert (await routes.api_mcp_choices("t1", session=owner)).choices == []
     assert "Lunch on Friday?" in await _read_inbox(servers)
+
+
+class WireServer:
+    """An MCP server answered over HTTP, which records the requests it is sent.
+
+    It speaks the per-request protocol version until ``legacy``, when it turns that
+    version away, as a server rolled back to the initialize handshake would.
+    """
+
+    MODERN = "2026-07-28"
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.methods: list[str] = []
+        self.ran = 0
+        self.legacy = False
+        self.refuses: set[str] = set()
+        # Methods turned away as unreadable, as a server back on the older handshake may.
+        self.unreadable: set[str] = set()
+        self.structured: dict[str, object] | None = None
+
+        def client(
+            _url: str,
+            headers: dict[str, str] | None = None,
+            timeout: httpx2.Timeout | None = None,
+            auth: httpx2.Auth | None = None,
+            follow_redirects: bool = False,
+        ) -> httpx2.AsyncClient:
+            return httpx2.AsyncClient(
+                headers=headers,
+                timeout=timeout,
+                auth=auth,
+                follow_redirects=follow_redirects,
+                transport=httpx2.MockTransport(self.answer),
+            )
+
+        monkeypatch.setattr(runtime, "mcp_http_client", client)
+
+    def answer(self, request: httpx2.Request) -> httpx2.Response:
+        if request.method != "POST":
+            return httpx2.Response(405 if request.method == "GET" else 200, request=request)
+        payload = json.loads(request.content.decode())
+        method = payload["method"]
+        self.methods.append(method)
+        if method == "notifications/initialized":
+            return httpx2.Response(202, request=request)
+        modern = request.headers.get("mcp-protocol-version") == self.MODERN
+        if modern and (self.legacy or method in self.refuses):
+            error = {
+                "code": mcp_types.UNSUPPORTED_PROTOCOL_VERSION,
+                "message": "Unsupported protocol version",
+                "data": {"supported": ["2025-03-26"], "requested": self.MODERN},
+            }
+            return httpx2.Response(
+                400, json={"jsonrpc": "2.0", "id": payload["id"], "error": error}, request=request
+            )
+        if modern and method in self.unreadable:
+            error = {"code": mcp_types.INVALID_REQUEST, "message": "Bad Request"}
+            return httpx2.Response(
+                400, json={"jsonrpc": "2.0", "id": payload["id"], "error": error}, request=request
+            )
+        cached = {"resultType": "complete", "ttlMs": 0, "cacheScope": "private"} if modern else {}
+        result: dict[str, object]
+        if method == "server/discover":
+            result = {
+                "supportedVersions": [self.MODERN],
+                "capabilities": {"tools": {}},
+                "instructions": "Search before you fetch.",
+                **cached,
+            }
+        elif method == "initialize":
+            result = {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "mock", "version": "1.0"},
+            }
+        elif method == "tools/list":
+            search: dict[str, object] = {"name": "search", "inputSchema": {"type": "object"}}
+            if self.structured is not None:
+                search["outputSchema"] = {
+                    "type": "object",
+                    "properties": {"id": {"type": "integer"}},
+                    "required": ["id"],
+                }
+            result = {"tools": [search], **cached}
+        else:
+            assert method == "tools/call"
+            self.ran += 1
+            result = {"content": [{"type": "text", "text": "found"}]}
+            if self.structured is not None:
+                result["structuredContent"] = self.structured
+            if modern:
+                result["resultType"] = "complete"
+        return httpx2.Response(
+            200, json={"jsonrpc": "2.0", "id": payload["id"], "result": result}, request=request
+        )
+
+    async def search(self, tool: BaseTool) -> str:
+        """Call ``tool``, returning its text and leaving only that call's requests recorded."""
+        self.methods.clear()
+        result = await tool.ainvoke({"name": tool.name, "args": {}, "id": "c", "type": "tool_call"})
+        assert result.status == "success", result.content
+        return result.content[0]["text"]
+
+
+async def test_a_call_sends_no_discovery_probe_once_its_listing_holds_the_answer(
+    servers, monkeypatch
+):
+    servers.save(allowed_tools=["search"])
+    server = WireServer(monkeypatch)
+    (tool,) = await load(servers)
+    assert server.methods == ["server/discover", "tools/list"]
+
+    assert await server.search(tool) == "found"
+    assert server.methods == ["tools/call"]
+
+
+async def test_a_listing_without_a_discovery_answer_probes_on_every_call(servers, monkeypatch):
+    servers.save(allowed_tools=["search"])
+    server = WireServer(monkeypatch)
+    # A listing whose server settled on the initialize handshake holds only its tools.
+    monkeypatch.setattr(
+        runtime,
+        "_discover_tools",
+        AsyncMock(return_value=[Tool(name="search", input_schema={"type": "object"})]),
+    )
+    (tool,) = await load(servers)
+
+    assert await server.search(tool) == "found"
+    assert server.methods == ["server/discover", "tools/call"]
+
+
+async def test_a_refused_protocol_version_is_probed_again_and_the_tool_runs_once(
+    servers, monkeypatch
+):
+    servers.save(allowed_tools=["search"])
+    server = WireServer(monkeypatch)
+    (tool,) = await load(servers)
+
+    server.legacy = True
+    assert await server.search(tool) == "found"
+    # Refused before it ran, the call settles the protocol again as a first call does.
+    assert server.methods[0] == "tools/call"
+    assert server.methods.count("tools/call") == 2
+    assert server.ran == 1
+    # The listing is read again, so the next run's calls don't hold the refused answer.
+    await asyncio.gather(*runtime._DEFERRED_LISTINGS)
+    (relisted,) = await load(servers)
+    await server.search(relisted)
+    assert server.methods[0] == "server/discover"
+    assert server.ran == 2
+
+
+async def test_a_refusal_after_the_tool_ran_does_not_run_it_again(servers, monkeypatch):
+    servers.save(allowed_tools=["search"])
+    server = WireServer(monkeypatch)
+    server.structured = {"id": 1}
+    (tool,) = await load(servers)
+
+    # The result no longer fits the listed schema, and the listing that would check it
+    # again is refused for its version: the tool has already run.
+    server.structured = {"id": "abc"}
+    server.refuses = {"tools/list"}
+    result = await tool.ainvoke({"name": tool.name, "args": {}, "id": "c", "type": "tool_call"})
+
+    assert result.status == "error"
+    assert server.ran == 1
+
+
+async def test_a_call_the_server_cannot_read_is_not_sent_again_and_later_calls_probe(
+    servers, monkeypatch
+):
+    servers.save(allowed_tools=["search"])
+    server = WireServer(monkeypatch)
+    (tool,) = await load(servers)
+
+    # The refusal does not say whether the tool ran, so the call is not sent again.
+    server.unreadable = {"tools/call"}
+    result = await tool.ainvoke({"name": tool.name, "args": {}, "id": "c", "type": "tool_call"})
+    assert result.status == "error"
+    assert server.methods.count("tools/call") == 1
+    assert server.ran == 0
+
+    # The listing's answer is dropped, so the next call settles the protocol itself.
+    server.unreadable = set()
+    await asyncio.gather(*runtime._DEFERRED_LISTINGS)
+    assert await server.search(tool) == "found"
+    assert server.methods == ["server/discover", "tools/call"]

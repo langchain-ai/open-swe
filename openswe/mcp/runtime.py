@@ -20,12 +20,20 @@ from fastmcp.client.transports import SSETransport, StreamableHttpTransport
 from langchain.mcp import as_langchain_tool
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from langsmith import tracing_context
+from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 from pydantic import ValidationError
 from runtime_api.mcp_errors import McpCallFailure
 from runtime_api.mcp_secrets import HELD_SESSIONS, McpResult
 
 from mcp.shared.exceptions import MCPError
-from mcp.types import CallToolResult, Tool
+from mcp.types import (
+    INVALID_REQUEST,
+    METHOD_NOT_FOUND,
+    UNSUPPORTED_PROTOCOL_VERSION,
+    CallToolResult,
+    DiscoverResult,
+    Tool,
+)
 from openswe.mcp.choices import ChoiceAsker
 from openswe.mcp.models import MCPConnection, MCPScope, MCPToolProvenance
 from openswe.mcp.sealed import SealedListing
@@ -158,6 +166,57 @@ def _backoff_failure(error: BaseException) -> bool:
     )
 
 
+class ListedTools(list[Tool]):
+    """A connection's tools as its server listed them, with what the server answered the
+    discovery probe that listing sent, when it answered one.
+
+    A call that holds that answer speaks the protocol version it settled without probing
+    again. The answer carries the server's versions, capabilities and instructions, never
+    a credential, and is kept only with its owner's tools.
+
+    The answer lives as long as the tools it came with, not for the ``ttlMs`` the server
+    gave it: the tool list carries a ``ttlMs`` too and is kept the same way, and LangSmith
+    Managed Tools answers 0 for both, so honoring it would probe on every call. An answer
+    the server has outgrown is refused before the tool runs and is then dropped.
+    """
+
+    def __init__(self, tools: Iterable[Tool] = (), discovery: DiscoverResult | None = None) -> None:
+        super().__init__(tools)
+        self.discovery = discovery
+
+    @classmethod
+    def of(cls, tools: list[Tool]) -> Self:
+        """``tools`` as a listing; a plain list has no discovery answer."""
+        return tools if isinstance(tools, cls) else cls(tools)
+
+    def sealed(self) -> dict[str, object]:
+        """The cache entry for this listing."""
+        entry: dict[str, object] = {
+            "tools": [tool.model_dump(mode="json", exclude_none=True) for tool in self]
+        }
+        if self.discovery is not None:
+            entry["discovery"] = self.discovery.model_dump(mode="json", exclude_none=True)
+        return entry
+
+    @classmethod
+    def opened(cls, stored: object) -> Self | None:
+        """The listing a cache entry holds; None when its tools can't be read. An entry
+        with no discovery answer, or one this client can't read, lists the tools alone."""
+        tools = stored.get("tools") if isinstance(stored, dict) else None
+        if not isinstance(stored, dict) or not isinstance(tools, list):
+            return None
+        try:
+            listed = cls(Tool.model_validate(tool) for tool in tools)
+        except ValidationError:
+            return None
+        if (answer := stored.get("discovery")) is not None:
+            try:
+                listed.discovery = DiscoverResult.model_validate(answer)
+            except ValidationError:
+                logger.info("MCP discovery answer unreadable; calls will probe")
+        return listed
+
+
 @dataclass(frozen=True)
 class MCPSource:
     """An authorized scope with an owner-specific namespace for cache isolation.
@@ -175,7 +234,8 @@ class MCPSource:
     async def catalog(self, record: MCPConnection) -> SealedListing:
         """Where ``record``'s tool list is cached: under this owner's namespace, so one
         person's list (LangSmith builds the ``me`` kit per caller) never reaches another's
-        run. It holds the tools' definitions, encrypted, never the connection's headers."""
+        run. It holds the tools' definitions and the server's discovery answer, encrypted,
+        never the connection's headers."""
         caller = asyncio.current_task()
         namespace = self.namespace
 
@@ -185,14 +245,14 @@ class MCPSource:
                 mcp_name=record.name,
                 background=asyncio.current_task() is not caller,
             ):
-                definitions = await discover_tools(record, namespace)
-            return [tool.model_dump(mode="json", exclude_none=True) for tool in definitions]
+                return ListedTools.of(await discover_tools(record, namespace)).sealed()
 
         digest = hashlib.sha256(
             json.dumps((namespace, record.name, record.revision)).encode()
         ).hexdigest()
+        # A replica still on the tools-only format keeps its own entries during a rollout.
         return SealedListing(
-            f"mcp:{digest}", discover, fresh_for=_CATALOG_TTL, max_age=_CATALOG_MAX_AGE
+            f"mcp:v2:{digest}", discover, fresh_for=_CATALOG_TTL, max_age=_CATALOG_MAX_AGE
         )
 
 
@@ -220,6 +280,9 @@ class _MCPTool(StructuredTool):
 class _ListedClient(Client[SSETransport | StreamableHttpTransport]):
     """A client for one tool that discovery already listed.
 
+    Given the server's ``discovery`` answer from that listing, it speaks the version the
+    answer settled and sends no probe of its own.
+
     A session checks a call's result against the tool's output schema, and a fresh one,
     as every call opens, lists all the server's tools to learn it: about half a second on
     a large server. The discovered definition already holds that schema. A result it
@@ -235,9 +298,44 @@ class _ListedClient(Client[SSETransport | StreamableHttpTransport]):
         tool: Tool,
         timeout: float,
         elicitation_handler: ElicitationHandler | None = None,
+        discovery: DiscoverResult | None = None,
     ) -> None:
-        super().__init__(transport, timeout=timeout, elicitation_handler=elicitation_handler)
+        # The newest version both sides speak is the one a probe would settle on.
+        version = next(
+            (
+                version
+                for version in reversed(MODERN_PROTOCOL_VERSIONS)
+                if discovery is not None and version in discovery.supported_versions
+            ),
+            "auto",
+        )
+        super().__init__(
+            transport,
+            timeout=timeout,
+            elicitation_handler=elicitation_handler,
+            mode=version,
+            prior_discover=discovery,
+        )
         self.tool = tool
+        self.answered = False
+
+    def turned_away(self, error: BaseException, *codes: int) -> bool:
+        """Whether the server turned the call itself away with one of ``codes``. Once the
+        call is answered the tool has run, and an error is from a request made after it."""
+        return not self.answered and any(
+            isinstance(cause, MCPError) and cause.code in codes
+            for cause in McpCallFailure.iter_causes(error)
+        )
+
+    def version_refused(self, error: BaseException) -> bool:
+        """Whether the server refused the call for its protocol version, which it checks
+        before it runs anything."""
+        return self.turned_away(error, UNSUPPORTED_PROTOCOL_VERSION)
+
+    def version_doubted(self, error: BaseException) -> bool:
+        """Whether the server turned the call away as one it can't read, as a server back
+        on the initialize handshake may; it does not say whether the tool ran."""
+        return self.turned_away(error, INVALID_REQUEST, METHOD_NOT_FOUND)
 
     async def __aenter__(self) -> Self:
         await super().__aenter__()
@@ -249,6 +347,7 @@ class _ListedClient(Client[SSETransport | StreamableHttpTransport]):
         validate = session.validate_tool_result
 
         async def revalidated(name: str, result: CallToolResult) -> None:
+            self.answered = True
             try:
                 await validate(name, result)
             except RuntimeError:
@@ -268,9 +367,11 @@ def _client(
     elicitation_handler: ElicitationHandler | None = None,
     *,
     failure: McpCallFailure | None = None,
+    discovery: DiscoverResult | None = None,
 ) -> Client[SSETransport | StreamableHttpTransport]:
-    """A client for ``record``; given the ``tool`` it will call, one that won't list tools
-    and answers the server's forms with ``elicitation_handler``."""
+    """A client for ``record``; given the ``tool`` it will call, one that won't list tools,
+    answers the server's forms with ``elicitation_handler``, and with the server's
+    ``discovery`` answer won't probe for it either."""
     headers = record.connection_headers()
 
     def factory(
@@ -303,6 +404,7 @@ def _client(
             tool=tool,
             timeout=_TIMEOUT_SECONDS,
             elicitation_handler=elicitation_handler,
+            discovery=discovery,
         )
     return Client(transport, timeout=_TIMEOUT_SECONDS)
 
@@ -310,6 +412,8 @@ def _client(
 async def _discover_tools(record: MCPConnection) -> list[Tool]:
     tools: list[Tool] = []
     async with _client(record) as client:
+        # None when the server settled on the initialize handshake instead.
+        discovery = client.session.discover_result
         cursor: str | None = None
         for _ in range(_MAX_TOOL_PAGES):
             page = await client.list_tools_mcp(cursor=cursor)
@@ -322,7 +426,7 @@ async def _discover_tools(record: MCPConnection) -> list[Tool]:
     tools = [tool for tool in tools if keep(tool.name)]
     if len({tool.name for tool in tools}) != len(tools):
         raise MCPDiscoveryError("MCP server returned duplicate tool names")
-    return tools
+    return ListedTools(tools, discovery)
 
 
 def _discovery_error(error: Exception) -> str:
@@ -435,6 +539,7 @@ def _wrap_tool(
     url: str,
     transport: str,
     definition: Tool,
+    listed: ListedTools,
     namespace: tuple[str, ...],
     sources: tuple[MCPSource, ...],
     provenance: MCPToolProvenance,
@@ -462,11 +567,6 @@ def _wrap_tool(
                 if record.answers_forms
                 else None
             )
-            fresh = await as_langchain_tool(
-                definition, _client(record, definition, asker, failure=failure)
-            )
-            if not isinstance(fresh, StructuredTool) or fresh.coroutine is None:
-                raise ToolException("MCP tool has no async implementation")
             if (
                 namespace[:1] == ("managed_tools",)
                 and definition.name == "slack_user_slack_search_public_and_private"
@@ -475,29 +575,55 @@ def _wrap_tool(
                 and "allOf" not in definition.input_schema
             ):
                 del arguments["context_channel_id"]
-            # Call the coroutine directly so remote arguments LangChain reserves pass through.
-            with tracing_context(enabled=False):
-                try:
-                    content, artifact = await asyncio.wait_for(
-                        fresh.coroutine(**arguments), timeout=_TIMEOUT_SECONDS
-                    )
-                except Exception as exc:
-                    if asker is not None and asker.connect:
-                        raise ToolException(
-                            prompt("tools/managed-tools-requester-not-connected")
-                        ) from None
-                    if asker is not None and asker.asked:
-                        raise ToolException(prompt("tools/mcp-choice-asked")) from None
-                    if not isinstance(exc, ToolException):
-                        raise
-                    if exc.__cause__ is None and failure.http_status is None:
-                        raise ToolException(McpResult.scrub(str(exc))) from None
-                    logger.warning(
-                        "MCP call failed",
-                        extra=failure.log_fields(exc, mcp_name=name, tool_name=definition.name),
-                    )
-                    raise ToolException(_call_failure(exc, failure=failure)) from None
-                return McpResult(content, artifact).withheld(HELD_SESSIONS.get())
+            while True:
+                discovery = listed.discovery
+                client = _client(record, definition, asker, failure=failure, discovery=discovery)
+                fresh = await as_langchain_tool(definition, client)
+                if not isinstance(fresh, StructuredTool) or fresh.coroutine is None:
+                    raise ToolException("MCP tool has no async implementation")
+                # Call the coroutine directly so remote arguments LangChain reserves pass through.
+                with tracing_context(enabled=False):
+                    try:
+                        content, artifact = await asyncio.wait_for(
+                            fresh.coroutine(**arguments), timeout=_TIMEOUT_SECONDS
+                        )
+                    except Exception as exc:
+                        if asker is not None and asker.connect:
+                            raise ToolException(
+                                prompt("tools/managed-tools-requester-not-connected")
+                            ) from None
+                        if asker is not None and asker.asked:
+                            raise ToolException(prompt("tools/mcp-choice-asked")) from None
+                        if (
+                            discovery is not None
+                            and isinstance(client, _ListedClient)
+                            and (client.version_refused(exc) or client.version_doubted(exc))
+                        ):
+                            # The server may no longer speak the version its listing
+                            # settled: this listing's calls probe again, as a first call
+                            # does, until it is read again.
+                            logger.info(
+                                "MCP server turned the listed protocol version away",
+                                extra={"mcp_name": name},
+                            )
+                            if listed.discovery is discovery:
+                                listed.discovery = None
+                                _keep_listing(
+                                    asyncio.ensure_future(refresh_mcp_catalog(source, name))
+                                )
+                            # Only a refusal for the version says the tool did not run.
+                            if client.version_refused(exc):
+                                continue
+                        if not isinstance(exc, ToolException):
+                            raise
+                        if exc.__cause__ is None and failure.http_status is None:
+                            raise ToolException(McpResult.scrub(str(exc))) from None
+                        logger.warning(
+                            "MCP call failed",
+                            extra=failure.log_fields(exc, mcp_name=name, tool_name=definition.name),
+                        )
+                        raise ToolException(_call_failure(exc, failure=failure)) from None
+                    return McpResult(content, artifact).withheld(HELD_SESSIONS.get())
         except ToolException:
             raise
         except Exception as exc:
@@ -538,7 +664,7 @@ def _keep_listing(task: _ListingTask) -> None:
 
 async def _cached_definitions(
     source: MCPSource, record: MCPConnection, listing_wait: float
-) -> tuple[list[Tool], CatalogOutcome]:
+) -> tuple[ListedTools, CatalogOutcome]:
     """Read a shared listing, leaving an in-flight lookup to finish if it takes too long."""
     catalog = await source.catalog(record)
     lookup = asyncio.ensure_future(catalog.lookup())
@@ -546,20 +672,14 @@ async def _cached_definitions(
     if not lookup.done():
         _keep_listing(lookup)
         logger.info("MCP tool listing deferred", extra={"mcp_name": record.name})
-        return [], "deferred"
+        return ListedTools(), "deferred"
     result = lookup.result()
-    stored = await SealedListing.open(result.value)
-    try:
-        definitions = (
-            [Tool.model_validate(tool) for tool in stored] if isinstance(stored, list) else None
-        )
-    except ValidationError:
-        definitions = None
+    definitions = ListedTools.opened(await SealedListing.open(result.value))
     if definitions is None:
         # Unreadable (a retired key, a damaged entry): as if nothing were cached.
         _keep_listing(asyncio.ensure_future(result.mutate()))
         logger.info("MCP catalog unreadable; listing it again", extra={"mcp_name": record.name})
-        return [], "deferred"
+        return ListedTools(), "deferred"
     return definitions, "hit" if result.status == "fresh" else result.status
 
 
@@ -587,6 +707,7 @@ async def _load_tools(
                 record.url,
                 record.transport,
                 definition,
+                definitions,
                 source.namespace,
                 sources,
                 MCPToolProvenance(

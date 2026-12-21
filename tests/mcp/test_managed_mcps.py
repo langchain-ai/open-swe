@@ -433,7 +433,7 @@ async def test_a_run_reads_its_owners_kit_tools_from_their_own_cached_listing(mo
         sealed = await stored_catalog(person)
         assert isinstance(sealed, str) and listed not in sealed
         plaintext = decrypt_token(sealed)
-        assert [tool["name"] for tool in json.loads(plaintext)] == [listed]
+        assert [tool["name"] for tool in json.loads(plaintext)["tools"]] == [listed]
         assert not any(token in plaintext for token in tokens.values())
 
     # Stale (an hour old): served at once, and listed again in the background.
@@ -560,7 +560,8 @@ async def test_a_cached_kit_listing_that_cannot_be_read_is_listed_again(monkeypa
     await settled()
     assert listings == 2
     assert await names() == ["mcp_lmt_linear_list_issues"]
-    assert json.loads(decrypt_token(await stored_catalog(alice)))[0]["name"] == "linear_list_issues"
+    relisted = json.loads(decrypt_token(await stored_catalog(alice)))
+    assert relisted["tools"][0]["name"] == "linear_list_issues"
 
     # Replicas still on the plaintext format keep their own entries during a rollout:
     # this version neither reads nor overwrites them.
@@ -890,6 +891,8 @@ async def test_the_bot_leaves_out_tools_of_services_its_profile_has_not_connecte
     ]
 
     class Client:
+        session = SimpleNamespace(discover_result=None)
+
         async def __aenter__(self):
             return self
 

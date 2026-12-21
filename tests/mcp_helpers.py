@@ -28,6 +28,8 @@ def fake_mcp_server(
 
     class FakeClient:
         server_info = None
+        # As a server that settled on the initialize handshake leaves it.
+        session = SimpleNamespace(discover_result=None)
 
         def __init__(self, transport: Transport, **_: object) -> None:
             self.transport = transport
