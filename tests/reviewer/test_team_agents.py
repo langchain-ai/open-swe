@@ -303,6 +303,11 @@ class TestTeamAgents:
         ]
         assignment = TeamReviewPlanner.assignment(agent, changes)
         assert assignment is not None
+        assert assignment.publish_to_github
+        assert 'a "findings" array' in assignment.instructions
+        replay = TeamReviewPlanner.assignment(agent, changes, replay=True)
+        assert replay is not None and not replay.publish_to_github
+        assert 'a "findings" array' not in replay.instructions
         assert "Trusted instructions" in assignment.instructions
         assert "Payments model" not in assignment.instructions
         assert "Payments model" in assignment.changes

@@ -508,6 +508,13 @@ def render_review_body(
     if apps_only and surfaced_count == 0 and not out_of_diff_findings:
         headline = "**Robin app review completed.**"
     parts = [headline]
+    if not apps_only:
+        result = (
+            f"{surfaced_count} potential {'issue' if surfaced_count == 1 else 'issues'} reported."
+            if surfaced_count
+            else "No issues reported."
+        )
+        parts.append(f"- **Robin · Active** — {result}")
     if skills_unavailable:
         parts.append(
             "> [!WARNING]\n"

@@ -1510,6 +1510,30 @@ class PullRequestClient:
         """Post one inline comment now, outside any review."""
         return await self.repo.post(f"pulls/{self.number}/comments", comment)
 
+    async def review(self, review_id: int) -> object:
+        return await self.repo.get(f"pulls/{self.number}/reviews/{review_id}")
+
+    async def edit_review(self, review_id: int, body: str) -> object:
+        return await self.repo.put(f"pulls/{self.number}/reviews/{review_id}", {"body": body})
+
+    async def review_publications(self, *, findings: bool) -> list[dict[str, Any]]:
+        """Read a bounded, complete list before retrying an advisory write."""
+        kind = "comments" if findings else "reviews"
+        records: list[dict[str, Any]] = []
+        for page in range(1, 4):
+            response = await self.repo.github.request(
+                "GET",
+                f"repos/{self.repo.full_name}/pulls/{self.number}/{kind}",
+                params={"per_page": "100", "page": str(page)},
+            )
+            rows = response.json()
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                raise ValueError("GitHub returned an invalid review publication page")
+            records.extend(row for row in rows if isinstance(row.get("body"), str))
+            if "next" not in response.links:
+                return records
+        raise ValueError("Review publication exceeds GitHub pagination budget")
+
     async def create_review(self, review: Mapping[str, object]) -> object:
         """Start a review; without an ``event`` it stays pending for its author."""
         return await self.repo.post(f"pulls/{self.number}/reviews", review)

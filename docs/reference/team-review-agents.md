@@ -30,9 +30,11 @@ Missing, unreadable, and invalid references prevent the affected reviewer from r
   After the general review finishes, Robin gives pending shadow work up to five more seconds before cancelling and joining it.
   Each gets one tool-free request with no Robin retry, capped at 2,048 output tokens.
   Standard Gateway fallback still applies.
-- Findings stay in internal LangSmith traces with the team name, requested manifest model, model returned by the Gateway, definition commit, and PR head.
-  Use these fields to compare runs; the stock reviewer benchmark does not execute team reviewers.
-- `inactive` and `active` do not execute.
-  Only shadow manifests require a pinned model.
-  Shadow findings do not post to GitHub or Slack or affect approval.
-  Triage is not executed.
+- Robin publishes its primary GitHub review without waiting for team reviews.
+  On eligible private, same-repository pull requests, Robin then adds the status of each shadow reviewer that ran and posts supported findings as attributed inline threads.
+  Shadow findings do not affect Robin's verdict or approval check, but GitHub can still require the inline threads to be resolved before merging.
+- Use internal LangSmith traces to compare runs by team name, requested and returned model, definition commit, and PR head.
+  Benchmark replays do not publish.
+- Set `mode: inactive` to stop a team reviewer from running and posting.
+  Only `shadow` runs today and requires a pinned model.
+  `active` and triage are not implemented for team reviewers.

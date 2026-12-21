@@ -2,6 +2,8 @@ import asyncio
 import json
 
 import httpx2
+import pytest
+from rt.team_review import parse_findings
 from runtime_api.team_review import TeamReviewAssignment, dispatch_team_review
 
 _MODEL = "claude-sonnet-4-6"
@@ -54,3 +56,8 @@ async def test_tool_free_calls_overlap() -> None:
         }
     )
     assert sorted(posted) == ["first", "second"]
+
+
+@pytest.mark.parametrize("text", ['{"findings":[]}', '```json\n{"findings":[]}\n```'])
+def test_shadow_findings_accept_json_and_fenced_json(text: str) -> None:
+    assert parse_findings(text).findings == []

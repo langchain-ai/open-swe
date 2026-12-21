@@ -29,20 +29,8 @@ class AssignmentRejection(StrEnum):
 class TeamReviewPlanner:
     @classmethod
     async def plan(cls, thread_id: str, cfg: RunConfig) -> TeamReviewAssignments:
-        if (
-            not cfg.source
-            or cfg.is_eval
-            or cfg.review_shadow
-            or cfg.finding_reply_id
-            or cfg.reviewer_event in {"finding_reply", "preview_ready"}
-            or not cfg.repo
-            or not cfg.pr_number
-            or not cfg.invocation_id
-            or not (base := cfg.base_sha)
-            or not (head := cfg.head_sha)
-            or not _SHA.fullmatch(base)
-            or not _SHA.fullmatch(head)
-        ):
+        base, head = cfg.base_sha, cfg.head_sha
+        if not cls.eligible(cfg) or not cfg.repo or not base or not head:
             return TeamReviewAssignments()
         from openswe.reviewer import ensure_reviewer_github_token
 
@@ -71,6 +59,23 @@ class TeamReviewPlanner:
             return TeamReviewAssignments(
                 definition_sha=registry.sha, head_sha=head, assignments=assignments
             )
+
+    @staticmethod
+    def eligible(cfg: RunConfig) -> bool:
+        return bool(
+            cfg.source
+            and not cfg.is_eval
+            and not cfg.review_shadow
+            and not cfg.finding_reply_id
+            and cfg.reviewer_event not in {"finding_reply", "preview_ready"}
+            and cfg.repo
+            and cfg.pr_number
+            and cfg.invocation_id
+            and cfg.base_sha
+            and cfg.head_sha
+            and _SHA.fullmatch(cfg.base_sha)
+            and _SHA.fullmatch(cfg.head_sha)
+        )
 
     @classmethod
     def assignment(
@@ -110,9 +115,14 @@ class TeamReviewPlanner:
             payload = json.dumps(
                 {"patches": changes, "reference_material": dict(agent.context)}, ensure_ascii=False
             )
+        publish = not replay
+        instructions = prompt(
+            "reviewer/team-shadow", instructions=agent.instructions, publish=publish
+        )
         return TeamReviewAssignment(
             name=agent.name,
             model=agent.config.model,
-            instructions=prompt("reviewer/team-shadow", instructions=agent.instructions),
+            instructions=instructions,
+            publish_to_github=publish,
             changes=payload,
         )

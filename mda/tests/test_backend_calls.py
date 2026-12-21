@@ -4248,6 +4248,10 @@ async def test_shadow_review_does_not_block_the_primary_turn_and_has_bounded_tea
             stopped.set()
 
     monkeypatch.setattr("rt.middleware.TeamReview.run", shadow)
+    publish = AsyncMock(
+        side_effect=lambda *_: stopped.is_set() or pytest.fail("shadow still running")
+    )
+    monkeypatch.setattr("rt.middleware.TeamReview.publish", publish)
     state: RunState = {"messages": []}
     request = ModelRequest(model=FakeListChatModel(responses=["ok"]), messages=[], state=state)
     async with asyncio.timeout(2):
@@ -4255,11 +4259,13 @@ async def test_shadow_review_does_not_block_the_primary_turn_and_has_bounded_tea
             await middleware.awrap_model_call(request, AsyncMock())
             await started.wait()
             assert not stopped.is_set()
+            publish.assert_not_awaited()
             if shadow_completes:
                 release.set()
             await middleware.aafter_agent(state, Runtime())
             assert stopped.is_set()
             assert finished.is_set() is shadow_completes
+            publish.assert_awaited_once_with(context.run().backend, "review-run")
         finally:
             await middleware._finish_team_review(cancel=True)
 

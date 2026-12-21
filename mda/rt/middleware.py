@@ -1137,9 +1137,12 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
                 if not pending:
                     if not task.cancelled():
                         task.result()
+                    await TeamReview.publish(self._backend, invocation_run)
                     return
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+            if not cancel:
+                await TeamReview.publish(self._backend, invocation_run)
 
     def _labeled(self) -> AbstractContextManager[None]:
         """Tag the call made inside with the person, repo and branch."""

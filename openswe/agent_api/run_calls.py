@@ -115,7 +115,12 @@ from runtime_api.slack import (
     SlackMoveRequest,
     SlackMoveResult,
 )
-from runtime_api.team_review import TEAM_REVIEW_ASSIGNMENTS, TeamReviewAssignments
+from runtime_api.team_review import (
+    TEAM_REVIEW_ASSIGNMENTS,
+    TEAM_REVIEW_PUBLICATION,
+    TeamReviewAssignments,
+    TeamReviewPublication,
+)
 from runtime_api.tool_search import (
     LATE_TOOLS,
     RESOLVE,
@@ -543,6 +548,15 @@ class TokenRun:
         from openswe.review.team_review import TeamReviewPlanner
 
         return await TeamReviewPlanner.plan(self.run.thread_id, RunConfig.from_config(self.config))
+
+    async def team_review_publication(self, request: TeamReviewPublication) -> Done:
+        if self.kind.assistant_id == "reviewer":
+            from openswe.review.team_publication import TeamPublication
+
+            await TeamPublication.enqueue(
+                self.run.thread_id, RunConfig.from_config(self.config), request
+            )
+        return Done()
 
     async def _asked_ahead(self, request: Prepare, prepared: Prepared) -> Prepared:
         """``prepared``, with the inbox read ``request`` asks for the run's first model call,
@@ -1084,6 +1098,7 @@ CALLS.serve(BROWSER, TokenRun.browser)
 CALLS.serve(SKILLS, TokenRun.skills)
 CALLS.serve(TOOL_SPECS, TokenRun.tool_specs)
 CALLS.serve(TEAM_REVIEW_ASSIGNMENTS, TokenRun.team_review_assignments)
+CALLS.serve(TEAM_REVIEW_PUBLICATION, TokenRun.team_review_publication)
 CALLS.serve(RESOLVE, TokenRun.resolve_tool)
 CALLS.serve(TOOL_SET, TokenRun.tool_set)
 CALLS.serve(LATE_TOOLS, TokenRun.late_tools)

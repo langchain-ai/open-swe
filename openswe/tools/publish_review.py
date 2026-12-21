@@ -76,6 +76,7 @@ from openswe.review.publish import (
 from openswe.review.reconcile import reconcile_findings_with_review_threads
 from openswe.review.reviews import PendingReview
 from openswe.review.shadow import ReviewShadow
+from openswe.review.team_publication import TeamPublication
 from openswe.review_apps.apps import ReviewAppResult, ReviewApps
 from openswe.run_config import RunConfig
 from openswe.slack.client import post_slack_thread_reply
@@ -684,6 +685,7 @@ async def _publish_review_async(
             "hidden_count": max(len(open_unpublished), 0),
             "resolved_thread_count": resolved_thread_count,
             "skipped_empty_re_review": True,
+            "reviewed_head_sha": head_sha,
         }
 
     approved = (
@@ -735,6 +737,8 @@ async def _publish_review_async(
             apps_only=apps_only,
         )
 
+        if not apps_only and reviewer_run_id:
+            review_body += "\n\n" + TeamPublication.marker(thread_id, reviewer_run_id)
         if approved and publication is not None:
             review_body = f"{review_body}\n\n{publication.publication_marker}"
         review_request: dict[str, Any] = {
@@ -858,6 +862,8 @@ async def _publish_review_async(
                 app_results=app_results,
                 apps_only=apps_only,
             )
+            if not apps_only and reviewer_run_id:
+                retry_body += "\n\n" + TeamPublication.marker(thread_id, reviewer_run_id)
             retry_response = await post_pull_request_review(
                 owner=owner,
                 repo=repo,
@@ -1112,6 +1118,7 @@ async def _publish_review_async(
         "success": True,
         "review_id": review_id,
         "surfaced_count": len(inline_comments),
+        "reviewed_head_sha": head_sha,
         "hidden_count": max(len(open_unpublished) - len(inline_comments), 0),
         "resolved_thread_count": resolved_thread_count,
     }

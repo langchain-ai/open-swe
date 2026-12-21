@@ -10,6 +10,7 @@ result and its state updates. The file and shell tools are this runtime's own
 (``rt.file_tools``).
 """
 
+import json
 import logging
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -58,6 +59,7 @@ from rt.input_messages import input_message_timestamps
 from rt.local_tools import LocalTool, run_locally, runs_locally
 from rt.sandbox_use import SandboxUse
 from rt.session_handoff import HeldSessions
+from rt.team_review import TeamReview
 
 logger = logging.getLogger(__name__)
 
@@ -243,6 +245,18 @@ async def _operate(
     except BackendUnavailableError:
         logger.warning("The backend could not complete an operation")
         return ToolMessage(content=_UNREACHABLE, tool_call_id=tool_call_id, status="error")
+    if (
+        backend.run.graph == "reviewer"
+        and spec.name == "publish_review"
+        and request.run_id
+        and answer.status == "success"
+        and answer.json_content
+        and isinstance(answer.content, str)
+    ):
+        try:
+            TeamReview.of(backend, request.run_id).record_primary(json.loads(answer.content))
+        except ValueError:
+            logger.warning("Invalid primary review publication receipt")
     if answer.sandbox_unreachable:
         raise SandboxGoneError(f"The thread's sandbox did not answer {spec.name}")
     for event in answer.events:
