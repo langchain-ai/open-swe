@@ -408,38 +408,6 @@ def _for_provider(message: AnyMessage, model: object) -> AnyMessage:
     return message.model_copy(update=update) if update else message
 
 
-def _in_call_order(messages: Sequence[AnyMessage]) -> list[AnyMessage]:
-    """Each parallel batch's results in the order of its tool calls.
-
-    They land in completion order, and the provider's prompt cache is a byte-prefix
-    match: one swapped pair re-prefills everything after it on a later run.
-    """
-    ordered: list[AnyMessage] = []
-    index = 0
-    while index < len(messages):
-        message = messages[index]
-        ordered.append(message)
-        index += 1
-        if not isinstance(message, AIMessage) or len(message.tool_calls) < 2:
-            continue
-        positions: dict[str, int] = {}
-        for position, call in enumerate(message.tool_calls):
-            if call["id"]:
-                positions.setdefault(call["id"], position)
-        start = index
-        while index < len(messages) and isinstance(messages[index], ToolMessage):
-            index += 1
-        ordered.extend(
-            sorted(
-                messages[start:index],
-                key=lambda result: positions.get(
-                    getattr(result, "tool_call_id", ""), len(positions)
-                ),
-            )
-        )
-    return ordered
-
-
 def _is_legacy_httpx_transport_error(exc: BaseException) -> bool:
     return exc.__class__.__module__.partition(".")[0] == "httpx" and any(
         cls.__name__ == "TransportError" and cls.__module__.partition(".")[0] == "httpx"
@@ -735,6 +703,26 @@ class ReplayableHistoryMiddleware(_ModelCallGuard):
         ordered.extend(personal)
         return ordered
 
+    @staticmethod
+    def _order_gemini_results(messages: list[AnyMessage]) -> None:
+        """Align imported results with their calls before Gemini replay drops call IDs."""
+        index = 0
+        while index < len(messages):
+            message = messages[index]
+            index += 1
+            if not isinstance(message, AIMessage) or len(message.tool_calls) < 2:
+                continue
+            positions = {call["id"]: position for position, call in enumerate(message.tool_calls)}
+            start = index
+            while index < len(messages) and isinstance(messages[index], ToolMessage):
+                index += 1
+            messages[start:index] = sorted(
+                messages[start:index],
+                key=lambda result: positions.get(
+                    getattr(result, "tool_call_id", None), len(positions)
+                ),
+            )
+
     async def awrap_model_call(
         self,
         request: ModelRequest,
@@ -743,9 +731,10 @@ class ReplayableHistoryMiddleware(_ModelCallGuard):
         model = _chat_model(request.model)
         vertex = self._calls_vertex(model)
         messages = [
-            _for_provider(message, model)
-            for message in _in_call_order(self._context_order(request.messages))
+            _for_provider(message, model) for message in self._context_order(request.messages)
         ]
+        if isinstance(model, ChatGoogleGenerativeAI):
+            self._order_gemini_results(messages)
         if vertex:
             messages = [self._without_foreign_signatures(message) for message in messages]
         if any(a is not b for a, b in zip(messages, request.messages, strict=True)):

@@ -15,6 +15,7 @@ import openai
 import pytest
 from deepagents.middleware._utils import append_to_system_message
 from google.genai.errors import ClientError
+from google.genai.types import Candidate, Content, GenerateContentResponse, Part
 from langchain.agents import create_agent
 from langchain.agents.middleware import AgentMiddleware, ModelCallLimitMiddleware
 from langchain.agents.middleware.types import (
@@ -29,6 +30,7 @@ from langchain_anthropic.chat_models import AnthropicConnectionError, AnthropicT
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
 from langchain_core.exceptions import ModelAPIError, ModelRefusalError
 from langchain_core.language_models import BaseChatModel
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
@@ -150,22 +152,26 @@ def _result(call_id: str) -> ToolMessage:
     return ToolMessage(content=call_id, tool_call_id=call_id, name="execute")
 
 
-async def test_parallel_results_are_replayed_in_tool_call_order() -> None:
-    messages: list[AnyMessage] = [
-        HumanMessage(content="go"),
-        _calls("a", "b", "c"),
-        _result("c"),
-        _result("a"),
-        _result("b"),
-        HumanMessage(content="next"),
+async def test_parallel_results_land_in_tool_call_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    @tool
+    async def wait(seconds: float) -> str:
+        """Wait."""
+        await asyncio.sleep(seconds)
+        return str(seconds)
+
+    calls: list[ToolCall] = [
+        {"name": "wait", "args": {"seconds": seconds}, "id": call_id, "type": "tool_call"}
+        for call_id, seconds in (("a", 0.03), ("b", 0.015), ("c", 0.0))
     ]
-    original = list(messages)
+    monkeypatch.setattr(GenericFakeChatModel, "bind_tools", lambda self, *args, **kwargs: self)
+    model = GenericFakeChatModel(
+        messages=iter([AIMessage(content="", tool_calls=calls), AIMessage(content="done")])
+    )
 
-    forwarded = await _forwarded(ReplayableHistoryMiddleware(), messages, _ANTHROPIC)
+    state = await create_agent(model, tools=[wait]).ainvoke({"messages": [HumanMessage("go")]})
 
-    assert [getattr(m, "tool_call_id", None) for m in forwarded.messages[2:5]] == ["a", "b", "c"]
-    assert forwarded.messages[5] is messages[5]
-    assert messages == original
+    results = [m for m in state["messages"] if isinstance(m, ToolMessage)]
+    assert [m.tool_call_id for m in results] == ["a", "b", "c"]
 
 
 @pytest.mark.parametrize("stamped", [True, False])
@@ -192,7 +198,7 @@ async def test_personal_context_follows_shared_context_without_crossing_conversa
     reply = AIMessage("Working")
     call = _calls("a", "b")
     a, b = _result("a"), _result("b")
-    messages: list[AnyMessage] = [human, *contexts, reply, call, b, a, person, tools, human]
+    messages: list[AnyMessage] = [human, *contexts, reply, call, a, b, person, tools, human]
     original = list(messages)
 
     forwarded = await _forwarded(ReplayableHistoryMiddleware(), messages, _OPENAI)
@@ -217,6 +223,49 @@ async def test_personal_context_follows_shared_context_without_crossing_conversa
     assert messages == original
     replayed = await _forwarded(ReplayableHistoryMiddleware(), forwarded.messages, _OPENAI)
     assert replayed.messages == forwarded.messages
+
+
+async def test_gemini_replays_parallel_results_in_call_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gemini = ChatGoogleGenerativeAI(
+        model="gemini-4-neon",
+        api_key=SecretStr("test"),
+        vertexai=True,
+        base_url="https://gw/vertex",
+    )
+    calls = AIMessage(
+        content="",
+        tool_calls=[
+            {"name": "read_file", "args": {"path": path}, "id": path, "type": "tool_call"}
+            for path in ("a.py", "b.py")
+        ],
+    )
+    history: list[AnyMessage] = [
+        HumanMessage("Read both files"),
+        calls,
+        ToolMessage(content="B", name="read_file", tool_call_id="b.py"),
+        ToolMessage(content="A", name="read_file", tool_call_id="a.py"),
+    ]
+    generate = AsyncMock(
+        return_value=GenerateContentResponse(
+            candidates=[Candidate(content=Content(role="model", parts=[Part(text="Done")]))]
+        )
+    )
+    monkeypatch.setattr(type(gemini.async_client.models), "generate_content", generate)
+
+    forwarded = await _forwarded(ReplayableHistoryMiddleware(), history, gemini)
+    await gemini.ainvoke(forwarded.messages)
+
+    parts = [part for content in generate.call_args.kwargs["contents"] for part in content.parts]
+    assert [part.function_call.args for part in parts if part.function_call] == [
+        {"path": "a.py"},
+        {"path": "b.py"},
+    ]
+    assert [part.function_response.response for part in parts if part.function_response] == [
+        {"output": "A"},
+        {"output": "B"},
+    ]
 
 
 async def test_vertex_gets_history_without_ai_studio_thought_signatures() -> None:
