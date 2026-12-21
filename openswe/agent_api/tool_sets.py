@@ -22,7 +22,7 @@ from uuid import UUID, uuid7
 from pydantic import BaseModel, JsonValue, TypeAdapter
 from runtime_api.catalog import ToolSpec
 from runtime_api.tool_search import ToolIndex
-from sqlalchemy import ForeignKey, delete, func, select, update
+from sqlalchemy import ForeignKey, Select, bindparam, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -216,6 +216,26 @@ class ToolSet:
             _read.popitem(last=False)
         return kept
 
+    @classmethod
+    async def resolved(cls, digest: str, name: str) -> ToolSpec | None:
+        """The tool a run calls as ``name`` in the set kept under ``digest``, as ``resolve``
+        finds it, without reading the set for it.
+
+        A run's lookups land on whichever process answers, and most find one that has not
+        read the run's set; reading a megabyte of specs and indexing them for search to
+        return one would cost each of those lookups what a search costs once. PostgreSQL
+        picks the tool out of the kept set instead, and only that one is read.
+        """
+        read = _read.get(digest)
+        if read is not None:
+            _read.move_to_end(digest)
+            return read.resolve(name)
+        async with postgres.reads() as conn:
+            row = (await conn.execute(_RESOLVED, {"digest": digest, "name": name})).one_or_none()
+        if row is None:
+            raise ToolSetNotKeptError(digest)
+        return None if row.tool is None else ToolSpec.model_validate(row.tool)
+
     def specs(self, names: Iterable[str]) -> list[ToolSpec]:
         """The tools by ``names``, as a run's catalog names them."""
         wanted = set(names)
@@ -232,6 +252,37 @@ class ToolSet:
 
 # The sets this process read, least recently used first.
 _read: OrderedDict[str, ToolSet] = OrderedDict()
+
+
+def _resolved() -> Select[tuple[JsonValue | None]]:
+    """One row for a kept set, with the tool ``ToolIndex.resolve`` finds by ``name`` or NULL.
+
+    As the index does: the first tool, in the order the set keeps them, that goes by the
+    name as its own or as its code name, among those the graph does not exclude.
+    """
+    cls = KeptToolSet
+    listed = (
+        func.jsonb_array_elements(cls.tools)
+        .table_valued("value", with_ordinality="position", name="listed")
+        .render_derived()
+    )
+    name = bindparam("name")
+    own = listed.c.value.op("->>")("name")
+    tool = (
+        select(listed.c.value)
+        .where(
+            or_(own == name, listed.c.value.op("->>")("code_name") == name),
+            ~func.jsonb_exists(cls.excluded, own),
+        )
+        .order_by(listed.c.position)
+        .limit(1)
+        .correlate(cls)
+        .scalar_subquery()
+    )
+    return select(tool.label("tool")).where(cls.digest == bindparam("digest"))
+
+
+_RESOLVED: Final = _resolved()
 
 
 async def purge_tool_sets() -> int:

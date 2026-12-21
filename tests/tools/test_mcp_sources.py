@@ -21,6 +21,16 @@ from openswe.sandboxes.tool_runtime import ToolSurface
 from tests.mcp_helpers import fake_mcp_server
 
 
+def keeps(patch: pytest.MonkeyPatch, kept: ToolSet) -> None:
+    """Every run's tools are ``kept``, read whole or one tool at a time."""
+
+    async def resolved(_digest: str, name: str) -> ToolSpec | None:
+        return kept.resolve(name)
+
+    patch.setattr(ToolSet, "kept", AsyncMock(return_value=kept))
+    patch.setattr(ToolSet, "resolved", resolved)
+
+
 def record(name="linear", **fields):
     return MCPConnection(
         **{
@@ -236,7 +246,7 @@ async def test_deferred_discovery_is_resolved_and_called_under_the_same_run_gran
         name="startup", description="Startup tool", parameters={}, code_name="mcpLmtFetch"
     )
     kept = ToolSet([startup_tool])
-    monkeypatch.setattr(ToolSet, "kept", AsyncMock(return_value=kept))
+    keeps(monkeypatch, kept)
 
     gate = asyncio.Event()
     connection = record("lmt", allowed_tools=["search", "fetch"])
@@ -348,7 +358,7 @@ async def test_an_older_run_never_calls_a_replacement_server(remote, monkeypatch
     )
     caller = TokenRun(AgentKind(), run, "run")
     kept = ToolSet([]) if replica == "late" else caller._late_set(original)
-    monkeypatch.setattr(ToolSet, "kept", AsyncMock(return_value=kept))
+    keeps(monkeypatch, kept)
     lookup = ToolLookup(name="mcp_docs_search")
     spec = (await caller.resolve_tool(lookup)).tool
     assert spec and spec.mcp_target and spec.grant
@@ -364,7 +374,7 @@ async def test_an_older_run_never_calls_a_replacement_server(remote, monkeypatch
         legacy_spec = spec.model_copy(update={"mcp_target": None, "grant": None})
         legacy = run.model_copy(update={"settings": RunSettings(tools="old"), "grant_id": "old"})
         with monkeypatch.context() as patch:
-            patch.setattr(ToolSet, "kept", AsyncMock(return_value=ToolSet([legacy_spec])))
+            keeps(patch, ToolSet([legacy_spec]))
             for current in (run, legacy):
                 calls = TokenRun(AgentKind(), current, "run")
                 saved = (await calls.resolve_tool(lookup)).tool
@@ -383,7 +393,7 @@ async def test_an_older_run_never_calls_a_replacement_server(remote, monkeypatch
     sent.assert_not_awaited()
 
     # A run that started with the replacement may use it.
-    monkeypatch.setattr(ToolSet, "kept", AsyncMock(return_value=caller._late_set(replacement)))
+    keeps(monkeypatch, caller._late_set(replacement))
     new_run = TokenRun(AgentKind(), run.model_copy(update={"grant_id": "new-run"}), "next")
     updated = (await new_run.resolve_tool(lookup)).tool
     assert updated and updated.mcp_target != spec.mcp_target
@@ -454,7 +464,7 @@ async def test_a_parameter_added_since_this_replica_listed_the_tool_is_accepted(
         ),
     )
     caller = TokenRun(AgentKind(), run, "run")
-    monkeypatch.setattr(ToolSet, "kept", AsyncMock(return_value=caller._late_set(shown)))
+    keeps(monkeypatch, caller._late_set(shown))
     spec = (await caller.resolve_tool(ToolLookup(name="mcp_docs_search"))).tool
     assert spec and spec.grant
     assert spec.parameters["properties"] == {

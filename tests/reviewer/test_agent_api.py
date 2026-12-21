@@ -1653,6 +1653,23 @@ async def test_mda_catalog_leaves_integrations_and_code_mode_to_mda(
         await TokenRun.answer(parts, started_run, "resolve_tool", {"name": "mcp_search"})
     )
     assert by_name.tool == looked_up.tool
+    # A process that has not read the run's set answers the same without reading it:
+    # a lookup of one tool is not worth a megabyte of specs.
+    from openswe.agent_api import tool_sets
+
+    tool_sets._read.clear()
+    with pytest.MonkeyPatch.context() as unread:
+
+        async def read(_digest: str) -> None:
+            raise AssertionError("resolving one tool read the whole set")
+
+        unread.setattr(tool_sets.ToolSet, "kept", read)
+        for name in ("mcp_search", _UUID_NAMED, "excluded_tool"):
+            cold = await TokenRun.answer(parts, started_run, "resolve_tool", {"name": name})
+            found = ResolvedTool.model_validate(cold).tool
+            assert found == (by_name.tool if name == "mcp_search" else found)
+            assert (found and found.name) == (None if name == "excluded_tool" else name)
+            assert found is None or RUN.granted(name, found.grant)
     # One code cannot call is found too, to be called directly by its own name.
     [uuid_match, *_] = [ToolIndex.match(tool) for tool in index.search(_UUID_NAMED)]
     assert (uuid_match.name, uuid_match.code_name) == (_UUID_NAMED, None)
@@ -1811,6 +1828,49 @@ async def test_a_kept_tool_set_is_read_from_postgres_once_per_digest() -> None:
         assert reads == 3
     assert [tool.name for tool in first.search("look it up")] == ["lookup"]
     assert await purge_tool_sets() == 0
+    tool_sets._read.clear()
+
+
+@pytest.mark.usefixtures("registry_db")
+async def test_one_tool_of_an_unread_set_resolves_as_the_index_does() -> None:
+    from runtime_api.catalog import ToolSpec
+
+    from openswe.agent_api import tool_sets
+    from openswe.agent_api.tool_sets import ToolSet, ToolSetNotKeptError
+
+    def spec(name: str, code_name: str | None = None) -> ToolSpec:
+        parameters = {"type": "object", "properties": {"url": {"type": "string"}, "at": {}}}
+        return ToolSpec(name=name, description=name, parameters=parameters, code_name=code_name)
+
+    # Out of order, with a code name that is another tool's own name, and one excluded
+    # whose names a tool the run may call also goes by.
+    kept = ToolSet(
+        [
+            spec("zeta"),
+            spec("hidden", "alpha"),
+            spec("beta", "zeta"),
+            spec("alpha", "hiddenToo"),
+            spec("Zulu", "beta"),
+        ],
+        excluded=["hidden"],
+    )
+    digest = await kept.keep()
+    names = ["alpha", "beta", "zeta", "Zulu", "hidden", "hiddenToo", "zulu", "", "missing"]
+
+    tool_sets._read.clear()
+    with pytest.MonkeyPatch.context() as unread:
+        unread.setattr(ToolSet, "_from_stored", None)
+        resolved = await asyncio.gather(*(ToolSet.resolved(digest, name) for name in names))
+        assert digest not in tool_sets._read
+        with pytest.raises(ToolSetNotKeptError):
+            await ToolSet.resolved("0" * 64, "alpha")
+    assert resolved == [kept.resolve(name) for name in names]
+    assert [tool and tool.name for tool in resolved] == [
+        "alpha", "Zulu", "beta", "Zulu", None, "alpha", None, None, None
+    ]  # fmt: skip
+    # Once the process has read the set, for a search, it answers from what it read.
+    read = await ToolSet.kept(digest)
+    assert await ToolSet.resolved(digest, "zeta") is read.resolve("zeta")
     tool_sets._read.clear()
 
 

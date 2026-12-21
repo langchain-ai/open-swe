@@ -841,13 +841,15 @@ class TokenRun:
 
     async def resolve_tool(self, request: ToolLookup) -> ResolvedTool:
         """The tool the run calls as ``request.name``, with the run's grant of it."""
-        kept = await self._tool_set()
-        tool = kept.resolve(request.name)
+        if self.run.settings.tools is None:
+            raise ToolSetNotKeptError("This run started before the backend kept its tools")
+        # Only the tool is read: the whole set is not worth reading to return one of it.
+        tool = await ToolSet.resolved(self.run.settings.tools, request.name)
         turn = self.run.settings.agent
         name = request.name
         mcp_name = name.startswith("mcp_") or (name.startswith("mcp") and name[3:4].isupper())
         if tool is None and turn and turn.mcp_pending and mcp_name:
-            tools = await self._late_mcp(kept)
+            tools = await self._late_mcp(await self._tool_set())
             tool = self._late_set(tools).resolve(name)
             if tool is None:
                 return ResolvedTool(pending=tools.pending)
