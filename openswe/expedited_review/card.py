@@ -46,8 +46,13 @@ def _vote_summary(approval: HumanReviewRequest) -> str:
     return f"Approved by {', '.join(names)}."
 
 
-def _header(approval: HumanReviewRequest, title: str, author: str) -> list[Block]:
-    blocks = [section(f"*Expedited review requested*\n{approval.slack_pr_link()} {escape(title)}")]
+def _header(
+    approval: HumanReviewRequest,
+    title: str,
+    author: str,
+    heading: str = "Expedited review requested",
+) -> list[Block]:
+    blocks = [section(f"*{heading}*\n{approval.slack_pr_link()} {escape(title)}")]
     if approval.approval_condition:
         blocks.extend(
             section(f"*You're approving:* {escape(chunk)}")
@@ -214,9 +219,12 @@ def _send_controls(approval: HumanReviewRequest, choices: list[ChannelChoice]) -
     return [actions(broadcast, other, block_id=SEND_BLOCK_ID)]
 
 
+_SEND_LABEL = "Mark ready & send"
+
+
 def _ready_button(approval: HumanReviewRequest) -> ButtonElement:
     return button(
-        "Request review in Slack",
+        _SEND_LABEL,
         action_id="open_swe_option_select_ready",
         value=_button_value("ready", approval),
         style="primary",
@@ -234,20 +242,22 @@ def readiness_prompt(
 ) -> tuple[str, list[Block]]:
     """The full author-only draft card."""
     pr = approval.pull_request
-    text = f"Review {pr.url} carefully yourself before clicking Request review in Slack."
+    text = f"Review {pr.url} carefully yourself before clicking {_SEND_LABEL}."
+    instruction = (
+        f"carefully yourself, then click *{_SEND_LABEL}* to post it for review. "
+        "Marking it ready on GitHub alone won't post it."
+    )
     blocks: list[Block] = [
-        *_header(approval, title, author),
+        *_header(approval, title, author, heading="Ready to send for review?"),
         divider(),
         *_voting_diff(approval, files, diff_image_id),
-        section(
-            f"Review <{pr.url}|the pull request> carefully yourself, then click *Request review in Slack* to post the review request. This also marks the PR ready if it is still a draft. Marking it ready on GitHub alone does not post anything in Slack."
-        ),
+        section(f"Review <{pr.url}|the pull request> {instruction}"),
         actions(_ready_button(approval), _dismiss_button(approval)),
     ]
     if len(blocks) > max_blocks:
         return text, [
             section(
-                f"*Too large to display inline.* Review <{pr.url}|the complete pull request> carefully yourself, then click *Request review in Slack* to post the review request. This also marks the PR ready if it is still a draft. Marking it ready on GitHub alone does not post anything in Slack."
+                f"*Too large to display inline.* Review <{pr.url}|the complete pull request> {instruction}"
             ),
             actions(_ready_button(approval), _dismiss_button(approval)),
         ]

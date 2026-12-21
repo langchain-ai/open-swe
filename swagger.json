@@ -4125,6 +4125,11 @@
             "title": "Blockers",
             "type": "array"
           },
+          "can_send": {
+            "default": false,
+            "title": "Can Send",
+            "type": "boolean"
+          },
           "permalink": {
             "default": "",
             "title": "Permalink",

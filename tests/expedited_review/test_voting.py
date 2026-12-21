@@ -603,6 +603,21 @@ async def test_author_only_prompt_delivery_failure_is_reported(
     assert (await _stored(approval)).awaiting_ready
 
 
+async def test_a_draft_whose_diff_changed_is_not_sent(
+    harness: _Harness, open_approval: OpenApproval
+) -> None:
+    approval = await open_approval(awaiting_ready=True)
+    harness.diff_unchanged = False
+
+    outcome = await _click(approval, "U_ADA", decision="ready")
+
+    assert "changed after this card was made" in outcome.message
+    assert not outcome.dm_card_success
+    assert harness.marked_ready == []
+    assert (await _stored(approval)).awaiting_ready
+    ReviewCard.refresh.assert_not_awaited()
+
+
 async def test_a_fork_author_without_write_access_can_mark_their_draft_ready(
     harness: _Harness, open_approval: OpenApproval, monkeypatch: pytest.MonkeyPatch
 ) -> None:

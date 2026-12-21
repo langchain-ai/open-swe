@@ -147,19 +147,36 @@ async def _mark_ready(approval: HumanReviewRequest, *, voter: Participant) -> Ou
         return Outcome("This pull request is already ready for review.", dm_card_success=True)
     pr = approval.pull_request
     try:
-        needs_undraft = True
+        pull: JsonObject | None = None
+        files: list[ChangedFile] | None = None
         try:
             async with GitHubClient.as_app(pr.owner, pr.repo) as github:
-                pull = await github.repo(pr.owner, pr.repo).pull_request(pr.number).pull()
+                pull_request = github.repo(pr.owner, pr.repo).pull_request(pr.number)
+                pull = await pull_request.pull()
+                files = await ChangedFile.of_pull(pull_request, max_pages=FILE_PAGES)
         except GitHubAppUnavailable:
             logger.warning(
                 "App readiness check unavailable; using the author's token", exc_info=True
             )
-        else:
-            if pull.get("state") != "open":
-                return Outcome("This pull request is not open for review.")
-            needs_undraft = pull.get("draft") is not False
-        if needs_undraft:
+        if pull is not None and pull.get("state") != "open":
+            return Outcome("This pull request is not open for review.")
+        if files is None:
+            async with GitHubClient.as_user(voter.github_login) as github:
+                files = await ChangedFile.of_pull(
+                    github.repo(pr.owner, pr.repo).pull_request(pr.number), max_pages=FILE_PAGES
+                )
+        if files is None:
+            return Outcome(
+                "Robin could not read the pull request's diff to check it against this card. "
+                "Try again."
+            )
+        # Votes count only for the diff the card was nominated with.
+        if not fingerprint_matches(files, approval.diff_fingerprint):
+            return Outcome(
+                "The pull request changed after this card was made, so Robin won't send it. "
+                "Dismiss it and ask Robin to nominate the pull request again."
+            )
+        if pull is None or pull.get("draft") is not False:
             async with GitHubClient.as_user(voter.github_login) as github:
                 await act_on_pull_request(
                     github.repo(pr.owner, pr.repo).pull_request(pr.number),

@@ -11,6 +11,7 @@ from openswe.expedited_review.nomination import (
     ExpeditedReviewNomination,
     PulledRequest,
 )
+from openswe.expedited_review.voting import handle_vote
 from openswe.github.http import GitHubAppUnavailable
 from openswe.github.pull_request_status import PullRequestClient
 from openswe.github.pull_requests import PullRequestPayload
@@ -22,6 +23,7 @@ from openswe.human_review.standard import (
     review_blockers,
     target_channel,
 )
+from openswe.slack.channels import SlackChannel
 from openswe.slack.client import GitHubPrRef
 from openswe.utils.startup_trace import apm_span
 
@@ -44,6 +46,8 @@ class DashboardReviewRequest:
         span_tags = {"pull_request.url": pr.url}
         active = await HumanReviewRequest.active_for(pr.owner, pr.repo, pr.number)
         if active is not None and active.kind == "expedited":
+            if active.waits_on(self.origin.requester):
+                return await self.send(active)
             if (active.slack_message_ts or active.awaiting_ready) and not self.origin.asked(active):
                 return RequestResult(
                     success=True,
@@ -149,3 +153,20 @@ class DashboardReviewRequest:
             return await request_review(
                 pr, self.origin, channel=channel, inline_summary=inline_summary, snapshot=snapshot
             )
+
+    async def send(self, draft: HumanReviewRequest) -> RequestResult:
+        """Undraft and post a draft's card for its author, as their DM's button does."""
+        outcome = await handle_vote(draft, decision="ready", user=self.origin.requester)
+        if not outcome.dm_card_success:
+            return RequestResult(success=False, error=outcome.message)
+        sent = await HumanReviewRequest.get(draft.id) or draft
+        return RequestResult(
+            success=True,
+            request_id=str(sent.id),
+            channel=sent.slack_channel_id,
+            channel_name=(
+                await SlackChannel.name_for(sent.slack_channel_id) if sent.slack_channel_id else ""
+            ),
+            permalink=await sent.permalink(self.origin.requester),
+            auto_merge=sent.auto_merge,
+        )

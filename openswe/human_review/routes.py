@@ -94,6 +94,8 @@ class HumanReviewAvailability(BaseModel):
     permalink: str = ""
     # The open request is a draft's expedited card only its author can see until they mark it ready.
     awaiting_ready: bool = False
+    # The signed-in person is that author, so the dashboard can send the card for them.
+    can_send: bool = False
     blockers: list[str] = []
 
 
@@ -125,15 +127,13 @@ async def api_human_review_availability(
             if channel is None:
                 raise HTTPException(404, "Pull request is unavailable")
             blockers = None if active is not None else await review_blockers(pull, snapshot)
+    viewer = await User.for_login("github", login) if active is not None else None
     return HumanReviewAvailability(
         available=bool(channel),
         active=active is not None,
-        permalink=(
-            await active.permalink(await User.for_login("github", login))
-            if active is not None
-            else ""
-        ),
+        permalink=await active.permalink(viewer) if active is not None else "",
         awaiting_ready=active is not None and active.awaiting_ready,
+        can_send=active is not None and active.waits_on(viewer),
         blockers=blockers or [],
     )
 

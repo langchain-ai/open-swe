@@ -308,6 +308,15 @@ class HumanReviewRequest(Base):
             return pr.author_user_id == user_id
         return bool(pr.author) and bool(login) and pr.author.lower() == login.lower()
 
+    def waits_on(self, viewer: User | None) -> bool:
+        """Whether this is a draft's card that only ``viewer``, its author, can still send."""
+        return (
+            viewer is not None
+            and self.state == "open"
+            and self.awaiting_ready
+            and self.is_author(viewer.id, viewer.github_login)
+        )
+
     @property
     def approvers(self) -> list[str]:
         """GitHub handles of the approvers, for display."""

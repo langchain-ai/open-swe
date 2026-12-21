@@ -20,6 +20,7 @@ from openswe.github.repo_files import RepoSettings
 from openswe.human_review import lifecycle, routes, standard
 from openswe.human_review.dashboard import DashboardReviewRequest
 from openswe.human_review.lifecycle import ReviewCard
+from openswe.human_review.people import Outcome
 from openswe.human_review.requests import HumanReviewRequest
 from openswe.human_review.standard import Origin, RequestResult
 from openswe.review.assessment_feedback import PublishedAssessment
@@ -149,6 +150,7 @@ async def test_nomination_keeps_card_posted_by_concurrent_settlement(
         "draft",
         "active",
         "active_ready",
+        "active_send_failed",
         "active_changed",
         "active_post_failed",
         "active_save_failed",
@@ -216,7 +218,11 @@ async def test_dashboard_selects_review_workflow(
             )
         ]
     )
-    approval.awaiting_ready = case in {"active_ready", "active_pending_other_user"}
+    approval.awaiting_ready = case in {
+        "active_ready",
+        "active_send_failed",
+        "active_pending_other_user",
+    }
     if approval.awaiting_ready or case == "active_unposted":
         approval.slack_message_ts = ""
     if approval.awaiting_ready:
@@ -230,6 +236,12 @@ async def test_dashboard_selects_review_workflow(
     )
     monkeypatch.setattr(SlackChannel, "name_for", AsyncMock(return_value="reviews"))
     monkeypatch.setattr(HumanReviewRequest, "log_event", AsyncMock())
+    send = AsyncMock(
+        return_value=Outcome("GitHub did not mark the pull request ready: nope")
+        if case == "active_send_failed"
+        else Outcome("Confirmed.", dm_card_success=True)
+    )
+    monkeypatch.setattr("openswe.human_review.dashboard.handle_vote", send)
 
     saved: dict[UUID, HumanReviewRequest] = {}
 
@@ -254,7 +266,12 @@ async def test_dashboard_selects_review_workflow(
     files_started = asyncio.Event()
 
     async def read_pull() -> JsonObject | None:
-        if case in {"active_other_user", "active_pending_other_user"}:
+        if case in {
+            "active_ready",
+            "active_send_failed",
+            "active_other_user",
+            "active_pending_other_user",
+        }:
             raise AssertionError("Retrieval must not nominate or read GitHub")
         if case == "eligible":
             await asyncio.wait_for(files_started.wait(), timeout=1)
@@ -391,6 +408,10 @@ async def test_dashboard_selects_review_workflow(
         reopen.assert_awaited_once()
         standard.assert_not_awaited()
         return
+    if case == "active_send_failed":
+        assert not result.success
+        assert result.error == "GitHub did not mark the pull request ready: nope"
+        return
     if case in {"request_cancelled", "request_removed"}:
         assert not result.success
         assert "changed before its card was posted" in result.error
@@ -426,20 +447,26 @@ async def test_dashboard_selects_review_workflow(
         assert saved.requested_by_user_id == requester.id
         assert saved.thread_id == ""
         assert saved.run_config == {"expedited_review_channel": ""}
-    elif case in {"active", "active_ready", "active_other_user", "active_pending_other_user"}:
+    elif case == "active_ready":
+        # The author's own click sends their draft card, as its DM button does.
+        send.assert_awaited_once_with(approval, decision="ready", user=requester)
+        assert result.request_id == str(approval.id)
+        assert not result.reused
+        assert (result.channel, result.channel_name) == ("C1", "reviews")
+        post.assert_not_awaited()
+        standard.assert_not_awaited()
+    elif case in {"active", "active_other_user", "active_pending_other_user"}:
         assert result.request_id == str(approval.id)
         assert result.reused
         assert result.channel == "C1"
         assert result.permalink == (
-            "https://slack/dm"
-            if case == "active_ready"
-            else ""
-            if case == "active_pending_other_user"
-            else "https://slack/card"
+            "" if case == "active_pending_other_user" else "https://slack/card"
         )
-        if case in {"active_ready", "active_pending_other_user"}:
+        if case == "active_pending_other_user":
+            # Only the author can send a draft's card.
             assert approval.awaiting_ready
             assert not approval.slack_message_ts
+        send.assert_not_awaited()
         post.assert_not_awaited()
         standard.assert_not_awaited()
     else:
