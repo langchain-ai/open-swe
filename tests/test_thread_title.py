@@ -1,5 +1,6 @@
 import asyncio
 import contextvars
+import json
 import uuid
 from types import SimpleNamespace
 from typing import Any, Literal, cast
@@ -7,7 +8,7 @@ from unittest.mock import AsyncMock
 
 import httpx2
 import pytest
-from anthropic.types import Message, TextBlock, ToolUseBlock, Usage
+from anthropic.types import Message, TextBlock, Usage
 from langchain_anthropic import ChatAnthropic
 from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -387,27 +388,28 @@ async def test_openai_title_token_exhaustion(fallback_exhausts_budget: bool) -> 
     assert threads.metadata["title_seed"] == (seed if fallback_exhausts_budget else None)
 
 
-async def test_haiku_empty_tool_arguments_recover_to_a_stored_title(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("invalid_json_title", [False, True])
+async def test_haiku_uses_json_schema_for_thread_titles(
+    monkeypatch: pytest.MonkeyPatch, invalid_json_title: bool
 ) -> None:
     threads = _Threads({"source": "dashboard", "title": "fix it", "title_seed": "fix it"})
     title = "Preserve complete generated thread titles without cutting off the subject of the conversation"
     model = ChatAnthropic(model="claude-haiku-5-5", api_key="test", effort="high", max_tokens=1024)
+    payloads: list[dict[str, Any]] = []
 
-    async def create(self: ChatAnthropic, payload: dict[str, object]) -> object:
-        assert "thinking" not in payload
-        content = (
-            [ToolUseBlock(type="tool_use", id="tool-1", name="_ThreadTitle", input={})]
-            if "tools" in payload
-            else [TextBlock(type="text", text=f' "{title.replace(" ", "   ")}." ')]
-        )
+    async def create(self: ChatAnthropic, payload: dict[str, Any]) -> object:
+        payloads.append(payload)
+        if len(payloads) == 1:
+            text = "{}" if invalid_json_title else json.dumps({"title": title})
+        else:
+            text = f' "{title.replace(" ", "   ")}." '
         response = Message(
             id="message-1",
             type="message",
             role="assistant",
             model="claude-haiku-5-5",
-            content=content,
-            stop_reason="tool_use" if "tools" in payload else "end_turn",
+            content=[TextBlock(type="text", text=text)],
+            stop_reason="end_turn",
             usage=Usage(input_tokens=10, output_tokens=10),
         )
         return SimpleNamespace(parse=lambda: response)
@@ -419,5 +421,13 @@ async def test_haiku_empty_tool_arguments_recover_to_a_stored_title(
         model=model,
         client=SimpleNamespace(threads=threads),
     )
+    assert len(payloads) == (2 if invalid_json_title else 1)
+    structured = payloads[0]
+    assert structured["output_config"]["format"]["type"] == "json_schema"
+    assert structured["output_config"]["effort"] == "high"
+    assert "tool_choice" not in structured
+    assert "tools" not in structured
+    if invalid_json_title:
+        assert "format" not in payloads[1]["output_config"]
     assert threads.metadata["title"] == title
     assert threads.metadata["title_seed"] is None

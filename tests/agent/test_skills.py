@@ -151,7 +151,7 @@ async def test_a_skill_saved_with_windows_line_endings_can_be_edited() -> None:
         create=False,
     )
     [pushed] = client.push_agent.call_args.kwargs["files"].values()
-    assert "description: Updated\n" in pushed.content
+    assert "description: Updated" in pushed.content.splitlines()
 
 
 @pytest.mark.usefixtures("registry_db")

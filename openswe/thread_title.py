@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Self
 from uuid import UUID
 
+from langchain_anthropic import ChatAnthropic
 from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
@@ -70,7 +71,11 @@ class ThreadTitleStyle:
             "metadata": {"thread_id": thread_id},
         }
         try:
-            structured = model.with_structured_output(_ThreadTitle, include_raw=True)
+            structured = (
+                model.with_structured_output(_ThreadTitle, include_raw=True, method="json_schema")
+                if isinstance(model, ChatAnthropic)
+                else model.with_structured_output(_ThreadTitle, include_raw=True)
+            )
             result = await structured.ainvoke(
                 [SystemMessage(content=system_prompt), subject], config=config
             )

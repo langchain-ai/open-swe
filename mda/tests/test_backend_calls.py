@@ -2913,7 +2913,7 @@ async def test_execute_searches_through_the_shell_where_grep_and_glob_are_exclud
     backend = _run_backend(catalog=Catalog(excluded=excluded))
     tools = {tool.name: tool for tool in FilesystemMiddleware().tools}
     original = tools["execute"].description
-    assert "Instead use the grep, glob tools" in original
+    assert "The grep tool searches literal text." in original
     files = FileToolsMiddleware(backend, 300)
     request = ModelRequest(
         model=FakeListChatModel(responses=["done"]),
@@ -2934,9 +2934,9 @@ async def test_execute_searches_through_the_shell_where_grep_and_glob_are_exclud
             assert "`git grep -n`" in description
             assert "never on the repository root" in description
             assert "no separate grep/glob tools" in description
-            assert "Instead use the grep, glob tools" not in description
-            assert "Use glob tool instead" not in description
-            assert "Use grep tool instead" not in description
+            assert "The grep tool searches literal text." not in description
+            assert "The glob tool finds files by path pattern." not in description
+            assert description.count("Use read_file rather than cat/head/tail.") == 1
         else:
             assert description == original
 
