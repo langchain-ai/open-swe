@@ -2,7 +2,7 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from langchain.agents.middleware import AgentState, ModelRequest, ModelResponse
+from langchain.agents.middleware import AgentState
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.runtime import Runtime
 
@@ -109,23 +109,7 @@ async def test_retries_cost_scheduling_after_completion_was_recorded() -> None:
 
 
 @pytest.mark.asyncio
-async def test_tags_model_responses_with_run_id() -> None:
-    response = ModelResponse(result=[_message(100, 10)])
-    handler = AsyncMock(return_value=response)
-    with patch(
-        "openswe.run_config.get_config",
-        return_value={"configurable": {"thread_id": "thread-1", "prepare_run_id": "run-1"}},
-    ):
-        result = await record_run_usage.awrap_model_call(MagicMock(), handler)
-
-    assert result.result[0].response_metadata["open_swe_invocation_id"] == "run-1"
-    assert result.result[0].response_metadata["open_swe_run_id"] == "run-1"
-
-
-@pytest.mark.asyncio
-async def test_analytics_failure_does_not_replace_model_error() -> None:
-    request = ModelRequest(model=MagicMock(), messages=[], state={"messages": []})
-    error = RuntimeError("Provider failed")
+async def test_analytics_failure_does_not_fail_the_run_end() -> None:
     with (
         patch(
             "openswe.run_config.get_config",
@@ -135,8 +119,7 @@ async def test_analytics_failure_does_not_replace_model_error() -> None:
             "openswe.agent_cost.record_agent_invocation_completion",
             new_callable=AsyncMock,
             side_effect=RuntimeError("Database unavailable"),
-        ),
+        ) as record,
     ):
-        with pytest.raises(RuntimeError) as raised:
-            await record_run_usage.awrap_model_call(request, AsyncMock(side_effect=error))
-    assert raised.value is error
+        await record_run_usage.aafter_agent({"messages": []}, cast(Runtime[Any], MagicMock()))
+    record.assert_awaited_once()

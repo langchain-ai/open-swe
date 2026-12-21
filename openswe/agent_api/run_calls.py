@@ -28,17 +28,9 @@ import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from functools import partial
 from typing import Final, cast
 from uuid import UUID
 
-from langchain.agents.middleware.types import (
-    AgentMiddleware,
-    AgentState,
-    ModelRequest,
-    ModelResponse,
-)
-from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import (
     AIMessage,
     BaseMessage,
@@ -48,6 +40,7 @@ from langchain_core.messages import (
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from langgraph.runtime import Runtime
+from langsmith.run_helpers import get_current_run_tree
 from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 from runtime_api.catalog import JOINED_TASK_CONTEXT
 from runtime_api.endpoint import Handlers
@@ -168,7 +161,6 @@ from openswe.execution import ExecutionProfile
 from openswe.mcp.runtime import MCPTools
 from openswe.middleware.notify_step_limit import notify_step_limit
 from openswe.middleware.plugin_chat import PluginChatTools
-from openswe.middleware.record_run_usage import RecordRunUsageMiddleware
 from openswe.middleware.settle_review_check import settle_review_check
 from openswe.middleware.stale_execution import StaleExecutionReporter
 from openswe.middleware.task_coordination import TaskCoordinationMiddleware
@@ -200,7 +192,6 @@ from openswe.utils.thread_reads import shared_thread_reads
 
 logger = logging.getLogger(__name__)
 
-_MODEL_OBSERVERS: Final = (RecordRunUsageMiddleware,)
 _json_object = TypeAdapter(dict[str, JsonValue])
 _json_list = TypeAdapter(list[JsonValue])
 # Operations that can make the run's thread a task's coordinator mid-run, after its catalog
@@ -221,44 +212,14 @@ def _carried_events(config: RunnableConfig) -> list[UUID]:
         return []
 
 
-def _observed_request(state: Mapping[str, object], runtime: Runtime) -> ModelRequest:
-    """The call MDA made, as the observers of its response read it."""
-    return ModelRequest(
-        model=FakeListChatModel(responses=[""]),
-        messages=as_list(state.get("messages")),
-        state=cast(AgentState, dict(state)),
-        runtime=runtime,
-        tools=[],
-        model_settings={},
-    )
-
-
-def _chain(
-    middleware: Sequence[AgentMiddleware],
-    terminal: Callable[[ModelRequest], Awaitable[ModelResponse]],
-) -> Callable[[ModelRequest], Awaitable[ModelResponse]]:
-    """``middleware`` around ``terminal``, the first outermost, as a graph composes them."""
-    handler = terminal
-    for m in reversed(middleware):
-        handler = partial(_wrap, m, handler)
-    return handler
-
-
-async def _wrap(
-    middleware: AgentMiddleware,
-    handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
-    request: ModelRequest,
-) -> ModelResponse:
-    result = await middleware.awrap_model_call(request, handler)
-    if isinstance(result, ModelResponse):
-        return result
-    if isinstance(result, AIMessage):
-        return ModelResponse(result=[result])
-    # An ExtendedModelResponse carries the response alongside a state command.
-    model_response = getattr(result, "model_response", None)
-    if isinstance(model_response, ModelResponse):
-        return model_response
-    raise TypeError(f"{type(middleware).__name__} returned no model response")
+def _tag_trace(metadata: Mapping[str, object]) -> None:
+    """Add ``metadata`` to the trace run this is called in, when there is one."""
+    try:
+        run_tree = get_current_run_tree()
+        if run_tree is not None:
+            run_tree.metadata.update(metadata)
+    except Exception:  # noqa: BLE001
+        logger.debug("Could not tag the trace", exc_info=True)
 
 
 class TokenRun:
@@ -358,14 +319,12 @@ class TokenRun:
         record: Callable[[dict[str, object], Runtime], Awaitable[T]],
         *,
         messages: Sequence[BaseMessage] = (),
-        **held: object,
     ) -> T:
         """``record`` the report as the run.
 
-        A report carries only what it is about: the ``messages`` it adds and the run
-        state (``held``) its recorders read.
+        A report carries only what it is about: the ``messages`` it adds.
         """
-        state: dict[str, object] = {**held, "messages": list(messages)}
+        state: dict[str, object] = {"messages": list(messages)}
 
         async def reported(runtime: Runtime) -> T:
             return await record(state, runtime)
@@ -376,22 +335,14 @@ class TokenRun:
         """Let usage see the response MDA's model gave."""
         response = messages_from_dict(request.response)
         self._log_model_switches(response)
-        observers = [m for m in self.kind.reporters if isinstance(m, _MODEL_OBSERVERS)]
-
-        async def respond(_request: ModelRequest) -> ModelResponse:
-            return ModelResponse(result=response)
-
-        async def observe(state: dict[str, object], runtime: Runtime) -> list[BaseMessage]:
-            observed = await _chain(observers, respond)(_observed_request(state, runtime))
-            return observed.result
-
         humans = messages_from_dict(request.humans)
-        await self._reporting(
-            "model_result",
-            observe,
-            messages=humans,
-            model_route=request.model_route,
-        )
+
+        async def tag(_runtime: Runtime) -> None:
+            # The only place a trace carries the route a call ran on.
+            if request.model_route:
+                _tag_trace({MODEL_ROUTE_KEY: request.model_route})
+
+        await in_graph_context({**self.config, "run_name": "model_result"}, tag)
         if request.mid_turn and request.run_id and self.kind.assistant_id == "agent":
             RunInterjections(self.run.thread_id, request.run_id).steered(humans)
         # Once recorded: a report that failed is delivered again.
