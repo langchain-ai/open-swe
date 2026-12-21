@@ -1,5 +1,6 @@
 """Unit tests for LangSmith LLM Gateway routing (agent/utils/gateway.py + make_model)."""
 
+import json
 import os
 import subprocess
 import sys
@@ -8,11 +9,12 @@ from contextlib import asynccontextmanager
 from typing import Any
 from unittest.mock import patch
 
+import anthropic
 import httpx2
 import pytest
 from aiohttp import web
 from fireworks import AsyncFireworks
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 from runtime_api import model_catalog
@@ -188,6 +190,39 @@ assert normalized['effort'] == 'high'
         check=True,
         timeout=30,
     )
+
+
+@pytest.mark.parametrize("effort", ["high", None], ids=["primary", "fallback"])
+async def test_anthropic_replay_requests_drop_on_prefix_mismatch(
+    monkeypatch: pytest.MonkeyPatch, effort: str | None
+) -> None:
+    async def handler(request: web.Request) -> web.Response:
+        return web.json_response({"error": {"message": "stop here"}}, status=400)
+
+    model_id = "anthropic:claude-opus-5-6"
+    kwargs = model.provider_model_kwargs(model_id, effort, max_tokens=64_000)
+    reply = AIMessage(
+        content=[
+            {"type": "thinking", "thinking": "plan", "signature": "original"},
+            {"type": "text", "text": "Checking."},
+        ]
+    )
+    monkeypatch.setenv("LANGSMITH_GATEWAY_API_KEY", "dummy")
+    async with _http_server(handler) as base_url:
+        monkeypatch.setenv("LANGSMITH_GATEWAY_BASE_URL", base_url)
+        chat = model.make_model(model_id, **kwargs)
+        with pytest.raises(anthropic.BadRequestError) as error:
+            await chat.ainvoke([HumanMessage("Updated context"), reply, HumanMessage("Continue")])
+
+    request = error.value.request
+    body = json.loads(request.content)
+    assert body["messages"][1]["content"][0]["signature"] == "original"
+    assert "thinking-binding-controls-2026-08-01" in request.headers["anthropic-beta"]
+    thinking = body["thinking"]
+    assert thinking["block_binding"] == {"prefix_mismatch_behavior": "drop_block"}
+    assert thinking["type"] == "adaptive"
+    if effort:
+        assert thinking["display"] == "summarized"
 
 
 @pytest.mark.parametrize("model_name", ["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"])

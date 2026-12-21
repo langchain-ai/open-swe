@@ -261,6 +261,9 @@ class ProviderModelOptions:
             thinking = anthropic_thinking_for(profile_effort)
             if thinking is not None:
                 kwargs["thinking"] = thinking
+            elif model_id in SUPPORTED_MODEL_IDS:
+                # Claude 5 thinks by default even on fallback calls without an effort.
+                kwargs["thinking"] = {"type": "adaptive"}
             effort = anthropic_effort_for(profile_effort)
             if effort is not None:
                 kwargs["effort"] = effort
@@ -504,6 +507,20 @@ def model_init_kwargs(
 
     if model_id.startswith(("openai:", "xai:")):
         _configure_openai_responses_kwargs(model_kwargs)
+    elif model_id.startswith("anthropic:"):
+        thinking = model_kwargs.get("thinking")
+        if isinstance(thinking, Mapping) and thinking.get("type") == "adaptive":
+            # Per-call memory and summarization can change the prefix Claude signed.
+            model_kwargs["thinking"] = {
+                "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+                **thinking,
+            }
+            beta = "thinking-binding-controls-2026-08-01"
+            betas = model_kwargs.get("betas")
+            if betas is None:
+                model_kwargs["betas"] = [beta]
+            elif isinstance(betas, list) and beta not in betas:
+                model_kwargs["betas"] = [*betas, beta]
 
     init_model_id = model_id
     if model_id.startswith(("baseten:", "xai:", "langsmith:")):
