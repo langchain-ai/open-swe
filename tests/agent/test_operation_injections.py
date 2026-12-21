@@ -16,7 +16,7 @@ from openswe.agent_api.run_catalog import RunCatalog
 from openswe.agent_api.tool_set_build import ToolSetBuild
 from openswe.agent_api.tool_sets import ToolSet
 from openswe.mcp.models import MCPToolProvenance
-from openswe.mcp.runtime import MCPTools, _wrap_tool
+from openswe.mcp.runtime import ListedTools, MCPTools, _wrap_tool
 from openswe.prompts import apply_tool_descriptions
 from openswe.reviewer import reviewer_tools
 from openswe.sandboxes import tool_runtime
@@ -130,6 +130,7 @@ def _listed(
                 "properties": {"limit": {"type": "integer", "maximum": limit}},
             },
         ),
+        ListedTools(),
         ("managed_tools", login),
         (),
         MCPToolProvenance(connection_name="tracker", scope="managed", overridden_scopes=[]),
