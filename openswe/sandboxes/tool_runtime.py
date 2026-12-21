@@ -4,10 +4,12 @@ The model loop runs on Managed Deep Agents, which builds a tool for each of the
 run's tools and calls the backend to run it (``openswe.agent_api``).
 """
 
+import hashlib
 import weakref
+from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Literal, cast
+from typing import Final, Literal, cast
 from uuid import uuid4
 
 from langchain_core.messages import AIMessage, AnyMessage, ToolMessage
@@ -18,6 +20,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
 from langgraph.typing import StateT
 from pydantic import BaseModel, JsonValue, TypeAdapter
+from pydantic_core import to_json
 from runtime_api.catalog import BrowserSpec, FileCheck, InboxSpec, LoopRules, McpServerSpec
 
 from openswe.mcp.models import MCPToolProvenance
@@ -53,6 +56,46 @@ def tool_parameters(tool: BaseTool) -> dict[str, JsonValue]:
         parameters,
     )
     return parameters
+
+
+# Each tool's description as last built, least recently used first, by everything it is
+# built from. Building one checks every value of the tool's schema, which for the several
+# hundred integration tools of one run start held the event loop for tens of
+# milliseconds, and every start lists those tools as new objects, so nothing kept by a
+# tool's identity is found again. A description says nothing of whose tool it is, so
+# people whose integrations list the same tool share one. One with a 12 KB schema takes
+# about 35 KB of memory, so this holds about 140 MB at most.
+_DESCRIBED: Final[OrderedDict[tuple[object, ...], ToolDescription]] = OrderedDict()
+_DESCRIBED_LIMIT: Final = 4096
+
+
+def _described(
+    name: str,
+    description: str,
+    parameters: dict[str, JsonValue],
+    provenance: MCPToolProvenance | None,
+    provenance_key: str | None,
+) -> ToolDescription:
+    """The description of one tool, read by every caller and changed by none."""
+    try:
+        # As JSON text: equal Python values can differ there (``1``, ``true``).
+        schema = hashlib.blake2b(to_json(parameters), digest_size=16).digest()
+    except ValueError:
+        # Not JSON: building the description says what is wrong with it.
+        return ToolDescription(
+            name=name, description=description, parameters=parameters, mcp_provenance=provenance
+        )
+    key = (name, description, provenance_key, schema)
+    kept = _DESCRIBED.get(key)
+    if kept is not None:
+        _DESCRIBED.move_to_end(key)
+        return kept
+    built = _DESCRIBED[key] = ToolDescription(
+        name=name, description=description, parameters=parameters, mcp_provenance=provenance
+    )
+    while len(_DESCRIBED) > _DESCRIBED_LIMIT:
+        _DESCRIBED.popitem(last=False)
+    return built
 
 
 # The file and shell tools deepagents' FilesystemMiddleware gives every deep agent.
@@ -161,6 +204,7 @@ class ToolSurface:
         for name, tool in sorted(offered.items()):
             provenance = (tool.metadata or {}).get("mcp_provenance")
             description = tool.description
+            key: str | None = None
             if isinstance(provenance, MCPToolProvenance):
                 key = provenance.model_dump_json()
                 note = notes.get(key)
@@ -169,14 +213,7 @@ class ToolSurface:
                 description = f"{description}\n\n{note}"
             else:
                 provenance = None
-            catalog.append(
-                ToolDescription(
-                    name=name,
-                    description=description,
-                    parameters=tool_parameters(tool),
-                    mcp_provenance=provenance,
-                )
-            )
+            catalog.append(_described(name, description, tool_parameters(tool), provenance, key))
         return catalog
 
     async def prepare(self) -> None:

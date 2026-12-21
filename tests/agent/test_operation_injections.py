@@ -2,20 +2,24 @@ import gc
 from typing import Annotated
 from unittest.mock import patch
 
+import pytest
 from langchain_core.tools import BaseTool, StructuredTool, tool
 from langgraph.prebuilt import InjectedState
 from mcp.types import Tool
+from pydantic import ValidationError
 from runtime_api.catalog import ToolSpec
 from runtime_api.tool_messages import MessageView
 
-from openswe.agent_api import operations
+from openswe.agent_api import operations, run_catalog
 from openswe.agent_api.operations import Injections
 from openswe.agent_api.run_catalog import RunCatalog
 from openswe.agent_api.tool_set_build import ToolSetBuild
+from openswe.agent_api.tool_sets import ToolSet
 from openswe.mcp.models import MCPToolProvenance
 from openswe.mcp.runtime import MCPTools, _wrap_tool
 from openswe.prompts import apply_tool_descriptions
 from openswe.reviewer import reviewer_tools
+from openswe.sandboxes import tool_runtime
 from openswe.sandboxes.tool_models import ToolDescription
 from openswe.sandboxes.tool_runtime import ToolSurface, tool_parameters
 from openswe.tools import get_thread, list_threads, slack_reply
@@ -172,3 +176,97 @@ def test_a_kept_spec_is_not_reused_for_another_person_or_a_changed_tool() -> Non
     reworded = _spec(_listed("ada", description="Search every project."))
     assert reworded.description.startswith("Search every project.")
     assert narrowed.mcp_target == reworded.mcp_target == ada.mcp_target
+
+
+def _described(listed: BaseTool) -> ToolDescription:
+    (described,) = ToolSurface.describe({listed.name: listed})
+    return described
+
+
+def test_a_start_reuses_the_description_of_an_integration_it_lists_again() -> None:
+    """Each start lists a person's integrations as new tools; describing every one again
+    checked every value of its schema, which held the event loop."""
+    listed, listed_again = _listed("ada"), _listed("ada")
+    first = _described(listed)
+    again = _described(listed_again)
+
+    assert again is first
+    # Nothing in a description says whose tool it is, so another person's is the same one,
+    # while the spec built from it still calls that person's own connection.
+    theirs = _listed("grace")
+    assert _described(theirs) is first
+    assert _spec(theirs).mcp_target != _spec(listed).mcp_target
+
+
+def test_a_reused_description_is_the_one_a_start_would_build() -> None:
+    def start() -> tuple[ToolDescription, str]:
+        listed = _listed("ada")
+        return _described(listed), ToolSet([_spec(listed)]).digest
+
+    reused, reused_digest = start()[0], start()[1]
+    tool_runtime._DESCRIBED.clear()
+    run_catalog._SPEC_CACHE.clear()
+    built, built_digest = start()
+
+    assert built is not reused
+    assert built.model_dump_json() == reused.model_dump_json()
+    assert built_digest == reused_digest
+    assert reused.parameters["properties"] == {"limit": {"type": "integer", "maximum": 50}}
+    assert reused.mcp_provenance == MCPToolProvenance(
+        connection_name="tracker", scope="managed", overridden_scopes=[]
+    )
+
+
+def test_a_kept_description_is_not_reused_for_a_changed_tool() -> None:
+    ada = _described(_listed("ada"))
+
+    narrowed = _described(_listed("ada", limit=10))
+    assert narrowed.parameters["properties"] == {"limit": {"type": "integer", "maximum": 10}}
+    # ``1`` and ``True`` are equal to Python, and different schemas to the model.
+    one, true = _described(_listed("ada", limit=1)), _described(_listed("ada", limit=True))
+    assert '"maximum":1}' in one.model_dump_json()
+    assert '"maximum":true}' in true.model_dump_json()
+    reworded = _described(_listed("ada", description="Search every project."))
+    assert reworded.description.startswith("Search every project.")
+    # The same tool from a connection that overrides another says so, to the model too.
+    overriding = _listed("ada")
+    overriding.metadata = {
+        **(overriding.metadata or {}),
+        "mcp_provenance": MCPToolProvenance(
+            connection_name="tracker", scope="managed", overridden_scopes=["managed"]
+        ),
+    }
+    relisted = _described(overriding)
+    assert relisted.mcp_provenance is not None
+    assert relisted.mcp_provenance.overridden_scopes == ["managed"]
+    assert relisted.description != ada.description
+    assert ada.parameters["properties"] == {"limit": {"type": "integer", "maximum": 50}}
+
+
+def test_kept_descriptions_are_bounded_and_drop_the_least_recently_used() -> None:
+    tool_runtime._DESCRIBED.clear()
+    with patch.object(tool_runtime, "_DESCRIBED_LIMIT", 2):
+        first = _described(_listed("ada", limit=1))
+        second = _described(_listed("ada", limit=2))
+        assert _described(_listed("ada", limit=1)) is first
+        _described(_listed("ada", limit=3))
+
+        assert len(tool_runtime._DESCRIBED) == 2
+        assert _described(_listed("ada", limit=1)) is first
+        assert _described(_listed("ada", limit=2)) is not second
+
+
+def test_a_schema_that_is_not_json_is_still_refused() -> None:
+    listed = _listed("ada")
+    with (
+        patch.object(tool_runtime, "tool_parameters", return_value={"default": object()}),
+        pytest.raises(ValidationError),
+    ):
+        _described(listed)
+    kept = len(tool_runtime._DESCRIBED)
+    with (
+        patch.object(tool_runtime, "tool_parameters", return_value={"default": {1, 2}}),
+        pytest.raises(ValidationError),
+    ):
+        _described(listed)
+    assert len(tool_runtime._DESCRIBED) == kept
