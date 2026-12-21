@@ -37,7 +37,7 @@
     {
       "path": "pyproject.toml",
       "before": "\"managed-deepagents>=0.10.4\"",
-      "after": "\"managed-deepagents==0.11.7.dev7\""
+      "after": "\"managed-deepagents==0.11.7.dev8\""
     },
     {
       "path": "pyproject.toml",
