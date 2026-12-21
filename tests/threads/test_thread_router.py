@@ -1,5 +1,6 @@
 import asyncio
 import json
+import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -240,7 +241,13 @@ class _Harness:
         self.router = router.ThreadRouter(app)
 
     async def request(
-        self, method: str, path: str, body: JsonValue = None
+        self,
+        method: str,
+        path: str,
+        body: JsonValue = None,
+        *,
+        headers: tuple[tuple[bytes, bytes], ...] = (),
+        root_path: str = "",
     ) -> tuple[int, JsonValue]:
         payload = b"" if body is None else json.dumps(body).encode()
         sent: list[Message] = []
@@ -257,7 +264,8 @@ class _Harness:
             "method": method,
             "path": path,
             "query_string": query.encode(),
-            "headers": [(b"content-type", b"application/json")],
+            "headers": [(b"content-type", b"application/json"), *headers],
+            "root_path": root_path,
         }
         await self.router(scope, receive, send)
         status = int(sent[0]["status"])
@@ -577,7 +585,32 @@ async def test_a_local_thread_takes_no_new_activity(
     assert indexed is not None and indexed.status == "idle"
     assert await index.ThreadSearch().run() == [indexed]
     status, _ = await harness.request("POST", f"/threads/{THREAD}/history", {})
-    assert status == 200 and harness.reached_here == [f"/threads/{THREAD}/history"]
+    assert status == 410 and harness.reached_here == []
+
+
+async def test_retired_threads_are_never_served_by_the_native_routes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = _Harness(monkeypatch)
+    await index.create(THREAD, runtime="local")
+    headers = ((b"x-openswe-local-runtime", b"1"),)
+    for path in ("", "/runs", "/state", "/history", "/stream"):
+        assert (await harness.request("GET", f"/threads/{THREAD}{path}", headers=headers))[0] == 410
+    for path in ("/threads/prune", "/threads/search/text", f"/runs/{THREAD}/protocol"):
+        assert (await harness.request("POST", path, {}, headers=headers))[0] == 404
+    active = await index.create(str(uuid.uuid4()), runtime="mda")
+    status, page = await harness.request(
+        "POST", "/threads/search", {"limit": 1, "sort_order": "asc"}, headers=headers
+    )
+    assert status == 200
+    assert isinstance(page, list) and [row["thread_id"] for row in page] == [active.thread_id]
+    assert await harness.request("POST", "/threads/count", {}) == (200, 1)
+    assert harness.reached_here == []
+
+    await harness.request("POST", "/threads/search", {}, headers=headers, root_path="/noauth")
+    await harness.request("POST", "/runs/crons/search", {})
+    assert harness.reached_here == ["/threads/search", "/runs/crons/search"]
+    assert await index.get(THREAD) is not None
 
 
 # An async task worker's follow-ups run on the graph MDA launched it on.
@@ -812,8 +845,11 @@ async def test_a_thread_the_backend_does_not_keep_on_mda_is_not_made_there_when_
     else:
         await index.create(THREAD, runtime="local")
 
-    with pytest.raises(httpx.HTTPStatusError):
-        await store.THREADS.state(THREAD)
+    if owner == "local":
+        assert await store.THREADS.state(THREAD) is None
+    else:
+        with pytest.raises(httpx.HTTPStatusError):
+            await store.THREADS.state(THREAD)
 
     assert THREAD not in harness.runtimes.mda.threads
 
@@ -1269,12 +1305,12 @@ async def test_under_custom_auth_only_the_backend_is_answered_from_the_index(
         ),
     )
     harness = _Harness(monkeypatch)
-    await index.create(THREAD, runtime="local", metadata={"owner_login": "bob"})
+    await index.create(THREAD, runtime="mda", metadata={"owner_login": "bob"})
 
-    _, read = await harness.request("GET", f"/threads/{THREAD}")
+    status, read = await harness.request("GET", f"/threads/{THREAD}")
 
-    # Anyone else's call reaches the Agent Server, whose rules show ada only her own threads.
-    assert harness.reached_here == ([] if from_index else [f"/threads/{THREAD}"])
+    assert status == (200 if from_index else 403)
+    assert harness.reached_here == []
     assert (isinstance(read, dict) and read.get("metadata") == {"owner_login": "bob"}) is from_index
 
 

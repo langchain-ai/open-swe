@@ -67,7 +67,7 @@ def _incident(**overrides: object) -> dict[str, object]:
 
 
 async def _thread(thread_id: str, metadata: dict[str, object]) -> None:
-    await index.create(thread_id, runtime="local", metadata=metadata)
+    await index.create(thread_id, runtime="mda", metadata=metadata)
 
 
 async def _listed(plugin: InstalledPlugin, source: str) -> list[str]:
@@ -343,5 +343,5 @@ async def test_status_follows_the_index_over_stale_run_metadata(
 ) -> None:
     bob = await _plugin("bob", "2", ["threads:read"])
     metadata = _incident() if run_status is None else _incident(latest_run_status=run_status)
-    await index.create("inc-1", runtime="local", metadata=metadata, status=index_status)
+    await index.create("inc-1", runtime="mda", metadata=metadata, status=index_status)
     assert (await plugin_routes.api_plugin_thread("inc-1", bob)).status == shown

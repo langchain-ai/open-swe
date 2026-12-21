@@ -53,7 +53,7 @@ async def _readable_thread(
 ) -> IndexedThread:
     """Read a thread from the index and authorize the authenticated caller."""
     thread = await THREADS.get(thread_id)
-    if thread is None:
+    if thread is None or thread.runtime != "mda":
         raise HTTPException(404, "thread not found")
     assert_thread_readable(thread.metadata, login, email)
     return thread

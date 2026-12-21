@@ -263,6 +263,7 @@ class PluginThreads:
                 metadata[TRIGGERING_BOT_KEY] = bot
         search = (
             index.OwnedThreadSearch(
+                runtime="mda",
                 metadata=metadata,
                 sort_by="updated_at",
                 limit=limit,
@@ -272,7 +273,7 @@ class PluginThreads:
             )
             if owned
             else index.ThreadSearch(
-                metadata=metadata, sort_by="updated_at", limit=limit, offset=offset
+                runtime="mda", metadata=metadata, sort_by="updated_at", limit=limit, offset=offset
             )
         )
         found = await THREADS.search(search)
@@ -291,7 +292,7 @@ class PluginThreads:
     async def get(self, thread_id: str) -> IndexedThread:
         """The thread, or :class:`ThreadNotFound` when it is missing or the person can't read it."""
         thread = await THREADS.get(thread_id)
-        if thread is None or not self.may_read(thread.metadata):
+        if thread is None or thread.runtime != "mda" or not self.may_read(thread.metadata):
             raise ThreadNotFound
         return thread
 

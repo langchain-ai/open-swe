@@ -3,10 +3,10 @@
   "python_version": "3.14",
   "dependencies": ["."],
   "graphs": {
-    "agent": "./tests/e2e/agent_entrypoint.py:traced_agent",
-    "review-scout": "./tests/e2e/review_scout_entrypoint.py:traced_review_scout"
+    "backend-placeholder": "./openswe/graphs/placeholder.py:graph"
   },
   "http": {
+    "disable_event_streaming": true,
     "app": "./tests/e2e/harness.py:app"
   },
   "webhooks": {

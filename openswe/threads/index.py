@@ -321,6 +321,7 @@ class ThreadSearch(BaseModel):
     metadata: dict[str, JsonValue] = {}
     ids: list[str] | None = None
     status: ThreadStatus | None = None
+    runtime: Runtime | None = None
     sort_by: SortBy = "created_at"
     sort_order: Literal["asc", "desc"] = "desc"
     activity_order: bool = False
@@ -342,6 +343,9 @@ class ThreadSearch(BaseModel):
         if self.ids is not None:
             clauses.append("thread_id = ANY(:ids)")
             params["ids"] = self.ids
+        if self.runtime is not None:
+            clauses.append("runtime = :runtime")
+            params["runtime"] = self.runtime
         if self.status is not None:
             clauses.append("status = :status")
             params["status"] = self.status
@@ -824,7 +828,7 @@ async def busy_since(before: datetime, *, limit: int = 200) -> list[IndexedThrea
             await conn.execute(
                 text(
                     f"SELECT {_COLUMNS} FROM thread_index "
-                    "WHERE status = 'busy' AND status_since < :before "
+                    "WHERE runtime = 'mda' AND status = 'busy' AND status_since < :before "
                     "ORDER BY status_since LIMIT :limit"
                 ),
                 {"before": before, "limit": limit},

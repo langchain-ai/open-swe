@@ -47,7 +47,7 @@ async def refresh_thread_status(
     having started.
     """
     thread = await index.get(thread_id)
-    if thread is None:
+    if thread is None or thread.runtime != "mda":
         return None
     runtime = RUNTIMES.runs_on(thread.runtime, thread.metadata)
     if channel_of(thread.metadata) is not None:
@@ -122,8 +122,8 @@ async def refresh_thread_status(
 async def thread_run_error(thread_id: str) -> str | None:
     """Why the thread's latest run failed, as its runtime recorded it; the index keeps no state."""
     thread = await index.get(thread_id)
-    if thread is None:
-        return await RUNTIMES.local.run_error(thread_id)
+    if thread is None or thread.runtime != "mda":
+        return None
     return await RUNTIMES.runs_on(thread.runtime, thread.metadata).run_error(thread_id)
 
 

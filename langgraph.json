@@ -3,14 +3,13 @@
   "python_version": "3.14",
   "api_version": "0.20.1",
   "graphs": {
-    "agent": "openswe.graphs.agent:traced_agent",
-    "reviewer": "openswe.graphs.reviewer:traced_reviewer_agent",
-    "review-scout": "openswe.graphs.review_scout:traced_review_scout"
+    "backend-placeholder": "openswe.graphs.placeholder:graph"
   },
   "dependencies": [
     "."
   ],
   "http": {
+    "disable_event_streaming": true,
     "app": "openswe.webapp:app"
   },
   "auth": {

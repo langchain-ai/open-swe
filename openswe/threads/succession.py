@@ -2,8 +2,8 @@
 
 A ``local`` thread takes no new activity. Work whose state lives on its thread, such
 as a pull request's reviewer or an incident, continues on the thread's successor,
-which starts with its metadata. The predecessor stays readable and records its
-successor, so listings can show one thread per piece of work.
+which starts with its metadata. The predecessor keeps its metadata and records its
+successor so future work finds the same thread.
 """
 
 from typing import Final

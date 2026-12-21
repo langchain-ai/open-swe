@@ -4,6 +4,7 @@ import json
 
 import httpx2
 import pytest
+from fastapi import HTTPException
 
 from openswe.threads import index, proxy, runtimes
 
@@ -63,22 +64,12 @@ async def test_an_mda_threads_history_is_mdas_answer(
     assert json.loads(request.content) == {"limit": 5}
 
 
-async def test_a_local_threads_history_comes_from_the_agent_server(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_a_local_threads_history_is_not_available(monkeypatch: pytest.MonkeyPatch) -> None:
     mda = _Mda(monkeypatch)
-    agent_server: list[tuple[str, str]] = []
-
-    def answer(request: httpx2.Request) -> httpx2.Response:
-        agent_server.append((request.method, request.url.path))
-        return httpx2.Response(200, content=b"[]", headers={"content-type": "application/json"})
-
-    monkeypatch.setattr(proxy, "pooled_transport", lambda: httpx2.MockTransport(answer))
-    # A local thread is one made before every new thread ran on MDA.
     await index.create(THREAD, runtime="local", metadata={"owner_login": "ada"})
 
-    history = await proxy.proxy_dashboard_thread_history(THREAD, "ada", b"{}")
+    with pytest.raises(HTTPException) as error:
+        await proxy.proxy_dashboard_thread_history(THREAD, "ada", b"{}")
 
-    assert history == (200, b"[]", "application/json")
-    assert agent_server == [("POST", f"/threads/{THREAD}/history")]
+    assert error.value.status_code == 404
     assert mda.requests == []

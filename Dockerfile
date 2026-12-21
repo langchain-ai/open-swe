@@ -4,9 +4,9 @@ ADD . /deps/open-swe
 RUN cd /deps/open-swe \
     && PYTHONDONTWRITEBYTECODE=1 uv pip install --system --no-cache-dir -c /api/constraints.txt -e .
 
-ENV LANGGRAPH_HTTP='{"app":"openswe.webapp:app"}'
+ENV LANGGRAPH_HTTP='{"app":"openswe.webapp:app","disable_event_streaming":true}'
 ENV LANGGRAPH_CHECKPOINTER='{"ttl":{"strategy":"delete","sweep_interval_minutes":60,"default_ttl":43200}}'
-ENV LANGSERVE_GRAPHS='{"agent":"openswe.graphs.agent:traced_agent","reviewer":"openswe.graphs.reviewer:traced_reviewer_agent","review-scout":"openswe.graphs.review_scout:traced_review_scout"}'
+ENV LANGSERVE_GRAPHS='{"backend-placeholder":"openswe.graphs.placeholder:graph"}'
 
 RUN mkdir -p /api/langgraph_api /api/langgraph_runtime /api/langgraph_license \
     && touch /api/langgraph_api/__init__.py /api/langgraph_runtime/__init__.py /api/langgraph_license/__init__.py

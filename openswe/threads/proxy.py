@@ -744,23 +744,13 @@ async def proxy_dashboard_thread_history(
     if not any(payload.get(key) for key in ("before", "checkpoint", "metadata")):
         payload["limit"] = min(limit, _DISCOVERY_HISTORY_LIMIT)
     with phase(record, "history"):
-        if thread.runtime == "mda":
-            mda = RUNTIMES.mda_runtime_for(thread.metadata)
-            if channel_of(thread.metadata) is None:
-                # The channel created its threads there; the backend's own may need it.
-                await mda.ensure_remote_thread(thread_id)
-            async with mda.read_http as client:
-                # MDA's read pool never times a read out, so this one gives up as the loopback did.
-                response = await client.post(
-                    f"/threads/{thread_id}/history", json=payload, timeout=_PROXY_REQUEST_TIMEOUT
-                )
-        else:
-            url = f"{langgraph_url().rstrip('/')}/threads/{thread_id}/history"
-            headers = langgraph_proxy_headers(content_type=content_type)
-            async with httpx2.AsyncClient(
-                transport=pooled_transport(), timeout=_PROXY_REQUEST_TIMEOUT
-            ) as client:
-                response = await client.post(url, json=payload, headers=headers)
+        mda = RUNTIMES.mda_runtime_for(thread.metadata)
+        if channel_of(thread.metadata) is None:
+            await mda.ensure_remote_thread(thread_id)
+        async with mda.read_http as client:
+            response = await client.post(
+                f"/threads/{thread_id}/history", json=payload, timeout=_PROXY_REQUEST_TIMEOUT
+            )
     media_type = response.headers.get("content-type")
     return response.status_code, response.content, media_type
 

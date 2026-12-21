@@ -28,7 +28,7 @@ from uuid import UUID, uuid7
 
 from langgraph_sdk import get_client
 from langgraph_sdk.errors import NotFoundError as LangGraphSDKNotFoundError
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 from sqlalchemy import BigInteger, ForeignKey, ForeignKeyConstraint, Select, func, select, update
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,10 +40,12 @@ from openswe.github.pull_request_key import PullRequestKey
 from openswe.run_config import RunConfig
 from openswe.thread_ids import mda_successor_thread_id
 from openswe.threads import index as thread_index
+from openswe.threads.store import THREADS
 from openswe.ui_invalidations import Topic
 from openswe.users.models import UserIdentity
 
 logger = logging.getLogger(__name__)
+_METADATA = TypeAdapter(dict[str, JsonValue])
 
 
 class ReviewerThreadMissingError(RuntimeError):
@@ -54,8 +56,9 @@ class ReviewerThreadMissingError(RuntimeError):
     eval-mode, or never created), and blind retries burn the whole run.
     """
 
-    def __init__(self, thread_id: str, original: Exception) -> None:
-        super().__init__(f"Reviewer thread {thread_id!r} not found: {original}")
+    def __init__(self, thread_id: str, original: Exception | None = None) -> None:
+        detail = f": {original}" if original is not None else ""
+        super().__init__(f"Reviewer thread {thread_id!r} not found{detail}")
         self.thread_id = thread_id
 
 
@@ -1135,13 +1138,12 @@ async def set_reviewer_thread_metadata(
     head_sha: str | None = None,
     watch: bool | None = None,
     slack_thread: ReviewerSlackThread | None = None,
-    extra: dict[str, Any] | None = None,
+    extra: Mapping[str, object] | None = None,
 ) -> None:
     """Persist the supplied reviewer metadata, retaining fields omitted by the caller."""
-    client = get_client()
-    metadata: dict[str, Any] = {"kind": REVIEWER_THREAD_KIND}
+    metadata: dict[str, object] = {"kind": REVIEWER_THREAD_KIND}
     if pr is not None:
-        metadata["pr"] = pr
+        metadata["pr"] = dict(pr)
     if last_reviewed_sha is not None:
         metadata["last_reviewed_sha"] = last_reviewed_sha
     if last_reviewed_base_sha is not None:
@@ -1153,13 +1155,11 @@ async def set_reviewer_thread_metadata(
     if watch is not None:
         metadata["watch"] = watch
     if slack_thread is not None:
-        metadata["slack_thread"] = slack_thread
+        metadata["slack_thread"] = dict(slack_thread)
     if extra:
         metadata.update(extra)
-    try:
-        await client.threads.update(thread_id=thread_id, metadata=metadata)
-    except LangGraphSDKNotFoundError as exc:
-        raise ReviewerThreadMissingError(thread_id, exc) from exc
+    if await THREADS.update(thread_id, _METADATA.validate_python(metadata)) is None:
+        raise ReviewerThreadMissingError(thread_id)
 
 
 def get_thread_last_reviewed_sha(metadata: dict[str, Any]) -> str | None:

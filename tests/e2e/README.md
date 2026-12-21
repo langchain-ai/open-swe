@@ -47,13 +47,12 @@ It does not verify deployed identity resolution, Slack DM authorization, or isol
 - `fake_llm.py` — the scripted `BaseChatModel` (the only faked agent piece).
 - `sandbox_service.py` — the stand-in for LangSmith's sandbox service, which both the MDA server and the backend open sandboxes through.
 - `patches.py` — monkeypatches the boundaries (LLM, GitHub/Slack URLs, token mint).
-- `agent_entrypoint.py` — langgraph `agent` graph: applies patches in the backend worker, re-exports the read-only `traced_agent`.
   Every Open SWE thread runs on Managed Deep Agents, whose hooks the backend answers from `agent_catalog`.
 - `mda-dev.sh` + `mda_entrypoint.py` — the Managed Deep Agents server: `langsmith mda build` output served by `langgraph dev` as `langsmith mda dev` serves it, with the fake model and loopback completion webhooks.
 - `harness.py` — langgraph `http.app`: the real `openswe.webapp` plus the fake GitHub/Slack APIs, the mock UIs, and the control/compose endpoints.
 - `fakes.py` — in-memory PR/Slack stores + git seeding of the bare remote.
   PR files carry a real per-file `patch`, so eligibility checks that read the diff see what GitHub would return.
-- `langgraph.e2e.json` — dev-server config pointing at the two entrypoints above.
+- `langgraph.e2e.json` — backend dev-server config, with the same placeholder graph as production.
 - `static/{slack,github}.html` — the mock Slack/GitHub UIs (external SaaS we can't run locally).
   The dashboard is **not** mocked — it's the real `ui/` app.
 - `global-setup.ts` — builds the real `ui/` SPA (once) so the harness can serve it.

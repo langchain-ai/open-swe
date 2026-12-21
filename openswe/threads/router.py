@@ -1,21 +1,18 @@
 """Serve the Agent Server's thread API from the PostgreSQL thread index.
 
 ``ThreadRouter`` sits in front of the core ``/threads`` and ``/runs`` routes, so
-every client (the dashboard, the CLI and the backend's own ``client.threads``)
-keeps working unchanged:
+the backend's calls (including its in-process SDK) do not use the native
+conversation routes:
 
 - Creating, reading, updating, deleting, searching and counting threads is
   answered from the index; each change is copied, in the background, to the
   runtime the thread runs on, so its runs and traces see it.
 - A new thread is created on Managed Deep Agents (``mda``) only; this deployment's
   Agent Server never gets a copy, and refuses every create
-  (``openswe.threads.local_writes``). A thread's runs,
-  state, history and streams go to its runtime: MDA, or for ``local``
-  threads made before that, this deployment's Agent Server, which logs a
-  warning for each. Local threads are read-only: starting a run or cron there,
-  or copying one, is refused. The v3 protocol's ``/commands`` is refused for
-  every thread. A run started on MDA
-  marks the thread busy; the run-complete webhook and a reconcile job settle it.
+  (``openswe.threads.local_writes``). State, history, runs and streams go only
+  to MDA. Pre-MDA records are kept for successor routing but are no longer
+  served. The v3 protocol's ``/commands`` is refused for every thread. A run
+  started on MDA marks the thread busy; the webhook and reconcile job settle it.
 - Reads reach MDA as LangSmith Studio's, which may read every thread; writes stay
   scoped to the threads the backend owns. A thread an MDA channel owns (its index
   metadata names the ``channel``) stays its conversation's: a run, an answer to an
@@ -25,8 +22,8 @@ keeps working unchanged:
   with 409, as is every write without the secret it takes. A thread MDA scopes to a
   tenant is written through the same ingress, naming its tenant and, for a run, the
   person it acts as.
-- A thread the index does not know yet is read from the Agent Server, indexed,
-  and served from then on.
+- A thread the index does not know yet is looked up by metadata on the Agent
+  Server. Only MDA threads are served from the index.
 """
 
 import asyncio
@@ -42,6 +39,7 @@ import httpx2
 from langgraph_sdk.errors import NotFoundError
 from pydantic import JsonValue, TypeAdapter, ValidationError
 from starlette.datastructures import Headers
+from starlette.routing import get_route_path
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from openswe.agent_api.asgi import (
@@ -50,7 +48,6 @@ from openswe.agent_api.asgi import (
     forward,
     json_body,
     read_body,
-    replay,
     send_json,
 )
 from openswe.agent_api.client import (
@@ -81,7 +78,7 @@ from openswe.threads.runtimes import (
 )
 from openswe.threads.start_request import RunRefused
 from openswe.threads.store import (
-    READ_ONLY,
+    RETIRED,
     SANDBOX_DELETED,
     THREADS,
     channel_write_refusal,
@@ -93,11 +90,11 @@ logger = logging.getLogger(__name__)
 
 _object = TypeAdapter(dict[str, JsonValue])
 
-_THREADS: Final = re.compile(r"^(?:/noauth)?/threads/?$")
-_SEARCH: Final = re.compile(r"^(?:/noauth)?/threads/search$")
-_COUNT: Final = re.compile(r"^(?:/noauth)?/threads/count$")
-_THREAD: Final = re.compile(r"^(?:/noauth)?/threads/(?P<thread_id>[0-9a-fA-F-]{36})(?P<rest>/.*)?$")
-_CANCEL_MANY: Final = re.compile(r"^(?:/noauth)?/runs/cancel$")
+_THREADS: Final = re.compile(r"^/threads/?$")
+_SEARCH: Final = re.compile(r"^/threads/search$")
+_COUNT: Final = re.compile(r"^/threads/count$")
+_THREAD: Final = re.compile(r"^/threads/(?P<thread_id>[0-9a-fA-F-]{36})(?P<rest>/.*)?$")
+_CANCEL_MANY: Final = re.compile(r"^/runs/cancel$")
 _RUN_IDS: Final = TypeAdapter(list[str])
 _CREATE_RUN: Final = re.compile(r"^/runs(?:/stream|/wait)?$")
 _CANCEL_RUN: Final = re.compile(r"^/runs/[^/]+/cancel$")
@@ -250,30 +247,8 @@ async def _write(
         return None
 
 
-def _warn_local(scope: Scope, thread: IndexedThread) -> None:
-    """Only threads made before every new one started on MDA are still ``local``."""
-    logger.warning(
-        "Served a thread that is not on Managed Deep Agents",
-        extra={
-            "thread_id": thread.thread_id,
-            "thread_runtime": thread.runtime,
-            "thread_status": thread.status,
-            "thread_created_at": thread.created_at.isoformat(),
-            "thread_updated_at": thread.updated_at.isoformat(),
-            "thread_metadata": thread.metadata,
-            "graph_id": thread.metadata.get("graph_id"),
-            "http_method": scope["method"],
-            "http_path": scope["path"],
-            "query_string": bytes(scope.get("query_string", b"")).decode("latin-1"),
-            "user_agent": Headers(scope=scope).get("user-agent"),
-        },
-    )
-
-
-async def _refuse_local(scope: Scope, send: Send, thread: IndexedThread) -> None:
-    _warn_local(scope, thread)
-    # Not 409, which callers read as "a run is already going" and retry or skip.
-    await send_json(send, 410, {"detail": READ_ONLY})
+async def _refuse_local(send: Send) -> None:
+    await send_json(send, 410, {"detail": RETIRED})
 
 
 async def _not_found(send: Send, thread_id: str) -> None:
@@ -304,20 +279,44 @@ class ThreadRouter:
         )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or Headers(scope=scope).get(LOCAL_HEADER) or not _routed(scope):
+        if scope["type"] not in {"http", "websocket"}:
             await self.app(scope, receive, send)
             return
-        await self._authenticated(scope, receive, send)
+        path = get_route_path(scope)
+        thread_api = path == "/threads" or path.startswith("/threads/")
+        if scope["type"] == "websocket":
+            if thread_api or path.startswith("/runs/"):
+                await send({"type": "websocket.close", "code": 1008})
+            else:
+                await self.app(scope, receive, send)
+            return
+        root_path = scope.get("root_path", "")
+        match = _THREAD.fullmatch(path)
+        if (
+            Headers(scope=scope).get(LOCAL_HEADER)
+            and (root_path == "/noauth" or root_path.startswith("/noauth/"))
+            and (
+                (path == "/threads/search" and scope["method"] == "POST")
+                or (match is not None and match["rest"] is None and scope["method"] == "DELETE")
+            )
+        ):
+            await self.app(scope, receive, send)
+            return
+        routed = dict(scope, path=path)
+        if _routed(routed):
+            await self._authenticated(routed, receive, send)
+        elif thread_api or (path.startswith("/runs/") and path.rstrip("/").endswith("/protocol")):
+            await send_json(send, 404, {"detail": "Not found"})
+        else:
+            await self.app(scope, receive, send)
 
     async def _route(self, scope: Scope, receive: Receive, send: Send) -> None:
         if not backend_call(scope):
-            # The Agent Server applies its rules to others; it keeps only threads from before MDA.
-            await self.app(scope, receive, send)
+            await send_json(send, 403, {"detail": "Use the dashboard API to access threads"})
             return
         path: str = scope["path"]
         method: str = scope["method"]
         body = await read_body(receive)
-        replayed = replay(body, receive)
         if _SEARCH.match(path):
             await self._search(scope, send, body, count=False)
         elif _COUNT.match(path):
@@ -325,15 +324,13 @@ class ThreadRouter:
         elif _THREADS.match(path):
             await self._create(send, body)
         elif _CANCEL_MANY.match(path):
-            await self._cancel_many(scope, replayed, send, body)
+            await self._cancel_many(scope, send, body)
         elif (match := _THREAD.match(path)) is not None:
             thread_id, rest = match["thread_id"], match["rest"] or ""
             if rest in {"", "/"}:
-                await self._thread_itself(scope, replayed, send, body, thread_id, method)
+                await self._thread_itself(send, body, thread_id, method)
             elif method == "POST" and (_CREATE_RUN.match(rest) or rest == _CREATE_CRON):
-                await self._create_run(
-                    scope, replayed, send, body, thread_id, cron=rest == _CREATE_CRON
-                )
+                await self._create_run(scope, send, body, thread_id, cron=rest == _CREATE_CRON)
             elif method == "POST" and rest == "/commands":
                 # The v3 protocol's commands, which no backend code sends: refused, not
                 # forwarded to MDA's.
@@ -341,9 +338,9 @@ class ThreadRouter:
                     send, 404, {"detail": f"Start runs with POST /threads/{thread_id}/runs"}
                 )
             elif method == "POST" and rest == "/copy":
-                await self._copy(scope, send, thread_id)
+                await self._copy(send, thread_id)
             else:
-                await self._to_runtime(scope, replayed, send, body, thread_id)
+                await self._to_runtime(scope, send, body, thread_id)
 
     async def _create(self, send: Send, body: bytes) -> None:
         payload = json_body(body)
@@ -373,6 +370,9 @@ class ThreadRouter:
             )
             await send_json(send, 503, {"detail": "The thread can't be created on MDA"})
             return
+        if thread.runtime == "local":
+            await _refuse_local(send)
+            return
         await send_json(send, 200, thread.as_langgraph())
 
     async def _index_new(
@@ -395,19 +395,18 @@ class ThreadRouter:
             metadata={**metadata, RUNTIME_METADATA_KEY: MDA_RUNTIME},
             if_exists=if_exists,
         )
-        if channel_of(thread.metadata) is None:
+        if thread.runtime == "mda" and channel_of(thread.metadata) is None:
             await RUNTIMES.mda_for(thread.metadata).create(thread_id, for_mda(thread.metadata))
         return thread
 
-    async def _thread_itself(
-        self, scope: Scope, receive: Receive, send: Send, body: bytes, thread_id: str, method: str
-    ) -> None:
+    async def _thread_itself(self, send: Send, body: bytes, thread_id: str, method: str) -> None:
         thread = await THREADS.get(thread_id)
         if thread is None:
             await _not_found(send, thread_id)
             return
         if thread.runtime == "local":
-            _warn_local(scope, thread)
+            await _refuse_local(send)
+            return
         if method == "GET":
             await send_json(send, 200, thread.as_langgraph())
         elif method == "PATCH":
@@ -425,13 +424,15 @@ class ThreadRouter:
             await send({"type": "http.response.start", "status": 204, "headers": []})
             await send({"type": "http.response.body", "body": b""})
         else:
-            await self.app(scope, receive, send)
+            await send_json(send, 405, {"detail": "Method not allowed"})
 
     async def _search(self, scope: Scope, send: Send, body: bytes, *, count: bool) -> None:
         # The SDK sends only the Agent Server's fields in the body, so ``text`` rides the URL.
         text = parse_qs(scope["query_string"].decode()).get("text", [None])[-1]
         try:
-            query = ThreadSearch.model_validate({**(json_body(body) or {}), "text": text})
+            query = ThreadSearch.model_validate(
+                {**(json_body(body) or {}), "text": text, "runtime": "mda"}
+            )
         except ValidationError as exc:
             await send_json(send, 422, {"detail": str(exc)})
             return
@@ -445,7 +446,6 @@ class ThreadRouter:
     async def _create_run(
         self,
         scope: Scope,
-        receive: Receive,
         send: Send,
         body: bytes,
         thread_id: str,
@@ -467,7 +467,7 @@ class ThreadRouter:
         if cron and await _refuse_channel_write(send, thread):
             return
         if thread.runtime == "local":
-            await _refuse_local(scope, send, thread)
+            await _refuse_local(send)
             return
         if thread.on_a_mac:
             try:
@@ -523,7 +523,7 @@ class ThreadRouter:
                 client, scope, recorder, json.dumps(rewritten).encode(), headers=write.headers
             )
 
-    async def _copy(self, scope: Scope, send: Send, thread_id: str) -> None:
+    async def _copy(self, send: Send, thread_id: str) -> None:
         """Copy a thread on its runtime, and index the copy as the source is."""
         thread = await THREADS.get(thread_id)
         if thread is None:
@@ -532,7 +532,7 @@ class ThreadRouter:
         if await _refuse_channel_write(send, thread):
             return
         if thread.runtime == "local":
-            await _refuse_local(scope, send, thread)
+            await _refuse_local(send)
             return
         if thread.metadata.get("sandbox_owner") == "external":
             await send_json(
@@ -561,9 +561,7 @@ class ThreadRouter:
         )
         await send_json(send, 200, copied.as_langgraph())
 
-    async def _to_runtime(
-        self, scope: Scope, receive: Receive, send: Send, body: bytes, thread_id: str
-    ) -> None:
+    async def _to_runtime(self, scope: Scope, send: Send, body: bytes, thread_id: str) -> None:
         thread = await THREADS.get(thread_id)
         if thread is not None and thread.runtime == "mda":
             match = _THREAD.match(scope["path"])
@@ -607,15 +605,16 @@ class ThreadRouter:
                         return
                 await forward(http, scope, send, body, headers=write.headers)
             return
-        if thread is not None:
-            _warn_local(scope, thread)
-        await self.app(scope, receive, send)
+        if thread is None:
+            await _not_found(send, thread_id)
+        else:
+            await _refuse_local(send)
 
-    async def _cancel_many(self, scope: Scope, receive: Receive, send: Send, body: bytes) -> None:
+    async def _cancel_many(self, scope: Scope, send: Send, body: bytes) -> None:
         payload = json_body(body) or {}
         thread_id = payload.get("thread_id")
         if not isinstance(thread_id, str):
-            await self.app(scope, receive, send)
+            await send_json(send, 422, {"detail": "A thread_id is required"})
             return
         try:
             run_ids: list[str] | None = _RUN_IDS.validate_python(payload.get("run_ids"))
@@ -628,7 +627,7 @@ class ThreadRouter:
             or payload.get("action", "interrupt") != "interrupt"
             or run_ids is None
         ):
-            await self._to_runtime(scope, receive, send, body, thread_id)
+            await self._to_runtime(scope, send, body, thread_id)
             return
         # A sandbox deployment has no bulk cancel, so every MDA deployment is asked per run.
         mda = RUNTIMES.mda_runtime_for(thread.metadata)

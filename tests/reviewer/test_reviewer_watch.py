@@ -4,11 +4,15 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
+from pydantic import JsonValue
 
 from openswe.github import webhook as github_webhooks
 from openswe.review.approvals import ApprovalPolicy
 from openswe.review.assessment_feedback import PublishedAssessment
 from openswe.review.publish import ReviewCheckResult, settle_review_check_run
+from openswe.thread_ids import mda_successor_thread_id
+from openswe.threads import index, succession
+from openswe.threads.index import live_thread_id
 
 pytestmark = pytest.mark.usefixtures("no_local_threads", "registry_db")
 
@@ -105,6 +109,7 @@ async def test_push_event_skips_when_thread_not_watching() -> None:
     ],
 )
 async def test_push_event_skips_when_pr_diff_unchanged_since_last_review(
+    monkeypatch: pytest.MonkeyPatch,
     approval_mode: str,
     policy: str | None,
     storage_fails: bool,
@@ -120,17 +125,30 @@ async def test_push_event_skips_when_pr_diff_unchanged_since_last_review(
     }
     fake_client = MagicMock()
     fake_client.runs.create = AsyncMock()
-    metadata: dict[str, object] = {
-        "kind": "reviewer",
-        "watch": True,
-        "last_reviewed_sha": "a" * 40,
-        "last_reviewed_base_sha": "previous-parent",
-    }
-    set_metadata = AsyncMock(
-        side_effect=lambda thread_id, **kwargs: metadata.update(
-            {**kwargs, **kwargs.get("extra", {})}
-        )
+    predecessor = github_webhooks.reviewer_thread_id("lc", "repo", 7)
+    successor = mda_successor_thread_id(predecessor)
+    await index.create(
+        predecessor,
+        runtime="local",
+        metadata={
+            "kind": "reviewer",
+            "watch": True,
+            "last_reviewed_sha": "a" * 40,
+            "last_reviewed_base_sha": "previous-parent",
+        },
     )
+    monkeypatch.setattr(index, "live_thread_id", live_thread_id)
+
+    async def create(thread_id: str, *, title: str, metadata: dict[str, JsonValue]) -> None:
+        await index.create(thread_id, runtime="mda", metadata=metadata)
+
+    async def read_metadata(thread_id: str) -> dict[str, JsonValue]:
+        thread = await index.get(thread_id)
+        assert thread is not None and thread.runtime == "mda"
+        return thread.metadata
+
+    monkeypatch.setattr(succession.THREADS, "create", create)
+    monkeypatch.setattr(succession.THREADS.copies, "start", MagicMock())
     assessment = PublishedAssessment(
         review_id=19,
         owner="lc",
@@ -174,11 +192,6 @@ async def test_push_event_skips_when_pr_diff_unchanged_since_last_review(
             return_value=pr,
         ),
         patch(
-            "openswe.webhooks.common.get_thread_metadata_safe",
-            new_callable=AsyncMock,
-            return_value=metadata,
-        ),
-        patch(
             "openswe.webhooks.common._fetch_compare_diff",
             new_callable=AsyncMock,
             side_effect=[
@@ -186,10 +199,8 @@ async def test_push_event_skips_when_pr_diff_unchanged_since_last_review(
                 "diff --git a/f b/f\nindex 333..444 100644\n--- a/f\n+++ b/f\n@@ -21 +21 @@\n-old\n+child\n",
             ],
         ),
-        patch("openswe.webhooks.common.set_reviewer_thread_metadata", new=set_metadata),
         patch("openswe.webhooks.common.queue.schedule", new_callable=AsyncMock) as schedule,
-        patch("openswe.review.publish.get_thread_metadata", AsyncMock(return_value=metadata)),
-        patch("openswe.review.publish.set_reviewer_thread_metadata", new=set_metadata),
+        patch("openswe.review.publish.get_thread_metadata", read_metadata),
         patch(
             "openswe.webhooks.common.create_review_check_run",
             new_callable=AsyncMock,
@@ -205,7 +216,7 @@ async def test_push_event_skips_when_pr_diff_unchanged_since_last_review(
         if storage_fails:
             with pytest.raises(RuntimeError, match="Storage unavailable"):
                 await github_webhooks.process_github_push_event(payload)
-            set_metadata.assert_not_awaited()
+            assert (await read_metadata(successor))["last_reviewed_sha"] == "a" * 40
             create_check.assert_not_awaited()
             complete_check.assert_not_awaited()
             return
@@ -214,23 +225,25 @@ async def test_push_event_skips_when_pr_diff_unchanged_since_last_review(
         assert schedule.await_args is not None
         assert schedule.await_args.args[1]["check_run_id"] == 42
         if check_fails:
+            metadata = await read_metadata(successor)
             assert metadata["review_check_run_id"] == 42
             pending = ReviewCheckResult.model_validate(metadata["review_check_pending_result"])
             assert pending.conclusion == "success"
             assert pending.title == "No new changes to review"
             complete_check.return_value = True
             await settle_review_check_run(
-                thread_id=github_webhooks.reviewer_thread_id("lc", "repo", 7),
+                thread_id=successor,
                 owner="lc",
                 repo="repo",
                 token="t",
                 **pending.model_dump(),
             )
+        metadata = await read_metadata(successor)
         assert metadata["review_check_run_id"] is None
         assert metadata["review_check_pending_result"] is None
 
     completion.assert_awaited_once_with(
-        reviewer_thread_id=github_webhooks.reviewer_thread_id("lc", "repo", 7),
+        reviewer_thread_id=successor,
         head_sha="b" * 40,
     )
     fake_client.runs.create.assert_not_called()
@@ -318,6 +331,71 @@ async def test_unchanged_push_guards_stale_deliveries_but_allows_patch_restore(
     else:
         link_review.assert_not_awaited()
         set_metadata.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_unchanged_push_yields_to_newer_push_on_successor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = _push_payload(ref="refs/heads/feat-x", after="b" * 40)
+    pr = {
+        "number": 7,
+        "html_url": "https://github.com/lc/repo/pull/7",
+        "title": "T",
+        "head": {"sha": "b" * 40, "ref": "feat-x"},
+        "base": {"sha": "basesha", "ref": "main"},
+    }
+    predecessor = github_webhooks.reviewer_thread_id("lc", "repo", 7)
+    successor = mda_successor_thread_id(predecessor)
+    await index.create(
+        predecessor,
+        runtime="local",
+        metadata={"kind": "reviewer", "watch": True, "last_reviewed_sha": "a" * 40},
+    )
+    monkeypatch.setattr(index, "live_thread_id", live_thread_id)
+
+    async def create(thread_id: str, *, title: str, metadata: dict[str, JsonValue]) -> None:
+        await index.create(thread_id, runtime="mda", metadata=metadata)
+
+    monkeypatch.setattr(succession.THREADS, "create", create)
+    monkeypatch.setattr(succession.THREADS.copies, "start", MagicMock())
+
+    async def newer_push_starts_re_review(*args: object, **kwargs: object) -> bool:
+        # A later push with a changed diff lands while this delivery compares diffs.
+        thread_id = await succession.succeed(predecessor, restart_deleted=True)
+        await github_webhooks.common.set_reviewer_thread_metadata(
+            thread_id, head_sha="c" * 40, extra={"review_check_run_id": 77}
+        )
+        return True
+
+    link_review = AsyncMock()
+    with (
+        patch.object(PublishedAssessment, "latest", AsyncMock(return_value=None)),
+        patch("openswe.github.webhook.PullRequest.link_review", link_review),
+        patch("openswe.github.webhook.Walkthrough.carry_forward", AsyncMock()),
+        patch("openswe.webhooks.common.is_repo_auto_review_enabled", AsyncMock(return_value=True)),
+        patch(
+            "openswe.webhooks.common.get_github_app_installation_token_with_expiry",
+            AsyncMock(return_value=("t", None)),
+        ),
+        patch("openswe.webhooks.common.fetch_open_pr_for_branch", AsyncMock(return_value=pr)),
+        patch(
+            "openswe.webhooks.common.is_pr_diff_unchanged_since_last_review",
+            newer_push_starts_re_review,
+        ),
+        patch(
+            "openswe.webhooks.common.create_review_check_run", AsyncMock(return_value=42)
+        ) as create_check,
+    ):
+        await github_webhooks.process_github_push_event(payload)
+
+    thread = await index.get(successor)
+    assert thread is not None
+    assert thread.metadata["head_sha"] == "c" * 40
+    assert thread.metadata["last_reviewed_sha"] == "a" * 40
+    assert thread.metadata["review_check_run_id"] == 77
+    link_review.assert_not_awaited()
+    create_check.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -489,7 +567,9 @@ async def test_fork_head_update_preserves_review_gates(
 
 
 @pytest.mark.asyncio
-async def test_push_re_review_targets_pushed_head_and_supersedes_previous_check() -> None:
+async def test_push_re_review_targets_pushed_head_and_supersedes_previous_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     payload = _push_payload(ref="refs/heads/feat-x", after="newsha")
     # GitHub's PR API can lag a push and still report the previous head.
     pr = {
@@ -499,6 +579,25 @@ async def test_push_re_review_targets_pushed_head_and_supersedes_previous_check(
         "head": {"sha": "stalesha", "ref": "feat-x"},
         "base": {"sha": "basesha", "ref": "main"},
     }
+    predecessor = github_webhooks.reviewer_thread_id("lc", "repo", 7)
+    successor = mda_successor_thread_id(predecessor)
+    await index.create(
+        predecessor,
+        runtime="local",
+        metadata={
+            "kind": "reviewer",
+            "watch": True,
+            "last_reviewed_sha": "oldsha",
+            "review_check_run_id": 41,
+            "superseded_review_check_run_ids": [40],
+        },
+    )
+    monkeypatch.setattr(index, "live_thread_id", live_thread_id)
+
+    async def create(thread_id: str, *, title: str, metadata: dict[str, JsonValue]) -> None:
+        await index.create(thread_id, runtime="mda", metadata=metadata)
+
+    monkeypatch.setattr(succession.THREADS, "create", create)
     fake_client = MagicMock()
     fake_client.runs.create = AsyncMock()
 
@@ -517,17 +616,6 @@ async def test_push_re_review_targets_pushed_head_and_supersedes_previous_check(
             "openswe.webhooks.common.fetch_open_pr_for_branch",
             new_callable=AsyncMock,
             return_value=pr,
-        ),
-        patch(
-            "openswe.webhooks.common.get_thread_metadata_safe",
-            new_callable=AsyncMock,
-            return_value={
-                "kind": "reviewer",
-                "watch": True,
-                "last_reviewed_sha": "oldsha",
-                "review_check_run_id": 41,
-                "superseded_review_check_run_ids": [40],
-            },
         ),
         patch(
             "openswe.webhooks.common._fetch_compare_diff",
@@ -559,6 +647,8 @@ async def test_push_re_review_targets_pushed_head_and_supersedes_previous_check(
         await github_webhooks.process_github_push_event(payload)
 
     assert fake_client.runs.create.await_args is not None
+    assert fake_client.runs.create.await_args.args[0] == successor
+    assert await index.current_thread_id(predecessor) == successor
     configurable = fake_client.runs.create.await_args.kwargs["config"]["configurable"]
     assert configurable["head_sha"] == "newsha"
     assert create_check.await_args is not None

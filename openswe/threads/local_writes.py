@@ -1,7 +1,7 @@
 """Seal this deployment's Agent Server against new threads and runs.
 
-Every thread is made and run on Managed Deep Agents; the Agent Server here only
-serves reads of the threads made before that. Its routes, its in-process client,
+Every thread is made and run on Managed Deep Agents; this Agent Server keeps
+legacy metadata for import and successor routing. Its routes, its in-process client,
 its cron scheduler and its v2 command protocol all create threads and runs through
 the same few operations, so ``LOCAL_WRITES.seal()`` replaces each of them, on every
 operations class the server may use, with one that always raises.

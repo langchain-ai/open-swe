@@ -190,7 +190,7 @@ class SidebarOrders:
         }
         if parents:
             for parent in await THREADS.search(
-                index.ThreadSearch(ids=list(parents), limit=len(parents))
+                index.ThreadSearch(runtime="mda", ids=list(parents), limit=len(parents))
             ):
                 if thread_is_readable(parent.metadata, login, email) and not thread_is_unlisted(
                     parent.metadata
@@ -256,6 +256,7 @@ async def _search_threads_batch(
         thread.as_langgraph()
         for thread in await THREADS.search(
             index.ThreadSearch(
+                runtime="mda",
                 metadata=metadata,
                 limit=limit,
                 offset=offset,
@@ -588,7 +589,7 @@ async def _readable_threads_by_id(
     for offset in range(0, len(thread_ids), _PINNED_THREADS_BATCH_SIZE):
         ids = thread_ids[offset : offset + _PINNED_THREADS_BATCH_SIZE]
         for indexed in await THREADS.search(
-            index.ThreadSearch(ids=list(ids), limit=len(ids)), conn=conn
+            index.ThreadSearch(runtime="mda", ids=list(ids), limit=len(ids)), conn=conn
         ):
             thread = indexed.as_langgraph()
             metadata = _thread_metadata(thread)
@@ -741,7 +742,8 @@ async def attach_task_workers(
         for offset in range(0, len(fetch_ids), _PINNED_THREADS_BATCH_SIZE):
             batch_ids = fetch_ids[offset : offset + _PINNED_THREADS_BATCH_SIZE]
             for indexed in await THREADS.search(
-                index.ThreadSearch(ids=list(batch_ids), limit=len(batch_ids)), conn=conn
+                index.ThreadSearch(runtime="mda", ids=list(batch_ids), limit=len(batch_ids)),
+                conn=conn,
             ):
                 indexed_by_id[indexed.thread_id] = indexed
                 thread = indexed.as_langgraph()
@@ -1017,6 +1019,7 @@ async def _collect_thread_candidates(
                         ids = missing_order_ids[start : start + _PINNED_THREADS_BATCH_SIZE]
                         ordered = await THREADS.search(
                             index.ThreadSearch(
+                                runtime="mda",
                                 metadata=metadata_filter,
                                 ids=ids,
                                 limit=len(ids),
@@ -1201,7 +1204,7 @@ async def _pinned_thread_summaries(
     for offset in range(0, len(pin_ids), _PINNED_THREADS_BATCH_SIZE):
         batch_ids = pin_ids[offset : offset + _PINNED_THREADS_BATCH_SIZE]
         for indexed in await THREADS.search(
-            index.ThreadSearch(ids=batch_ids, limit=len(batch_ids))
+            index.ThreadSearch(runtime="mda", ids=batch_ids, limit=len(batch_ids))
         ):
             thread = indexed.as_langgraph(_THREAD_LIST_SELECT)
             thread_id = _thread_id(thread)

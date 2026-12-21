@@ -2,8 +2,7 @@
 
 MDA trusts every request the backend sends with its key, so every route checks the
 caller against the thread before it calls the thread's runtime. MDA threads are read
-on MDA directly, reads held open on its stream pool; threads from before it through
-the loopback, which serves them from this deployment's Agent Server. A runtime's error
+on MDA directly, with reads held open on its stream pool. A runtime's error
 comes back as its HTTP status, never an SSE error frame, so the SDK can act on it, and
 ``Location`` and ``Content-Location`` are paths the SDK resolves under its ``apiUrl``.
 """
@@ -27,18 +26,16 @@ from openswe.dispatch import SERVER_STREAM, V3_STREAMING_CONFIG_KEY, RunFormat
 from openswe.invocation import INVOCATION_ID_KEY
 from openswe.threads.index import IndexedThread
 from openswe.threads.principals import Principal
-from openswe.threads.proxy import ThreadSend, langgraph_proxy_headers
+from openswe.threads.proxy import ThreadSend
 from openswe.threads.runtimes import RUNTIMES, MdaRun
 from openswe.threads.start_request import MultitaskStrategy, SentRun, StartRequest
 from openswe.threads.store import THREADS
 from openswe.trace_metadata import TRACE_PROJECT_KEY
-from openswe.utils.http_pool import pooled_transport
 from openswe.utils.langsmith import (
     REACTIONS_FEEDBACK_KEY,
     create_langsmith_feedback,
     trace_project_id,
 )
-from openswe.utils.thread_ops import langgraph_url
 
 logger = logging.getLogger(__name__)
 
@@ -47,10 +44,6 @@ STEERED_HEADER: Final = "x-robin-steered"
 # Names the join a run stream answers, its path under the SDK's ``apiUrl`` and its query.
 JOIN_HEADER: Final = "x-robin-join"
 _RETURNED_RESPONSE_HEADERS: Final = ("content-type", "cache-control")
-_LOOPBACK_TIMEOUT: Final = httpx2.Timeout(30.0, connect=5.0)
-# Loopback streams held open by tabs watching threads from before MDA, apart from the
-# loopback's other calls.
-_LOOPBACK_STREAMS: Final = httpx2.Limits(max_connections=100)
 _UNREACHABLE: Final = "the thread's runtime could not be reached"
 _run_or_runs: Final = TypeAdapter(list[dict[str, JsonValue]] | dict[str, JsonValue])
 _json_value: Final = TypeAdapter(JsonValue)
@@ -425,7 +418,7 @@ class ThreadOnRuntime:
     async def readable(cls, thread_id: str, principal: Principal) -> ThreadOnRuntime:
         """The thread, when ``principal`` may read it; 404 for everyone else alike."""
         thread = await THREADS.get(thread_id)
-        if thread is None:
+        if thread is None or thread.runtime != "mda":
             raise HTTPException(404, "thread not found")
         principal.assert_can_read(thread.metadata)
         return cls(thread)
@@ -767,19 +760,8 @@ class ThreadOnRuntime:
         """The runtime's client. Nothing here makes the thread on MDA first, a call that
         costs every read: a run's start made sure of its thread, a run can't be on a thread
         MDA lacks, and the thread page's ``/state`` read makes the backend's own again."""
-        if self.thread.runtime == "mda":
-            mda = RUNTIMES.mda_runtime_for(self.thread.metadata)
-            return mda.stream_http if held else mda.read_http
-        # Threads from before MDA, which this deployment's Agent Server keeps.
-        return httpx2.AsyncClient(
-            base_url=langgraph_url(),
-            headers=langgraph_proxy_headers(),
-            timeout=httpx2.Timeout(None) if held else _LOOPBACK_TIMEOUT,
-            # A pool of their own when held, so open tabs never starve other requests.
-            transport=pooled_transport("loopback-stream", limits=_LOOPBACK_STREAMS)
-            if held
-            else pooled_transport(),
-        )
+        mda = RUNTIMES.mda_runtime_for(self.thread.metadata)
+        return mda.stream_http if held else mda.read_http
 
     @staticmethod
     def client_headers(response: httpx2.Response) -> dict[str, str]:

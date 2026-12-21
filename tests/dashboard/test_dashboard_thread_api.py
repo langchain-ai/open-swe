@@ -1616,10 +1616,9 @@ async def _read_thread_state(
         )
 
 
-@pytest.mark.parametrize("runtime", ["mda", "local"])
 @pytest.mark.parametrize("select", [[], ["values.messages", "next"]])
 async def test_thread_state_sends_select_to_the_threads_runtime_as_given(
-    monkeypatch, runtime: Runtime, select: list[str]
+    monkeypatch, select: list[str]
 ) -> None:
     sent: list[list[str]] = []
 
@@ -1630,7 +1629,7 @@ async def test_thread_state_sends_select_to_the_threads_runtime_as_given(
             return response(200, json={"values": {"messages": []}, "next": []})
         return response(200, json=[])
 
-    response = await _read_thread_state(monkeypatch, runtime, agent_server, select=select)
+    response = await _read_thread_state(monkeypatch, "mda", agent_server, select=select)
 
     assert response.status_code == 200
     assert sent == [select]
@@ -1857,29 +1856,24 @@ async def test_thread_state_times_each_part_of_a_signed_in_read(
     }
 
 
-@pytest.mark.parametrize("runtime", ["mda", "local"])
-async def test_thread_state_refuses_a_select_the_threads_runtime_refuses(
-    monkeypatch, runtime: Runtime
-) -> None:
+async def test_thread_state_refuses_a_select_the_threads_runtime_refuses(monkeypatch) -> None:
     def agent_server(request: httpx.Request | httpx2.Request) -> httpx.Response | httpx2.Response:
         response = httpx2.Response if isinstance(request, httpx2.Request) else httpx.Response
         if request.url.path.endswith("/state"):
             return response(422, json={"detail": "Invalid select columns: ['bogus']"})
         return response(200, json=[])
 
-    response = await _read_thread_state(monkeypatch, runtime, agent_server, select=["bogus"])
+    response = await _read_thread_state(monkeypatch, "mda", agent_server, select=["bogus"])
 
     assert response.status_code == 422
     assert "Invalid select columns: ['bogus']" in response.text
 
 
-async def test_thread_state_of_an_old_thread_the_agent_server_swept_is_not_found(
+async def test_thread_state_of_a_pre_mda_thread_is_not_found(
     monkeypatch,
 ) -> None:
     def agent_server(request: httpx.Request | httpx2.Request) -> httpx.Response | httpx2.Response:
-        if request.url.path.endswith("/state"):
-            return httpx.Response(404, json={"detail": "Thread not found"})
-        return httpx.Response(200, json=[])
+        pytest.fail(f"Retired state read reached {request.url}")
 
     response = await _read_thread_state(monkeypatch, "local", agent_server, select=[])
 

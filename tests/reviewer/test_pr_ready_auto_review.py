@@ -17,6 +17,7 @@ from openswe.github.rule_directory import ScopedRule
 from openswe.review import assessment_feedback
 from openswe.review.approvals import ApprovalPolicy
 from openswe.review.assessment_feedback import PublishedAssessment
+from openswe.threads import index
 from openswe.webhooks import common as webhook_common
 
 pytestmark = pytest.mark.usefixtures("no_local_threads")
@@ -100,21 +101,14 @@ async def test_pr_ready_for_review_skips_when_head_already_reviewed(
 ) -> None:
     fake_client = MagicMock()
     fake_client.runs.create = AsyncMock()
-    set_metadata = AsyncMock()
+    thread_id = github_webhooks.reviewer_thread_id("lc", "repo", 7)
+    await index.create(
+        thread_id,
+        runtime="local",
+        metadata={"kind": "reviewer", "watch": False, "last_reviewed_sha": "headsha"},
+    )
     get_token = AsyncMock(return_value=("token", None))
     monkeypatch.setattr(webhook_common, "get_github_app_installation_token_with_expiry", get_token)
-    monkeypatch.setattr(webhook_common, "set_reviewer_thread_metadata", set_metadata)
-    monkeypatch.setattr(
-        webhook_common,
-        "get_thread_metadata_safe",
-        AsyncMock(
-            return_value={
-                "kind": "reviewer",
-                "watch": False,
-                "last_reviewed_sha": "headsha",
-            }
-        ),
-    )
     monkeypatch.setattr(webhook_common, "get_client", lambda: fake_client)
     monkeypatch.setattr(webhook_common, "get_profile", AsyncMock(return_value=None))
     monkeypatch.setattr(webhook_common, "get_settings", AsyncMock(return_value={}))
@@ -125,9 +119,8 @@ async def test_pr_ready_for_review_skips_when_head_already_reviewed(
 
     fake_client.runs.create.assert_not_called()
     get_token.assert_not_awaited()
-    set_metadata.assert_awaited_once()
-    assert set_metadata.await_args is not None
-    assert set_metadata.await_args.kwargs["watch"] is True
+    thread = await index.get(thread_id)
+    assert thread is not None and thread.metadata["watch"] is True
 
 
 @pytest.mark.asyncio

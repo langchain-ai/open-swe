@@ -1,8 +1,8 @@
 """Where a thread's runs live: this deployment's Agent Server, or Managed Deep Agents.
 
 The index in PostgreSQL answers every thread read. Every new thread is created and
-run on MDA; the local Agent Server keeps only the threads made before that, for
-reads, and refuses to create any thread or run (``openswe.threads.local_writes``).
+run on MDA. The backend only accesses the local Agent Server for retained thread
+metadata; it refuses to create any local thread or run (``openswe.threads.local_writes``).
 
 MDA scopes threads by owner, or by tenant. The backend reads through a second client
 that also says ``x-auth-scheme: langsmith``, as LangSmith Studio does, so it can read

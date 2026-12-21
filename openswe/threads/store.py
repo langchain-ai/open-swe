@@ -15,13 +15,14 @@ import json
 import logging
 import time
 from collections.abc import Awaitable, Callable, Iterator, Mapping, MutableMapping, Sequence
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Final, Literal, NamedTuple
 
 import httpx
 import httpx2
+from fastapi import HTTPException
 from pydantic import JsonValue, TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -77,9 +78,7 @@ READ_COMMANDS: Final = frozenset(
         "subscription.reconnect",
     }
 )
-READ_ONLY: Final = (
-    "This thread predates Managed Deep Agents and is read-only. Start a new thread to continue."
-)
+RETIRED: Final = "This thread predates Managed Deep Agents and is no longer available. Start a new thread to continue."
 MAC_THREAD: Final = (
     "This Mac threads are no longer supported. Start a new cloud thread to continue."
 )
@@ -207,13 +206,10 @@ class _MetadataCopies:
         if after is not None:
             await asyncio.wait([after])
         # A channel's thread on MDA is the channel's; the backend writes nothing there.
-        if channel_of(thread.metadata) is not None:
+        if thread.runtime != "mda" or channel_of(thread.metadata) is not None:
             return
         try:
-            if thread.runtime == "mda":
-                await RUNTIMES.mda_for(thread.metadata).update(thread.thread_id, for_mda(patch))
-            else:
-                await RUNTIMES.local.update(thread.thread_id, patch)
+            await RUNTIMES.mda_for(thread.metadata).update(thread.thread_id, for_mda(patch))
         except Exception:
             logger.warning(
                 "Copying thread metadata to its runtime failed",
@@ -337,19 +333,14 @@ class ThreadStore:
         updated = await index.update(thread_id, metadata)
         if updated is not None:
             seed_thread_read(updated)
-            if metadata:
-                if updated.runtime != "mda":
-                    self.copies.start(updated, metadata)
-                else:
-                    mda_patch = for_mda(metadata)
-                    if previous is not None:
-                        mda_patch = {
-                            key: value
-                            for key, value in mda_patch.items()
-                            if previous.get(key) != value
-                        }
-                    if mda_patch:
-                        self.copies.start(updated, mda_patch)
+            if metadata and updated.runtime == "mda":
+                mda_patch = for_mda(metadata)
+                if previous is not None:
+                    mda_patch = {
+                        key: value for key, value in mda_patch.items() if previous.get(key) != value
+                    }
+                if mda_patch:
+                    self.copies.start(updated, mda_patch)
         return updated
 
     async def run_payload(
@@ -483,9 +474,9 @@ class ThreadStore:
     async def state(
         self, thread_id: str, *, select: list[str] | None = None
     ) -> dict[str, JsonValue] | None:
-        """The thread's state as its runtime keeps it, or ``None`` for an unknown thread."""
+        """The thread's state as its runtime keeps it, or ``None`` if unavailable."""
         thread = await self.get(thread_id)
-        if thread is None:
+        if thread is None or thread.runtime != "mda":
             return None
         return await self.state_of(thread, select=select)
 
@@ -502,6 +493,8 @@ class ThreadStore:
         validates them. ``timings`` gets the phases of the runtime's read, which add up over
         both reads of a thread it recreates.
         """
+        if thread.runtime != "mda":
+            raise HTTPException(404, "thread not found")
         runtime = RUNTIMES.runs_on(thread.runtime, thread.metadata)
         try:
             return await runtime.state(thread.thread_id, select=select, timings=timings)
@@ -510,7 +503,6 @@ class ThreadStore:
             # channel makes its own threads there, so the backend makes only its own again.
             if (
                 error.response.status_code != httpx.codes.NOT_FOUND
-                or thread.runtime != "mda"
                 or channel_of(thread.metadata) is not None
             ):
                 raise
@@ -729,7 +721,7 @@ class ThreadStore:
             thread = await self.get(thread_id)
             run = (
                 await RUNTIMES.runs_on(thread.runtime, thread.metadata).latest_run(thread_id)
-                if thread is not None
+                if thread is not None and thread.runtime == "mda"
                 else None
             )
         except Exception:  # noqa: BLE001
@@ -760,6 +752,8 @@ class ThreadStore:
 
     async def read_latest_run(self, thread: IndexedThread) -> tuple[IndexedThread, MdaRun | None]:
         """Read the latest run and record its id and status in the thread index."""
+        if thread.runtime != "mda":
+            return thread, None
         try:
             run = await RUNTIMES.runs_on(thread.runtime, thread.metadata).latest_run(
                 thread.thread_id
@@ -803,35 +797,25 @@ class ThreadStore:
             command = {}
         method = command.get("method")
         thread = await self.get(thread_id)
-        if thread is not None and thread.runtime == "local":
-            # Only threads made before every new one started on MDA are still ``local``.
-            logger.warning(
-                "Served a command on a thread that is not on Managed Deep Agents",
-                extra={"thread_id": thread_id, "command_method": method},
-            )
-            if method in POSTING_COMMANDS:
-                # Not 409, which callers read as "a run is already going" and retry or skip.
-                return CommandReply.json(410, {"detail": READ_ONLY})
-        refusal = channel_write_refusal(thread) if thread is not None else None
+        if thread is None:
+            return CommandReply.json(404, {"detail": "thread not found"})
+        if thread.runtime != "mda":
+            return CommandReply.json(410, {"detail": RETIRED})
+        refusal = channel_write_refusal(thread)
         if refusal is not None and method not in READ_COMMANDS:
             return CommandReply.json(409, {"detail": refusal})
         write = ChannelWrite()
-        if thread is not None and thread.runtime == "mda":
-            mda = RUNTIMES.mda_runtime_for(thread.metadata)
-            if refusal is None:
-                try:
-                    await mda.ensure_remote_thread(thread_id)
-                    write = await mda.backend_write(thread_id, metadata=thread.metadata)
-                except ChannelThreadError:
-                    logger.warning(
-                        "Can't write a thread on MDA", extra={"thread_id": thread_id}, exc_info=True
-                    )
-                    return CommandReply.json(503, {"detail": "The thread can't be written on MDA"})
-            # A channel's thread: read as Studio reads it.
-            http = mda.read_http if refusal is not None else mda.http
-        else:
-            http = RUNTIMES.local.client.http.client
-        async with http if isinstance(http, httpx2.AsyncClient) else nullcontext(http):
+        mda = RUNTIMES.mda_runtime_for(thread.metadata)
+        if refusal is None:
+            try:
+                await mda.ensure_remote_thread(thread_id)
+                write = await mda.backend_write(thread_id, metadata=thread.metadata)
+            except ChannelThreadError:
+                logger.warning(
+                    "Can't write a thread on MDA", extra={"thread_id": thread_id}, exc_info=True
+                )
+                return CommandReply.json(503, {"detail": "The thread can't be written on MDA"})
+        async with mda.read_http if refusal is not None else mda.http as http:
             response = await http.post(
                 f"/threads/{thread_id}/commands",
                 content=body,
@@ -871,13 +855,7 @@ class ThreadStore:
         if thread is None:
             raise RunRefused(404, "thread not found")
         if thread.runtime == "local":
-            # Only threads made before every new one started on MDA are still ``local``.
-            logger.warning(
-                "Served a command on a thread that is not on Managed Deep Agents",
-                extra={"thread_id": thread_id, "command_method": "run.start"},
-            )
-            # Not 409, which callers read as "a run is already going" and retry or skip.
-            raise RunRefused(410, READ_ONLY)
+            raise RunRefused(410, RETIRED)
         if thread.on_a_mac:
             thread = await self.move_off_mac(thread)
         mda = RUNTIMES.mda_runtime_for(thread.metadata)

@@ -20,6 +20,7 @@ from openswe.review.reviews import trigger_re_review
 from openswe.schedules import store as schedules
 from openswe.slack.client import GitHubPrRef
 from openswe.slack.payloads import SlackChannelContext
+from openswe.threads import index
 from openswe.users import User
 from openswe.webhooks import common as webhook_common
 from tests.conftest import register_github_logins
@@ -670,6 +671,7 @@ def test_trigger_pr_review_from_ref_creates_reviewer_run(monkeypatch, review_sou
 )
 async def test_process_github_pr_review_skips_only_empty_untagged_approvals(
     monkeypatch: pytest.MonkeyPatch,
+    registry_db: None,
     state: str,
     body: str | None,
     inline_feedback: bool,
@@ -691,13 +693,18 @@ async def test_process_github_pr_review_skips_only_empty_untagged_approvals(
         )
     succeed = AsyncMock(return_value=successor_id if legacy else thread_id)
     monkeypatch.setattr(github_webhooks.succession, "succeed", succeed)
-    monkeypatch.setattr(github_webhooks.THREADS, "get", AsyncMock(return_value=None))
     monkeypatch.setattr(github_webhooks.THREADS, "create", AsyncMock())
     channel = AsyncMock()
     monkeypatch.setattr(github_webhooks, "_channel_takes", AsyncMock(return_value=True))
     monkeypatch.setattr(github_webhooks, "_channel_history", AsyncMock(return_value=[]))
-    monkeypatch.setattr(github_webhooks.index, "get", AsyncMock(return_value=None))
-    metadata = {"channel": "slack"} if channel_owned else {}
+    metadata = (
+        {"channel": "slack"}
+        if channel_owned
+        else {"visibility": "private", "owner_login": "octocat"}
+        if legacy
+        else {}
+    )
+    await index.create(thread_id, runtime="local" if legacy else "mda", metadata=metadata)
     comments: list[dict[str, object]] = [
         {
             "type": "review",
@@ -743,12 +750,8 @@ async def test_process_github_pr_review_skips_only_empty_untagged_approvals(
     )
     link = AsyncMock()
     monkeypatch.setattr(PullRequest, "link_thread", link)
-    monkeypatch.setattr(
-        webhook_common,
-        "get_thread_metadata_safe",
-        AsyncMock(side_effect=lambda tid: None if legacy and tid == successor_id else metadata),
-    )
-    monkeypatch.setattr(webhook_common, "authorize_github_thread", AsyncMock(return_value={}))
+    if legacy:
+        monkeypatch.setattr(github_webhooks.THREADS, "get", index.get)
     monkeypatch.setattr(
         webhook_common, "get_or_resolve_thread_github_token", AsyncMock(return_value="token")
     )

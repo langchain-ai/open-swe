@@ -140,7 +140,7 @@ async def get_dashboard_thread(
     client = langgraph_client()
     with phase(record, "thread_get"):
         indexed = await THREADS.get(thread_id)
-    if indexed is None:
+    if indexed is None or indexed.runtime != "mda":
         raise HTTPException(404, "thread not found")
     assert_thread_readable(indexed.metadata, login, email)
 
@@ -709,7 +709,7 @@ async def get_dashboard_thread_state(
     record = timings if timings is not None else {}
     with phase(record, "thread_get"):
         thread = await THREADS.get(thread_id)
-    if thread is None:
+    if thread is None or thread.runtime != "mda":
         raise HTTPException(404, "thread not found")
     if principal is not None:
         principal.assert_can_read(thread.metadata)

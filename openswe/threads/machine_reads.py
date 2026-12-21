@@ -34,7 +34,7 @@ def _view(thread: IndexedThread) -> JsonObject:
 async def machine_thread(thread_id: str, principal: Principal) -> JsonObject:
     """One thread this principal started, or 404."""
     thread = await THREADS.get(thread_id)
-    if thread is None:
+    if thread is None or thread.runtime != "mda":
         raise HTTPException(404, "thread not found")
     principal.assert_can_read(thread.metadata)
     if thread.status != "busy":
@@ -46,6 +46,7 @@ async def machine_threads(principal: Principal, *, limit: int = 25) -> list[Json
     """The threads this principal started, newest first."""
     threads = await THREADS.search(
         ThreadSearch(
+            runtime="mda",
             metadata={STARTED_BY_ID: principal.started_by_id},
             limit=min(max(limit, 1), MAX_MACHINE_PAGE),
         )

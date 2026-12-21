@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from langgraph_sdk.client import LangGraphClient
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
+from openswe.agent_api.client import MDA_RUNTIME, RUNTIME_METADATA_KEY
 from openswe.dashboard.oauth import require_session
 from openswe.projects.store import PROJECTS
 from openswe.slack import routed_work
@@ -39,6 +40,7 @@ class ThreadAPI:
             "status": "idle",
             "metadata": {
                 "source": "dashboard",
+                RUNTIME_METADATA_KEY: MDA_RUNTIME,
                 "title": thread_id,
                 "latest_run_status": "success",
                 **metadata,
@@ -92,7 +94,7 @@ class ThreadAPI:
             if not self.matches_metadata(metadata, query.metadata):
                 continue
             indexed = thread_index.IndexedThread.from_agent_server(thread)
-            if indexed is not None:
+            if indexed is not None and (query.runtime is None or indexed.runtime == query.runtime):
                 matches.append(indexed)
         matches.sort(
             key=lambda thread: (getattr(thread, query.sort_by), thread.thread_id),
@@ -137,7 +139,7 @@ async def thread_api(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ThreadAPI
     ) as http:
         client = LangGraphClient(http)
         monkeypatch.setattr(listing, "langgraph_client", lambda: client)
-        monkeypatch.setattr(runtimes.Runtimes, "local", property(lambda _: _SdkThreads(client)))
+        monkeypatch.setattr(runtimes.Runtimes, "mda_for", lambda *_: _SdkThreads(client))
         monkeypatch.setattr(summary, "get_langsmith_trace_url", AsyncMock(return_value=None))
         monkeypatch.setattr(summary, "is_admin", lambda email, *, login: email == "admin@test")
         yield api
@@ -257,11 +259,12 @@ async def test_pins_keep_readability(
     thread_api.add("public")
     thread_api.add("mine", visibility="private", owner_login="alice")
     thread_api.add("hidden", visibility="private", owner_login="bob")
+    thread_api.add("retired", **{RUNTIME_METADATA_KEY: None})
     await thread_api.seed_index()
     monkeypatch.setattr(
         listing,
         "list_thread_pin_ids",
-        AsyncMock(return_value=["public", "mine", "hidden"]),
+        AsyncMock(return_value=["public", "mine", "hidden", "retired"]),
     )
     result = await listing.list_dashboard_pinned_threads("alice")
     assert [item["id"] for item in result] == ["public", "mine"]

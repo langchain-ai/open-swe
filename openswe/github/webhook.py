@@ -429,6 +429,7 @@ async def _dispatch_first_review_from_pr_payload(payload: dict[str, Any], *, sou
                             pr_number,
                         )
                         return
+                    thread_id = await succession.succeed(thread_id)
                     if review_id := await assessment.approve(reviewer_thread_id=thread_id):
                         await common.set_reviewer_thread_metadata(
                             thread_id, extra={"review_assessment_id": review_id}
@@ -915,6 +916,9 @@ async def _process_github_head_update(
             )
             return
         initial_head = metadata.get("head_sha")
+        # A newer push may have moved this review to a successor since the first
+        # read, so the freshness check reads the thread this delivery writes to.
+        thread_id = await succession.succeed(thread_id)
         latest_metadata = await common.get_thread_metadata_safe(thread_id)
         latest_head = latest_metadata.get("head_sha") if isinstance(latest_metadata, dict) else None
         latest_reviewed = (

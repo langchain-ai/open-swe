@@ -404,7 +404,7 @@ async def api_set_thread_read_state(
     session: dict[str, str] = SESSION_DEP,
 ) -> ThreadReadState:
     thread = await THREADS.get(thread_id)
-    if thread is None:
+    if thread is None or thread.runtime != "mda":
         raise HTTPException(404, "thread not found")
     assert_thread_readable(thread.metadata, session["sub"], session.get("email"))
     latest = None
@@ -908,7 +908,7 @@ async def api_get_thread_attachment(
 ) -> Response:
     """The bytes of one file attached to a message in this thread."""
     thread = await THREADS.get(thread_id)
-    if thread is None:
+    if thread is None or thread.runtime != "mda":
         raise HTTPException(404, "thread not found")
     principal.assert_can_read(thread.metadata)
     attachment = await attachments.load(thread_id, attachment_id)
@@ -976,7 +976,7 @@ async def api_get_thread_blob(
 ) -> Response:
     """An image MDA offloaded from the thread's state, which names it by its digest."""
     thread = await THREADS.get(thread_id)
-    if thread is None:
+    if thread is None or thread.runtime != "mda":
         raise HTTPException(404, "thread not found")
     principal.assert_can_read(thread.metadata)
     # A digest names its bytes for good, but access to the thread can end, so a browser keeps

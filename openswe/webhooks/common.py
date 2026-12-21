@@ -1467,18 +1467,14 @@ async def is_pr_diff_unchanged_since_last_review(
     return previous_hash is not None and previous_hash == PatchFingerprint.of(current_diff)
 
 
-async def get_thread_metadata_safe(thread_id: str) -> dict[str, Any] | None:
-    """Fetch a thread's metadata; return ``None`` if the thread doesn't exist."""
-    langgraph_client = get_client()
+async def get_thread_metadata_safe(thread_id: str) -> JsonObject | None:
+    """Read webhook metadata, including retired threads that may need a successor."""
     try:
-        thread = await langgraph_client.threads.get(thread_id)
-    except Exception as exc:  # noqa: BLE001
-        if is_not_found_error(exc):
-            return None
-        logger.warning("Failed to fetch reviewer thread metadata for %s", thread_id)
+        thread = await THREADS.get(thread_id)
+    except Exception:  # noqa: BLE001
+        logger.warning("Failed to fetch webhook thread metadata for %s", thread_id, exc_info=True)
         return None
-    metadata = thread.get("metadata") if isinstance(thread, dict) else None
-    return metadata if isinstance(metadata, dict) else {}
+    return thread.metadata if thread is not None else None
 
 
 async def _record_pr_merge_feedback(thread_id: str, *, pr_url: str) -> None:

@@ -188,18 +188,6 @@ async def test_invalid_claims_never_reach_thread_lookup(
     client.threads.get.assert_not_awaited()
 
 
-def test_agent_factory_is_accepted_by_langgraph() -> None:
-    from langgraph_api._factory_utils import FACTORY_KWARGS, classify_factory
-
-    from openswe.graphs.agent import traced_agent
-
-    graph_id = "sandbox-tools-factory-test"
-    try:
-        classify_factory(traced_agent, graph_id)
-    finally:
-        FACTORY_KWARGS.pop(graph_id, None)
-
-
 @pytest.mark.parametrize(
     ("method", "path"),
     [("GET", ""), ("GET", "/list"), ("GET", "/search"), ("POST", "/invoke/slack_reply")],

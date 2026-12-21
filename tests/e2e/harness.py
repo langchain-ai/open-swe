@@ -1094,7 +1094,7 @@ async def control_account_recovery_thread() -> JSONResponse:
     user = await _signed_in(login, email)
     thread = await index.create(
         str(uuid.uuid4()),
-        runtime="local",
+        runtime="mda",
         metadata={
             "title": "Account recovery history",
             "owner_login": login,
