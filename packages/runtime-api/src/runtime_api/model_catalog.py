@@ -25,6 +25,22 @@ NEON_MODEL_ID: Final[str] = "google_genai:gemini-4-neon"
 
 _ALL_MODELS: list[ModelOption] = [
     {
+        "id": "anthropic:claude-opus-5-6",
+        "label": "Opus 5.6",
+        "efforts": ["low", "medium", "high", "xhigh", "max"],
+        "default_effort": "high",
+        "supports_images": True,
+        "context_window": 1_000_000,
+    },
+    {
+        "id": "anthropic:claude-sonnet-5-6",
+        "label": "Sonnet 5.6",
+        "efforts": ["low", "medium", "high", "xhigh", "max"],
+        "default_effort": "high",
+        "supports_images": True,
+        "context_window": 1_000_000,
+    },
+    {
         "id": "anthropic:claude-opus-5-5",
         "label": "Opus 5.5",
         "efforts": ["low", "medium", "high", "xhigh", "max"],

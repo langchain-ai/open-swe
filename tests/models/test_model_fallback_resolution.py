@@ -16,7 +16,6 @@ from openswe.dashboard.settings import (
 )
 from tests.support.models import TestModels
 
-SUPPORTED_ANTHROPIC = TestModels.ANTHROPIC
 SUPPORTED_OPENAI = TestModels.OPENAI
 DEPRECATED_GLM = "fireworks:accounts/fireworks/models/glm-5p2"
 
@@ -72,7 +71,7 @@ def test_global_default_ignores_direct_provider_credentials(
 
 def test_fable_disabled_fallback_is_non_fable_anthropic() -> None:
     model, effort = fable_disabled_fallback("high")
-    assert model == SUPPORTED_ANTHROPIC
+    assert model == "anthropic:claude-opus-5-6"
     assert model not in FABLE_MODEL_IDS
     assert effort == "high"
 
