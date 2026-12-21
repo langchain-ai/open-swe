@@ -28,7 +28,7 @@ from openswe.analytics.events import (
     make_event,
     person_uuid,
 )
-from openswe.analytics.segment import SEGMENT_JOB, SegmentDelivery, SegmentTrack
+from openswe.analytics.segment import SEGMENT_JOB, SegmentBuffer, SegmentDelivery, SegmentTrack
 from openswe.analytics.segment_activity import SegmentActivity
 from openswe.database import analytics as database
 from openswe.database import postgres
@@ -126,6 +126,14 @@ class SegmentServer:
     def respond(self, request: httpx2.Request) -> httpx2.Response:
         self.requests.append(request)
         return httpx2.Response(self.statuses.pop(0))
+
+    def batches(self) -> list[list[dict]]:
+        return [json.loads(request.content)["batch"] for request in self.requests]
+
+    async def received(self, count: int) -> None:
+        async with asyncio.timeout(5):
+            while len(self.requests) < count:
+                await asyncio.sleep(0.001)
 
 
 class TestSegmentDelivery:
@@ -514,6 +522,85 @@ class TestSegmentDelivery:
         assert "pr_number" not in serialized
 
 
+class TestSegmentBuffer:
+    @staticmethod
+    def track(index: int) -> SegmentTrack:
+        return SegmentTrack(
+            messageId=uuid4(),
+            event="agents_tool_executed",
+            timestamp=datetime(2026, 9, 1, tzinfo=UTC) + timedelta(seconds=index),
+            anonymousId=uuid4(),
+            properties={"tool": "execute", "is_error": False},
+        )
+
+    @pytest.fixture
+    def server(self, monkeypatch):
+        monkeypatch.setenv("SEGMENT_BROWSER_WRITE_KEY", "test-segment-key")
+        server = SegmentServer([200] * 10)
+        monkeypatch.setattr(
+            segment, "pooled_transport", partial(httpx2.MockTransport, server.respond)
+        )
+        return server
+
+    async def test_sends_a_full_batch_at_once_and_the_rest_at_shutdown(self, server, monkeypatch):
+        monkeypatch.setattr(segment, "FLUSH_SECONDS", 3600.0)
+        tracks = [self.track(index) for index in range(segment.BATCH_EVENTS + 1)]
+        buffer = SegmentBuffer()
+        buffer.start()
+        try:
+            for track in tracks[:-1]:
+                buffer.add(track)
+            await server.received(1)
+            buffer.add(tracks[-1])
+        finally:
+            await buffer.stop()
+        full, rest = server.batches()
+        assert [(event["messageId"], event["timestamp"]) for event in [*full, *rest]] == [
+            (str(track.messageId), track.timestamp.isoformat()) for track in tracks
+        ]
+        assert len(rest) == 1
+
+    async def test_sends_a_partial_batch_on_the_interval(self, server, monkeypatch):
+        monkeypatch.setattr(segment, "FLUSH_SECONDS", 0.01)
+        track = self.track(0)
+        buffer = SegmentBuffer()
+        buffer.start()
+        try:
+            buffer.add(track)
+            await server.received(1)
+        finally:
+            await buffer.stop()
+        assert [[event["messageId"] for event in batch] for batch in server.batches()] == [
+            [str(track.messageId)]
+        ]
+
+    async def test_refused_batches_wait_in_a_bounded_buffer(self, server, monkeypatch):
+        monkeypatch.setattr(segment, "MAX_BUFFERED_EVENTS", 150)
+        server.statuses[:] = [503, 200, 200]
+        tracks = [self.track(index) for index in range(160)]
+        buffer = SegmentBuffer()
+        for track in tracks[:120]:
+            buffer.add(track)
+        with pytest.raises(httpx2.HTTPStatusError):
+            await buffer.flush()
+        for track in tracks[120:]:
+            buffer.add(track)
+        assert buffer.dropped == 10
+        await buffer.stop()
+        _, first, second = server.batches()
+        assert [event["messageId"] for event in [*first, *second]] == [
+            str(track.messageId) for track in tracks[10:]
+        ]
+        # A batch Segment would refuse again is not kept.
+        server.statuses[:] = [400]
+        buffer.add(self.track(0))
+        with pytest.raises(httpx2.HTTPStatusError):
+            await buffer.flush()
+        await buffer.flush()
+        assert buffer.dropped == 11
+        assert len(server.requests) == 4
+
+
 class TestSegmentActivity:
     @pytest.mark.parametrize(
         "selection",
@@ -637,20 +724,35 @@ class TestSegmentActivity:
                 "data": {"content": "private result", "tool_call_id": "private-call"},
             },
         )
+        queued = schedule.await_count
+        server = SegmentServer([200])
+        monkeypatch.setattr(
+            segment, "pooled_transport", partial(httpx2.MockTransport, server.respond)
+        )
         await activity.tool_executed(result, is_error=True)
-        tool = schedule.call_args.args[1]
+        await activity.tool_executed(result, is_error=True)
+        await activity.tool_executed(
+            result.model_copy(update={"run_id": "current-runtime"}), is_error=False
+        )
+        await segment.TOOL_ACTIVITY.flush()
+        assert schedule.await_count == queued
+        (request,) = server.requests
+        assert request.url == "https://api.segment.io/v1/batch"
+        assert (
+            request.headers["authorization"]
+            == "Basic " + base64.b64encode(b"test-segment-key:").decode()
+        )
+        # The repeated report is one event.
+        tool, current_tool = json.loads(request.content)["batch"]
+        assert tool["type"] == "track"
+        assert tool["event"] == "agents_tool_executed"
+        assert tool["context"] == {"ip": "0.0.0.0"}
         assert "userId" not in tool
         assert tool["properties"]["tool"] == "external"
         assert tool["properties"]["is_error"] is True
         assert tool["properties"]["activity_kind"] == "agent_work"
         assert "robin_environment" not in tool["properties"]
         assert tool["properties"]["runtime_run_id"] == first["properties"]["runtime_run_id"]
-        await activity.tool_executed(result, is_error=True)
-        assert schedule.call_args.args[1]["messageId"] == tool["messageId"]
-        await activity.tool_executed(
-            result.model_copy(update={"run_id": "current-runtime"}), is_error=False
-        )
-        current_tool = schedule.call_args.args[1]
         assert current_tool["userId"] == str(owner)
         assert current_tool["properties"]["attribution_role"] == "owner"
         assert "robin_environment" not in current_tool["properties"]

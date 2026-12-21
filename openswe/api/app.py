@@ -87,6 +87,7 @@ _WARM_CONNECTIONS_SECONDS: Final = 10.0
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     from openswe import database
     from openswe.agent_api.client import validate_mda_startup_config
+    from openswe.analytics.segment import TOOL_ACTIVITY
     from openswe.analytics.worker import start_worker, stop_worker
     from openswe.bridge import listener as bridge_listener
     from openswe.dashboard.admin import configured_admins
@@ -152,6 +153,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     LISTENER.start()
     JOB_WORKER.start(first=start_jobs)
     SEGMENT_WORKER.start()
+    TOOL_ACTIVITY.start()
     RUN_GITHUB_CALLS.start()
     try:
         from openswe.server import warm_agent_build
@@ -192,6 +194,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             yield
     finally:
         await asyncio.gather(SEGMENT_WORKER.stop(), JOB_WORKER.stop())
+        await TOOL_ACTIVITY.stop()
         await RUN_GITHUB_CALLS.stop()
         await HUB.stop()
         await bridge_listener.stop()

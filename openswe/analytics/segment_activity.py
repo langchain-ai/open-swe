@@ -13,7 +13,7 @@ from runtime_api.provenance import Provenance
 from openswe.agent_api.tokens import RemoteRun
 from openswe.analytics.events import EVENT_NAMESPACE
 from openswe.analytics.identity import opaque_id
-from openswe.analytics.segment import SegmentDelivery
+from openswe.analytics.segment import TOOL_ACTIVITY, SegmentDelivery, SegmentTrack
 from openswe.config import ENV
 from openswe.database.analytics import workspace_id
 from openswe.users.models import User
@@ -210,18 +210,20 @@ class SegmentActivity:
                 is_error=is_error,
             )
             workspace = workspace_id()
-            await SegmentDelivery.enqueue_track(
-                message_id=uuid5(
-                    EVENT_NAMESPACE,
-                    f"{workspace}:tool:{self.run.thread_id}:{request.run_id}:"
-                    f"{request.namespace!r}:{request.tool_call_id}",
-                ),
-                occurred_at=datetime.now(UTC),
-                workspace_id=workspace,
-                event="agents_tool_executed",
-                user_id=owner,
-                anonymous_id=opaque_id("thread", self.run.thread_id),
-                properties=properties,
+            TOOL_ACTIVITY.add(
+                SegmentTrack.attributed(
+                    message_id=uuid5(
+                        EVENT_NAMESPACE,
+                        f"{workspace}:tool:{self.run.thread_id}:{request.run_id}:"
+                        f"{request.namespace!r}:{request.tool_call_id}",
+                    ),
+                    occurred_at=datetime.now(UTC),
+                    workspace_id=workspace,
+                    event="agents_tool_executed",
+                    user_id=owner,
+                    anonymous_id=opaque_id("thread", self.run.thread_id),
+                    properties=properties,
+                )
             )
         except Exception:
             logger.warning("Segment tool activity capture failed")

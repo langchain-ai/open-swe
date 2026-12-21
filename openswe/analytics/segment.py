@@ -1,7 +1,19 @@
-"""Queue-only, minimized Segment lifecycle delivery."""
+"""Minimized Segment delivery: lifecycle and request events through the job queue,
+tool activity in batches from the process.
 
+A run reports every tool call it makes, so ``agents_tool_executed`` is telemetry kept in
+the process, like a run's GitHub call counts (``openswe.github.run_calls``): a process
+that dies loses its last few seconds of them, and a batch Segment refuses is kept only
+while the buffer has room. Every other event is durable intent and goes through the job
+queue.
+"""
+
+import asyncio
+import contextlib
+import logging
 import math
 from datetime import datetime
+from typing import Final, Self
 from uuid import UUID
 
 import httpx2
@@ -15,7 +27,13 @@ from openswe.jobs import queue
 from openswe.jobs.queue import Job
 from openswe.utils.http_pool import pooled_transport
 
+logger = logging.getLogger(__name__)
+
 SEGMENT_JOB = "segment_track"
+FLUSH_SECONDS: Final = 5.0
+# Segment takes 500 KB a batch and 32 KB an event; a minimized event is under 1 KB.
+BATCH_EVENTS: Final = 100
+MAX_BUFFERED_EVENTS: Final = 5000
 _EVENTS = {f"agents_{name.value.replace('.', '_')}" for name in EventName} | {
     "agents_request_started",
     "agents_tool_executed",
@@ -107,6 +125,37 @@ class SegmentTrack(BaseModel):
     anonymousId: UUID | None = None
     properties: dict[str, JsonValue]
 
+    @classmethod
+    def attributed(
+        cls,
+        *,
+        message_id: UUID,
+        occurred_at: datetime,
+        workspace_id: UUID,
+        event: str,
+        user_id: UUID | None = None,
+        anonymous_id: UUID | None = None,
+        properties: dict[str, JsonValue],
+    ) -> Self:
+        """The event as the canonical user's when there is one, else an anonymous one."""
+        return cls(
+            messageId=message_id,
+            timestamp=occurred_at,
+            event=event,
+            userId=user_id,
+            anonymousId=anonymous_id or (None if user_id else message_id),
+            properties={
+                **properties,
+                "workspace_id": str(workspace_id),
+                "identity_quality": "canonical" if user_id else "unresolved",
+                "attribution_role": (
+                    "actor" if properties.get("attribution_role") == "actor" else "owner"
+                )
+                if user_id
+                else "unknown",
+            },
+        )
+
     def minimized(self) -> dict[str, JsonValue]:
         if self.event not in _EVENTS or self.timestamp.tzinfo is None:
             raise ValueError("Invalid Segment event")
@@ -166,24 +215,15 @@ class SegmentDelivery:
     ) -> None:
         if not ENV.SEGMENT_BROWSER_WRITE_KEY.get().strip():
             return
-        track = SegmentTrack(
-            messageId=message_id,
-            timestamp=occurred_at,
+        body = SegmentTrack.attributed(
+            message_id=message_id,
+            occurred_at=occurred_at,
+            workspace_id=workspace_id,
             event=event,
-            userId=user_id,
-            anonymousId=anonymous_id or (None if user_id else message_id),
-            properties={
-                **properties,
-                "workspace_id": str(workspace_id),
-                "identity_quality": "canonical" if user_id else "unresolved",
-                "attribution_role": (
-                    "actor" if properties.get("attribution_role") == "actor" else "owner"
-                )
-                if user_id
-                else "unknown",
-            },
-        )
-        body = track.minimized()
+            user_id=user_id,
+            anonymous_id=anonymous_id,
+            properties=properties,
+        ).minimized()
         body.pop("context")
         await queue.schedule(
             SEGMENT_JOB, body, key=f"segment:{workspace_id}:{message_id}", replace=False
@@ -346,3 +386,103 @@ class SegmentDelivery:
                 auth=httpx2.BasicAuth(key, ""),
             )
             response.raise_for_status()
+
+
+class SegmentBuffer:
+    """This process's undelivered tool events, sent to Segment a batch at a time."""
+
+    def __init__(self) -> None:
+        self.dropped = 0
+        # By ``messageId``: a report MDA retries is one event, at the time of its first report.
+        self._pending: dict[str, dict[str, JsonValue]] = {}
+        self._full = asyncio.Event()
+        self._task: asyncio.Task[None] | None = None
+
+    def add(self, track: SegmentTrack) -> None:
+        body = track.minimized()
+        self._pending.setdefault(str(track.messageId), body)
+        self._trim()
+        if len(self._pending) >= BATCH_EVENTS:
+            self._full.set()
+
+    def _trim(self) -> None:
+        while len(self._pending) > MAX_BUFFERED_EVENTS:
+            del self._pending[next(iter(self._pending))]
+            self.dropped += 1
+
+    async def flush(self) -> None:
+        """Send everything buffered, oldest first; raises at the first batch Segment
+        does not take, which stays buffered unless Segment would refuse it again."""
+        key = ENV.SEGMENT_BROWSER_WRITE_KEY.get().strip()
+        if not key:
+            # Nowhere to send: keep nothing.
+            self._pending.clear()
+            return
+        async with httpx2.AsyncClient(
+            transport=pooled_transport(),
+            timeout=httpx2.Timeout(5.0, connect=2.0),
+            follow_redirects=False,
+        ) as client:
+            while self._pending:
+                batch = dict(list(self._pending.items())[:BATCH_EVENTS])
+                for message_id in batch:
+                    del self._pending[message_id]
+                settled = False
+                try:
+                    response = await client.post(
+                        "https://api.segment.io/v1/batch",
+                        json={"batch": [{"type": "track", **body} for body in batch.values()]},
+                        auth=httpx2.BasicAuth(key, ""),
+                    )
+                    if response.is_client_error and response.status_code != 429:
+                        self.dropped += len(batch)
+                        settled = True
+                    response.raise_for_status()
+                    settled = True
+                finally:
+                    if not settled:
+                        # Also when cancelled mid-request, as at shutdown: a batch Segment
+                        # did take is sent again under the ``messageId``s it dedupes on.
+                        self._pending = batch | self._pending
+                        self._trim()
+
+    def start(self) -> None:
+        if self._task is None:
+            self._task = asyncio.create_task(self._run(), name="segment-buffer")
+
+    async def stop(self) -> None:
+        """Stop the loop and send what is left; what Segment refuses now is lost."""
+        if (task := self._task) is not None:
+            self._task = None
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        await self._flush_logged()
+
+    async def _flush_logged(self) -> bool:
+        try:
+            await self.flush()
+        except Exception as exc:  # noqa: BLE001 - analytics never fails its caller
+            logger.warning(
+                "Segment tool activity delivery failed",
+                extra={
+                    "error_type": type(exc).__name__,
+                    "buffered_events": len(self._pending),
+                    "dropped_events": self.dropped,
+                },
+            )
+            return False
+        return True
+
+    async def _run(self) -> None:
+        while True:
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(FLUSH_SECONDS):
+                    await self._full.wait()
+            self._full.clear()
+            if not await self._flush_logged():
+                # A full buffer must not retry on every event while Segment is down.
+                await asyncio.sleep(FLUSH_SECONDS)
+
+
+TOOL_ACTIVITY: Final = SegmentBuffer()
