@@ -287,8 +287,6 @@ def test_cloud_terminal_keeps_the_shell_when_the_websocket_closes(monkeypatch) -
 
     class _Sandbox(_FakeSandbox):
         async def run(self, command: str, **kwargs: object) -> _FakeHandle:
-            if command.startswith("test -d"):
-                return cast(_FakeHandle, SimpleNamespace(success=True))
             # The shell takes a moment to start; input sent meanwhile must not be lost.
             await asyncio.sleep(0.05)
             return await super().run(command, **kwargs)
@@ -466,7 +464,7 @@ def test_command_terminal_starts_only_after_a_command_frame(
             self.killed.set()
 
     handle = Handle()
-    sandbox = SimpleNamespace(run=AsyncMock(side_effect=[SimpleNamespace(success=True), handle]))
+    sandbox = SimpleNamespace(run=AsyncMock(return_value=handle))
     connect = AsyncMock(return_value=sandbox)
     monkeypatch.setattr(langsmith, "connect_async_langsmith_sandbox", connect)
     app = FastAPI()
@@ -522,9 +520,10 @@ def test_command_terminal_starts_only_after_a_command_frame(
                     "-lc",
                     command,
                 ]
-            assert sandbox.run.await_count == 2
+            assert sandbox.run.await_count == 1
             executed = sandbox.run.await_args
-            assert executed.kwargs["cwd"] == "/workspace/repo"
+            assert executed.args[0].startswith("cd -- /workspace/repo 2>/dev/null || true; ")
+            assert executed.kwargs["cwd"] == "/workspace"
             assert executed.kwargs["pty"] is True
             assert executed.kwargs["kill_on_disconnect"] is True
             assert executed.kwargs["command_id"] is None
