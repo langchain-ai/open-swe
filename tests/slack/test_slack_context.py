@@ -1035,12 +1035,13 @@ def test_process_slack_mention_mapped_user_without_langsmith_prompts_revoked(
 
 
 @pytest.mark.parametrize(("has_token_record", "reason"), [(False, "unlinked"), (True, "revoked")])
-def test_a_turn_built_for_mdas_slack_channel_prompts_without_a_public_decline(
+@pytest.mark.parametrize("source", ["mention", "untagged", "reaction", "breakout", "group-dm"])
+def test_backend_account_gate_only_acknowledges_plain_channel_mentions(
     monkeypatch: pytest.MonkeyPatch,
     has_token_record: bool,
     reason: str,
+    source: str,
 ) -> None:
-    """Sign-in prompts are delivered privately by the backend."""
     captured: dict[str, object] = {}
     _setup_slack_mention_fakes(monkeypatch, captured)
     prompt = AsyncMock()
@@ -1074,6 +1075,17 @@ def test_a_turn_built_for_mdas_slack_channel_prompts_without_a_public_decline(
                 user_id="U123",
                 text="<@UBOT> do the thing",
                 bot_user_id="UBOT",
+                explicit_mention=source != "untagged",
+                trigger_system={"id": "system:slack-reaction", "display_name": "Slack reaction"}
+                if source == "reaction"
+                else None,
+                breakout_root_suffix="" if source == "breakout" else None,
+                context_thread_ts="1700000000.000001" if source == "breakout" else "",
+                channel_context=SlackChannelContext(
+                    is_ext_shared=False,
+                    is_pending_ext_shared=False,
+                    is_mpim=source == "group-dm",
+                ),
                 thread_id="11111111-1111-4111-8111-111111111111",
             ),
             webhook_common.SlackRepoResolution(
@@ -1086,7 +1098,11 @@ def test_a_turn_built_for_mdas_slack_channel_prompts_without_a_public_decline(
     assert "run_create" not in captured
     prompt.assert_awaited_once()
     assert prompt.await_args.args[:3] == ("C123", "1700000000.000100", "U123")
-    assert prompt.await_args.kwargs == {"reason": reason, "langsmith": True}
+    assert prompt.await_args.kwargs == {
+        "reason": reason,
+        "langsmith": True,
+        "acknowledge_in_thread": source == "mention",
+    }
 
 
 @pytest.fixture

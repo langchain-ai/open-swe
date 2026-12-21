@@ -6,7 +6,8 @@ records (``runtime_api.slack``): the facts deciding a message needs
 (``slack_message_facts``), then the turn (``start_slack_turn``). The backend gates
 the turn, makes a new conversation MDA's, records the thread, signs the run, and
 says whether the message redirects the thread's work in progress or waits its turn,
-or why it starts nothing. Sign-in prompts are ephemeral replies visible only to the requester.
+or why it starts nothing. Explicit channel mentions blocked by sign-in get a visible
+acknowledgement and private sign-in instructions.
 ``plan_slack_click`` does the same for a click on the agent's buttons.
 """
 
@@ -548,7 +549,18 @@ async def _account_gate(
         not turn.reply_thread_ts or turn.reply_thread_ts == turn.message_ts
     ):
         prompt_ts = CONCIERGE_TS
-    await needed.prompt(turn.channel_id, prompt_ts)
+    await needed.prompt(
+        turn.channel_id,
+        prompt_ts,
+        acknowledge_in_thread=(
+            turn.kind == "turn"
+            and turn.explicit_mention
+            and channel_context.allows_operations
+            and not is_dm_channel(channel_context)
+            and channel_context.is_mpim is not True
+            and turn.channel_type not in {"im", "mpim"}
+        ),
+    )
     return SlackTurnStarted()
 
 

@@ -1352,27 +1352,30 @@ async def test_a_signed_out_ask_sender_can_start_without_a_personal_owner(
 @pytest.mark.parametrize("bot_app_id", ["", "A2"])
 @pytest.mark.parametrize("needed", ["unlinked", "revoked"])
 @pytest.mark.parametrize(
-    ("dm", "concierge", "message_ts", "reply_thread_ts", "expected_thread_ts"),
+    ("channel_type", "concierge", "message_ts", "reply_thread_ts", "expected_thread_ts"),
     [
-        (False, False, "1.2", "", "1.2"),
-        (True, False, "1.2", "", None),
-        (True, False, "1.3", "1.2", "1.2"),
-        (True, True, "1.2", "", None),
-        (True, True, "1.3", "1.2", "1.2"),
-        (True, True, "1.2", "1.2", None),
+        ("channel", False, "1.2", "", "1.2"),
+        ("mpim", False, "1.2", "", "1.2"),
+        ("im", False, "1.2", "", None),
+        ("im", False, "1.3", "1.2", "1.2"),
+        ("im", True, "1.2", "", None),
+        ("im", True, "1.3", "1.2", "1.2"),
+        ("im", True, "1.2", "1.2", None),
     ],
-    ids=["channel", "dm", "dm-reply", "concierge", "concierge-reply", "concierge-root"],
+    ids=["channel", "group-dm", "dm", "dm-reply", "concierge", "concierge-reply", "concierge-root"],
 )
-async def test_a_person_who_cant_run_is_prompted_privately_before_anything_is_claimed_once_per_call(
+@pytest.mark.parametrize("explicit_mention", [False, True])
+async def test_a_blocked_turn_is_acknowledged_without_exposing_sign_in_details(
     monkeypatch: pytest.MonkeyPatch,
     slack_api: SlackAPI,
     needed: str,
     bot_app_id: str,
-    dm: bool,
+    channel_type: str,
     concierge: bool,
     message_ts: str,
     reply_thread_ts: str,
     expected_thread_ts: str | None,
+    explicit_mention: bool,
 ) -> None:
     gate = slack_service.AccountLinkNeeded(
         "U1", None, cast(webhook_common.AccountLinkReason, needed)
@@ -1381,14 +1384,22 @@ async def test_a_person_who_cant_run_is_prompted_privately_before_anything_is_cl
     monkeypatch.setattr(
         webhook_common,
         "resolve_slack_channel_context",
-        AsyncMock(return_value=SlackChannelContext(is_im=dm)),
+        AsyncMock(
+            return_value=SlackChannelContext(
+                is_im=channel_type == "im",
+                is_mpim=channel_type == "mpim",
+                is_ext_shared=False,
+                is_pending_ext_shared=False,
+            )
+        ),
     )
     prepare = _prepared(monkeypatch)
     app = _start_app(monkeypatch)
     fields: dict[str, JsonValue] = {
+        "explicit_mention": explicit_mention,
         "bot_app_id": bot_app_id,
-        "channel_id": "D1" if dm else "C1",
-        "channel_type": "im" if dm else "channel",
+        "channel_id": "D1" if channel_type == "im" else "C1",
+        "channel_type": channel_type,
         "concierge": concierge,
         "reply_thread_ts": reply_thread_ts,
         "message_ts": message_ts,
@@ -1399,8 +1410,19 @@ async def test_a_person_who_cant_run_is_prompted_privately_before_anything_is_cl
     other_call = await _start(app, msg_id="msg_delivery-2", **fields)
 
     assert first == _NO_RUN
-    [(method, payload)] = slack_api.calls
+    [(method, payload), *notices] = slack_api.calls
     assert method == "chat.postEphemeral"
+    if channel_type == "channel" and explicit_mention:
+        [(notice_method, notice)] = notices
+        assert notice_method == "chat.postMessage"
+        assert notice["channel"] == fields["channel_id"]
+        assert notice["thread_ts"] == expected_thread_ts
+        assert "I saw the mention" in notice["text"]
+        assert "Sign in" not in notice["text"]
+        assert "https://openswe.test/settings" not in notice["text"]
+        assert "user" not in notice
+    else:
+        assert notices == []
     assert payload["channel"] == fields["channel_id"]
     assert payload["user"] == "U1"
     assert payload.get("thread_ts") == expected_thread_ts

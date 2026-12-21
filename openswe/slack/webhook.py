@@ -641,10 +641,18 @@ class AccountLinkNeeded:
     user_email: str | None
     reason: common.AccountLinkReason
 
-    async def prompt(self, channel_id: str, thread_ts: str) -> None:
-        """Prompt them ephemerally to connect their account."""
+    async def prompt(
+        self, channel_id: str, thread_ts: str, *, acknowledge_in_thread: bool = False
+    ) -> None:
+        """Send the account-specific instructions only to the requester."""
         await common.post_account_link_prompt(
-            channel_id, thread_ts, self.user_id, self.user_email, reason=self.reason, langsmith=True
+            channel_id,
+            thread_ts,
+            self.user_id,
+            self.user_email,
+            reason=self.reason,
+            langsmith=True,
+            acknowledge_in_thread=acknowledge_in_thread,
         )
 
 
@@ -953,9 +961,8 @@ async def prepare_slack_channel_run(
     Everything else happens as for the backend's own Slack runs (the gates, the
     account-link prompt, the thread's metadata, files staged in the sandbox);
     MDA's Slack channel starts the run and shows its status (``openswe.slack.channel``).
-    Account-link prompts are ephemeral replies. With ``read``, the
-    channel read Slack and builds the prompt itself: Slack isn't read here, and the
-    prompt's facts come back with the run.
+    With ``read``, the channel builds the prompt from its own Slack read and gets
+    the prompt's facts back with the run.
     """
     capture = _ChannelRunCapture(read=read)
     await _process_slack_mention_impl(request, repo, channel_run=capture)
@@ -1065,7 +1072,22 @@ async def _process_slack_mention_impl(
             or request.move_thread
         ) and await authorization.allows_signed_out_ask(channel_id, channel_context)
         if not signed_out_ask:
-            await needed.prompt(channel_id, reply_thread_ts or thread_ts)
+            await needed.prompt(
+                channel_id,
+                reply_thread_ts or thread_ts,
+                acknowledge_in_thread=(
+                    request.explicit_mention
+                    and request.trigger_system is None
+                    and not request.web_only
+                    and not request.message_update
+                    and request.by_the_way is None
+                    and not request.move_thread
+                    and request.breakout_root_suffix is None
+                    and channel_context.allows_operations
+                    and not is_dm_channel(channel_context)
+                    and channel_context.is_mpim is not True
+                ),
+            )
             return SlackRunOutcome.FAILED
         authorization = None
         user_email = None

@@ -16,6 +16,7 @@ from fastapi import BackgroundTasks, HTTPException, Request
 from langgraph_sdk import get_client
 from langgraph_sdk.client import LangGraphClient
 from pydantic import BaseModel, JsonValue
+from runtime_api.slack import SlackNotice
 
 from openswe.analytics.usage import update_agent_pr_usage_from_webhook
 from openswe.config import ENV
@@ -107,6 +108,7 @@ from openswe.slack.client import (
     get_slack_user_names,  # noqa: F401
     parse_slack_ts,  # noqa: F401
     post_slack_ephemeral_message,  # noqa: F401
+    post_slack_thread_message_with_ts,
     post_slack_thread_reply,
     post_slack_trace_reply,  # noqa: F401
     remove_slack_reaction,
@@ -949,8 +951,10 @@ async def post_account_link_prompt(
     user_email: str | None,
     reason: AccountLinkReason = "unlinked",
     langsmith: bool = False,
+    *,
+    acknowledge_in_thread: bool = False,
 ) -> None:
-    """Prompt a Slack user with a token-free, verified account-onboarding link."""
+    """Prompt a Slack user privately and optionally acknowledge the mention in its thread."""
     settings_url = LangSmithLogin.slack_onboarding_url() if langsmith else build_settings_url()
     if not settings_url:
         logger.debug(
@@ -984,8 +988,9 @@ async def post_account_link_prompt(
             f"connect your Slack account in <{settings_url}|your Robin settings>, then tag me "
             "again."
         )
+    delivered = False
     try:
-        await post_slack_ephemeral_message(
+        delivered = await post_slack_ephemeral_message(
             channel_id,
             user_id,
             text,
@@ -993,6 +998,28 @@ async def post_account_link_prompt(
         )
     except Exception:  # noqa: BLE001
         logger.debug("Failed to post account-link prompt to Slack", exc_info=True)
+
+    if acknowledge_in_thread and thread_ts not in {"", "0"}:
+        acknowledgement = "I saw the mention, but couldn't start a reply."
+        if delivered:
+            acknowledgement += " The person who tagged me can see the next step in this thread."
+        notice = SlackNotice(kind="account_link", key=acknowledgement)
+        try:
+            await post_slack_thread_message_with_ts(
+                channel_id,
+                thread_ts,
+                acknowledgement,
+                blocks=[
+                    {
+                        "type": "section",
+                        "block_id": notice.block_id,
+                        "text": {"type": "mrkdwn", "text": acknowledgement},
+                    }
+                ],
+                unfurl=False,
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("Failed to acknowledge a Slack mention", exc_info=True)
 
 
 GITHUB_CI_EVENTS = frozenset(["check_run", "check_suite", "workflow_run", "status"])
