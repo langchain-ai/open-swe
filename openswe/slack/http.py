@@ -123,6 +123,18 @@ class SlackRequestError(RuntimeError):
         self.invited = invited or []
 
 
+class SlackReactionRateLimited(SlackRequestError):
+    def __init__(self, exc: Exception) -> None:
+        super().__init__("rate_limited")
+        try:
+            seconds = float(slack_retry_after(exc) or "60")
+        except ValueError:
+            seconds = 60.0
+        if not math.isfinite(seconds) or not 0 <= seconds <= 31_536_000:
+            seconds = 60.0
+        self.retry_after = timedelta(seconds=max(1, seconds))
+
+
 class _SlackResponse(aiohttp.ClientResponse):
     async def json(self, **kwargs: Any) -> dict[str, Any]:
         data = await super().json(**kwargs)

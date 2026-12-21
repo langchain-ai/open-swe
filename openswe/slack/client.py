@@ -26,6 +26,7 @@ from openswe.slack.http import (
     SLACK_REQUEST_ERRORS,
     SlackBotToken,
     SlackClient,
+    SlackReactionRateLimited,
     SlackRequestError,
     slack_error,
     slack_error_details,
@@ -1350,7 +1351,9 @@ async def open_slack_modal(trigger_id: str, view: dict[str, Any]) -> bool:
         return False
 
 
-async def add_slack_reaction(channel_id: str, message_ts: str, emoji: str = "eyes") -> bool:
+async def add_slack_reaction(
+    channel_id: str, message_ts: str, emoji: str = "eyes", *, defer_on_rate_limit: bool = False
+) -> bool:
     """Add a reaction to a Slack message."""
     try:
         async with SlackClient.bot() as client:
@@ -1361,10 +1364,14 @@ async def add_slack_reaction(channel_id: str, message_ts: str, emoji: str = "eye
         if error == "already_reacted":
             return True
         logger.warning("Slack reaction failed", extra={"slack_error": error})
+        if defer_on_rate_limit and error.startswith("rate_limited"):
+            raise SlackReactionRateLimited(exc) from exc
         return False
 
 
-async def remove_slack_reaction(channel_id: str, message_ts: str, emoji: str) -> bool:
+async def remove_slack_reaction(
+    channel_id: str, message_ts: str, emoji: str, *, defer_on_rate_limit: bool = False
+) -> bool:
     """Remove the bot's reaction from a Slack message."""
     try:
         async with SlackClient.bot() as client:
@@ -1375,6 +1382,8 @@ async def remove_slack_reaction(channel_id: str, message_ts: str, emoji: str) ->
         if error == "no_reaction":
             return True
         logger.warning("Slack reaction removal failed", extra={"slack_error": error})
+        if defer_on_rate_limit and error.startswith("rate_limited"):
+            raise SlackReactionRateLimited(exc) from exc
         return False
 
 

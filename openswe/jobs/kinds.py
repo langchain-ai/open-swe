@@ -46,7 +46,7 @@ from openswe.github.sandbox_budget import SandboxGitHubCalls
 from openswe.github.webhook import PreviewReady
 from openswe.human_review import closed_sweep
 from openswe.human_review.deadlines import SCHEDULER_TASK as HUMAN_REVIEW_DEADLINE
-from openswe.human_review.lifecycle import close_for_pull_request
+from openswe.human_review.lifecycle import POST_REACTION_JOB, ReviewCard, close_for_pull_request
 from openswe.human_review.settling import CLOSE_JOB as HUMAN_REVIEW_CLOSE
 from openswe.human_review.settling import SETTLE_JOB as HUMAN_REVIEW_SETTLE
 from openswe.human_review.settling import CloseTarget, SettleTarget
@@ -151,6 +151,7 @@ WORKER.register(ApprovalWithdrawal.JOB)(ApprovalWithdrawal.retry)
 WORKER.register(ThreadSandbox.DELETE_JOB)(ThreadSandbox.delete_job)
 WORKER.register(ReviewSandboxes.JOB)(ReviewSandboxes.run)
 WORKER.register(closed_sweep.JOB)(closed_sweep.sweep)
+WORKER.register(POST_REACTION_JOB)(ReviewCard.retry_post_reactions)
 WORKER.register(ReviewScoutTarget.RETRY_JOB)(ReviewScoutTarget.retry)
 WORKER.register(BlockedReview.JOB)(BlockedReview.retry)
 WORKER.register(WORKER_RETRY_JOB)(deliver_worker_retry)

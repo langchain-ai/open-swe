@@ -1,4 +1,5 @@
 import asyncio
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
@@ -12,6 +13,8 @@ from openswe.github.pull_requests import PullRequest, PullRequestPayload
 from openswe.human_review import lifecycle, posted, standard, supplementary
 from openswe.human_review.lifecycle import ReviewCard
 from openswe.human_review.requests import HumanReviewRequest
+from openswe.jobs import queue
+from openswe.jobs.worker import JobWorker
 from openswe.slack.pr_links import linked_pull_requests
 from openswe.users import User, UserIdentity
 from tests.support.slack_api import SlackAPI
@@ -165,6 +168,69 @@ async def test_blocked_reactions_track_an_approved_posts_current_head(
     assert stored is not None and stored.state == "merged"
 
 
+async def test_rate_limited_reaction_removal_retries_with_current_pr_state(
+    registry_db: None, slack_api: SlackAPI
+) -> None:
+    pr = await PullRequest(owner="lc", repo="repo", number=7).save()
+    request = await HumanReviewRequest(
+        pull_request_id=pr.id,
+        head_sha="abc",
+        kind="posted",
+        slack_channel_id="C1",
+        slack_message_ts="1.0",
+    ).save()
+    card = ReviewCard(request)
+    reactions: set[str] = set()
+    throttle_removal = True
+    removal_attempts = 0
+
+    def slack_response(
+        method: str, params: dict[str, str], _headers: object
+    ) -> tuple[int, dict[str, object], dict[str, str]]:
+        nonlocal removal_attempts
+        emoji = params["name"]
+        if method == "reactions.add":
+            reactions.add(emoji)
+        elif method == "reactions.remove":
+            if emoji == "pr-queued":
+                removal_attempts += 1
+                if throttle_removal:
+                    return 429, {"ok": False, "error": "ratelimited"}, {"Retry-After": "45"}
+            if emoji not in reactions:
+                return 200, {"ok": False, "error": "no_reaction"}, {}
+            reactions.remove(emoji)
+        return 200, {"ok": True}, {}
+
+    slack_api.handler = slack_response
+    worker = JobWorker()
+    worker.register(lifecycle.POST_REACTION_JOB)(ReviewCard.retry_post_reactions)
+    await card.update_post_reactions(in_merge_queue=True)
+    assert reactions == {"pr-queued"}
+
+    before = datetime.now(UTC)
+    await card.update_post_reactions(in_merge_queue=False)
+    await card.mark_merged()
+    assert reactions == {"pr-queued"}
+    assert removal_attempts == 1
+    assert await worker.run_due() == 0
+    jobs = await queue.find({})
+    (job,) = [job for job in jobs if job.kind == lifecycle.POST_REACTION_JOB]
+    assert job.key is not None and job.due_at >= before + timedelta(seconds=45)
+
+    await queue.run_now(job.key)
+    before = datetime.now(UTC)
+    assert await worker.run_due() == 1
+    retry = await queue.get(job.key)
+    assert retry is not None and retry.due_at >= before + timedelta(seconds=45)
+    assert reactions == {"pr-queued"}
+
+    throttle_removal = False
+    await queue.run_now(job.key)
+    assert await worker.run_due() == 1
+    assert reactions == {"merged"}
+    assert await queue.get(job.key) is None
+
+
 async def test_multiple_prs_clear_approval_reactions_but_keep_blockers(
     registry_db: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -188,11 +254,15 @@ async def test_multiple_prs_clear_approval_reactions_but_keep_blockers(
         )
     reactions: set[str] = set()
 
-    async def add(channel: str, timestamp: str, emoji: str) -> bool:
+    async def add(
+        channel: str, timestamp: str, emoji: str, *, defer_on_rate_limit: bool = False
+    ) -> bool:
         reactions.add(emoji)
         return True
 
-    async def remove(channel: str, timestamp: str, emoji: str) -> bool:
+    async def remove(
+        channel: str, timestamp: str, emoji: str, *, defer_on_rate_limit: bool = False
+    ) -> bool:
         reactions.discard(emoji)
         return True
 
@@ -341,11 +411,15 @@ async def test_skipped_links_do_not_block_registered_posts_positive_reactions(
     monkeypatch.setattr(posted, "record_pull_request", record)
     reactions: set[str] = set()
 
-    async def add(channel: str, timestamp: str, emoji: str) -> bool:
+    async def add(
+        channel: str, timestamp: str, emoji: str, *, defer_on_rate_limit: bool = False
+    ) -> bool:
         reactions.add(emoji)
         return True
 
-    async def remove(channel: str, timestamp: str, emoji: str) -> bool:
+    async def remove(
+        channel: str, timestamp: str, emoji: str, *, defer_on_rate_limit: bool = False
+    ) -> bool:
         reactions.discard(emoji)
         return True
 
@@ -412,13 +486,17 @@ async def test_retirement_clears_in_flight_and_stale_blockers(
     retiring = asyncio.Event()
     reactions: set[str] = set()
 
-    async def add(channel: str, timestamp: str, emoji: str) -> bool:
+    async def add(
+        channel: str, timestamp: str, emoji: str, *, defer_on_rate_limit: bool = False
+    ) -> bool:
         adding.set()
         await release.wait()
         reactions.add(emoji)
         return True
 
-    async def remove(channel: str, timestamp: str, emoji: str) -> bool:
+    async def remove(
+        channel: str, timestamp: str, emoji: str, *, defer_on_rate_limit: bool = False
+    ) -> bool:
         reactions.discard(emoji)
         return True
 

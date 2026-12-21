@@ -9,6 +9,7 @@ import json
 import logging
 import uuid
 from collections.abc import Mapping
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from enum import Enum
 from typing import Final, Self
@@ -191,9 +192,9 @@ class Job(BaseModel):
                 },
             )
 
-    async def finish(self) -> None:
+    async def finish(self, *, conn: AsyncConnection | None = None) -> None:
         """Finish a live one-shot claim, or move a cron job to its next fire time."""
-        async with transaction() as conn:
+        async with transaction() if conn is None else nullcontext(conn) as conn:
             # A job queued again while this ran holds no claim of this run's, and stays.
             if self.cron is None:
                 # Made due again while it ran (``coalesce``): run once more instead.
@@ -236,10 +237,12 @@ class Job(BaseModel):
                 {"id": self.id, "token": self.claim_token},
             )
 
-    async def retry_later(self) -> None:
+    async def retry_later(
+        self, *, minimum_delay: timedelta = timedelta(), conn: AsyncConnection | None = None
+    ) -> None:
         """After a failure: back off a one-shot job, or skip a cron job to its next fire time."""
         if self.cron is not None:
-            await self.finish()
+            await self.finish(conn=conn)
             return
         attempts = self.attempts + 1
         if attempts >= MAX_ATTEMPTS:
@@ -247,10 +250,10 @@ class Job(BaseModel):
                 "Job gave up after repeated failures",
                 extra={"job_id": str(self.id), "job_kind": self.kind, "attempts": attempts},
             )
-            await self.finish()
+            await self.finish(conn=conn)
             return
-        delay = min(_RETRY_BASE * 2 ** (attempts - 1), _RETRY_CAP)
-        async with transaction() as conn:
+        delay = max(minimum_delay, min(_RETRY_BASE * 2 ** (attempts - 1), _RETRY_CAP))
+        async with transaction() if conn is None else nullcontext(conn) as conn:
             await conn.execute(
                 text(
                     "UPDATE job SET due_at = clock_timestamp() + CAST(:delay AS interval), "
@@ -415,8 +418,8 @@ async def find(metadata: Mapping[str, JsonValue], *, limit: int = 100) -> list[J
         return [Job.from_row(row) for row in rows]
 
 
-async def get(key: str) -> Job | None:
-    async with transaction() as conn:
+async def get(key: str, *, conn: AsyncConnection | None = None) -> Job | None:
+    async with transaction() if conn is None else nullcontext(conn) as conn:
         row = (
             (await conn.execute(text(f"SELECT {_COLUMNS} FROM job WHERE key = :key"), {"key": key}))
             .mappings()

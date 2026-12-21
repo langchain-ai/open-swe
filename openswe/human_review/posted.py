@@ -47,7 +47,7 @@ async def watch_post(channel_id: str, message_ts: str, slack_user_id: str, text:
             requests.append(request)
     if not requests:
         return
-    async with HumanReviewRequest.locked_post(channel_id, message_ts) as rows:
+    async with HumanReviewRequest.locked_post(channel_id, message_ts) as (_, rows):
         urls = [row.pull_request.url.lower() for row in rows]
         for row in rows:
             row.run_config = {**row.run_config, "posted_pr_urls": urls}

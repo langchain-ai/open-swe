@@ -47,6 +47,7 @@ from openswe.human_review.requests import (
 )
 from openswe.human_review.settling import CloseTarget
 from openswe.input_messages import InputMessageContext, SystemIdentity
+from openswe.jobs import queue
 from openswe.prompts import prompt
 from openswe.run_config import RunConfig
 from openswe.slack.blocks import (
@@ -71,7 +72,7 @@ from openswe.slack.client import (
 )
 from openswe.slack.diff_image import HostedDiff, SlackDiffImage
 from openswe.slack.dm import note_for_concierge, send_dm, send_dm_with_location
-from openswe.slack.http import SlackRequestError
+from openswe.slack.http import SlackReactionRateLimited, SlackRequestError
 from openswe.threads.pr_fixes import dispatch_pull_request_prompt
 from openswe.users import User
 from openswe.utils.dashboard_links import dashboard_thread_url
@@ -93,6 +94,7 @@ _AGENT_WAKE_CONTEXT: InputMessageContext = {
 _PUBLISH_RETRY = timedelta(minutes=1)
 # Slack usually finishes a slow image within seconds; the job queue's backoff covers longer.
 _DIFF_IMAGE_CHECK = timedelta(seconds=10)
+POST_REACTION_JOB = "human_review_post_reactions"
 
 
 @dataclass
@@ -1029,7 +1031,7 @@ class ReviewCard:
         channel_id, message_ts = request.slack_channel_id, request.slack_message_ts
         if not channel_id or not message_ts:
             return
-        async with HumanReviewRequest.locked_post(channel_id, message_ts) as rows:
+        async with HumanReviewRequest.locked_post(channel_id, message_ts) as (session, rows):
             row = next((row for row in rows if row.id == request.id), None)
             if row is None:
                 return
@@ -1043,28 +1045,71 @@ class ReviewCard:
                 in_merge_queue = snapshot.in_merge_queue
             if in_merge_queue is not None and row.state == "open":
                 row.run_config = {**row.run_config, "posted_queued": in_merge_queue}
-            active = [row for row in rows if row.state == "open"]
-            expected = row.run_config.get("posted_pr_urls")
-            complete = not isinstance(expected, list) or set(expected) == {
-                row.pull_request.url.lower() for row in rows
-            }
-            reactions = {
-                "warning": False,
-                "construction": any(row.run_config.get("posted_conflicted") for row in active),
-                "pencil2": any(row.run_config.get("posted_draft") for row in active),
-                "pr-queued": complete
-                and bool(active)
-                and all(row.run_config.get("posted_queued") is True for row in active),
-                "white_check_mark": False,
-            }
-            if complete and all(row.state == "merged" for row in rows):
-                reactions["merged"] = True
-            await remove_slack_reaction(channel_id, message_ts, "x")
-            for emoji, enabled in reactions.items():
-                react = add_slack_reaction if enabled else remove_slack_reaction
-                success = await react(channel_id, message_ts, emoji)
-                if emoji == "merged" and enabled and not success:
-                    await add_slack_reaction(channel_id, message_ts, "twisted_rightwards_arrows")
+            conn = await session.connection()
+            key = f"{POST_REACTION_JOB}:{channel_id}:{message_ts}"
+            if await queue.get(key, conn=conn) is not None:
+                return
+            try:
+                await self._write_post_reactions(row, rows)
+            except SlackReactionRateLimited as exc:
+                await queue.schedule(
+                    POST_REACTION_JOB,
+                    {"channel_id": channel_id, "message_ts": message_ts},
+                    due_at=datetime.now(UTC) + exc.retry_after,
+                    key=key,
+                    replace=False,
+                    conn=conn,
+                )
+
+    @classmethod
+    async def retry_post_reactions(cls, job: queue.Job) -> None:
+        """Reconcile current post state and settle the retry before releasing the post lock."""
+        channel_id = job.payload.get("channel_id")
+        message_ts = job.payload.get("message_ts")
+        if not isinstance(channel_id, str) or not isinstance(message_ts, str):
+            return
+        if skip_on_preview("retry_post_reactions"):
+            return
+        async with HumanReviewRequest.locked_post(channel_id, message_ts) as (session, rows):
+            if not rows:
+                return
+            conn = await session.connection()
+            try:
+                await cls._write_post_reactions(rows[0], rows)
+            except SlackReactionRateLimited as exc:
+                await job.retry_later(minimum_delay=exc.retry_after, conn=conn)
+            else:
+                await job.finish(conn=conn)
+
+    @staticmethod
+    async def _write_post_reactions(
+        row: HumanReviewRequest, rows: list[HumanReviewRequest]
+    ) -> None:
+        channel_id, message_ts = row.slack_channel_id, row.slack_message_ts
+        active = [row for row in rows if row.state == "open"]
+        expected = row.run_config.get("posted_pr_urls")
+        complete = not isinstance(expected, list) or set(expected) == {
+            row.pull_request.url.lower() for row in rows
+        }
+        reactions = {
+            "warning": False,
+            "construction": any(row.run_config.get("posted_conflicted") for row in active),
+            "pencil2": any(row.run_config.get("posted_draft") for row in active),
+            "pr-queued": complete
+            and bool(active)
+            and all(row.run_config.get("posted_queued") is True for row in active),
+            "white_check_mark": False,
+        }
+        if complete and all(row.state == "merged" for row in rows):
+            reactions["merged"] = True
+        await remove_slack_reaction(channel_id, message_ts, "x", defer_on_rate_limit=True)
+        for emoji, enabled in reactions.items():
+            react = add_slack_reaction if enabled else remove_slack_reaction
+            success = await react(channel_id, message_ts, emoji, defer_on_rate_limit=True)
+            if emoji == "merged" and enabled and not success:
+                await add_slack_reaction(
+                    channel_id, message_ts, "twisted_rightwards_arrows", defer_on_rate_limit=True
+                )
 
     async def mark_merged(self) -> None:
         updated = await self.retire("merged", "merged")
