@@ -200,6 +200,24 @@ def test_sanitize_redirect_to_rejects_backslash_paths_without_a_dashboard_url(
     assert sanitize_redirect_to(target) == ""
 
 
+def test_sanitize_redirect_to_prefers_dashboard_link_base_url(monkeypatch) -> None:
+    mount = "https://beta.smith.example/o/ws-1/robin"
+    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://robin.example")
+    monkeypatch.delenv("DASHBOARD_ALLOWED_ORIGINS", raising=False)
+    monkeypatch.setenv("DASHBOARD_LINK_BASE_URL", f"{mount}/")
+
+    assert sanitize_redirect_to(None) == mount
+    assert sanitize_redirect_to("/my-settings/connections") == f"{mount}/my-settings/connections"
+    assert sanitize_redirect_to(f"{mount}/agents/t1?tab=plan") == f"{mount}/agents/t1?tab=plan"
+    for rejected in (
+        "https://evil.example/agents",
+        "https://beta.smith.example/o/ws-2/robin/agents",
+        f"{mount}/login?redirect=/agents",
+        f"{mount}/dashboard/api/auth/callback",
+    ):
+        assert sanitize_redirect_to(rejected) == mount
+
+
 def test_login_hands_every_sign_in_to_langsmith(monkeypatch) -> None:
     monkeypatch.setenv("DASHBOARD_JWT_SECRET", "test-secret")
 

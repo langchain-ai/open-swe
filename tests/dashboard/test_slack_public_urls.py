@@ -220,3 +220,85 @@ def test_slack_callback_links_the_slack_identity_to_the_session_user(
         assert callback.headers["location"] == f"{local_url}{expected_path}"
 
     link.assert_awaited_once_with("slack", "U123", email="alice@example.com", team_id="T123")
+
+
+def test_slack_onboarding_lands_on_dashboard_link_base_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api_url = "https://robin-staging.example"
+    mounted_url = "https://beta.smith.example/o/ws-1/robin"
+    monkeypatch.setenv("LANGGRAPH_URL", api_url)
+    monkeypatch.delenv("DASHBOARD_BASE_URL", raising=False)
+    monkeypatch.delenv("DASHBOARD_API_BASE_URL", raising=False)
+    monkeypatch.setenv("DASHBOARD_ALLOWED_ORIGINS", "https://beta.smith.example")
+    monkeypatch.setenv("DASHBOARD_LINK_BASE_URL", f"{mounted_url}/")
+    monkeypatch.setenv("DASHBOARD_JWT_SECRET", "test-session-signing-key-at-least-32-bytes")
+    monkeypatch.delenv("SLACK_PUBLIC_BASE_URL", raising=False)
+    monkeypatch.setattr(oauth, "SLACK_CLIENT_ID", "test-client")
+    monkeypatch.setattr(oauth, "SLACK_CLIENT_SECRET", "test-secret")
+    monkeypatch.setattr(oauth, "SLACK_TEAM_ID", "")
+    monkeypatch.setattr(connect, "exchange_slack_code", AsyncMock(return_value="slack-test-token"))
+    monkeypatch.setattr(
+        connect,
+        "fetch_slack_identity",
+        AsyncMock(
+            return_value=oauth.SlackIdentity(
+                user_id="U123",
+                team_id="T123",
+                email="alice@example.com",
+                email_verified=True,
+                name="Alice",
+            )
+        ),
+    )
+
+    user = User(identities=[UserIdentity(provider="langsmith", external_id="ls-person")])
+    monkeypatch.setattr(user, "link", AsyncMock(return_value=user))
+    monkeypatch.setattr(User, "for_session", AsyncMock(return_value=user))
+    monkeypatch.setattr(User, "get", AsyncMock(return_value=user))
+    monkeypatch.setattr(User, "sign_in", AsyncMock(return_value=user))
+    monkeypatch.setenv("TOKEN_ENCRYPTION_KEY", "N9uTl4bo9zqYxvGhI6GV2Rb7YmHJdfdHIIO_6Zpf_4I=")
+    monkeypatch.setattr(
+        LangSmithLogin,
+        "metadata",
+        AsyncMock(return_value={"authorization_endpoint": "https://smith.test/authorize"}),
+    )
+    monkeypatch.setattr(
+        LangSmithLogin,
+        "complete",
+        AsyncMock(
+            return_value=(
+                LangSmithAccount(sub="ls-person", ls_org_id="org"),
+                {},
+                "token",
+                datetime.now(UTC),
+            )
+        ),
+    )
+    monkeypatch.setattr(LangSmithLogin, "save", AsyncMock())
+    monkeypatch.setattr(langsmith_login, "refresh_guard", lambda *_args: nullcontext())
+
+    app = FastAPI()
+    app.include_router(routes.router)
+    with TestClient(app, base_url=api_url) as client:
+        start = client.get(LangSmithLogin.slack_onboarding_url(), follow_redirects=False)
+        assert start.status_code == 302
+        ls_state = parse_qs(urlparse(start.headers["location"]).query)["state"][0]
+        signed_in = client.get(
+            "/dashboard/api/langsmith/callback",
+            params={"state": ls_state, "code": "langsmith-code"},
+            follow_redirects=False,
+        )
+        assert signed_in.status_code == 302
+        assert signed_in.headers["location"] == f"{api_url}/dashboard/api/slack/login"
+
+        slack_start = client.get(signed_in.headers["location"], follow_redirects=False)
+        assert slack_start.status_code == 302
+        slack_state = parse_qs(urlparse(slack_start.headers["location"]).query)["state"][0]
+        callback = client.get(
+            "/dashboard/api/slack/callback",
+            params={"code": "code", "state": slack_state},
+            follow_redirects=False,
+        )
+        assert callback.status_code == 302, callback.text
+        assert callback.headers["location"] == f"{mounted_url}/my-settings/connections"

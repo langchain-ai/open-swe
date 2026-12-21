@@ -62,3 +62,15 @@ def test_account_link_prompt_skips_when_dashboard_url_unset(
         webhook_common.post_account_link_prompt("C1", "1.1", "U1", "d@x.com", reason="unlinked")
     )
     ephemeral.assert_not_awaited()
+
+
+def test_build_settings_url_uses_dashboard_link_base_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DASHBOARD_BASE_URL", "https://robin.example")
+    monkeypatch.setenv("DASHBOARD_LINK_BASE_URL", "https://beta.smith.example/o/ws-1/robin/")
+
+    assert (
+        webhook_common.build_settings_url()
+        == "https://beta.smith.example/o/ws-1/robin/my-settings/connections"
+    )

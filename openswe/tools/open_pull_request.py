@@ -43,7 +43,7 @@ from openswe.threads.store import THREADS
 from openswe.threads.summary import upsert_pull_request_record
 from openswe.utils.authorship import PR_ATTRIBUTION_TEXTS, add_pr_collaboration_note
 from openswe.utils.dashboard_links import (
-    dashboard_base_url,
+    DashboardLinks,
     dashboard_plan_url,
     dashboard_thread_url,
 )
@@ -999,7 +999,7 @@ async def _stamp_attribution_footer(body: str, state: dict[str, Any] | None = No
         cfg.automation_invocation_id and cfg.automation_invocation_id == cfg.invocation_id
     )
     automation_url = None
-    if automated and cfg.schedule_id and (base_url := dashboard_base_url()):
+    if automated and cfg.schedule_id and (base_url := DashboardLinks.base_url()):
         automation_url = f"{base_url}/agents/automations/{quote(cfg.schedule_id, safe='')}"
     return add_pr_collaboration_note(
         body,

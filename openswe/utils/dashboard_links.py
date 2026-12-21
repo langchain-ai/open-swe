@@ -171,11 +171,49 @@ class DashboardLinks:
     ``dashboard_base_url()``, which serves sign-in, CORS and the desktop app either way.
     """
 
+    _BLOCKED_REDIRECT_PREFIXES: ClassVar[tuple[str, ...]] = (
+        "/login",
+        "/dashboard/api",
+        "/_serverFn",
+    )
+
+    @classmethod
+    def is_blocked_redirect_path(cls, path: str) -> bool:
+        """Whether ``path`` is an auth or internal route that post-login redirects must not target."""
+        return path in cls._BLOCKED_REDIRECT_PREFIXES or path.startswith(
+            tuple(f"{prefix}/" for prefix in cls._BLOCKED_REDIRECT_PREFIXES)
+            + ("/login?", "/login#")
+        )
+
+    @classmethod
+    def safe_relative_route(cls, target: str | None) -> str | None:
+        """Return ``target`` if it is a safe relative dashboard route, else ``None``."""
+        if not target:
+            return None
+        candidate = target.strip()
+        if (
+            not candidate.startswith("/")
+            or candidate.startswith("//")
+            or "\\" in candidate
+            or any(ord(char) < 0x20 or ord(char) == 0x7F for char in candidate)
+        ):
+            return None
+        parsed = urlsplit(candidate)
+        if parsed.scheme or parsed.netloc or cls.is_blocked_redirect_path(parsed.path):
+            return None
+        return candidate
+
     @staticmethod
     def base_url() -> str:
         """Base URL of the links this deployment sends."""
         explicit = ENV.DASHBOARD_LINK_BASE_URL.optional()
         return explicit.rstrip("/") if explicit else dashboard_base_url()
+
+    @staticmethod
+    def landing_base_url() -> str:
+        """Base URL a browser lands on after sign-in or account linking."""
+        explicit = ENV.DASHBOARD_LINK_BASE_URL.optional()
+        return explicit.rstrip("/") if explicit else PublicOrigin.dashboard_base_url()
 
     @classmethod
     def route(cls, url: str) -> str | None:

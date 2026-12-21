@@ -28,6 +28,7 @@ from openswe.users.authorization import (
     is_authorized_github_login,
 )
 from openswe.utils.dashboard_links import (
+    DashboardLinks,
     PublicOrigin,
     dashboard_api_base_url,
     dashboard_base_url,
@@ -192,38 +193,26 @@ def _origin_of(url: str) -> str:
     return f"{scheme}://{host}:{port}"
 
 
-def _is_blocked_redirect_path(path: str) -> bool:
-    return path in {"/login", "/dashboard/api", "/_serverFn"} or path.startswith(
-        ("/login/", "/login?", "/login#", "/dashboard/api/", "/_serverFn/")
-    )
-
-
 def sanitize_redirect_to(redirect_to: str | None) -> str:
     """Return a safe post-login redirect URL."""
-    fallback = PublicOrigin.dashboard_base_url()
+    fallback = DashboardLinks.landing_base_url()
     if not redirect_to:
         return fallback
     trimmed = redirect_to.strip()
-    parsed = urlparse(trimmed)
-    # Browsers read a backslash in a URL as a slash, so /\evil.example is a
-    # protocol-relative URL to them even though urlparse sees a path.
-    if (
-        trimmed.startswith("/")
-        and not trimmed.startswith("//")
-        and "\\" not in trimmed
-        and not parsed.scheme
-        and not parsed.netloc
-        and not _is_blocked_redirect_path(parsed.path)
-    ):
+    if safe_relative := DashboardLinks.safe_relative_route(trimmed):
         if fallback:
-            return f"{fallback.rstrip('/')}{trimmed}"
-        return trimmed
-    if _is_blocked_redirect_path(parsed.path):
+            return f"{fallback.rstrip('/')}{safe_relative}"
+        return safe_relative
+    parsed = urlparse(trimmed)
+    route = DashboardLinks.route(trimmed)
+    if DashboardLinks.is_blocked_redirect_path(parsed.path) or (
+        route is not None and DashboardLinks.is_blocked_redirect_path(urlparse(route).path)
+    ):
         return fallback
     candidate_origin = _origin_of(trimmed)
     if not candidate_origin:
         return fallback
-    if candidate_origin in allowed_dashboard_origins():
+    if candidate_origin in allowed_dashboard_origins() or route is not None:
         return trimmed
     logger.warning("Rejected redirect_to=%r — origin not in allowlist", redirect_to)
     return fallback
@@ -539,7 +528,7 @@ def build_settings_url() -> str | None:
     safe to share in a public Slack thread. The user signs in with GitHub from
     their own session and connects Slack via verified OIDC on the settings page.
     """
-    frontend_base = dashboard_base_url()
+    frontend_base = DashboardLinks.base_url()
     if not frontend_base:
         return None
     return f"{frontend_base}{PROFILE_SETTINGS_PATH}"
@@ -755,7 +744,7 @@ async def fetch_github_user(access_token: str) -> tuple[GithubUser, str | None]:
 
 
 def frontend_base_url() -> str:
-    v = PublicOrigin.dashboard_base_url()
+    v = DashboardLinks.landing_base_url()
     if not v:
         raise HTTPException(500, "DASHBOARD_BASE_URL not configured")
     return v

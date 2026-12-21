@@ -83,6 +83,40 @@ def test_api_routes_keep_precedence_over_the_shell(build_dir: Path) -> None:
     assert response.headers["content-type"].startswith("application/json")
 
 
+def test_shell_redirects_page_loads_to_dashboard_link_base_url(
+    build_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mount = "https://beta.smith.example/o/ws-1/robin"
+    monkeypatch.setenv("DASHBOARD_LINK_BASE_URL", f"{mount}/")
+    client = TestClient(app_module.create_app(), base_url="https://robin-staging.example")
+
+    for path, expected in (
+        ("/", mount),
+        ("/my-settings/connections?tab=accounts", f"{mount}/my-settings/connections?tab=accounts"),
+        ("/login?redirect=%2Fagents%2Fabc%3Ftab%3Dplan", f"{mount}/agents/abc?tab=plan"),
+        ("/login", f"{mount}/agents"),
+        ("/login?redirect=https%3A%2F%2Fevil.example%2F", f"{mount}/agents"),
+        ("/login?redirect=%2F%2Fevil.example", f"{mount}/agents"),
+        ("/login?redirect=%2Fdashboard%2Fapi%2Fme", f"{mount}/agents"),
+    ):
+        response = client.get(path, headers=HTML, follow_redirects=False)
+        assert response.status_code == 302, path
+        assert response.headers["location"] == expected
+        assert response.headers["cache-control"] == "no-store"
+
+    assert client.get("/favicon.png").content == b"\x89PNG"
+    assert client.get("/health", headers=HTML).status_code == 200
+    assert (
+        client.get("/my-settings/connections", headers={"Accept": "application/json"}).status_code
+        == 404
+    )
+
+    monkeypatch.setenv("DASHBOARD_LINK_BASE_URL", "https://robin-staging.example")
+    same_origin = client.get("/my-settings/connections", headers=HTML, follow_redirects=False)
+    assert same_origin.status_code == 200
+    assert same_origin.text == SHELL
+
+
 def test_routes_added_after_the_ui_win_once_it_is_moved_last(build_dir: Path) -> None:
     """The e2e harness composes its fake-SaaS pages onto the built app."""
     from fastapi.responses import HTMLResponse

@@ -19,6 +19,7 @@ import logging
 import os
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from urllib.parse import quote, urlsplit
 
 import httpx2
 from fastapi import FastAPI
@@ -162,10 +163,54 @@ class DashboardShellRoute(DashboardCatchAll):
                 return Match.NONE, {}
         return super().matches(scope)
 
+    def _redirect_target(self, request: Request) -> str | None:
+        moved_to = ENV.DASHBOARD_LINK_BASE_URL.optional()
+        if not moved_to:
+            return None
+        moved_to = moved_to.rstrip("/")
+        try:
+            target = urlsplit(moved_to)
+            target_port = target.port or (443 if target.scheme == "https" else 80)
+            req_url = urlsplit(str(request.base_url))
+            req_port = req_url.port or (443 if req_url.scheme == "https" else 80)
+        except ValueError:
+            return None
+        if target.scheme not in {"http", "https"} or not target.hostname:
+            return None
+        same_host = (req_url.hostname or "").lower() == target.hostname.lower()
+        same_port = req_port == target_port or (
+            req_url.scheme == "http"
+            and target.scheme == "https"
+            and req_url.port is None
+            and target.port is None
+        )
+        if same_host and same_port:
+            target_prefix = target.path.rstrip("/")
+            if (
+                not target_prefix
+                or request.url.path == target_prefix
+                or request.url.path.startswith(f"{target_prefix}/")
+            ):
+                return None
+        route_path = get_route_path(request.scope)
+        if route_path in {"/login", "/login/"}:
+            from openswe.utils.dashboard_links import DashboardLinks
+
+            next_path = (
+                DashboardLinks.safe_relative_route(request.query_params.get("redirect"))
+                or "/agents"
+            )
+            return f"{moved_to}{next_path}"
+        suffix = "" if route_path == "/" else quote(route_path, safe="/:@!$&'()*+,;=-._~")
+        query = f"?{request.url.query}" if request.url.query else ""
+        return f"{moved_to}{suffix}{query}"
+
     async def _serve(self, request: Request) -> Response:
         file = self.file_for(get_route_path(request.scope))
         if file is not None:
             return FileResponse(file)
+        if target := self._redirect_target(request):
+            return RedirectResponse(target, status_code=302, headers={"Cache-Control": "no-store"})
         # The shell is the entry point for every UI route, so browsers must
         # revalidate it to pick up a new build's asset hashes.
         return FileResponse(self.static_dir / SHELL_FILE, headers={"Cache-Control": "no-cache"})
