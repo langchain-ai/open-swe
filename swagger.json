@@ -2573,7 +2573,6 @@
       "DailySpend": {
         "properties": {
           "auto_usd": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Auto Usd",
             "type": "string"
           },
@@ -2583,7 +2582,6 @@
             "type": "string"
           },
           "other_usd": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Other Usd",
             "type": "string"
           },
@@ -3844,7 +3842,6 @@
             "default": "personal"
           },
           "limit_usd": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Limit Usd",
             "type": "string"
           },
@@ -3878,7 +3875,6 @@
           "spend_usd": {
             "anyOf": [
               {
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
                 "type": "string"
               },
               {
@@ -4085,7 +4081,6 @@
       "HourlySpend": {
         "properties": {
           "auto_usd": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Auto Usd",
             "type": "string"
           },
@@ -4095,7 +4090,6 @@
             "type": "string"
           },
           "other_usd": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Other Usd",
             "type": "string"
           }

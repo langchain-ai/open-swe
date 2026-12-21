@@ -37,7 +37,8 @@ from openswe.bridge.local_access_policy import LocalReviews
 from openswe.middleware.client_tools import ClientToolsMiddleware
 from openswe.sandboxes.tool_runtime import tool_parameters
 
-_json = TypeAdapter(JsonValue)
+# A tool message's content: text, or a list of content blocks.
+_content = TypeAdapter(str | list[JsonValue])
 
 
 def _marker[T](annotation: object, kind: type[T]) -> T | type[T] | None:
@@ -242,7 +243,7 @@ class Operation:
         if not isinstance(message, ToolMessage):
             raise TypeError("An operation answered with no result")
         return OperationResult(
-            content=_json.validate_python(message.content),
+            content=_content.validate_python(message.content),
             status=message.status,
             artifact=jsonable(message.artifact),
             message_id=message.id,
