@@ -21,6 +21,7 @@ class Launch(BaseModel):
     model_id: str | None = None
     effort: str | None = None
     user_requested: bool = False
+    inherits_auto: bool = False
 
 
 class LaunchReply(BaseModel):
@@ -32,6 +33,7 @@ class LaunchReply(BaseModel):
     # The model and effort the worker will run on.
     model_id: str | None = None
     effort: str | None = None
+    inherits_auto: bool = False
 
 
 class Launched(Launch):

@@ -400,6 +400,7 @@ class LoopRules(BaseModel):
     stop_when: list[str] = []
     # How the run picks each call's route; None: it picks none.
     routing: RoutingRules | None = None
+    inherited_auto: bool = False
     reply: ReplyRules | None = None
     # The task the thread may belong to, as its coordinator or a worker, as the run
     # started; None where it may not. A coordinator's first worker hands back the context

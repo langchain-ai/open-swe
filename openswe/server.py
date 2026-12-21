@@ -164,7 +164,11 @@ from openswe.search_policy import SHELL_SEARCH_EXCLUDED_TOOLS
 from openswe.slack.client import get_slack_user_timezone, remember_slack_user_timezone
 from openswe.slack.dm import is_concierge_thread, is_dm_channel
 from openswe.slack.staged_files import slack_files_pending, upload_files
-from openswe.tasks.schemas import ThreadMetadata
+from openswe.tasks.schemas import (
+    WORKER_AUTO_OVERRIDDEN_KEY,
+    WORKER_INHERITS_AUTO_KEY,
+    ThreadMetadata,
+)
 from openswe.tasks.store import Task
 from openswe.thread_title import (
     ANTHROPIC_TITLE_GENERATION_MAX_TOKENS,
@@ -2335,6 +2339,15 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
     indexed_settings = (
         indexed_metadata.get(THREAD_SETTINGS_KEY) if indexed_metadata is not None else None
     )
+    inherited_auto = (
+        task_coordination.is_worker
+        and indexed_metadata is not None
+        and indexed_metadata.get(WORKER_INHERITS_AUTO_KEY) is True
+        and indexed_metadata.get(WORKER_AUTO_OVERRIDDEN_KEY) is not True
+    )
+    if inherited_auto and (cfg.model_selection_changed or thread_settings.get("requested_model")):
+        await THREADS.update(thread_id, {WORKER_AUTO_OVERRIDDEN_KEY: True})
+        inherited_auto = False
     model_defaults = settings.default_model_pair("agent")
     routing_defaults = dict(settings.agent_routing_models)
     active_routes = thread_settings.get("routing_models", {})
@@ -2821,6 +2834,7 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
             route_efforts={route: effort for route, (_, effort) in routing_defaults.items()},
         ),
         model_experiment=model_experiment,
+        inherited_auto=inherited_auto,
         reply=ReplyRules(
             tool=reply_tool,
             no_reply_tool=no_reply_tool,

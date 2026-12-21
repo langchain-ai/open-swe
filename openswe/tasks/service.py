@@ -30,6 +30,7 @@ from openswe.tasks.messages import TaskMessage
 from openswe.tasks.presentation import TaskEventMetadata
 from openswe.tasks.schemas import (
     USER_REQUESTED_WORKER_KEY,
+    WORKER_INHERITS_AUTO_KEY,
     LaunchedThread,
     Run,
     Thread,
@@ -450,6 +451,7 @@ async def index_worker(
     metadata: ThreadMetadata,
     extra: Mapping[str, JsonValue] | None = None,
     *,
+    inherits_auto: bool = False,
     tenant: str | None = None,
 ) -> None:
     """Make the reserved worker an indexed thread with its coordinator's owner and sandbox,
@@ -461,6 +463,8 @@ async def index_worker(
     if metadata.owner_type == "user" and metadata.owner_user_id is None:
         metadata.owner_user_id = (await metadata.owner()).id
     worker_metadata = {**_worker_metadata(task, delegation, metadata), **(extra or {})}
+    if inherits_auto:
+        worker_metadata[WORKER_INHERITS_AUTO_KEY] = True
     client = langgraph_client()
     await create_thread(
         client,
@@ -485,6 +489,10 @@ async def index_worker(
         or any(persisted.json_metadata().get(key) != value for key, value in (extra or {}).items())
     ):
         raise PermissionError("The worker identity conflicts with its persisted delegation")
+    if inherits_auto and WORKER_INHERITS_AUTO_KEY not in persisted.json_metadata():
+        await client.threads.update(
+            delegation.worker_thread_id, metadata={WORKER_INHERITS_AUTO_KEY: True}
+        )
 
 
 def worker_reply(task: store.Task, delegation: store.TaskDelegation) -> dict[str, object]:
@@ -586,6 +594,7 @@ async def register_async_worker(
     model: str | None = None,
     effort: str | None = None,
     user_requested: bool = False,
+    inherits_auto: bool = False,
 ) -> dict[str, object]:
     """Make the async subagent a coordinator's tool call launched a task worker.
 
@@ -627,6 +636,7 @@ async def register_async_worker(
             MDA_GRAPH_METADATA_KEY: MDA_WORKER_GRAPH_ID,
             **({USER_REQUESTED_WORKER_KEY: True} if user_requested else {}),
         },
+        inherits_auto=inherits_auto,
         tenant=MdaRuntime.scoped_tenant(child),
     )
     # MDA started its run, not the thread router, which marks the threads it runs busy.

@@ -18,6 +18,8 @@ logger = logging.getLogger(__name__)
 
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
 USER_REQUESTED_WORKER_KEY = "user_requested_worker"
+WORKER_INHERITS_AUTO_KEY = "worker_inherits_auto"
+WORKER_AUTO_OVERRIDDEN_KEY = "worker_auto_overridden"
 
 
 async def user_for_login(login: str) -> User | None:

@@ -186,10 +186,19 @@ def model_requested(state: object) -> bool | None:
     return isinstance(requested, str) and bool(requested)
 
 
-def _requested(request: ModelRequest, run: Run) -> bool | None:
-    """Whether the person named a model, or None if the choice is unknown."""
-    found = model_requested(request.state)
-    return run.requested if found is None else found
+def model_route(state: object, run: Run) -> GatewayModelRoute:
+    """Attribute unpinned calls to Auto, including workers pinned to its choice."""
+    loop = run.catalog.loop
+    routing = loop.routing
+    requested = model_requested(state)
+    if requested is None:
+        requested = run.requested
+    auto = (
+        loop.inherited_auto
+        or loop.model_experiment in ("balanced", "performance")
+        or (routing is not None and routing.mode in ("auto", "fast"))
+    )
+    return "auto" if auto and requested is False else "default"
 
 
 class RunGateway:
@@ -214,15 +223,7 @@ class RunGateway:
         Every model a routed run calls is Robin's choice, tier fallbacks and retries on
         another provider included, unless the person asked for one by name.
         """
-        routing = run.catalog.loop.routing
-        route: GatewayModelRoute = (
-            "auto"
-            if routing is not None
-            and routing.mode in ("auto", "fast")
-            and _requested(request, run) is False
-            else "default"
-        )
-        token = self._route.set(route)
+        token = self._route.set(model_route(request.state, run))
         try:
             return await handler(request)
         finally:

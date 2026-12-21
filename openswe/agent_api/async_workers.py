@@ -114,12 +114,14 @@ async def launch(run: RemoteRun, body: Launch) -> LaunchReply:
         model_id=authorized.model,
         effort=authorized.effort,
         user_requested=body.user_requested,
+        inherits_auto=body.inherits_auto and body.model_id is None,
     )
     return LaunchReply(
         grant=sign_worker_grant(grant),
         assignment=_assignment(run.thread_id, body.instructions.strip()),
         model_id=authorized.model,
         effort=authorized.effort,
+        inherits_auto=grant.inherits_auto,
     )
 
 
@@ -135,6 +137,7 @@ async def launched(run: RemoteRun, body: Launched) -> Worker:
             model=body.model_id,
             effort=body.effort,
             user_requested=body.user_requested,
+            inherits_auto=body.inherits_auto,
         )
     except store.WorkerAlreadyLaunchedError as replay:
         # A replayed launch started this thread too: the coordinator keeps the first worker.
@@ -179,6 +182,7 @@ async def adopt(grant: WorkerGrant, body: Adopt) -> Adopted:
         model=grant.model_id,
         effort=grant.effort,
         user_requested=grant.user_requested,
+        inherits_auto=grant.inherits_auto,
     )
     invocation_id = (
         body.invocation_id.strip()

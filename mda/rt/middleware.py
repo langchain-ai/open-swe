@@ -124,7 +124,7 @@ from rt.backend import (
 )
 from rt.context_window import RoutedContextOverflowError, routing_from
 from rt.first_output import FirstOutput
-from rt.gateway import RUN_GATEWAY
+from rt.gateway import RUN_GATEWAY, model_route
 from rt.git_evidence import turn_git
 from rt.input_messages import dynamic_context_hash, dynamic_context_hashes_from_messages
 from rt.loop import RunLoop, visible_messages
@@ -1619,6 +1619,8 @@ class AsyncWorkerLaunchMiddleware(AgentMiddleware):
             model_id=model_id,
             effort=effort,
             user_requested=args.get("user_requested") is True,
+            inherits_auto=model_id is None
+            and model_route(request.state, self._backend.run) == "auto",
         )
         request = request.override(
             tool_call={
@@ -1675,7 +1677,11 @@ class AsyncWorkerLaunchMiddleware(AgentMiddleware):
             if (launched := _launched_task(result)) is not None:
                 # Registered on the model the backend resolved, as the worker's grant is.
                 resolved = launch.model_copy(
-                    update={"model_id": reply.model_id, "effort": reply.effort}
+                    update={
+                        "model_id": reply.model_id,
+                        "effort": reply.effort,
+                        "inherits_auto": reply.inherits_auto,
+                    }
                 )
                 return await self._register(resolved, launched, tool_call_id)
             if any(map(_transient, errors)) and (wait := next(waits, None)) is not None:

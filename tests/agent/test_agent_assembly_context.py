@@ -277,6 +277,45 @@ def _main_model(agent: dict[str, object]) -> ModelChoice:
     return _models(agent).main
 
 
+async def test_auto_worker_keeps_its_model_until_a_person_picks_one() -> None:
+    await index.create("thread-ctx", runtime="mda", metadata={"worker_inherits_auto": True})
+    config = _base_config()
+    config["configurable"].update(
+        source="dashboard",
+        model_selection="explicit",
+        agent_model_id=TestModels.PERFORMANCE,
+        agent_effort=TestModels.PERFORMANCE_EFFORT,
+    )
+    with (
+        patch("openswe.server.TaskCoordinationMiddleware.is_worker", new=True),
+        patch("openswe.server.TaskCoordinationMiddleware.coordinator_thread_id", new="parent"),
+    ):
+        worker = await _agent_catalog(config)
+        assert _main_model(worker).model_id == TestModels.PERFORMANCE
+        loop = cast(ToolSurface, worker["surface"]).loop
+        assert loop.inherited_auto
+        assert loop.routing is not None and loop.routing.mode is None
+
+        initial = await index.get("thread-ctx")
+        assert initial and isinstance(stale := initial.metadata["agent_settings"], dict)
+        config["configurable"].update(
+            model_selection_changed=True,
+            agent_model_id=TestModels.DEFAULT,
+            agent_effort=TestModels.DEFAULT_EFFORT,
+        )
+        picked = await _agent_catalog(config)
+        assert _main_model(picked).model_id == TestModels.DEFAULT
+        assert not cast(ToolSurface, picked["surface"]).loop.inherited_auto
+
+        thread = await index.get("thread-ctx")
+        assert thread and thread.metadata["worker_auto_overridden"] is True
+        config["configurable"].pop("model_selection_changed")
+        followup = await _agent_catalog(config, thread_settings=stale)
+        assert not cast(ToolSurface, followup["surface"]).loop.inherited_auto
+        updated = await index.get("thread-ctx")
+        assert updated and updated.metadata["worker_auto_overridden"] is True
+
+
 @pytest.mark.asyncio
 async def test_followup_keeps_disabled_thread_choice() -> None:
     saved = {"model_id": "google_genai:gemini-4-carbon", "effort": "high"}

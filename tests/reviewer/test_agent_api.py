@@ -2235,8 +2235,10 @@ async def test_only_a_body_unlike_its_request_is_refused_and_a_failure_inside_is
     assert "Agent API call failed" in caplog.text
 
 
+@pytest.mark.parametrize("model_id", [None, "openai:gpt-6.2-sol"])
 async def test_a_launch_grants_the_worker_the_model_its_coordinator_picked(
     monkeypatch: pytest.MonkeyPatch,
+    model_id: str | None,
 ) -> None:
     from unittest.mock import AsyncMock, MagicMock
 
@@ -2257,20 +2259,20 @@ async def test_a_launch_grants_the_worker_the_model_its_coordinator_picked(
         Launch(
             tool_call_id="call-1",
             instructions="Review",
-            model_id="openai:gpt-6.2-sol",
+            model_id=model_id,
             user_requested=True,
+            inherits_auto=model_id is None,
         ),
     )
 
-    authorize.assert_awaited_once_with(
-        "actor", "call-1", "Review", model="openai:gpt-6.2-sol", effort=None
-    )
+    authorize.assert_awaited_once_with("actor", "call-1", "Review", model=model_id, effort=None)
     # The model as resolved, effort included, in the reply and the signed grant alike.
     assert (reply.model_id, reply.effort) == ("openai:gpt-6.2-sol", "high")
     assert reply.grant is not None
     grant = verify_worker_grant(reply.grant)
     assert (grant.model_id, grant.effort) == ("openai:gpt-6.2-sol", "high")
     assert grant.user_requested is True
+    assert grant.inherits_auto is (model_id is None)
 
 
 async def test_an_adopted_worker_acts_as_its_own_thread_never_its_coordinator(
@@ -2297,6 +2299,7 @@ async def test_an_adopted_worker_acts_as_its_own_thread_never_its_coordinator(
         model_id="google_genai:gemini-4-carbon",
         effort="high",
         user_requested=True,
+        inherits_auto=True,
     )
     register = AsyncMock(return_value={"success": True})
     monkeypatch.setattr(async_workers.service, "register_async_worker", register)
@@ -2338,6 +2341,7 @@ async def test_an_adopted_worker_acts_as_its_own_thread_never_its_coordinator(
         model="google_genai:gemini-4-carbon",
         effort="high",
         user_requested=True,
+        inherits_auto=True,
     )
 
     # Re-adopting after a drain preserves invocation_id and allows empty instructions.

@@ -284,6 +284,7 @@ class WorkerGrant(BaseModel):
     model_id: str | None = None
     effort: str | None = None
     user_requested: bool = False
+    inherits_auto: bool = False
 
 
 def sign_worker_grant(grant: WorkerGrant, *, now: int | None = None) -> str:
@@ -294,6 +295,8 @@ def sign_worker_grant(grant: WorkerGrant, *, now: int | None = None) -> str:
         claims["eff"] = grant.effort
     if grant.user_requested:
         claims["ur"] = True
+    if grant.inherits_auto:
+        claims["ia"] = True
     return _sign(_GRANT_AUDIENCE, grant.coordinator, claims, now)
 
 
@@ -306,6 +309,7 @@ def verify_worker_grant(token: str) -> WorkerGrant:
             model_id=_optional_text.validate_python(claims.get("mid")),
             effort=_optional_text.validate_python(claims.get("eff")),
             user_requested=claims.get("ur") is True,
+            inherits_auto=claims.get("ia") is True,
         )
     except ValidationError as exc:
         raise RuntimeTokenError("malformed claims") from exc

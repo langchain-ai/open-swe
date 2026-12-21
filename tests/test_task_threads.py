@@ -1147,9 +1147,10 @@ async def test_async_subagent_becomes_one_ordinary_worker_of_its_coordinators_ta
     first = await service.register_async_worker(
         actor, "launch", worker, "Implement login fix", user_requested=True
     )
+    assert "worker_inherits_auto" not in client.metadata[worker]
     # The coordinator's registration and the worker's own adoption race; both land once.
     again = await service.register_async_worker(
-        actor, "launch", worker, "Implement login fix", user_requested=True
+        actor, "launch", worker, "Implement login fix", user_requested=True, inherits_auto=True
     )
     assert again == first
     # A replayed launch reuses its worker instead of launching another.
@@ -1171,6 +1172,7 @@ async def test_async_subagent_becomes_one_ordinary_worker_of_its_coordinators_ta
     assert metadata["owner_login"] == OWNER
     assert metadata[MDA_GRAPH_METADATA_KEY] == MDA_WORKER_GRAPH_ID
     assert metadata["user_requested_worker"] is True
+    assert metadata["worker_inherits_auto"] is True
     # Written in the tenant MDA launched the thread in, which may not be Robin's default.
     assert metadata[MDA_TENANT_KEY] == "ws-robin"
     # MDA started the assignment; Open SWE queued nothing to start it again.

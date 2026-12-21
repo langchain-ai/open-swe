@@ -3580,7 +3580,11 @@ async def _launch_worker(
                 "assignment": "Your assignment: Fix login",
             }
             if resolves_models:
-                reply.update(model_id=body["model_id"] or resolves_to, effort="high")
+                reply.update(
+                    model_id=body["model_id"] or resolves_to,
+                    effort="high",
+                    inherits_auto=body["inherits_auto"],
+                )
             return reply
         return {
             "worker": {"worker_thread_id": body["worker_thread_id"], "task_id": "task-1"},
@@ -3740,6 +3744,7 @@ async def test_a_launched_worker_carries_a_grant_never_its_coordinators_run_toke
                 "model_id": None,
                 "effort": None,
                 "user_requested": False,
+                "inherits_auto": False,
             },
         ),
         (
@@ -3752,6 +3757,7 @@ async def test_a_launched_worker_carries_a_grant_never_its_coordinators_run_toke
                 "worker_thread_id": "worker-thread",
                 "worker_run_id": "worker-run",
                 "user_requested": False,
+                "inherits_auto": False,
             },
         ),
     ]
@@ -3761,9 +3767,9 @@ async def test_a_launched_worker_carries_a_grant_never_its_coordinators_run_toke
     client.runs.create.assert_awaited_once()
 
 
-@pytest.mark.parametrize("picks", [True, False], ids=["picked", "inherited"])
+@pytest.mark.parametrize(("picks", "auto"), [(True, True), (False, True), (False, False)])
 async def test_a_workers_graph_runs_on_the_model_the_backend_resolved(
-    monkeypatch: pytest.MonkeyPatch, picks: bool
+    monkeypatch: pytest.MonkeyPatch, picks: bool, auto: bool
 ) -> None:
     from langchain_core.tools import BaseTool
     from runtime_api.models import DEFAULT_ROUTING_PERFORMANCE_MODEL, SUPPORTED_MODELS
@@ -3782,8 +3788,13 @@ async def test_a_workers_graph_runs_on_the_model_the_backend_resolved(
     )
     coordinator_model = ModelSpec(model_id=coordinator_model_id, kwargs={})
     catalog = COORDINATOR_CATALOG.model_copy(
-        update={"models": RunModels(model=coordinator_model, subagent_model=coordinator_model)}
+        update={
+            "models": RunModels(model=coordinator_model, subagent_model=coordinator_model),
+            "loop": LoopRules(model_experiment="performance" if auto else None),
+        }
     )
+    backend = _run_backend("coordinator-token", catalog=catalog)
+    backend.run.requested = False
 
     # Unpicked, the worker inherits the thread's model, which routing may have moved off
     # the one the coordinator's run started on.
@@ -3794,7 +3805,7 @@ async def test_a_workers_graph_runs_on_the_model_the_backend_resolved(
         if picks
         else {},
         offered=offered,
-        backend=_run_backend("coordinator-token", catalog=catalog),
+        backend=backend,
         resolves_to=worker_model_id,
     )
 
@@ -3810,6 +3821,7 @@ async def test_a_workers_graph_runs_on_the_model_the_backend_resolved(
     resolved = {"model_id": worker_model_id, "effort": "high", "user_requested": picks}
     asked = resolved if picks else {"model_id": None, "effort": None, "user_requested": False}
     assert [{k: body[k] for k in resolved} for _, body in calls] == [asked, resolved]
+    assert [body["inherits_auto"] for _, body in calls] == [auto and not picks] * 2
     # The worker's graph is built with its own model, which deepagents summarizes with.
     assert client.runs.create.await_args is not None
     catalog = client.runs.create.await_args.kwargs["context"]["__catalog"]
@@ -3914,6 +3926,7 @@ async def test_a_worker_launch_mda_failed_to_start_is_made_again_while_it_may_pa
             "model_id": None,
             "effort": None,
             "user_requested": False,
+            "inherits_auto": False,
         }
     ] * len(attempts)
     if launched:

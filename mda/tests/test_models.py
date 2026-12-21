@@ -173,6 +173,9 @@ def test_an_xai_model_uses_gateway_responses_and_catalog_window() -> None:
         (LoopRules(routing=RoutingRules(shadow=True)), "fast", "default"),
         # Auto falls back to the default model for a tier the catalog lacks.
         (LoopRules(routing=RoutingRules(mode="auto")), "performance", "auto"),
+        (LoopRules(model_experiment="balanced"), "default", "auto"),
+        (LoopRules(model_experiment="performance"), "default", "auto"),
+        (LoopRules(routing=RoutingRules(), inherited_auto=True), "default", "auto"),
         (LoopRules(), "fast", "default"),
     ],
 )
