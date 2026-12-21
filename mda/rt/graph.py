@@ -30,7 +30,7 @@ from rt.managed_sandbox import (
     declared_sandbox,
     opened_sandbox,
 )
-from rt.message_times import FoldedMessageTimesMiddleware
+from rt.message_times import MessageTimesMiddleware
 from rt.middleware import (
     AsyncWorkerLaunchMiddleware,
     BackendRunMiddleware,
@@ -168,7 +168,7 @@ def build_parts(
     )
     skills = RunSkillsMiddleware(skill_files, sources=sources)
     managed_sandbox = ManagedSandboxMiddleware(toolsets.named)
-    message_times = FoldedMessageTimesMiddleware()
+    message_times = MessageTimesMiddleware()
     # Every message carries when it was sent, and the backend's usage sees every reply
     # and every tool call.
     reports: list[AgentMiddleware] = [

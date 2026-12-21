@@ -2,11 +2,13 @@ from datetime import datetime
 
 import pytest
 from langchain.agents import create_agent
+from langchain.agents.middleware.types import AgentState
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.runtime import Runtime
 from rt.message_times import MessageTimesMiddleware
 
 
@@ -14,6 +16,14 @@ from rt.message_times import MessageTimesMiddleware
 def look() -> str:
     """Look around."""
     return "a room"
+
+
+class _StampsBeforeModel(MessageTimesMiddleware):
+    """Stamps from a node of its own; the runtime's graph stamps from one it already runs."""
+
+    async def abefore_model(self, state: AgentState, runtime: Runtime) -> dict[str, object] | None:
+        del runtime
+        return await self.stamp_before_model(state)
 
 
 def _times(messages: list[BaseMessage]) -> dict[str, object]:
@@ -39,7 +49,7 @@ async def test_every_message_carries_when_it_was_sent_and_keeps_it(
         )
     )
     agent = create_agent(
-        model, tools=[look], middleware=[MessageTimesMiddleware()], checkpointer=InMemorySaver()
+        model, tools=[look], middleware=[_StampsBeforeModel()], checkpointer=InMemorySaver()
     )
     config: RunnableConfig = {"configurable": {"thread_id": "t"}}
 
