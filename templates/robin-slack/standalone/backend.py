@@ -19,7 +19,14 @@ from managed_deepagents.runtime import DEFAULT_DELETE_AFTER_STOP_SECONDS
 from pydantic import JsonValue
 from rt.backend import BackendCallError, RunContext
 from rt.kinds import Graph
-from runtime_api.catalog import Catalog, ModelSpec, RunModels, SandboxCreate, SandboxSpec
+from runtime_api.catalog import (
+    Catalog,
+    MemoryScope,
+    ModelSpec,
+    RunModels,
+    SandboxCreate,
+    SandboxSpec,
+)
 from runtime_api.endpoint import API_PREFIX, Delivery, Handlers, UnknownEndpointError
 from runtime_api.loop import (
     GATEWAY_CREDENTIAL,
@@ -99,6 +106,8 @@ class StandaloneBackend:
         )
         self._contexts: OrderedDict[str, RunContext] = OrderedDict()
         self._contexts_lock = threading.Lock()
+        self._scopes: OrderedDict[str, MemoryScope] = OrderedDict()
+        self._scopes_lock = threading.Lock()
         self._handlers: Handlers[None] = Handlers()
         self._handlers.serve(PREPARE, self._prepare)
         self._handlers.serve(INBOX, self._inbox)
@@ -116,16 +125,36 @@ class StandaloneBackend:
     def catalog(self, graph: Graph) -> Catalog:
         if graph != "agent":
             raise BackendCallError(f"This deployment plays only Robin's agent, not {graph!r}")
-        return self._catalog
+        key = self._run_id()
+        with self._scopes_lock:
+            scope = self._scopes.get(key) if key else None
+        return self._catalog.model_copy(update={"memory": scope})
+
+    def set_memory_scope(self, scope: MemoryScope) -> None:
+        key = self._run_id()
+        if not key:
+            return
+        with self._scopes_lock:
+            self._scopes.pop(key, None)
+            self._scopes[key] = scope
+            while len(self._scopes) > _MAX_RUN_CONTEXTS:
+                self._scopes.popitem(last=False)
+
+    @staticmethod
+    def _run_id() -> str | None:
+        try:
+            config = get_config()
+        except RuntimeError:
+            return None
+        configurable = config.get("configurable") or {}
+        run_id = configurable.get("run_id") or config.get("metadata", {}).get("run_id")
+        return str(run_id) if run_id else None
 
     def run_context(self) -> RunContext:
         """The default run context of the run in progress, the same one for the whole run."""
-        config = get_config()
-        configurable = config.get("configurable") or {}
-        run_id = configurable.get("run_id") or config.get("metadata", {}).get("run_id")
-        if not run_id:
+        key = self._run_id()
+        if not key:
             raise BackendCallError("This run has no run_id to keep its run context under")
-        key = str(run_id)
         with self._contexts_lock:
             context = self._contexts.pop(key, None) or RunContext()
             self._contexts[key] = context

@@ -17,6 +17,8 @@ from managed_deepagents import (
     define_deep_agent,
     schedule_tools,
 )
+from memory import memory
+from pydantic import BaseModel
 from rt.backend import OpenSweBackend, RunContext
 from rt.graph import build_parts
 from rt.middleware import with_summary_failures
@@ -25,6 +27,7 @@ from rt.tracing import MIDDLEWARE_TRACE_POLICY, keep_span_bookkeeping_on_the_loo
 from runtime_api.catalog import RunModels
 from runtime_api.model_errors import set_model_failure_replies
 from standalone.backend import StandaloneBackend
+from standalone.memory_scope import MemoryScopeMiddleware, mounts_memory
 from standalone.model_failure_replies import MODEL_FAILURE_REPLIES
 
 configure_trace_policy(MIDDLEWARE_TRACE_POLICY)
@@ -40,17 +43,23 @@ _PARTS: Final = build_parts(
 )
 
 
-def _models(_runtime: ManagedServerRuntime) -> RunModels:
-    """Every run's models, the same for every run: one graph serves them all."""
-    return _BACKEND.models
+class AgentParams(BaseModel):
+    models: RunModels
+    # Without memory, none of it reaches the prompt where outsiders may read the reply.
+    memory: bool
+
+
+def _params(runtime: ManagedServerRuntime) -> AgentParams:
+    """Every run's models are the same; memory is mounted only where the company alone reads it."""
+    return AgentParams(models=_BACKEND.models, memory=mounts_memory(runtime.thread))
 
 
 # `mda build` reads the agent's name without running it, so its body stays
 # assignments and one `return define_deep_agent(...)`.
-@cached_agent(keyed_by=_models)
-def agent(models: RunModels) -> DeepAgentDefinition:
-    model = with_summary_failures(build_model(models.model))
-    subagent_model = with_summary_failures(build_model(models.subagent_model))
+@cached_agent(keyed_by=_params)
+def agent(params: AgentParams) -> DeepAgentDefinition:
+    model = with_summary_failures(build_model(params.models.model))
+    subagent_model = with_summary_failures(build_model(params.models.subagent_model))
     return define_deep_agent(
         name="robin-slack",
         model=model,
@@ -59,6 +68,7 @@ def agent(models: RunModels) -> DeepAgentDefinition:
         # The Slack thread's sandbox, which MDA creates and keeps for the thread.
         sandbox=_PARTS.sandbox,
         subagents=_PARTS.sync_subagents(subagent_model),
-        middleware=_PARTS.middleware,
+        middleware=[MemoryScopeMiddleware(_BACKEND), *_PARTS.middleware],
         tools=[*schedule_tools()],
+        memory=memory if params.memory else None,
     )

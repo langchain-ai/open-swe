@@ -4,12 +4,14 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import agent
+import memory
 import pytest
 from deepagents.backends import StateBackend
 from deepagents.backends.protocol import ExecuteResponse
 from langchain_core.messages import AIMessage, SystemMessage, ToolCall, ToolMessage
 from langgraph.store.memory import InMemoryStore
 from langgraph_sdk.runtime import _ExecutionRuntime
+from managed_deepagents import ManagedThread, ThreadOrigin, ThreadParticipant
 from managed_deepagents import _sandbox_proxy as mda_sandbox_proxy
 from managed_deepagents import runtime as mda_runtime
 from managed_deepagents.runtime import (
@@ -18,6 +20,8 @@ from managed_deepagents.runtime import (
     compile_managed_agent_async,
 )
 from rt.backend import BackendCallError, OpenSweBackend
+from rt.memory_policy import Refusal
+from runtime_api.catalog import MemoryScope
 from runtime_api.endpoint import API_PREFIX
 from runtime_api.loop import (
     RUN_ENDED,
@@ -28,7 +32,9 @@ from runtime_api.loop import (
     SandboxGone,
 )
 from runtime_api.reports import REPORTS, Reports, ReportsTaken, item
+from standalone import memory_scope as standalone_memory_scope
 from standalone.backend import StandaloneBackend
+from standalone.memory_scope import memory_scope, mounts_memory
 
 from tests.conftest import REPLIES, REQUESTS
 
@@ -146,6 +152,8 @@ async def _turn(
         config,
         context_root=str(context_root),
         has_skills=True,
+        # As the entry `mda build` generates passes the root memory.py.
+        memory=memory.memory,
         runtime=_ExecutionRuntime(
             access_context="threads.create_run", store=store, context=context or {}
         ),
@@ -253,3 +261,135 @@ def test_each_thread_gets_a_sandbox_that_expires_and_comes_back() -> None:
     assert spec.recreate_if_missing
     assert spec.create is not None
     assert 0 < spec.create.delete_after_stop_seconds <= DEFAULT_DELETE_AFTER_STOP_SECONDS
+
+
+def _thread(kind: dict[str, object] | None, sender: str | None = "person-1") -> ManagedThread:
+    participant = ThreadParticipant(id=sender, role="owner") if sender else None
+    origin = ThreadOrigin(
+        channel=MagicMock(),
+        sender=participant,
+        conversation_kind=kind,  # ty: ignore[invalid-argument-type]
+    )
+    return ManagedThread(id="thread-1", origin=origin)
+
+
+def _slack(kind: str, **sharing: bool) -> dict[str, object]:
+    return {"provider": "slack", "kind": kind, **sharing}
+
+
+@pytest.mark.parametrize(
+    ("thread", "want"),
+    [
+        pytest.param(_thread(_slack("public_channel", is_ext_shared=False)), "public", id="public"),
+        pytest.param(
+            _thread(_slack("private_channel", is_ext_shared=False)), "other", id="private"
+        ),
+        pytest.param(
+            _thread(_slack("group_direct_message", is_ext_shared=False)), "other", id="group_dm"
+        ),
+        pytest.param(_thread(_slack("direct_message", is_ext_shared=False)), "other", id="dm"),
+        pytest.param(
+            _thread(_slack("direct_message", is_ext_shared=False), sender="person-2"),
+            "external",
+            id="dm_with_someone_else",
+        ),
+        pytest.param(
+            _thread(_slack("direct_message", is_ext_shared=False), sender=None),
+            "external",
+            id="dm_without_sender",
+        ),
+        pytest.param(
+            _thread(_slack("public_channel", is_ext_shared=True)), "external", id="slack_connect"
+        ),
+        pytest.param(_thread(_slack("private_channel")), "external", id="sharing_unknown"),
+        pytest.param(_thread(_slack("direct_message")), "external", id="dm_sharing_unknown"),
+        pytest.param(_thread({"provider": "github", "kind": "private"}), "external", id="github"),
+        pytest.param(_thread(None), "external", id="no_kind"),
+        pytest.param(ManagedThread(id="thread-1", origin=None), "external", id="no_origin"),
+        pytest.param(None, "external", id="no_thread"),
+    ],
+)
+def test_memory_is_used_only_where_slack_confirmed_the_company_alone_reads_it(
+    thread: ManagedThread | None, want: str
+) -> None:
+    assert memory_scope(thread, "person-1").thread == want
+
+
+def test_a_dm_is_external_when_the_runs_person_is_unknown() -> None:
+    assert memory_scope(_thread(_slack("direct_message", is_ext_shared=False)), None).thread == (
+        "external"
+    )
+
+
+@pytest.mark.parametrize(
+    ("thread", "mounts"),
+    [
+        pytest.param(_thread(_slack("public_channel", is_ext_shared=False)), True, id="public"),
+        pytest.param(_thread(_slack("direct_message", is_ext_shared=False)), True, id="dm"),
+        pytest.param(
+            _thread(_slack("private_channel", is_ext_shared=True)), False, id="slack_connect"
+        ),
+        pytest.param(_thread(_slack("public_channel")), False, id="sharing_unknown"),
+        pytest.param(
+            _thread(_slack("direct_message", is_ext_shared=False), sender=None),
+            False,
+            id="dm_without_sender",
+        ),
+        pytest.param(None, False, id="graph_read"),
+    ],
+)
+def test_memory_is_mounted_only_where_the_company_alone_reads_the_conversation(
+    thread: ManagedThread | None, mounts: bool
+) -> None:
+    assert mounts_memory(thread) is mounts
+
+
+@pytest.mark.parametrize(
+    ("scope", "path", "refusal"),
+    [
+        pytest.param("other", "/memories/user/notes.md", None, id="other_user"),
+        pytest.param("other", "/memories/agent/notes.md", "public", id="other_agent"),
+        pytest.param("public", "/memories/agent/notes.md", None, id="public_agent"),
+        pytest.param("external", "/memories/user/notes.md", "outsiders", id="external_user"),
+    ],
+)
+async def test_a_runs_memory_scope_reaches_its_memory_policy(
+    sandbox: MagicMock,
+    context_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scope: str,
+    path: str,
+    refusal: str | None,
+) -> None:
+    monkeypatch.setattr(
+        standalone_memory_scope,
+        "memory_scope",
+        lambda thread, person: MemoryScope(thread=scope),  # ty: ignore[invalid-argument-type]
+    )
+    REPLIES.extend(
+        [
+            AIMessage(
+                "",
+                tool_calls=[
+                    ToolCall(name="write_file", args={"file_path": path, "content": "x"}, id="c1")
+                ],
+            ),
+            AIMessage("Saved."),
+        ]
+    )
+    await _turn(InMemoryStore(), context_root, "Remember this", run_id=f"run-{scope}-{path}")
+    messages = REQUESTS[1][0]
+    answered = next(message for message in messages if isinstance(message, ToolMessage))
+    mounted = any("<memory_mounts>" in message.text for message in messages)
+    assert mounted is (scope != "external")
+    refusals = {kind: Refusal(kind, path).message for kind in ("outsiders", "public")}
+    if refusal is None:
+        assert all(message not in answered.text for message in refusals.values())
+    else:
+        assert refusals[refusal] in answered.text
+
+
+def test_a_run_whose_scope_was_never_set_uses_no_memory() -> None:
+    backend = OpenSweBackend.in_process()
+    assert isinstance(backend, StandaloneBackend)
+    assert backend.catalog("agent").memory is None
