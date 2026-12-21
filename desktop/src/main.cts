@@ -1126,24 +1126,21 @@ function environmentMenuItem() {
 class DesktopIcon {
   static readonly holidayExpiresAt = Date.parse("2027-01-01T00:00:00-05:00");
 
+  static resourcePath(name: string, source = `../resources/${name}`) {
+    return app.isPackaged
+      ? path.join(process.resourcesPath, name)
+      : path.resolve(__dirname, source);
+  }
+
   static path(holiday = Date.now() < DesktopIcon.holidayExpiresAt) {
-    if (app.isPackaged) {
-      return path.join(
-        process.resourcesPath,
-        holiday ? "holiday-icon.png" : "icon.png",
-      );
-    }
-    return path.resolve(
-      __dirname,
-      holiday
-        ? "../resources/holiday-icon.png"
-        : "../../ui/public/logo-mark.png",
-    );
+    return holiday
+      ? DesktopIcon.resourcePath("holiday-icon.png")
+      : DesktopIcon.resourcePath("icon.png", "../../ui/public/logo-mark.png");
   }
 
   static applyHolidayIcon() {
     if (Date.now() >= DesktopIcon.holidayExpiresAt) return;
-    app.dock?.setIcon(DesktopIcon.path(true));
+    app.dock?.setIcon(DesktopIcon.resourcePath("holiday-dock-icon.png"));
 
     let timer: ReturnType<typeof setTimeout>;
     const refresh = () => {

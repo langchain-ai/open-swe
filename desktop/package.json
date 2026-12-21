@@ -62,6 +62,12 @@
     ],
     "mac": {
       "icon": "../mobile/assets/icon.icon",
+      "extraResources": [
+        {
+          "from": "resources/holiday-dock-icon.png",
+          "to": "holiday-dock-icon.png"
+        }
+      ],
       "category": "public.app-category.developer-tools",
       "artifactName": "Robin-${version}-${arch}-mac.${ext}",
       "hardenedRuntime": true,
