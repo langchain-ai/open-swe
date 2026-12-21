@@ -136,7 +136,6 @@ _CUSTOM_TOOL_OUTPUT_TYPE: Final = "custom_tool_call_output"
 PROMPT_CACHE_TTL: Final = "1h"
 # Bindings nest a few deep at most; the bound stops a self-referencing chain.
 _MAX_BINDINGS: Final = 10
-_SUBAGENT_TIMED_OUT: Final = "This subagent could not finish: its model call timed out."
 _SUBAGENT_CUT_OFF: Final = (
     "This subagent's reply was cut off at the model's output limit ({stop_reason})"
 )
@@ -1013,28 +1012,6 @@ class ModelCallTimeoutMiddleware(_ModelCallGuard):
             ) from exc
 
 
-class SubagentTimeoutReplyMiddleware(_ModelCallGuard):
-    """Answer with a subagent's timed-out model call instead of raising it.
-
-    A subagent has no fallback model, and its ``task`` call does not catch what it
-    raises, so a stall would end the run that delegated to it. As its answer, the
-    timeout goes back to that agent, which can try again or carry on.
-    """
-
-    async def awrap_model_call(
-        self,
-        request: ModelRequest,
-        handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
-    ) -> ModelResponse:
-        try:
-            return await handler(request)
-        except TimeoutError as exc:
-            logger.warning("A subagent's model call timed out", exc_info=True)
-            return ModelResponse(
-                result=[AIMessage(content=f"{_SUBAGENT_TIMED_OUT} ({type(exc).__name__}: {exc})")]
-            )
-
-
 class OutputLimitMiddleware(_ModelCallGuard):
     """Say when the provider cut a reply off at its output limit, and continue cut-off runs.
 
@@ -1536,12 +1513,12 @@ def model_call_guards(
     They see the model the call really goes to, the fallback included. Middleware
     owns retries for providers whose SDK retries are disabled. An agent's call that
     still fails raises, so ``call_with_fallback`` tries again and the run-complete
-    webhook sees why; a subagent's timeout becomes its answer, as does a reply cut off
-    at the output limit. The prompt cache replaces deepagents' own 5m one by name, in
-    place.
+    webhook sees why. A subagent's call that still fails raises too, and its ``task``
+    call hands the failure back to the agent that delegated it (``rt.task_errors``); a
+    subagent's reply cut off at the output limit becomes its answer. The prompt cache
+    replaces deepagents' own 5m one by name, in place.
     """
     return [
-        *([SubagentTimeoutReplyMiddleware()] if subagent else []),
         OutputLimitMiddleware(subagent=subagent),
         ReplayableHistoryMiddleware(),
         # Only the agent itself has code mode: a subagent is never offered ``eval``.

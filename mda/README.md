@@ -119,7 +119,7 @@ Every call is authenticated with the run token.
   An agent's call that still fails transiently (a timeout, a dropped connection, 429, 5xx, an overload) goes again, alternating between its model and the fallback model with waits of 0, 5, 15, 30 and 45 seconds, all within 45 minutes; once every attempt failed, the run ends with a message saying so.
   Each retry or failover marks the failed attempt's streamed message ids superseded, so the dashboard discards its partial text and unexecuted tool calls; failed attempts never enter graph history, and completed tools are never replayed.
   An error another attempt would repeat ends the run at once, after telling the backend why (`model_failed`), so the failure reply names it; a model the deployment may not use answers with that instead.
-  A subagent has no fallback: its timed-out call becomes its answer, which its `task` call hands back to the agent that delegated it.
+  A subagent has no fallback: its call that still fails raises, and its `task` call hands the failure back to the agent that delegated it as a tool error.
   A call to a model that reads no images (`reads_images` in the catalog's `RunModels`) goes to the catalog's vision model once the conversation holds an image.
 
 - **One graph per graph and models:** `agent` is a `shared_factory`.

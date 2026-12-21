@@ -96,6 +96,7 @@ from rt.middleware import (
     with_summary_failures,
 )
 from rt.model_calls import MODEL_OUTAGE_MESSAGE, model_call_guards
+from rt.model_retries import ModelCallTimeoutError
 from rt.routing import Route, RouteClassifier
 from rt.run_prompt import RunPromptMiddleware, ThreadPromptMiddleware
 from rt.sandbox_script import SandboxScript
@@ -1820,19 +1821,15 @@ async def test_a_code_mode_call_paused_for_the_person_is_not_counted(
     assert started.call_count == finished.call_count == 1
 
 
-async def test_a_stalled_subagent_call_answers_with_the_timeout() -> None:
-    # Its `task` call hands this answer back; a raise would end the delegating run.
+async def test_a_stalled_subagent_call_raises_the_timeout() -> None:
+    # Its `task` call hands the failure back to the agent that delegated it (`rt.task_errors`).
     subagent = create_agent(
         model=_StalledAnthropic(model_name="claude-opus-5-5", api_key="test-key"),
         middleware=model_call_guards(timeout_seconds=0.05, subagent=True),
     )
 
-    result = await subagent.ainvoke({"messages": [HumanMessage("look into it")]})
-
-    answer = result["messages"][-1]
-    assert isinstance(answer, AIMessage)
-    assert "timed out" in answer.text
-    assert "ModelCallTimeoutError" in answer.text
+    with pytest.raises(ModelCallTimeoutError):
+        await subagent.ainvoke({"messages": [HumanMessage("look into it")]})
 
 
 async def test_a_failing_backend_hook_fails_the_run_with_what_it_raised(
