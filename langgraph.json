@@ -47,11 +47,6 @@
     "COPY ../sdks/managed-deepagents/packages/pypi /opt/managed-deepagents",
     "RUN echo 'managed-deepagents @ file:///opt/managed-deepagents' > /opt/managed-deepagents-override.txt",
     "ENV UV_OVERRIDE=/opt/managed-deepagents-override.txt",
-    "# The generated install below ignores uv.lock and takes the newest release of each library. Pin the libraries it adds or upgrades to their uv.lock versions, so prod runs what tests ran (scripts/pin_from_lock.py).",
-    "COPY pyproject.toml uv.lock /tmp/robin-lock/",
-    "COPY packages/runtime-api /tmp/robin-lock/packages/runtime-api",
-    "COPY scripts/pin_from_lock.py /tmp/pin_from_lock.py",
-    "RUN UV_SYSTEM_PYTHON=1 python3 /tmp/pin_from_lock.py /tmp/robin-lock /api/constraints.txt && rm -rf /tmp/robin-lock /tmp/pin_from_lock.py",
     "COPY openswe /deps/open-swe/openswe",
     "RUN python3 -m compileall -q -j 0 --invalidation-mode checked-hash /deps/open-swe/openswe",
     "ENV UV_COMPILE_BYTECODE=1"
