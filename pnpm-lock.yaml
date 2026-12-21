@@ -40,10 +40,15 @@ overrides:
   tar@<8.0.2: 8.1.9
   eas-cli>tar: 8.1.9
   eas-cli>ws: 8.23.0
+  eas-cli>ts-deepmerge: 8.0.0
+  '@expo/bunyan>uuid': 11.1.1
+  '@expo/rudder-sdk-node>uuid': 11.1.1
+  xcode>uuid: 11.1.1
 
 patchedDependencies:
   '@electron/osx-sign@1.3.3': 086e476aefd85ed72d3d2b9b8580fbf7724951c4c36914c4f662e9182da7e9e2
   '@pierre/diffs@1.3.6': 1953c2070dccd826cd695b62f1b3893ff7aa8e738ee882efdf3b4c09985887f7
+  eas-cli@28.4.1: c3f24e15c4ec8b5842f449f37fbd99380ea17cbe2209fa0923b9d8f97614831c
   read-excel-file@9.3.14: c7a85c00c83969bad44c4082e4623f16d0c6bb7addc8de6366255b3e2bd4c5ca
 
 importers:
@@ -229,7 +234,7 @@ importers:
         version: 19.2.18
       eas-cli:
         specifier: 28.4.1
-        version: 28.4.1(@types/node@26.6.3)(supports-color@8.1.1)(typescript@6.0.3)
+        version: 28.4.1(patch_hash=c3f24e15c4ec8b5842f449f37fbd99380ea17cbe2209fa0923b9d8f97614831c)(@types/node@26.6.3)(supports-color@8.1.1)(typescript@6.0.3)
       typescript:
         specifier: ~6.0.3
         version: 6.0.3
@@ -9582,8 +9587,8 @@ packages:
     resolution: {integrity: sha512-JfJeIHke7y2egdGGgRAvpCwYFUsHlM2gPcrVOxFkznt/4uzQ7HFmvE63iFHVLBJNDuyDOQgijDK/tXH/f6Msjg==}
     engines: {node: '>=6.10'}
 
-  ts-deepmerge@6.2.0:
-    resolution: {integrity: sha512-2qxI/FZVDPbzh63GwWIZYE7daWKtwXZYuyc8YNq0iTmMUwn4mL0jRLsp6hfFlgbdRSR4x2ppe+E86FnvEpN7Nw==}
+  ts-deepmerge@8.0.0:
+    resolution: {integrity: sha512-133O+10nJmVI8w5xeVZPEv5PIrv7iaUae07wv1aH8XJH95Ur6YIhWAPhPyP1YPlbPS9fCVcNIZTu7m8urRVF0A==}
     engines: {node: '>=14.13.1'}
 
   ts-interface-checker@0.1.13:
@@ -9842,16 +9847,6 @@ packages:
 
   uuid@14.0.2:
     resolution: {integrity: sha512-xZe/16rV4aa+HGSOCiY2YeLT1OybRLrrkL/Rqaq7p7GMVXjFh+6wN4oMYgjFmnSnhY8t6Xpdl2l9qmnHYuMHwQ==}
-    hasBin: true
-
-  uuid@7.0.3:
-    resolution: {integrity: sha512-DPSke0pXhTZgoF/d+WSt2QaKMCFSfx7QegxEWT+JOuHF5aWrKEn0G+ztjuJg/gG8/ItK+rbPCD/yNv8yyih6Cg==}
-    deprecated: uuid@10 and below is no longer supported.  For ESM codebases, update to uuid@latest.  For CommonJS codebases, use uuid@11 (but be aware this version will likely be deprecated in 2028).
-    hasBin: true
-
-  uuid@8.3.2:
-    resolution: {integrity: sha512-+NYs2QeMWy+GWFOEm9xnn6HCDp0l7QBD7ml8zLUmJ+93Q5NF0NocErnwkTkXVFNiX3/fpC6afS8Dhb/gz7R7eg==}
-    deprecated: uuid@10 and below is no longer supported.  For ESM codebases, update to uuid@latest.  For CommonJS codebases, use uuid@11 (but be aware this version will likely be deprecated in 2028).
     hasBin: true
 
   v8-compile-cache-lib@3.0.1:
@@ -11231,7 +11226,7 @@ snapshots:
 
   '@expo/bunyan@4.0.1':
     dependencies:
-      uuid: 8.3.2
+      uuid: 11.1.1
 
   '@expo/cli@58.1.25(@expo/dom-webview@58.0.2)(@expo/metro-runtime@58.0.19)(expo-constants@58.0.16)(expo-font@58.0.12)(expo-router@58.1.0)(expo@58.1.3)(react-dom@19.2.8(react@19.3.0))(react-native@0.88.2(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.2(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.2.18)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3)':
     dependencies:
@@ -11844,7 +11839,7 @@ snapshots:
       md5: 2.3.0
       node-fetch: 2.7.0
       remove-trailing-slash: 0.1.1
-      uuid: 8.3.2
+      uuid: 11.1.1
     transitivePeerDependencies:
       - encoding
 
@@ -16756,7 +16751,7 @@ snapshots:
     dependencies:
       readable-stream: 2.3.8
 
-  eas-cli@28.4.1(@types/node@26.6.3)(supports-color@8.1.1)(typescript@6.0.3):
+  eas-cli@28.4.1(patch_hash=c3f24e15c4ec8b5842f449f37fbd99380ea17cbe2209fa0923b9d8f97614831c)(@types/node@26.6.3)(supports-color@8.1.1)(typescript@6.0.3):
     dependencies:
       '@expo/apple-utils': 2.4.0
       '@expo/code-signing-certificates': 0.0.5
@@ -16843,7 +16838,7 @@ snapshots:
       tar: 8.1.9
       tar-stream: 3.1.7
       terminal-link: 2.1.1
-      ts-deepmerge: 6.2.0
+      ts-deepmerge: 8.0.0
       tslib: 2.6.2
       turndown: 7.1.2
       untildify: 4.0.0
@@ -20880,7 +20875,7 @@ snapshots:
 
   ts-dedent@2.3.0: {}
 
-  ts-deepmerge@6.2.0: {}
+  ts-deepmerge@8.0.0: {}
 
   ts-interface-checker@0.1.13: {}
 
@@ -21127,10 +21122,6 @@ snapshots:
 
   uuid@14.0.2: {}
 
-  uuid@7.0.3: {}
-
-  uuid@8.3.2: {}
-
   v8-compile-cache-lib@3.0.1: {}
 
   validate-npm-package-name@5.0.1: {}
@@ -21356,7 +21347,7 @@ snapshots:
   xcode@3.0.1:
     dependencies:
       simple-plist: 1.3.1
-      uuid: 7.0.3
+      uuid: 11.1.1
 
   xcode@4.0.0:
     dependencies:
