@@ -63,6 +63,7 @@ class ModelSwitch(TypedDict):
 # dashboard send by them.
 FIRST_OUTPUT_AT_KEY: Final = "open_swe_first_output_at_ms"
 FIRST_TEXT_AT_KEY: Final = "open_swe_first_text_at_ms"
+REPLY_MODEL_EFFORT_KEY: Final = "open_swe_reply_model_effort"
 REPLY_MODEL_ID_KEY: Final = "open_swe_reply_model_id"
 # Where an agent's reply says which route its run's model calls took, and whether the
 # thread keeps it: False when Jev was unsure, so the route holds for this run alone.

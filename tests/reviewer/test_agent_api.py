@@ -999,10 +999,10 @@ def test_every_model_a_run_starts_with_falls_back_to_its_providers_backup() -> N
 
     surface = ToolSurface(
         models=SurfaceModels(
-            main=ModelChoice(TestModels.ANTHROPIC, {}),
-            subagent=ModelChoice(TestModels.OPENAI, {}),
-            routes={"fast": ModelChoice(TestModels.FIREWORKS, {})},
-            vision=ModelChoice(TestModels.ANTHROPIC_ALT, {}),
+            main=ModelChoice.for_effort(TestModels.ANTHROPIC, "high"),
+            subagent=ModelChoice.for_effort(TestModels.OPENAI, None),
+            routes={"fast": ModelChoice.for_effort(TestModels.FIREWORKS, "low")},
+            vision=ModelChoice.for_effort(TestModels.ANTHROPIC_ALT, "medium"),
         )
     )
     chosen = {"anthropic": None, "fireworks": TestModels.OPENAI}
@@ -1022,6 +1022,13 @@ def test_every_model_a_run_starts_with_falls_back_to_its_providers_backup() -> N
         "fast": TestModels.OPENAI,
         "vision": None,
     }
+    assert models.vision is not None
+    assert (
+        models.model.reasoning_effort,
+        models.subagent_model.reasoning_effort,
+        models.routes["fast"].reasoning_effort,
+        models.vision.reasoning_effort,
+    ) == ("high", "medium", "low", "medium")
     # So a model the run picks later, such as one a person asks for, falls back alike.
     assert (models.fallback_models, models.fallback_model_id) == (chosen, None)
 

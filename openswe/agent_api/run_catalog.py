@@ -407,7 +407,12 @@ class RunCatalog:
         fallbacks = self.fallbacks if models.falls_back else FallbackModels.none()
 
         def spec(choice: ModelChoice) -> ModelSpec:
-            return model_spec(choice.model_id, choice.kwargs, fallbacks=fallbacks)
+            return model_spec(
+                choice.model_id,
+                choice.kwargs,
+                fallbacks=fallbacks,
+                reasoning_effort=choice.reasoning_effort,
+            )
 
         return RunModels(
             model=spec(models.main),

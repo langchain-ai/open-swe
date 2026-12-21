@@ -56,7 +56,7 @@ from langchain_quickjs._ptc import is_valid_ptc_tool_name, to_camel_case
 from langsmith.sandbox import SandboxRetryableConnectionError
 from pydantic import JsonValue, TypeAdapter
 from runtime_api.model_catalog import DISABLED_MODEL_IDS, INACTIVE_DEFAULT_MODEL_IDS, NEON_MODEL_ID
-from runtime_api.models import DEFAULT_LLM_MAX_TOKENS, make_model, provider_model_kwargs
+from runtime_api.models import make_model, provider_model_kwargs
 
 from openswe.agent_api.tokens import AGENT_TURN_KEY, AgentTurnSettings
 from openswe.analytics.usage import record_agent_invocation_usage
@@ -2612,16 +2612,7 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
         title_model_id, title_effort, fable_enabled=fable_enabled
     )
 
-    model_kwargs = provider_model_kwargs(
-        model_id,
-        profile_effort,
-        max_tokens=DEFAULT_LLM_MAX_TOKENS,
-    )
-    subagent_model_kwargs = provider_model_kwargs(
-        subagent_model_id,
-        subagent_effort,
-        max_tokens=DEFAULT_LLM_MAX_TOKENS,
-    )
+    main_model = ModelChoice.for_effort(model_id, profile_effort)
 
     source = cfg.source or "dashboard"
     configurable["source"] = source
@@ -2774,17 +2765,10 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
             )
         )
     ):
-        vision_model = ModelChoice(model_id, dict(model_kwargs))
+        vision_model = main_model
         if not model_supports_images(model_id):
             vision_model_id, vision_effort = default_vision_model_pair()
-            vision_model = ModelChoice(
-                vision_model_id,
-                dict(
-                    provider_model_kwargs(
-                        vision_model_id, vision_effort, max_tokens=DEFAULT_LLM_MAX_TOKENS
-                    )
-                ),
-            )
+            vision_model = ModelChoice.for_effort(vision_model_id, vision_effort)
 
     configurable["image_model_fallback_enabled"] = vision_model is not None
 
@@ -2882,20 +2866,12 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
     )
     surface.file_checks = ("image_reads", "agents_md")
     surface.models = SurfaceModels(
-        main=ModelChoice(model_id, dict(model_kwargs)),
-        subagent=ModelChoice(
-            subagent_model_id,
-            dict(model_kwargs if subagent_model_id == model_id else subagent_model_kwargs),
-        ),
+        main=main_model,
+        subagent=main_model
+        if subagent_model_id == model_id
+        else ModelChoice.for_effort(subagent_model_id, subagent_effort),
         routes={
-            route: ModelChoice(
-                routed_model_id,
-                dict(
-                    provider_model_kwargs(
-                        routed_model_id, effort, max_tokens=DEFAULT_LLM_MAX_TOKENS
-                    )
-                ),
-            )
+            route: ModelChoice.for_effort(routed_model_id, effort)
             for route, (routed_model_id, effort) in routing_defaults.items()
             if adaptive_model_routing
         },

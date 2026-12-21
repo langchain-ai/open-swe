@@ -19,7 +19,7 @@ from langchain_core.messages import HumanMessage
 from langchain_core.tools import BaseTool
 from langgraph.graph.state import RunnableConfig
 from langgraph.runtime import Runtime
-from runtime_api.models import DEFAULT_LLM_REASONING, provider_model_kwargs
+from runtime_api.models import DEFAULT_LLM_REASONING
 from runtime_api.provenance import Provenance
 
 from openswe.dashboard.options import gate_fable_model
@@ -39,7 +39,6 @@ from openswe.review.author_guidance import SteeringHistory
 from openswe.review_scout.launch import ReviewScoutTarget
 from openswe.run_config import RunConfig
 from openswe.runtime import (
-    DEFAULT_LLM_MAX_TOKENS,
     ensure_sandbox_for_thread,
     get_cached_sandbox_backend,
 )
@@ -314,16 +313,8 @@ async def scout_models(cfg: RunConfig) -> SurfaceModels:
     settings = await cached_settings()
     model_id, effort = settings.review_scout_model
     model_id, effort = gate_fable_model(model_id, effort, fable_enabled=settings.fable_enabled)
-    choice = ModelChoice(
-        model_id,
-        dict(
-            provider_model_kwargs(
-                model_id,
-                effort,
-                max_tokens=DEFAULT_LLM_MAX_TOKENS,
-                openai_reasoning_default=DEFAULT_LLM_REASONING,
-            )
-        ),
+    choice = ModelChoice.for_effort(
+        model_id, effort, openai_reasoning_default=DEFAULT_LLM_REASONING
     )
     return SurfaceModels(main=choice, subagent=choice)
 

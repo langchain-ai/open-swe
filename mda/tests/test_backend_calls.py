@@ -127,6 +127,7 @@ from runtime_api.loop import (
     MODEL_SELECTION_KEY,
     MODEL_SWITCH_KEY,
     PREPARE,
+    REPLY_MODEL_EFFORT_KEY,
     REPLY_MODEL_ID_KEY,
     RUN_ATTEMPT_KEY,
     RUN_STARTED_AT_KEY,
@@ -1543,12 +1544,13 @@ async def test_turn_model_tracks_the_selected_call_without_relabeling_llm_spans(
 ) -> None:
     monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
     monkeypatch.setattr("rt.middleware.run_id", lambda: "run-1")
-    vision = ModelSpec(model_id="anthropic:vision", kwargs={})
-    fallback = ModelSpec(model_id="anthropic:fallback", kwargs={})
+    vision = ModelSpec(model_id="anthropic:vision", kwargs={}, reasoning_effort="low")
+    fallback = ModelSpec(model_id="anthropic:fallback", kwargs={}, reasoning_effort="medium")
     primary = ModelSpec(model_id="anthropic:primary", kwargs={}, reads_images=selection != "vision")
     routed = ModelSpec(
         model_id="anthropic:routed",
         kwargs={},
+        reasoning_effort="high",
         fallback=fallback if selection == "fallback" else None,
     )
     built: dict[str, ChatAnthropic] = {
@@ -1614,6 +1616,11 @@ async def test_turn_model_tracks_the_selected_call_without_relabeling_llm_spans(
     assert root_metadata["model"] == expected[selection].model_id
     assert (
         result["messages"][-1].response_metadata[REPLY_MODEL_ID_KEY] == expected[selection].model_id
+    )
+    expected_effort = {"primary": None, "route": "high", "vision": "low", "fallback": "medium"}
+    assert (
+        result["messages"][-1].response_metadata.get(REPLY_MODEL_EFFORT_KEY)
+        == expected_effort[selection]
     )
     # Only a reply the fallback gave says so, on the reply and the turn's trace.
     reply_fallback = result["messages"][-1].response_metadata.get(MODEL_FALLBACK_KEY)

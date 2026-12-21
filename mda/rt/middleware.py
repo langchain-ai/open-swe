@@ -75,7 +75,14 @@ from langsmith import trace
 from managed_deepagents import ManagedRuntime
 from memory import INTERNAL_CHANNEL_PROVIDER
 from pydantic import BaseModel, JsonValue, TypeAdapter
-from runtime_api.catalog import JOINED_TASK_CONTEXT, ROUTES, Catalog, InboxSpec, kept_route
+from runtime_api.catalog import (
+    JOINED_TASK_CONTEXT,
+    ROUTES,
+    Catalog,
+    InboxSpec,
+    ModelSpec,
+    kept_route,
+)
 from runtime_api.endpoint import call
 from runtime_api.loop import (
     INBOX,
@@ -87,6 +94,7 @@ from runtime_api.loop import (
     MODEL_SELECTION_KEY,
     MODEL_SWITCH_KEY,
     PREPARE,
+    REPLY_MODEL_EFFORT_KEY,
     REPLY_MODEL_ID_KEY,
     RUN_ATTEMPT_KEY,
     RUN_STARTED,
@@ -375,7 +383,7 @@ _ANSWERED: Final = RunLocal(_Answered)
 # Set while the fallback model is attempting a planned call, so the inner reply report
 # can stamp the reply it answers with.
 _ON_FALLBACK: Final[ContextVar[ModelFallback | None]] = ContextVar("on_fallback", default=None)
-_REPLY_MODEL_ID: Final[ContextVar[str | None]] = ContextVar("reply_model_id", default=None)
+_REPLY_MODEL: Final[ContextVar[ModelSpec | None]] = ContextVar("reply_model", default=None)
 
 
 class _PreparedInbox:
@@ -1168,17 +1176,17 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
     ) -> ModelResponse:
         trace = self._backend.run.trace
         own = self._own_model()
-        own_model_id: str | None = None
+        own_spec: ModelSpec | None = None
         if own is not None:
             # The run's own model, unless the loop names another for this call.
             request = request.override(model=own)
             models = self._backend.run.catalog.models
             if models is not None:
-                own_model_id = models.model.model_id
-                trace.record_model(own_model_id)
+                own_spec = models.model
+                trace.record_model(own_spec.model_id)
         raw = request.state.get("open_swe_call")
         if not isinstance(raw, Mapping):
-            with _REPLY_MODEL_ID.set(own_model_id):
+            with _REPLY_MODEL.set(own_spec):
                 return await handler(request)
         planned = ModelCall.model_validate(raw)
         model = (
@@ -1189,7 +1197,8 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
             trace.record_model(model.model_id)
         fallback = planned.fallback
         trace.record_configured_fallback(fallback.model_id if fallback is not None else None)
-        planned_model_id = model.model_id if model is not None else own_model_id
+        planned_spec = model or own_spec
+        planned_model_id = planned_spec.model_id if planned_spec is not None else None
         fell_back: ModelFallback | None = (
             {"planned": planned_model_id, "answered": fallback.model_id}
             if fallback is not None and planned_model_id is not None
@@ -1206,8 +1215,8 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
 
         async def attempt(attempt_request: ModelRequest) -> ModelResponse:
             answering = fell_back if on_fallback_now else None
-            model_id = fallback.model_id if on_fallback_now and fallback else planned_model_id
-            with _ON_FALLBACK.set(answering), _REPLY_MODEL_ID.set(model_id):
+            spec = fallback if on_fallback_now else planned_spec
+            with _ON_FALLBACK.set(answering), _REPLY_MODEL.set(spec):
                 response = await handler(attempt_request)
             if answering is not None:
                 trace.record_fallback(answering["planned"], answering["answered"])
@@ -1333,7 +1342,9 @@ class ReportRepliesMiddleware(AgentMiddleware):
         invocation_id = self._backend.invocation_id
         fell_back = _ON_FALLBACK.get()
         inside = namespace()
-        model_id = _REPLY_MODEL_ID.get() if not inside else None
+        model = _REPLY_MODEL.get() if not inside else None
+        model_id = model.model_id if model is not None else None
+        effort = model.reasoning_effort if model is not None else None
         selection = held.get(MODEL_SELECTION_KEY) if not inside else None
         attempt = _run_attempt() if not inside else None
         switch = (
@@ -1348,6 +1359,7 @@ class ReportRepliesMiddleware(AgentMiddleware):
                     **({MODEL_FALLBACK_KEY: dict(fell_back)} if fell_back else {}),
                     **({MODEL_SWITCH_KEY: dict(switch)} if switch else {}),
                     **({REPLY_MODEL_ID_KEY: model_id} if model_id else {}),
+                    **({REPLY_MODEL_EFFORT_KEY: effort} if effort else {}),
                     **({MODEL_SELECTION_KEY: selection} if selection is not None else {}),
                     **({RUN_ATTEMPT_KEY: attempt} if attempt is not None else {}),
                     **({} if inside else {RUN_STARTED_AT_KEY: self._backend.run.started_at_ms}),

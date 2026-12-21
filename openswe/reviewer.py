@@ -40,7 +40,7 @@ from langchain_core.tools import BaseTool
 from runtime_api.models import (
     DEFAULT_LLM_REASONING,
     ModelKwargs,
-    provider_model_kwargs,
+    ProviderModelOptions,
 )
 from runtime_api.provenance import Provenance
 
@@ -85,7 +85,6 @@ from openswe.review.repo_instructions import InstructionsPin, RepoInstructions
 from openswe.review_apps.apps import ReviewApps
 from openswe.run_config import RunConfig
 from openswe.runtime import (
-    DEFAULT_LLM_MAX_TOKENS,
     ensure_sandbox_for_thread,
 )
 from openswe.sandboxes.errors import SandboxHandedOverError, SandboxUnreachableError
@@ -1136,6 +1135,17 @@ class ReviewerModelChoice(NamedTuple):
     model_id: str
     kwargs: ModelKwargs
     effort: str | None
+    reasoning_effort: str | None = None
+
+    @classmethod
+    def for_effort(cls, model_id: str, effort: str | None) -> ReviewerModelChoice:
+        options = ProviderModelOptions.build(
+            model_id, effort, openai_reasoning_default=DEFAULT_LLM_REASONING
+        )
+        return cls(model_id, options.kwargs, effort, options.reasoning_effort)
+
+    def for_surface(self) -> ModelChoice:
+        return ModelChoice(self.model_id, dict(self.kwargs), self.reasoning_effort)
 
 
 class ReviewerModels(NamedTuple):
@@ -1179,26 +1189,8 @@ async def resolve_reviewer_models(cfg: RunConfig) -> ReviewerModels:
         subagent_model_id, subagent_effort, fable_enabled=fable_enabled
     )
     return ReviewerModels(
-        main=ReviewerModelChoice(
-            model_id,
-            provider_model_kwargs(
-                model_id,
-                reasoning_effort,
-                max_tokens=DEFAULT_LLM_MAX_TOKENS,
-                openai_reasoning_default=DEFAULT_LLM_REASONING,
-            ),
-            reasoning_effort,
-        ),
-        subagent=ReviewerModelChoice(
-            subagent_model_id,
-            provider_model_kwargs(
-                subagent_model_id,
-                subagent_effort,
-                max_tokens=DEFAULT_LLM_MAX_TOKENS,
-                openai_reasoning_default=DEFAULT_LLM_REASONING,
-            ),
-            subagent_effort,
-        ),
+        main=ReviewerModelChoice.for_effort(model_id, reasoning_effort),
+        subagent=ReviewerModelChoice.for_effort(subagent_model_id, subagent_effort),
     )
 
 
@@ -1253,8 +1245,8 @@ async def reviewer_catalog(config: RunnableConfig, surface: ToolSurface) -> None
         PREVIEW_READY_EXCLUDED_TOOLS if cfg.reviewer_event == "preview_ready" else frozenset()
     )
     surface.models = SurfaceModels(
-        main=ModelChoice(models.main.model_id, dict(models.main.kwargs)),
-        subagent=ModelChoice(models.subagent.model_id, dict(models.subagent.kwargs)),
+        main=models.main.for_surface(),
+        subagent=models.subagent.for_surface(),
     )
     surface.subagents = [
         SurfaceSubagent(

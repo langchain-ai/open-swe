@@ -22,6 +22,7 @@ from langgraph.typing import StateT
 from pydantic import BaseModel, JsonValue, TypeAdapter
 from pydantic_core import to_json
 from runtime_api.catalog import BrowserSpec, FileCheck, InboxSpec, LoopRules, McpServerSpec
+from runtime_api.models import OpenAIReasoning, ProviderModelOptions
 
 from openswe.mcp.models import MCPToolProvenance
 from openswe.middleware.dynamic_tools import DynamicToolMiddleware
@@ -114,6 +115,20 @@ FILESYSTEM_TOOL_NAMES: tuple[str, ...] = (
 class ModelChoice:
     model_id: str
     kwargs: Mapping[str, object]
+    reasoning_effort: str | None = None
+
+    @classmethod
+    def for_effort(
+        cls,
+        model_id: str,
+        effort: str | None,
+        *,
+        openai_reasoning_default: OpenAIReasoning | None = None,
+    ) -> ModelChoice:
+        options = ProviderModelOptions.build(
+            model_id, effort, openai_reasoning_default=openai_reasoning_default
+        )
+        return cls(model_id, dict(options.kwargs), options.reasoning_effort)
 
 
 @dataclass(frozen=True)

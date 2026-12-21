@@ -34,7 +34,25 @@ def test_a_model_falls_back_to_the_other_provider_reading_images_as_it_does() ->
     assert fallback is not None and fallback.model_id == PROVIDER_FALLBACK_MODELS["anthropic"]
     assert fallback.reads_images is True
     assert fallback.kwargs["reasoning"] == {"effort": "medium", "summary": "auto"}
+    assert fallback.reasoning_effort == "medium"
     assert FallbackModels().spec(TestModels.FIREWORKS) is None
+
+
+@pytest.mark.parametrize(
+    ("model_id", "effort", "recorded"),
+    [
+        (TestModels.OPENAI, None, "medium"),
+        (TestModels.ANTHROPIC, None, None),
+        ("google_genai:gemini-3.8-flash", "max", "high"),
+        (TestModels.FIREWORKS, "none", "none"),
+        ("xai:grok", "max", None),
+        ("baseten:moonshot/kimi", "high", "high"),
+    ],
+)
+def test_reply_effort_records_the_provider_setting(
+    model_id: str, effort: str | None, recorded: str | None
+) -> None:
+    assert chosen_model(model_id, effort).reasoning_effort == recorded
 
 
 @pytest.mark.parametrize(

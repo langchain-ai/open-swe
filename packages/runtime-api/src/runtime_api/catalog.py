@@ -31,6 +31,7 @@ class ModelSpec(BaseModel):
     reads_images: bool = True
     # Another provider's model, alternated with this one while a call fails transiently.
     fallback: ModelSpec | None = None
+    reasoning_effort: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class RunModels(BaseModel):
