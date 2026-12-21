@@ -1239,6 +1239,19 @@ async def _open_pull_request(
                         branch_pushed=True,
                         failed_step="record_requesters",
                     )
+            from openswe.baby_sit import BabySitWatch
+            from openswe.tools.manage_baby_sit import dispatch_run_config, source_context_for
+
+            auto_fix_armed = await BabySitWatch.arm_for_new_pr(
+                author_token=token if kind == "user" else None,
+                requester=(cfg.github_login or "").strip(),
+                thread_id=cfg.thread_id or "",
+                owner=owner,
+                repo=repo,
+                pr=pr,
+                run_config=dispatch_run_config(cfg, cfg.thread_id or "", None),
+                source_context=source_context_for(cfg),
+            )
             return {
                 "success": True,
                 "created": True,
@@ -1246,6 +1259,7 @@ async def _open_pull_request(
                 "number": pr.get("number"),
                 "author": (pr.get("user") or {}).get("login"),
                 "token_kind": kind,
+                **({"auto_fix": True} if auto_fix_armed else {}),
             }
 
         # A PR for this head branch may already exist — return it so the agent

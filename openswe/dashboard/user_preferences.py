@@ -29,6 +29,8 @@ class UserPreferencesUpdate(BaseModel):
     follow_up_behavior: FollowUpBehavior | None = None
     # Open a thread's Changes panel when a run that edited files finishes.
     auto_show_changes: bool | None = None
+    # Automatically enable Auto-Fix on newly opened pull requests.
+    auto_fix_new_prs: bool | None = None
     # Make new dashboard threads on the poorwill deployment (MDA_POORWILL_RUNTIME_URL),
     # where each then stays; existing threads stay where they are.
     poorwill_runtime: bool | None = None
@@ -42,6 +44,7 @@ def _normalize(record: dict[str, Any] | None) -> dict[str, Any]:
             "queue" if (record or {}).get("follow_up_behavior") == "queue" else "steer"
         ),
         "auto_show_changes": (record or {}).get("auto_show_changes") is not False,
+        "auto_fix_new_prs": (record or {}).get("auto_fix_new_prs") is True,
         "poorwill_runtime": (record or {}).get("poorwill_runtime") is True,
     }
 
@@ -79,6 +82,11 @@ async def set_user_preferences(
                 update.auto_show_changes
                 if update.auto_show_changes is not None
                 else existing.get("auto_show_changes")
+            ),
+            "auto_fix_new_prs": (
+                update.auto_fix_new_prs
+                if update.auto_fix_new_prs is not None
+                else existing.get("auto_fix_new_prs")
             ),
             "poorwill_runtime": (
                 update.poorwill_runtime

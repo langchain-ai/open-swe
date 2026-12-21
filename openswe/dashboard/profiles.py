@@ -132,6 +132,9 @@ class ProfileUpdate(AgentPreferencesPatch):
     experimental_user_files: bool | None = Field(
         default=None, json_schema_extra={"agent_feature_flag": True}
     )
+    experimental_auto_fix: bool | None = Field(
+        default=None, json_schema_extra={"agent_feature_flag": True}
+    )
     slack_onboarding_dismissed: bool = False
 
 
@@ -201,6 +204,11 @@ async def upsert_profile(
                 update.experimental_user_files
                 if update.experimental_user_files is not None
                 else existing.get("experimental_user_files")
+            ),
+            "experimental_auto_fix": (
+                update.experimental_auto_fix
+                if update.experimental_auto_fix is not None
+                else existing.get("experimental_auto_fix")
             ),
             "slack_onboarding_dismissed": (
                 update.slack_onboarding_dismissed

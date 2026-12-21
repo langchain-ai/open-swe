@@ -83,6 +83,7 @@ query PullRequestCI($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
       state
+      mergeable
       headRefOid
       headRefName
       baseRefName
@@ -446,6 +447,16 @@ ReviewAssignment = Literal[
 ]
 
 
+class AutoFixSummary(BaseModel):
+    """Compact Auto-Fix status returned on pull request responses."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    active: bool
+    address_comments: bool = True
+    stopped_reason: str | None = None
+
+
 class OpenPullRequest(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
@@ -480,6 +491,7 @@ class OpenPullRequest(BaseModel):
     missing_checks: list[str] = Field(default_factory=list)
     # Why it is on the To Review list; ``None`` on every other list.
     assignment: ReviewAssignment | None = None
+    auto_fix: AutoFixSummary | None = None
 
     @classmethod
     def listed(
@@ -839,6 +851,7 @@ class MergeReadyStatus(BaseModel):
 
 class _CIPull(GraphqlNode):
     state: _GraphqlPullState
+    mergeable: str | None = None
     head_ref_oid: str
     head_ref_name: str
     base_ref_name: str
@@ -852,6 +865,7 @@ class _RestPullCI(BaseModel):
 
     state: str
     merged: bool = False
+    mergeable: bool | None = None
     head_sha: str = Field(validation_alias=AliasPath("head", "sha"))
     head_ref: str = Field("", validation_alias=AliasPath("head", "ref"))
     base_ref: str = Field("", validation_alias=AliasPath("base", "ref"))
@@ -869,6 +883,7 @@ class PullRequestCI:
     checks: CommitCI
     queued: bool | None = None
     queue_removal: QueueRemoval | None = None
+    conflicting: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1314,6 +1329,7 @@ class PullRequestClient:
             head_ref=pull.head_ref,
             base_ref=pull.base_ref,
             checks=await self.repo.commit_ci_over_rest(pull.head_sha, fresh=fresh),
+            conflicting=pull.mergeable is False,
         )
 
     @staticmethod
@@ -1347,6 +1363,7 @@ class PullRequestClient:
             checks=checks,
             queued=parsed.is_in_merge_queue,
             queue_removal=removals[-1] if removals else None,
+            conflicting=parsed.mergeable == "CONFLICTING",
         )
 
     @staticmethod
@@ -1442,6 +1459,12 @@ class PullRequestClient:
 
     async def remove_label(self, name: str) -> None:
         await self.repo.delete(f"issues/{self.number}/labels/{quote(name, safe='')}")
+
+    async def review_inline_comments(self, review_id: int) -> list[dict[str, Any]]:
+        """Inline comments from one submitted review, across all pages."""
+        return await self.repo.pages(
+            f"pulls/{self.number}/reviews/{review_id}/comments", max_pages=10
+        )
 
     async def review_comments(
         self, *, newest_first: bool = False, max_pages: int | None = None

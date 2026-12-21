@@ -7,7 +7,8 @@ queue, CI and the pull request state the dashboard shows. The channel decides on
 what starts an agent run there (``mda/rt/github_routes.py``).
 """
 
-from collections.abc import Mapping
+import re
+from collections.abc import Mapping, Sequence
 from typing import Final
 
 from runtime_api.github import GitHubDeliveryFacts, GitHubWorkName
@@ -18,6 +19,7 @@ from openswe.webhooks.common import (
     GH_PR_FIRST_REVIEW_ACTIONS,
     GH_PR_WATCH_TOGGLE_ACTIONS,
     GITHUB_CI_EVENTS,
+    SUPPORTED_GH_COMMENT_ACTIONS,
 )
 
 # GitHub sends these to every App: it was installed, removed or suspended, or its
@@ -99,7 +101,39 @@ def delivery_work(
         if action == "submitted":
             work.append("record_completed_review")
         work.append("evaluate_approval_policy")
+    if _auto_fix_comment(event, action, payload, facts.tags):
+        work.append("auto_fix_comment")
     return tuple(work)
+
+
+def _auto_fix_comment(
+    event: str, action: str, payload: Mapping[str, object], tags: Sequence[str]
+) -> bool:
+    if action not in SUPPORTED_GH_COMMENT_ACTIONS.get(event, ()):
+        return False
+    if event == "pull_request_review":
+        item = payload.get("review")
+    elif event == "pull_request_review_comment":
+        item = payload.get("comment")
+        if not isinstance(item, Mapping) or item.get("in_reply_to_id") is not None:
+            return False
+    elif event == "issue_comment":
+        issue = payload.get("issue")
+        if not isinstance(issue, Mapping) or issue.get("pull_request") is None:
+            return False
+        item = payload.get("comment")
+    else:
+        return False
+    if not isinstance(item, Mapping):
+        return False
+    body = str(item.get("body") or "")
+    if not body or not tags:
+        return True
+    escaped = (re.escape(tag) for tag in sorted(tags, key=len, reverse=True))
+    return (
+        re.search(r"(?<![\w.@-])(?:" + "|".join(escaped) + r")(?![\w-])", body, re.IGNORECASE)
+        is None
+    )
 
 
 def _pull_request(action: str, facts: GitHubDeliveryFacts) -> list[GitHubWorkName]:

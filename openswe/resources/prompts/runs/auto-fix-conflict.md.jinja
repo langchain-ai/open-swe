@@ -1,0 +1,7 @@
+/auto-fix --conflict {{ pr_url }}
+
+Auto-Fix is watching {{ pr_url }} and detected merge conflicts with `{{ base_ref }}` on `{{ head_sha[:12] }}`.
+Enabling Auto-Fix is the user's standing authorization to resolve merge conflicts on this PR's branch with a normal merge commit and push — do not force-push, and do not poll CI afterward.
+
+Fetch `origin/{{ base_ref }}` (and the stack base branch for stacked PRs), confirm conflicts still exist on the current head, resolve them cleanly, run focused validation, and push.
+If a semantic conflict requires a judgment call or resolution leaves a zero-diff PR, call `manage_baby_sit` with `action="stop"` and report the blocker in the originating thread.

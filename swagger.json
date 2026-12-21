@@ -1086,6 +1086,70 @@
         "title": "AuditLogsPage",
         "type": "object"
       },
+      "AutoFixAction": {
+        "properties": {
+          "action": {
+            "enum": [
+              "enable-auto-fix",
+              "disable-auto-fix"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "address_comments": {
+            "default": true,
+            "title": "Address Comments",
+            "type": "boolean"
+          },
+          "thread_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thread Id"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "AutoFixAction",
+        "type": "object"
+      },
+      "AutoFixSummary": {
+        "description": "Compact Auto-Fix status returned on pull request responses.",
+        "properties": {
+          "active": {
+            "title": "Active",
+            "type": "boolean"
+          },
+          "addressComments": {
+            "default": true,
+            "title": "Addresscomments",
+            "type": "boolean"
+          },
+          "stoppedReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stoppedreason"
+          }
+        },
+        "required": [
+          "active"
+        ],
+        "title": "AutoFixSummary",
+        "type": "object"
+      },
       "BackgroundCommand": {
         "properties": {
           "command": {
@@ -5186,6 +5250,16 @@
             ],
             "title": "Author"
           },
+          "autoFix": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutoFixSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "autoMerge": {
             "default": false,
             "title": "Automerge",
@@ -6318,6 +6392,18 @@
             ],
             "title": "Draft Prs"
           },
+          "experimental_auto_fix": {
+            "agent_feature_flag": true,
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experimental Auto Fix"
+          },
           "experimental_background_callbacks": {
             "agent_feature_flag": true,
             "anyOf": [
@@ -6593,12 +6679,24 @@
               "merge",
               "enable-auto-merge",
               "disable-auto-merge",
+              "enable-auto-fix",
+              "disable-auto-fix",
               "close",
               "mark-ready",
               "update-branch"
             ],
             "title": "Action",
             "type": "string"
+          },
+          "auto_fix": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutoFixSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "auto_merge": {
             "default": false,
@@ -11528,6 +11626,17 @@
       },
       "UserPreferencesUpdate": {
         "properties": {
+          "auto_fix_new_prs": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Fix New Prs"
+          },
           "auto_show_changes": {
             "anyOf": [
               {
@@ -21233,7 +21342,9 @@
                 "discriminator": {
                   "mapping": {
                     "close": "#/components/schemas/CloseAction",
+                    "disable-auto-fix": "#/components/schemas/AutoFixAction",
                     "disable-auto-merge": "#/components/schemas/DisableAutoMergeAction",
+                    "enable-auto-fix": "#/components/schemas/AutoFixAction",
                     "enable-auto-merge": "#/components/schemas/MergeAction",
                     "mark-ready": "#/components/schemas/MarkReadyAction",
                     "merge": "#/components/schemas/MergeAction",
@@ -21247,6 +21358,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/DisableAutoMergeAction"
+                  },
+                  {
+                    "$ref": "#/components/schemas/AutoFixAction"
                   },
                   {
                     "$ref": "#/components/schemas/CloseAction"

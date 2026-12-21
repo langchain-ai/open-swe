@@ -33,6 +33,7 @@ Supported dashboard preferences:
 - `follow_up_behavior`: `queue` or `steer`.
   What a message sent while a run is live does: wait for the run to end, or steer the running agent.
 - `auto_show_changes`: boolean (default true); whether a thread's Changes panel opens when a run that edited files finishes.
+- `auto_fix_new_prs`: boolean (default false); whether Robin automatically enables Auto-Fix on newly opened pull requests.
 
 `concierge_mode` (the user's Slack DM with Robin as one conversation) is read-only through agent tools.
 Direct the user to the dashboard settings to enable or disable it; including it rejects the entire patch without saving any fields.

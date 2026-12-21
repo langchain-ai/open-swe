@@ -28,7 +28,9 @@ def _every_poll_reads_github(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(baby_sit, "PENDING_RECHECK", timedelta(0))
 
 
-async def _start_watch() -> baby_sit.BabySitWatch:
+async def _start_watch(
+    *, auto_fix: bool = False, address_comments: bool | None = None
+) -> baby_sit.BabySitWatch:
     return await baby_sit.start_watch(
         pr_ref=GitHubPrRef("Acme", "Repo", 7, "https://github.com/Acme/Repo/pull/7"),
         title="Fix the build",
@@ -44,7 +46,60 @@ async def _start_watch() -> baby_sit.BabySitWatch:
         source_context=SourceContext.parse(
             {"slack_thread": {"channel_id": "C1", "thread_ts": "1.2"}}
         ),
+        auto_fix=auto_fix,
+        address_comments=address_comments,
     )
+
+
+@pytest.mark.parametrize(
+    ("requester", "writers", "flag_on", "expected"),
+    [
+        ("alice", {"alice"}, False, False),
+        ("alice", set(), True, False),
+        ("alice", {"alice"}, True, True),
+        ("bob", {"alice"}, True, False),
+        ("bob", {"bob"}, True, False),
+        ("bob", {"alice", "bob"}, True, True),
+    ],
+)
+async def test_new_pr_auto_fix_requires_write_access(
+    monkeypatch: pytest.MonkeyPatch,
+    requester: str,
+    writers: set[str],
+    flag_on: bool,
+    expected: bool,
+) -> None:
+    monkeypatch.setattr(
+        "openswe.dashboard.profiles.get_profile",
+        AsyncMock(return_value={"experimental_auto_fix": flag_on}),
+    )
+    monkeypatch.setattr(
+        "openswe.dashboard.user_preferences.get_user_preferences",
+        AsyncMock(side_effect=lambda login: {"auto_fix_new_prs": login == "alice"}),
+    )
+    monkeypatch.setattr(RepoClient, "can_write", AsyncMock(side_effect=writers.__contains__))
+    monkeypatch.setattr(
+        github_app, "get_github_app_installation_id_for_repo", AsyncMock(return_value=42)
+    )
+    start = AsyncMock()
+    monkeypatch.setattr(baby_sit, "start_watch", start)
+    pr = {
+        "user": {"login": "alice"},
+        "number": 7,
+        "html_url": "https://github.com/Acme/Repo/pull/7",
+        "head": {"sha": "head-1", "ref": "feature"},
+    }
+    armed = await baby_sit.BabySitWatch.arm_for_new_pr(
+        author_token="author-grant",
+        requester=requester,
+        thread_id="thread-1",
+        owner="Acme",
+        repo="Repo",
+        pr=pr,
+        run_config={},
+        source_context=SourceContext.parse({}),
+    )
+    assert armed is expected and start.await_count == int(expected)
 
 
 def _check_run(run_id: int, name: str, conclusion: str | None) -> dict[str, object]:
@@ -1072,6 +1127,203 @@ async def test_dequeue_waiting_on_same_head_gets_ready_wakeup(
     assert dispatch.await_count == 2
     assert "has finished CI without a failure" in dispatch.await_args.args[1]
     assert removal.id in dispatch.await_args.args[1]
+
+
+async def test_auto_fix_conflict_wakes_once_per_head(
+    registry_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    watch = await _start_watch(auto_fix=True)
+    dispatched: list[str] = []
+    monkeypatch.setattr(
+        github_app, "get_github_app_installation_token", AsyncMock(return_value="t")
+    )
+    monkeypatch.setattr(
+        baby_sit,
+        "dispatch_agent_run",
+        AsyncMock(side_effect=lambda _t, msg, *a, **k: dispatched.append(msg)),
+    )
+    ci = PullRequestCI(
+        state="open",
+        merged=False,
+        head_sha="head-1",
+        head_ref="feature",
+        base_ref="main",
+        checks=CommitCI(runs=[], statuses=[]),
+        conflicting=True,
+    )
+    monkeypatch.setattr(PullRequestClient, "ci", AsyncMock(return_value=ci))
+
+    assert await baby_sit.evaluate_watch(watch.key) == "dispatched"
+    assert len(dispatched) == 1 and "--conflict" in dispatched[0]
+    assert await baby_sit.evaluate_watch(watch.key) == "pending" and len(dispatched) == 1
+
+    # Passing checks while still conflicted must not clear conflict state or re-dispatch.
+    monkeypatch.setattr(baby_sit, "READY_RECHECK", timedelta(0))
+    monkeypatch.setattr(
+        RequiredCheck, "for_branch", AsyncMock(return_value={RequiredCheck("tests")})
+    )
+    passing_ci = replace(
+        ci,
+        checks=CommitCI(
+            runs=[{"id": 1, "name": "tests", "status": "completed", "conclusion": "success"}],
+            statuses=[],
+        ),
+    )
+    monkeypatch.setattr(PullRequestClient, "ci", AsyncMock(return_value=passing_ci))
+    assert await baby_sit.evaluate_watch(watch.key) == "watching"
+    saved = await baby_sit.WATCHES.get(watch.key)
+    assert saved is not None and saved.conflicting and saved.fix_pushes == 1
+    assert await baby_sit.evaluate_watch(watch.key) == "watching" and len(dispatched) == 1
+
+
+async def test_auto_fix_comment_webhook_filters_coalesces_tracks_edits_and_caps_loops(
+    registry_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    watch = await _start_watch(auto_fix=True)
+    dispatched: list[str] = []
+    monkeypatch.setattr(
+        baby_sit,
+        "dispatch_agent_run",
+        AsyncMock(side_effect=lambda _t, msg, *a, **k: dispatched.append(msg)),
+    )
+    monkeypatch.setattr(baby_sit, "MAX_COMMENT_WAKES", 2)
+    base_pr = {
+        "repository": {"owner": {"login": "Acme"}, "name": "Repo"},
+        "pull_request": {"number": 7, "state": "open", "user": {"login": "pr-author"}},
+    }
+
+    def _comment(
+        body: str,
+        updated_at: str,
+        *,
+        cid: int = 10,
+        author: str = "reviewer",
+        action: str = "edited",
+        review_id: int | None = None,
+    ) -> dict[str, object]:
+        comment: dict[str, object] = {
+            "id": cid,
+            "user": {"login": author, "type": "User"},
+            "author_association": "MEMBER",
+            "body": body,
+            "updated_at": updated_at,
+            "path": "app.py",
+            "line": 12,
+        }
+        if review_id is not None:
+            comment["pull_request_review_id"] = review_id
+        return {**base_pr, "action": action, "comment": comment}
+
+    t1, t2, t3, t4 = ((datetime.now(UTC) + timedelta(minutes=m)).isoformat() for m in (1, 2, 3, 4))
+    send = baby_sit.handle_comment_webhook
+    rc = "pull_request_review_comment"
+    assert await send(_comment("fix", t1, author="pr-author"), rc) == "ignored"
+    assert await send(_comment("Bot is reviewing...", t1), rc) == "ignored"
+    long_robin_review = {
+        **base_pr,
+        "action": "submitted",
+        "review": {
+            "id": 98,
+            "user": {"login": "custom-robin-staging[bot]", "type": "Bot"},
+            "author_association": "NONE",
+            "state": "commented",
+            "body": "x" * 4200 + "\n<!-- open-swe-reviewer sha=abc -->",
+            "submitted_at": t1,
+        },
+    }
+    assert await send(long_robin_review, "pull_request_review") == "ignored"
+    assert await send(_comment("Later", t3, cid=11), rc) == "dispatched"
+    assert await send(_comment("Earlier", t2, cid=10), rc) == "dispatched"
+    assert await send(_comment("Earlier", t2, cid=10), rc) == "duplicate"
+    assert await send(_comment("Third", t4, cid=12), rc) == "capped"
+    saved = await baby_sit.WATCHES.get(watch.key)
+    assert saved is not None and saved.active
+
+    # Review submission batches inline comments; edits still wake on body change.
+    monkeypatch.setattr(baby_sit, "MAX_COMMENT_WAKES", 5)
+    monkeypatch.setattr(
+        github_app, "get_github_app_installation_token", AsyncMock(return_value="t")
+    )
+    monkeypatch.setattr(
+        PullRequestClient,
+        "review_inline_comments",
+        AsyncMock(return_value=[{"id": 50, "path": "app.py", "body": "Cleanup nit"}]),
+    )
+
+    def _review(body: str, action: str = "submitted") -> dict[str, object]:
+        return {
+            **base_pr,
+            "action": action,
+            "review": {
+                "id": 99,
+                "user": {"login": "reviewer", "type": "User"},
+                "author_association": "MEMBER",
+                "state": "commented",
+                "body": body,
+                "submitted_at": t1,
+            },
+        }
+
+    assert await send(_review("Looks good"), "pull_request_review") == "dispatched"
+    assert "> Cleanup nit" in dispatched[-1]
+    assert (
+        await send(_comment("Cleanup nit", t2, cid=50, action="created", review_id=99), rc)
+        == "duplicate"
+    )
+    assert (
+        await send(_comment("Cleanup nit (v2)", t2, cid=50, action="edited", review_id=99), rc)
+        == "dispatched"
+    )
+    assert await send(_review("Null check bug", "edited"), "pull_request_review") == "dispatched"
+    assert "Cleanup nit" not in dispatched[-1] and "Null check bug" in dispatched[-1]
+
+    await _start_watch(auto_fix=True, address_comments=False)
+    restarted = await _start_watch()
+    assert restarted.auto_fix is True and restarted.address_comments is False
+
+
+async def test_auto_fix_preserves_active_merge_ready_watch(registry_db: None) -> None:
+    key = baby_sit.watch_key("Acme", "Repo", 7)
+    now = now_iso()
+    watch = baby_sit.BabySitWatch(
+        key=key,
+        active=True,
+        merge_ready=baby_sit.MergeReady(
+            author_id=1, user_id=uuid7(), base="main", thread_id="recovery-thread"
+        ),
+        thread_id="recovery-thread",
+        owner="acme",
+        repo="repo",
+        pr_number=7,
+        pr_url="https://github.com/Acme/Repo/pull/7",
+        head_sha="head-1",
+        head_ref="feature",
+        installation_id=42,
+        run_config={"source": "dashboard"},
+        source_context=SourceContext(),
+        head_moved_at=now,
+        created_at=now,
+        updated_at=now,
+    )
+    await baby_sit.WATCHES.save(watch)
+
+    for tid in ("recovery-thread", "other-thread"):
+        with pytest.raises(baby_sit.BabySitError, match="Merge when ready"):
+            await baby_sit.start_watch(
+                pr_ref=GitHubPrRef("Acme", "Repo", 7, watch.pr_url),
+                title="Fix",
+                head_sha="head-1",
+                head_ref="feature",
+                installation_id=42,
+                thread_id=tid,
+                run_config={"source": "dashboard"},
+                source_context=SourceContext(),
+                auto_fix=True,
+            )
+
+    assert await baby_sit.stop_watch(key, auto_fix_only=True) is False
+    saved = await baby_sit.WATCHES.get(key)
+    assert saved is not None and saved.active and saved.merge_ready is not None
 
 
 async def test_a_blocked_run_stops_the_watch_that_would_wake_its_thread(

@@ -48,7 +48,7 @@ def dispatch_run_config(
     return result
 
 
-def _source_context(cfg: RunConfig) -> SourceContext:
+def source_context_for(cfg: RunConfig) -> SourceContext:
     dumped = cfg.dump()
     return SourceContext.parse(
         {
@@ -153,7 +153,7 @@ async def manage_baby_sit(
             installation_id=installation_id,
             thread_id=thread_id,
             run_config=dispatch_run_config(cfg, thread_id, source_installation_id),
-            source_context=_source_context(cfg),
+            source_context=source_context_for(cfg),
         )
     except Exception as exc:
         return {"success": False, "error": f"Could not start baby-sit watch: {exc}"}

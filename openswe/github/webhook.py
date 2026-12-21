@@ -15,7 +15,8 @@ from langgraph_sdk.errors import NotFoundError
 from pydantic import AliasChoices, AliasPath, BaseModel, Field, JsonValue, ValidationError
 
 from openswe import event_claims
-from openswe.baby_sit import handle_ci_webhook
+from openswe.baby_sit import WATCHES as BABY_SIT_WATCHES
+from openswe.baby_sit import handle_ci_webhook, watch_key
 from openswe.dashboard.settings_cache import cached_settings
 from openswe.dispatch import channel_of
 from openswe.expedited_review.reviews import REVIEW_BODY_PREFIX
@@ -1940,9 +1941,13 @@ async def untagged_agent_pr_thread_id(payload: dict[str, Any], event_type: str) 
         return None
     if event_type == "issue_comment" and target.pull_request is None:
         return None
-    pull_request = await PullRequest.get(
-        event.repository.owner.login, event.repository.name, target.number
-    )
+    owner, repo = event.repository.owner.login, event.repository.name
+    watch = await BABY_SIT_WATCHES.get(watch_key(owner, repo, target.number))
+    if watch is not None and watch.handles_comments():
+        pr_author = _PrAuthorEvent.author_of(payload)
+        if not pr_author or event.sender.login.lower() != pr_author.lower():
+            return None
+    pull_request = await PullRequest.get(owner, repo, target.number)
     return pull_request.agent_thread_id if pull_request is not None else None
 
 

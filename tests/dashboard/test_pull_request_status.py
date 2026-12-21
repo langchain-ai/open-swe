@@ -524,7 +524,9 @@ async def test_thread_status_authorizes_read_access_before_token_or_metadata_use
     github, tracked = statuses.await_args.args
     assert github.http.headers["Authorization"] == "Bearer oauth-token"
     assert tracked == records
-    assert result == {"pullRequests": [{"number": 1}, {"number": 2}]}
+    assert result == {
+        "pullRequests": [{"number": 1, "autoFix": None}, {"number": 2, "autoFix": None}]
+    }
 
 
 async def test_coordinator_status_includes_its_readable_workers_pull_requests(

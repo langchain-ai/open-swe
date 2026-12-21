@@ -655,8 +655,24 @@ async def get_dashboard_thread_pull_request_status(
     tracked = (await TaskPullRequests.read(thread_id, metadata, login, email)).records
     if not tracked:
         return {"pullRequests": []}
+    from openswe import baby_sit
+
     async with GitHubClient.as_user(login) as github:
-        return {"pullRequests": await get_pull_request_statuses(github, tracked)}
+        statuses = await get_pull_request_statuses(github, tracked)
+    available = [
+        (item, repo, number)
+        for item in statuses
+        if item.get("statusAvailable") is True
+        and isinstance(repo := item.get("repoFullName"), str)
+        and isinstance(number := item.get("number"), int)
+    ]
+    summaries = await baby_sit.WATCHES.summaries_for([(r, n) for _, r, n in available])
+    for item in statuses:
+        item["autoFix"] = None
+    for item, repo, number in available:
+        if summary := summaries.get((repo.lower(), number)):
+            item["autoFix"] = summary.model_dump(mode="json", by_alias=True)
+    return {"pullRequests": statuses}
 
 
 async def get_dashboard_pull_request_checks(

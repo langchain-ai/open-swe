@@ -91,6 +91,7 @@ class AuditLog(BaseModel):
             "experimental_background_callbacks",
             "experimental_side_chat",
             "experimental_user_files",
+            "experimental_auto_fix",
         ):
             old, new = before.get(field), after.get(field)
             if (

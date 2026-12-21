@@ -44,6 +44,7 @@ PREFERENCE_SETTING_KEYS = frozenset(
         "default_visibility",
         "follow_up_behavior",
         "auto_show_changes",
+        "auto_fix_new_prs",
         "poorwill_runtime",
     }
 )

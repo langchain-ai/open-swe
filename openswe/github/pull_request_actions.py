@@ -18,6 +18,7 @@ from openswe.github.http import (
     github_request,
 )
 from openswe.github.pull_request_status import (
+    AutoFixSummary,
     BackgroundMergePending,
     BackgroundMergeRefused,
     MergeOutcome,
@@ -30,7 +31,14 @@ from openswe.github.squash_message import GitHubUser, SquashSource
 logger = logging.getLogger(__name__)
 
 PullRequestActionName = Literal[
-    "merge", "enable-auto-merge", "disable-auto-merge", "close", "mark-ready", "update-branch"
+    "merge",
+    "enable-auto-merge",
+    "disable-auto-merge",
+    "enable-auto-fix",
+    "disable-auto-fix",
+    "close",
+    "mark-ready",
+    "update-branch",
 ]
 _COMMENTS_PER_PAGE = 100
 
@@ -51,6 +59,7 @@ class PullRequestActionResult(BaseModel):
     done: bool
     auto_merge: bool = False
     in_merge_queue: bool = False
+    auto_fix: AutoFixSummary | None = None
 
 
 def _graphql_error_message(payload: dict[str, object]) -> str | None:
@@ -473,8 +482,19 @@ class DisableAutoMergeAction(_PullRequestActionBase):
             ) from exc
 
 
+class AutoFixAction(BaseModel):
+    action: Literal["enable-auto-fix", "disable-auto-fix"]
+    thread_id: str | None = Field(default=None, max_length=200)
+    address_comments: bool = True
+
+
 PullRequestAction = Annotated[
-    MergeAction | DisableAutoMergeAction | CloseAction | MarkReadyAction | UpdateBranchAction,
+    MergeAction
+    | DisableAutoMergeAction
+    | AutoFixAction
+    | CloseAction
+    | MarkReadyAction
+    | UpdateBranchAction,
     Field(discriminator="action"),
 ]
 
@@ -568,6 +588,8 @@ async def act_on_pull_request(
     owner, repo, number = pull.repo.owner, pull.repo.name, pull.number
     if pull_request_identity({"repo_full_name": f"{owner}/{repo}", "number": number}) is None:
         raise HTTPException(422, "invalid pull request")
+    if not isinstance(action, _PullRequestActionBase):
+        raise HTTPException(422, f"Unsupported pull request action: {action.action}")
     try:
         outcome = await action.perform(pull.repo.github.http, owner, repo, number)
     except HTTPException as exc:

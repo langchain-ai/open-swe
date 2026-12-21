@@ -280,6 +280,16 @@ PullRequestThreadIntent = Annotated[
 ]
 
 
+async def authorize_pull_request_thread(
+    thread_id: str, login: str, email: str | None = None
+) -> None:
+    """Ensure ``login`` can post to ``thread_id`` before attaching a PR watch."""
+    thread = await THREADS.get(thread_id)
+    if thread is None:
+        raise HTTPException(404, "thread not found")
+    await _assert_thread_postable(thread.metadata, login, email)
+
+
 async def _pr_thread_ids(owner: str, repo: str, number: int) -> list[str]:
     """Thread ids the pull request record links, primary first.
 

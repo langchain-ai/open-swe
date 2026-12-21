@@ -4,16 +4,18 @@ import asyncio
 import hashlib
 import logging
 import random
-from collections.abc import AsyncIterator, Mapping
+import re
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Final
 from uuid import UUID, uuid7
 
 import httpx2
 from pydantic import BaseModel, ConfigDict, Field
 from runtime_api.slack import SlackNotice
-from sqlalchemy import Row, Select, func, literal, select, update
+from sqlalchemy import Row, Select, func, literal, select, tuple_, update
 from sqlalchemy.dialects.postgresql import JSONB
 
 from openswe import event_claims
@@ -29,7 +31,7 @@ from openswe.github.ci import (
     head_sha_from_check_payload,
     is_completed_ci_payload,
 )
-from openswe.github.comments import post_github_comment
+from openswe.github.comments import fence_github_comment_body, post_github_comment
 from openswe.github.http import (
     GitHubAppUnavailable,
     GitHubClient,
@@ -38,7 +40,9 @@ from openswe.github.http import (
     ReadResult,
     read_result,
 )
+from openswe.github.org_membership import OPEN_SWE_AUTHOR_LOGINS
 from openswe.github.pull_request_status import (
+    AutoFixSummary,
     MergeReadyStatus,
     PullRequestCI,
     PullRequestClient,
@@ -76,7 +80,30 @@ IDLE_LIMIT = timedelta(days=3)
 MAX_REFRESHES_PER_WATCH = 3
 MAX_RETRIES_PER_HEAD = 3
 MAX_DEQUEUES_PER_HEAD = 3
+MAX_COMMENT_WAKES: Final = 10
+MAX_CONSECUTIVE_FIX_PUSHES: Final = 5
+MAX_SEEN_COMMENTS: Final = 100
 MAX_DELIVERY_IDS = 50
+_ROBIN_COMMENT_MARKERS: Final = (
+    "<!-- robin-notification -->",
+    "<!-- open-swe-reviewer-status",
+    "<!-- open-swe-reviewer ",
+    "<!-- robin-approves-note",
+    "<!-- robin-app-result",
+)
+_TRUSTED_ASSOCIATIONS: Final = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+_PLACEHOLDER_PATTERNS: Final = (
+    re.compile(
+        r"^.{0,120}\bis (?:working|reviewing)\b[^\n]{0,40}(?:\.{3}|…)",
+        re.IGNORECASE | re.DOTALL,
+    ),
+    re.compile(r"Robin Review:\s*in progress", re.IGNORECASE),
+    re.compile(
+        r"<!-- This is an auto-generated reply by CodeRabbit -->[\s\S]*?"
+        r"(?:Full review|Review) triggered\.",
+        re.IGNORECASE,
+    ),
+)
 MAX_ALERT_KEYS = 30
 MAX_EVALUATION_ERRORS = 3
 WATCH_LOCK_TTL = timedelta(minutes=5)
@@ -132,6 +159,117 @@ async def _watch_lock(key: str, *, wait: timedelta = timedelta(0)) -> AsyncItera
             await event_claims.release(_WATCH_LOCK_SCOPE, key)
         except Exception:
             logger.warning("Failed to release baby-sit lock for %s", key, exc_info=True)
+
+
+@dataclass(frozen=True, slots=True)
+class AutoFixComment:
+    """A normalized GitHub review or PR comment candidate for Auto-Fix."""
+
+    key: str
+    comment_id: str
+    action: str
+    review_id: int | None
+    author: str
+    trusted: bool
+    event_at: str
+    revision: str
+    quoted: str
+
+    @staticmethod
+    def _map(value: object) -> Mapping[str, object]:
+        return value if isinstance(value, Mapping) else {}
+
+    @classmethod
+    def parse(cls, payload: Mapping[str, object], event_type: str) -> AutoFixComment | None:
+        sources = {
+            "issue_comment": ("issue", "comment", "issue_comment", {"created", "edited"}),
+            "pull_request_review_comment": (
+                "pull_request",
+                "comment",
+                "review_comment",
+                {"created", "edited"},
+            ),
+            "pull_request_review": ("pull_request", "review", "review", {"submitted", "edited"}),
+        }
+        spec = sources.get(event_type)
+        action = str(payload.get("action") or "")
+        if spec is None or action not in spec[3]:
+            return None
+        target_key, item_key, kind, _ = spec
+        repo_obj = cls._map(payload.get("repository"))
+        owner = cls._map(repo_obj.get("owner")).get("login")
+        repo = repo_obj.get("name")
+        target, item = cls._map(payload.get(target_key)), cls._map(payload.get(item_key))
+        number = target.get("number")
+        user = cls._map(item.get("user"))
+        author, raw_id = user.get("login"), item.get("id")
+        if (
+            not isinstance(owner, str)
+            or not owner
+            or not isinstance(repo, str)
+            or not repo
+            or target.get("state") != "open"
+            or (event_type == "issue_comment" and target.get("pull_request") is None)
+            or not isinstance(number, int)
+            or number < 1
+            or not isinstance(author, str)
+            or not author
+            or raw_id is None
+        ):
+            return None
+        author_lower = author.lower()
+        is_bot = user.get("type") == "Bot" or author_lower.endswith("[bot]")
+        pr_author = str(cls._map(target.get("user")).get("login") or "").lower()
+        raw_body = str(item.get("body") or "").strip()
+        body = raw_body[:4000]
+        review_state = str(item.get("state") or "").lower() if kind == "review" else ""
+        if (
+            author_lower in OPEN_SWE_AUTHOR_LOGINS
+            or (is_bot and kind == "issue_comment" and action == "edited")
+            or (pr_author and author_lower == pr_author)
+            or any(marker in raw_body for marker in _ROBIN_COMMENT_MARKERS)
+            or (not raw_body and review_state != "changes_requested")
+            or cls.is_placeholder(raw_body)
+        ):
+            return None
+        event_at = str(
+            item.get("updated_at")
+            or item.get("submitted_at")
+            or item.get("created_at")
+            or now_iso()
+        )
+        path, line = str(item.get("path") or ""), item.get("line") or item.get("original_line")
+        header = author
+        if path:
+            header += f" on {path}" + (f":{line}" if isinstance(line, int) else "")
+        if review_state:
+            header += f" ({review_state})"
+        if url := str(item.get("html_url") or ""):
+            header += f" — {url}"
+        quoted = "\n".join(
+            [
+                f"> {_prompt_scalar(header, 1000)}",
+                *(f"> {ln}" for ln in (body or "(no body)").splitlines()[:80]),
+            ]
+        )
+        raw_review_id = raw_id if kind == "review" else item.get("pull_request_review_id")
+        return cls(
+            key=watch_key(owner, repo, number),
+            comment_id=f"{kind}:{raw_id}",
+            action=action,
+            review_id=raw_review_id if isinstance(raw_review_id, int) else None,
+            author=author,
+            trusted=str(item.get("author_association") or "").upper() in _TRUSTED_ASSOCIATIONS
+            or is_bot,
+            event_at=event_at,
+            revision=f"{event_at}|{hashlib.sha256(body.encode()).hexdigest()[:16]}",
+            quoted=quoted,
+        )
+
+    @staticmethod
+    def is_placeholder(body: str) -> bool:
+        head = body[:1000].strip()
+        return any(pattern.search(head) for pattern in _PLACEHOLDER_PATTERNS)
 
 
 class MergeReady(BaseModel):
@@ -276,6 +414,13 @@ class BabySitState(BaseModel):
 
     merge_ready: MergeReady | None = None
     active: bool = True
+    auto_fix: bool = False
+    address_comments: bool = True
+    conflicting: bool = False
+    seen_comments: dict[str, str] = Field(default_factory=dict)
+    comment_wakes: int = 0
+    fix_pushes: int = 0
+    stopped_reason: str = ""
     head_sha: str = ""
     head_ref: str = ""
     ready_head_sha: str = ""
@@ -319,6 +464,24 @@ class BabySitWatch(BabySitState):
     def state(self) -> JsonObject:
         return self.model_dump(mode="json", include=set(BabySitState.model_fields))
 
+    async def finish_at_fix_limit(self) -> str:
+        return await _finish_watch(
+            self,
+            f"*Auto-fix stopped:* {self.pr_url} still needs fixes after "
+            f"{MAX_CONSECUTIVE_FIX_PUSHES} consecutive auto-fix attempts.",
+            reason=f"Reached {MAX_CONSECUTIVE_FIX_PUSHES} consecutive auto-fix attempts",
+        )
+
+    def summary(self) -> AutoFixSummary:
+        return AutoFixSummary(
+            active=self.active and self.auto_fix,
+            address_comments=self.address_comments,
+            stopped_reason=self.stopped_reason or None,
+        )
+
+    def handles_comments(self) -> bool:
+        return self.active and self.auto_fix and self.address_comments
+
     async def join_task(self, *, title: str) -> None:
         """Join the starting thread's task, making it a new task's coordinator when it has none."""
         task = await Task.for_thread(self.thread_id, title=title)
@@ -346,16 +509,23 @@ class BabySitWatch(BabySitState):
         self.ready_dispatch_errors = 0
         self.retry_count = 0
         self.dequeue_count = 0
+        self.conflicting = False
+        self.comment_wakes = 0
         self.alert_keys = []
 
-    async def stop(self) -> None:
+    async def stop(self, *, reason: str = "") -> None:
+        canceled = True
         try:
             await queue.cancel_key(_watch_job_key(self.key))
         except Exception:
+            canceled = False
             logger.warning(
                 "Failed to delete baby-sit job", extra={"watch_key": self.key}, exc_info=True
             )
+        if not canceled or (reason and self.auto_fix):
             self.active = False
+            if reason and self.auto_fix:
+                self.stopped_reason = reason[:240]
             await WATCHES.save(self)
             return
         await WATCHES.delete(self.key)
@@ -775,6 +945,61 @@ class BabySitWatch(BabySitState):
         self.sent_head_sha = self.head_sha
         self.dispatched_at = now_iso()
 
+    def is_new_comment(self, comment: AutoFixComment) -> bool:
+        if comment.action != "edited":
+            incoming = parse_iso(comment.event_at)
+            started = parse_iso(self.created_at)
+            if incoming is not None and started is not None and incoming < started:
+                return False
+            if (
+                comment.review_id is not None
+                and f"review:{comment.review_id}" in self.seen_comments
+            ):
+                return False
+        return self.seen_comments.get(comment.comment_id) != comment.revision
+
+    def record_comment(self, comment: AutoFixComment, *, dispatched: bool = True) -> None:
+        seen = dict(self.seen_comments)
+        seen[comment.comment_id] = comment.revision
+        if comment.review_id is not None and comment.action != "edited":
+            seen[f"review:{comment.review_id}"] = comment.revision
+        if len(seen) > MAX_SEEN_COMMENTS:
+            seen = dict(list(seen.items())[-MAX_SEEN_COMMENTS:])
+        self.seen_comments = seen
+        if dispatched:
+            self.comment_wakes += 1
+            self.dispatched_at = now_iso()
+
+    async def comment_prompt(self, comment: AutoFixComment) -> str:
+        blocks = [comment.quoted]
+        if comment.review_id is not None and comment.action != "edited":
+            async with GitHubClient.as_app(
+                self.owner, self.repo, installation_id=self.installation_id
+            ) as github:
+                inline = (
+                    await github.repo(self.owner, self.repo)
+                    .pull_request(self.pr_number)
+                    .review_inline_comments(comment.review_id)
+                )
+            for item in inline:
+                if item.get("in_reply_to_id") or (
+                    comment.comment_id == f"review_comment:{item.get('id')}"
+                ):
+                    continue
+                body = str(item.get("body") or "").strip()
+                if not body or AutoFixComment.is_placeholder(body):
+                    continue
+                header = _prompt_scalar(item.get("html_url") or item.get("path") or "", 500)
+                blocks.append(
+                    "\n".join([f"> {header}", *(f"> {ln}" for ln in body[:4000].splitlines())])
+                )
+        return prompt(
+            "runs/auto-fix-comment",
+            pr_url=self.pr_url,
+            author=_prompt_scalar(comment.author, 100),
+            quoted=fence_github_comment_body("\n\n".join(blocks), registered=False),
+        )
+
     def failure_prompt(
         self, failures: list[CheckFailure], *, expedited: bool, recovering_queue: bool
     ) -> str:
@@ -786,6 +1011,7 @@ class BabySitWatch(BabySitState):
             lines.append(f"- {name} ({conclusion})" + (f" — {url}" if url else ""))
         return prompt(
             "runs/baby-sit-failure",
+            auto_fix=self.auto_fix,
             pr_url=self.pr_url,
             head_sha=self.head_sha,
             retry_count=self.retry_count,
@@ -794,6 +1020,76 @@ class BabySitWatch(BabySitState):
             expedited=expedited,
             recovering_queue=recovering_queue,
         )
+
+    @classmethod
+    async def arm_for_new_pr(
+        cls,
+        *,
+        requester: str,
+        author_token: str | None,
+        thread_id: str,
+        owner: str,
+        repo: str,
+        pr: Mapping[str, object],
+        run_config: dict[str, Any],
+        source_context: SourceContext,
+    ) -> bool:
+        """Arm Auto-Fix server-side when the PR owner enabled ``auto_fix_new_prs``."""
+        author = pr.get("user")
+        login = author.get("login") if isinstance(author, Mapping) else None
+        number, url = pr.get("number"), pr.get("html_url")
+        raw_head = pr.get("head")
+        head: Mapping[str, object] = raw_head if isinstance(raw_head, Mapping) else {}
+        head_sha, head_ref = str(head.get("sha") or ""), str(head.get("ref") or "")
+        if (
+            not author_token
+            or not requester
+            or not thread_id
+            or not isinstance(login, str)
+            or not login.strip()
+            or not isinstance(number, int)
+            or not isinstance(url, str)
+            or not head_sha
+            or not head_ref
+        ):
+            return False
+        from openswe.dashboard.profiles import get_profile
+        from openswe.dashboard.user_preferences import get_user_preferences
+        from openswe.github.app import get_github_app_installation_id_for_repo
+
+        try:
+            if (await get_profile(login) or {}).get("experimental_auto_fix") is not True:
+                return False
+            if not (await get_user_preferences(login)).get("auto_fix_new_prs"):
+                return False
+            async with GitHubClient.connect(token=author_token) as github:
+                repository = github.repo(owner, repo)
+                if not await repository.can_write(login):
+                    return False
+                if requester.lower() != login.lower() and not await repository.can_write(requester):
+                    return False
+            installation_id = await get_github_app_installation_id_for_repo(owner, repo)
+            if installation_id is None:
+                return False
+            await start_watch(
+                pr_ref=GitHubPrRef(owner=owner, repo=repo, number=number, url=url),
+                title=str(pr.get("title") or url),
+                head_sha=head_sha,
+                head_ref=head_ref,
+                installation_id=installation_id,
+                thread_id=thread_id,
+                run_config=run_config,
+                source_context=source_context,
+                auto_fix=True,
+            )
+            return True
+        except Exception:
+            logger.warning(
+                "Failed to auto-arm Auto-Fix for newly opened pull request",
+                extra={"pr_repo_full_name": f"{owner}/{repo}", "pr_number": number},
+                exc_info=True,
+            )
+            return False
 
 
 class BabySitWatches:
@@ -810,6 +1106,28 @@ class BabySitWatches:
                 )
             ).first()
         return None if row is None else self._watch(row)
+
+    async def summaries_for(
+        self, prs: Sequence[tuple[str, int]]
+    ) -> dict[tuple[str, int], AutoFixSummary]:
+        """Auto-Fix summaries keyed by lowercased ``(repo_full_name, number)``."""
+        keys = list(
+            dict.fromkeys((repo_full_name.lower(), number) for repo_full_name, number in prs)
+        )
+        if not keys:
+            return {}
+        async with postgres.session() as session:
+            rows = (
+                await session.execute(
+                    self._select().where(tuple_(Repository.key, PullRequest.number).in_(keys))
+                )
+            ).all()
+        return {
+            (f"{watch.owner}/{watch.repo}", watch.pr_number): watch.summary()
+            for row in rows
+            for watch in (self._watch(row),)
+            if watch.auto_fix
+        }
 
     async def list_active(
         self, *, owner: str | None = None, repo: str | None = None, thread_id: str | None = None
@@ -939,21 +1257,43 @@ async def start_watch(
     thread_id: str,
     run_config: dict[str, Any],
     source_context: SourceContext,
+    auto_fix: bool = False,
+    address_comments: bool | None = None,
 ) -> BabySitWatch:
     key = watch_key(pr_ref.owner, pr_ref.repo, pr_ref.number)
     async with _watch_lock(key, wait=WATCH_LOCK_WAIT):
         existing = await WATCHES.get(key)
         if existing and existing.active:
-            if existing.merge_ready is not None and await existing.belongs_to(thread_id):
-                return existing
-            if existing.merge_ready is None and not await existing.belongs_to(thread_id):
+            if existing.merge_ready is not None:
+                if auto_fix:
+                    raise BabySitError(
+                        "Cannot enable Auto-Fix while Merge when ready is watching this pull request"
+                    )
+                if await existing.belongs_to(thread_id):
+                    return existing
+            elif not await existing.belongs_to(thread_id):
                 raise WatchOwnedElsewhere
 
         now = now_iso()
-        carried = existing if existing is not None and existing.head_sha == head_sha else None
+        carried = (
+            existing
+            if existing is not None and existing.active and existing.head_sha == head_sha
+            else None
+        )
         watch = BabySitWatch(
             key=key,
             active=True,
+            auto_fix=auto_fix or (existing.auto_fix if existing and existing.active else False),
+            address_comments=(
+                address_comments
+                if address_comments is not None
+                else (existing.address_comments if existing and existing.active else True)
+            ),
+            conflicting=carried.conflicting if carried else False,
+            seen_comments=dict(carried.seen_comments) if carried else {},
+            comment_wakes=0,
+            fix_pushes=0,
+            stopped_reason="",
             thread_id=thread_id,
             owner=pr_ref.owner.lower(),
             repo=pr_ref.repo.lower(),
@@ -998,12 +1338,14 @@ async def start_watch(
             raise
 
 
-async def stop_watch(key: str, *, thread_id: str) -> bool:
+async def stop_watch(
+    key: str, *, thread_id: str | None = None, auto_fix_only: bool = False
+) -> bool:
     async with _watch_lock(key, wait=WATCH_LOCK_WAIT):
         watch = await WATCHES.get(key)
-        if not watch:
+        if not watch or (auto_fix_only and not watch.auto_fix):
             return False
-        if not await watch.belongs_to(thread_id):
+        if thread_id is not None and not await watch.belongs_to(thread_id):
             raise WatchOwnedElsewhere
         await watch.stop()
         return True
@@ -1060,7 +1402,7 @@ async def _notify_watch(
     return False
 
 
-async def _finish_watch(watch: BabySitWatch, message: str) -> str:
+async def _finish_watch(watch: BabySitWatch, message: str, *, reason: str = "") -> str:
     if watch.merge_ready is not None:
         user = await User.get(watch.merge_ready.user_id)
         return await watch.finish_merge_ready(
@@ -1088,7 +1430,7 @@ async def _finish_watch(watch: BabySitWatch, message: str) -> str:
             )
         except Exception:
             logger.warning("Failed to dispatch terminal baby-sit update for %s", watch.key)
-    await watch.stop()
+    await watch.stop(reason=reason)
     return "stopped"
 
 
@@ -1110,8 +1452,15 @@ async def _review_card(watch: BabySitWatch) -> HumanReviewRequest | None:
 async def _finish_ready(watch: BabySitWatch, *, removal: QueueRemoval | None = None) -> str:
     """Report each green head once while continuing to watch future commits."""
     watch.green_at = now_iso()
+    if not watch.conflicting:
+        watch.fix_pushes = 0
+    watch.comment_wakes = 0
     approval = await _review_card(watch)
     if (approval is not None and approval.awaiting_ready) or watch.ready_head_sha == watch.head_sha:
+        await WATCHES.save(watch)
+        return "watching"
+    if watch.auto_fix and approval is None and removal is None:
+        watch.ready_head_sha = watch.head_sha
         await WATCHES.save(watch)
         return "watching"
     try:
@@ -1164,6 +1513,7 @@ async def _record_evaluation_error(
         watch,
         f"*`/baby-sit` stopped:* {watch.pr_url} could not be evaluated after "
         f"{MAX_EVALUATION_ERRORS} attempts ({detail}).",
+        reason=detail[:240],
     )
 
 
@@ -1302,12 +1652,40 @@ async def _evaluate_pull(watch: BabySitWatch, pull: PullRequestClient, *, fresh:
                 watch.ready_head_sha = ""
         return await watch.recover_dequeue(removal)
     if watch.idle():
+        label = "Auto-fix" if watch.auto_fix else "`/baby-sit`"
         return await _finish_watch(
             watch,
-            f"*`/baby-sit` stopped:* nobody has pushed to {watch.pr_url} or rerun its CI for "
-            f"{IDLE_LIMIT.days} days, so there is no CI left to watch. "
-            "Start `/baby-sit` again after the next push.",
+            f"*{label} stopped:* nobody has pushed to {watch.pr_url} or rerun its CI for "
+            f"{IDLE_LIMIT.days} days. Restart {label} after the next push.",
+            reason=f"Inactive for {IDLE_LIMIT.days} days",
         )
+
+    if watch.auto_fix:
+        if ci.conflicting and not watch.conflicting:
+            if watch.fix_pushes >= MAX_CONSECUTIVE_FIX_PUSHES:
+                return await watch.finish_at_fix_limit()
+            try:
+                await watch.dispatch(
+                    prompt(
+                        "runs/auto-fix-conflict",
+                        pr_url=watch.pr_url,
+                        head_sha=watch.head_sha,
+                        base_ref=_prompt_scalar(ci.base_ref, 200),
+                    )
+                )
+            except Exception:
+                await WATCHES.save(watch)
+                logger.warning("Failed to dispatch auto-fix conflict for %s", key, exc_info=True)
+                return "error"
+            watch.conflicting = True
+            watch.fix_pushes += 1
+            watch.comment_wakes = 0
+            watch.dispatched_at = now_iso()
+            watch.evaluation_errors = 0
+            await WATCHES.save(watch)
+            return "dispatched"
+        if not ci.conflicting:
+            watch.conflicting = False
 
     checks = CommitChecks.of(ci.checks)
     watch.evaluation_errors = 0
@@ -1358,7 +1736,10 @@ async def _evaluate_pull(watch: BabySitWatch, pull: PullRequestClient, *, fresh:
             watch,
             f"*`/baby-sit` stopped:* {watch.pr_url} is still failing after "
             f"{MAX_RETRIES_PER_HEAD} flaky reruns for `{head_sha[:12]}`.",
+            reason=f"Reached {MAX_RETRIES_PER_HEAD} flaky reruns on {head_sha[:7]}",
         )
+    if watch.auto_fix and watch.fix_pushes >= MAX_CONSECUTIVE_FIX_PUSHES:
+        return await watch.finish_at_fix_limit()
     try:
         await watch.dispatch(
             watch.failure_prompt(
@@ -1371,6 +1752,9 @@ async def _evaluate_pull(watch: BabySitWatch, pull: PullRequestClient, *, fresh:
         await WATCHES.save(watch)
         logger.warning("Failed to dispatch baby-sit failure for %s", key, exc_info=True)
         return "error"
+    if watch.auto_fix:
+        watch.fix_pushes += 1
+        watch.comment_wakes = 0
     watch.record_sent(to_send)
     await WATCHES.save(watch)
     return "dispatched"
@@ -1494,6 +1878,47 @@ async def handle_pull_request_webhook(payload: dict[str, Any]) -> str:
         )
         return "scheduled"
     return await wake_watch(owner, repo, number)
+
+
+async def handle_comment_webhook(
+    payload: Mapping[str, object], event_type: str, *, delivery_id: str | None = None
+) -> str:
+    """Wake an active Auto-Fix watch when a trusted reviewer leaves or edits a comment."""
+    comment = AutoFixComment.parse(payload, event_type)
+    if comment is None:
+        return "ignored"
+    existing = await WATCHES.get(comment.key)
+    if existing is None or not existing.handles_comments():
+        return "ignored"
+    if not comment.trusted:
+        return "untrusted"
+    try:
+        async with _watch_lock(comment.key, wait=WATCH_LOCK_WAIT):
+            watch = await WATCHES.get(comment.key)
+            if watch is None or not watch.handles_comments():
+                return "ignored"
+            if (delivery_id and delivery_id in watch.delivery_ids) or not watch.is_new_comment(
+                comment
+            ):
+                return "duplicate"
+            if delivery_id:
+                watch.delivery_ids = [*watch.delivery_ids, delivery_id][-MAX_DELIVERY_IDS:]
+            if watch.comment_wakes >= MAX_COMMENT_WAKES:
+                watch.record_comment(comment, dispatched=False)
+                await WATCHES.save(watch)
+                return "capped"
+            try:
+                await watch.dispatch(await watch.comment_prompt(comment))
+            except Exception:
+                logger.warning(
+                    "Failed to dispatch auto-fix comment for %s", watch.key, exc_info=True
+                )
+                return "error"
+            watch.record_comment(comment)
+            await WATCHES.save(watch)
+            return "dispatched"
+    except WatchBusy:
+        return "busy"
 
 
 async def wake_watch(owner: str, repo: str, number: int) -> str:

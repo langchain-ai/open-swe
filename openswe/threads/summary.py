@@ -554,18 +554,29 @@ class ThreadSummary(dict[str, object]):
                     pull_requests.append((pr, repo, number))
         if not pull_requests:
             return
+        from openswe import baby_sit
+
+        refs = [(repo, number) for _, repo, number in pull_requests]
         if stored is None:
-            stored = await cls._read_diff_stats(
-                [(repo, number) for _, repo, number in pull_requests]
-            )
-            if stored is None:
-                return
+            stored = await cls._read_diff_stats(refs)
+        try:
+            watches = await baby_sit.WATCHES.summaries_for(refs)
+        except Exception:
+            logger.warning("Failed to load pull request auto-fix summaries", exc_info=True)
+            watches = {}
         for pr, repo, number in pull_requests:
-            pr["diffStats"] = stored.get((repo.lower(), number), pr.get("diffStats"))
+            key = (repo.lower(), number)
+            if stored is not None:
+                pr["diffStats"] = stored.get(key, pr.get("diffStats"))
+            watch = watches.get(key)
+            pr["autoFix"] = bool(watch and watch.active)
         for summary in summaries:
             records = summary.get("pullRequests")
             if isinstance(records, list) and records and isinstance(records[-1], dict):
                 summary["diffStats"] = records[-1].get("diffStats")
+                summary["autoFix"] = any(
+                    isinstance(r, dict) and r.get("autoFix") is True for r in records
+                )
 
 
 def _run_costs(metadata: Mapping[str, Any], prefix: str = RUN_COST_KEY_PREFIX) -> dict[str, float]:

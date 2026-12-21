@@ -112,6 +112,8 @@ type GitHubWorkName = Literal[
     "update_reviewer_watch",
     # A push or close: a ``/baby-sit`` watch follows the new commit or ends.
     "update_baby_sit_watch",
+    # A review or PR comment arrived or was edited: an Auto-Fix watch may address it.
+    "auto_fix_comment",
     # The walkthrough plans an open pull request, drafts included, past the public-repo gate.
     "walkthrough_pull_request",
     # A review thread resolved or unresolved: the reviewer's findings follow it.
