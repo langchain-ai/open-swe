@@ -243,6 +243,22 @@ def _failure(response: httpx2.Response) -> ManagedToolsError:
     return ManagedToolsError(f"Managed tools failed (HTTP {status}); retry later", status)
 
 
+def _problem_detail(response: httpx2.Response) -> str | None:
+    """The user-facing reason in an LMT problem response, and its fix, when it gives them."""
+    try:
+        body: object = response.json()
+    except ValueError:
+        return None
+    if not isinstance(body, dict):
+        return None
+    parts = [
+        text.strip().rstrip(".")
+        for key in ("detail", "remedy")
+        if isinstance(text := body.get(key), str) and text.strip()
+    ]
+    return ". ".join(parts) or None
+
+
 def _link(body: object) -> ConsentLink | None:
     """The consent link in a credential session, or in LMT's 428 for one missing credential."""
     if not isinstance(body, dict):
@@ -907,6 +923,8 @@ class PersonalTools(ManagedTools):
             "POST", SERVERS_PATH, body=new.registration(), ok=(400, 403, 409)
         )
         if response.status_code == 400:
+            if detail := _problem_detail(response):
+                raise ManagedToolsError(f"LangSmith refused this server: {detail}", 400)
             raise ManagedToolsError(
                 "LangSmith refused this server; check that its URL is a public HTTPS MCP "
                 "endpoint and that the sign-in type matches what it asks for",

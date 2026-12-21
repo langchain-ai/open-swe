@@ -168,10 +168,14 @@ def apply() -> None:
     # rejects loopback. Widen both to this one harness path — skipping them
     # would stop exercising them at all, and without the upload the card
     # silently degrades to its text fallback and the suite tests a rendering
-    # nobody sees.
+    # nobody sees. A job with a real local LangSmith (E2E_LANGSMITH_ISSUER) serves it on
+    # this machine's private address, so Robin's managed-tools requests to it are widened too.
+    from openswe.mcp import transport as mcp_transport
     from openswe.utils import url_safety
 
     _harness_upload = f"{BASE_URL}/fake-slack/upload/"
+    _local_langsmith = os.environ.get("E2E_LANGSMITH_ISSUER", "").rstrip("/")
+    _admitted = (_harness_upload, *((_local_langsmith + "/",) if _local_langsmith else ()))
     _real_validate_upload = slack_client._validate_slack_upload_url
     _real_resolve = url_safety.resolve_and_validate
 
@@ -181,7 +185,7 @@ def apply() -> None:
         return _real_validate_upload(url)
 
     def _resolve_and_validate(url: str) -> tuple[str, list[str]]:
-        if url.startswith(_harness_upload):
+        if url.startswith(_admitted):
             host = urlparse(url).hostname or "127.0.0.1"
             return host, list(
                 dict.fromkeys(
@@ -192,6 +196,7 @@ def apply() -> None:
 
     slack_client._validate_slack_upload_url = _validate_upload_url
     url_safety.resolve_and_validate = _resolve_and_validate
+    mcp_transport.resolve_and_validate = _resolve_and_validate
 
     slack_client.parse_github_pr_url = _parse_pr_url
     merge_tool = importlib.import_module("openswe.tools.merge_expedited_pr")

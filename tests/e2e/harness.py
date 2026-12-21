@@ -1067,12 +1067,21 @@ async def control_link_github(request: Request) -> JSONResponse:
 
 oauth_providers = OAuthProviders(BASE_URL)
 oauth_providers.install(app)
-os.environ["LANGSMITH_CONNECTION_URL"] = oauth_providers.issuer
-os.environ["LANGSMITH_OAUTH_CLIENT_ID"] = "e2e-langsmith"
-os.environ["LANGSMITH_OAUTH_CLIENT_SECRET"] = "e2e-langsmith-secret"
 os.environ["LANGSMITH_DESKTOP_OAUTH_CLIENT_ID"] = OAuthProviders.DESKTOP_CLIENT_ID
-os.environ["LANGSMITH_ENDPOINT"] = oauth_providers.issuer
-os.environ["LANGSMITH_API_KEY"] = "e2e-deployment-key"
+if real_langsmith := os.environ.get("E2E_LANGSMITH_ISSUER"):
+    # A real LangSmith (smith-frontend/robin-e2e/langsmith/), where the job registered
+    # Robin's application and key: people sign in, and keep managed tools, there.
+    os.environ["LANGSMITH_CONNECTION_URL"] = real_langsmith
+    os.environ["LANGSMITH_OAUTH_CLIENT_ID"] = os.environ["E2E_LANGSMITH_OAUTH_CLIENT_ID"]
+    os.environ["LANGSMITH_OAUTH_CLIENT_SECRET"] = os.environ["E2E_LANGSMITH_OAUTH_CLIENT_SECRET"]
+    os.environ["LANGSMITH_ENDPOINT"] = os.environ["E2E_LANGSMITH_API_URL"]
+    os.environ["LANGSMITH_API_KEY"] = os.environ["E2E_LANGSMITH_API_KEY"]
+else:
+    os.environ["LANGSMITH_CONNECTION_URL"] = oauth_providers.issuer
+    os.environ["LANGSMITH_OAUTH_CLIENT_ID"] = "e2e-langsmith"
+    os.environ["LANGSMITH_OAUTH_CLIENT_SECRET"] = "e2e-langsmith-secret"
+    os.environ["LANGSMITH_ENDPOINT"] = oauth_providers.issuer
+    os.environ["LANGSMITH_API_KEY"] = "e2e-deployment-key"
 os.environ["TOKEN_ENCRYPTION_KEY"] = Fernet.generate_key().decode()
 
 if os.environ.get("E2E_OAUTH"):
