@@ -400,8 +400,9 @@ async def test_auth_failure_is_terminal_and_cost_coverage_uses_trace_evidence(
 
     snapshot = None if trace_cost is None else LangSmithThreadCost(trace_cost, DAY, DAY)
     monkeypatch.setattr(agent_cost, "get_langsmith_thread_cost", AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(agent_cost.THREADS, "get", AsyncMock(return_value=None))
     result = await agent_cost.run_agent_cost_refresh(
-        {"thread_id": "thread", "invocation_id": "run", "attempt": 4}, client=MagicMock()
+        {"thread_id": "thread", "invocation_id": "run", "attempt": 4}
     )
     assert result["status"] == ("exhausted" if trace_cost is None else "updated")
     await _deliver(transaction)

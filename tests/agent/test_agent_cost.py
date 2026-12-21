@@ -1,27 +1,16 @@
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
 from langsmith import RateLimitError
 
 from openswe import agent_cost
+from openswe.threads import index
+from openswe.threads.index import IndexedThread
 from openswe.utils.langsmith import LangSmithLiveCalls
-
-
-class _Runs:
-    def __init__(self) -> None:
-        self.created: list[dict[str, Any]] = []
-
-    async def create(self, thread_id: str | None, assistant_id: str, **kwargs: Any) -> None:
-        self.created.append({"thread_id": thread_id, "assistant_id": assistant_id, **kwargs})
-
-
-class _Client:
-    def __init__(self) -> None:
-        self.runs = _Runs()
 
 
 def _state(attempt: int) -> dict[str, Any]:
@@ -33,13 +22,11 @@ async def test_refresh_gives_up_when_cost_never_appears(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setattr(agent_cost, "get_langsmith_thread_cost", AsyncMock(return_value=None))
-    client = _Client()
 
     with caplog.at_level(logging.INFO, logger=agent_cost.__name__):
-        result = await agent_cost.run_agent_cost_refresh(_state(4), client=client)
+        result = await agent_cost.run_agent_cost_refresh(_state(4))
 
     assert result == {"status": "exhausted", "reason": "LangSmith cost unavailable"}
-    assert client.runs.created == []
     assert "Agent cost refresh exhausted" in caplog.text
 
 
@@ -97,7 +84,7 @@ async def test_live_cost_follows_the_runtimes_latest_run_and_reads_only_new_call
     }
 
     assert (await agent_cost.LiveRunCost.poll(state))["status"] == "polling"
-    assert updates == [{"run_cost_estimate_usd:inv-b": 1.25}]
+    assert updates == [{"run_cost_estimate_usd:inv-b": {"usd": 1.25}}]
     second = scheduled[-1]
     assert second["settled_usd"] == 1.0
     assert second["traces"] == ["trace-1"]
@@ -106,7 +93,7 @@ async def test_live_cost_follows_the_runtimes_latest_run_and_reads_only_new_call
     assert (await agent_cost.LiveRunCost.poll(second))["cost"] == pytest.approx(1.75)
     assert reads[-1]["traces"] == ["trace-1"]
     assert reads[-1]["ended_after"] is not None
-    assert updates[-1] == {"run_cost_estimate_usd:inv-b": pytest.approx(1.75)}
+    assert updates[-1] == {"run_cost_estimate_usd:inv-b": {"usd": pytest.approx(1.75)}}
 
     runtime["latest_run_status"] = "success"
     assert await agent_cost.LiveRunCost.poll(scheduled[-1]) == {"status": "ended"}
@@ -168,5 +155,71 @@ async def test_live_cost_keeps_polling_through_sustained_rate_limits(
     assert due - datetime.now(UTC) > timedelta(seconds=250)
 
     assert (await agent_cost.LiveRunCost.poll(state))["status"] == "polling"
-    assert updates == [{"run_cost_estimate_usd:inv-1": 0.5}]
+    assert updates == [{"run_cost_estimate_usd:inv-1": {"usd": 0.5}}]
     assert scheduled[-1][0]["throttled"] == 0
+
+
+def test_read_run_cost_accepts_wrapped_and_bare_costs() -> None:
+    assert agent_cost.read_run_cost({"usd": 1.5}) == 1.5
+    assert agent_cost.read_run_cost(2) == 2.0
+    assert agent_cost.read_run_cost(True) is None
+    assert agent_cost.read_run_cost({"usd": "1.5"}) is None
+    assert agent_cost.read_run_cost(None) is None
+
+
+@pytest.mark.usefixtures("registry_db")
+async def test_store_run_cost_wraps_older_costs_without_replacing_live_estimate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    thread_id = "thread-1"
+    estimate_key = "run_cost_estimate_usd:live"
+    newer_estimate = {"usd": 0.8}
+    await index.create(
+        thread_id,
+        runtime="mda",
+        metadata={
+            "run_cost_usd:old": 0.5,
+            "run_cost_estimate_usd:old": 0.3,
+            estimate_key: 0.4,
+            "origin": "slack",
+        },
+    )
+    monkeypatch.setattr(agent_cost.THREADS.copies, "start", Mock())
+    get_thread = agent_cost.THREADS.get
+
+    async def get_with_live_poll(thread_id: str, *, fresh: bool = False) -> IndexedThread | None:
+        snapshot = await get_thread(thread_id, fresh=fresh)
+        if snapshot is not None and snapshot.metadata[estimate_key] == 0.4:
+            await agent_cost.THREADS.update(thread_id, {estimate_key: newer_estimate})
+        return snapshot
+
+    monkeypatch.setattr(agent_cost.THREADS, "get", get_with_live_poll)
+    payload = agent_cost._payload({"thread_id": thread_id, "run_id": "inv-new"}, 0)
+    assert payload is not None
+
+    await agent_cost._store_run_cost(payload, 1.25)
+
+    thread = await index.get(thread_id)
+    assert thread is not None
+    assert thread.metadata["run_cost_usd:old"] == {"usd": 0.5}
+    assert thread.metadata["run_cost_estimate_usd:old"] == {"usd": 0.3}
+    assert thread.metadata[estimate_key] == newer_estimate
+    assert thread.metadata["run_cost_usd:inv-new"] == {"usd": 1.25}
+    assert thread.metadata["origin"] == "slack"
+
+
+@pytest.mark.asyncio
+async def test_store_run_cost_still_writes_when_thread_read_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        agent_cost.THREADS, "get", AsyncMock(side_effect=RuntimeError("unavailable"))
+    )
+    update = AsyncMock()
+    monkeypatch.setattr(agent_cost.THREADS, "update", update)
+    payload = agent_cost._payload({"thread_id": "thread-1", "run_id": "inv-new"}, 0)
+    assert payload is not None
+
+    await agent_cost._store_run_cost(payload, 1.25)
+
+    update.assert_awaited_once_with("thread-1", {"run_cost_usd:inv-new": {"usd": 1.25}})

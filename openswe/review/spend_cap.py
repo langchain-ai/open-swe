@@ -6,7 +6,7 @@ from typing import Final, Self
 
 from pydantic import BaseModel
 
-from openswe.agent_cost import RUN_COST_KEY_PREFIX
+from openswe.agent_cost import RUN_COST_KEY_PREFIX, read_run_cost
 from openswe.dashboard.settings import DEFAULT_AUTO_REVIEW_SPEND_LIMIT_USD
 from openswe.github.checks import complete_review_check_run, create_review_check_run
 from openswe.review.findings import set_reviewer_thread_metadata
@@ -46,7 +46,9 @@ class AutoReviewSpendCap(BaseModel):
         priced = 0.0
         unpriced: list[str] = []
         for invocation_id in dict.fromkeys(invocation_ids):
-            cost = cls._valid_usd(metadata.get(f"{RUN_COST_KEY_PREFIX}{invocation_id}"))
+            cost = cls._valid_usd(
+                read_run_cost(metadata.get(f"{RUN_COST_KEY_PREFIX}{invocation_id}"))
+            )
             if cost is not None:
                 priced += cost
             else:

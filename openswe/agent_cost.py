@@ -5,10 +5,9 @@ from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, NotRequired
 
-from langgraph_sdk.client import LangGraphClient
 from langsmith import RateLimitError
 from langsmith.utils import LangSmithRateLimitError
-from pydantic import TypeAdapter, ValidationError
+from pydantic import JsonValue, TypeAdapter, ValidationError
 from typing_extensions import TypedDict
 
 from openswe.analytics.usage import (
@@ -26,7 +25,6 @@ from openswe.utils.langsmith import (
     read_langsmith_live_calls,
 )
 from openswe.utils.run_usage import summarize_run_usage
-from openswe.utils.thread_ops import langgraph_client
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +34,41 @@ RUN_COST_KEY_PREFIX = "run_cost_usd:"
 # What a run has cost so far while it runs, as LangSmith priced its calls; replaced in the
 # dashboard by ``run_cost_usd`` once the run ends and LangSmith prices it whole.
 RUN_COST_ESTIMATE_KEY_PREFIX = "run_cost_estimate_usd:"
+_RUN_COST_PREFIXES = (RUN_COST_KEY_PREFIX, RUN_COST_ESTIMATE_KEY_PREFIX)
+# Each cost is stored as {"usd": cost}, never a bare number. Thread metadata is copied
+# onto every traced run, and LangSmith keeps at most 250 primitive metadata keys per run
+# (MAX_EXTRA_KEYS in smith-go/queue/ingest/insert.go), picked in map order. Bare per-run
+# numbers pushed long threads past it, so their traces randomly lost keys like origin
+# and ls_model_name. Ingestion skips non-primitive values before counting, so wrapped
+# costs never take that budget.
+_RUN_COST_USD = "usd"
+
+
+def run_cost_metadata_value(cost: float) -> dict[str, JsonValue]:
+    """Wrap a run cost for thread metadata so traces don't count it as a key."""
+    return {_RUN_COST_USD: cost}
+
+
+def read_run_cost(value: object) -> float | None:
+    """A stored run cost in USD: a wrapped value, or a bare number from before wrapping."""
+    if isinstance(value, Mapping):
+        value = value.get(_RUN_COST_USD)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return None
+
+
+def _unwrapped_run_costs(metadata: Mapping[str, JsonValue]) -> dict[str, dict[str, JsonValue]]:
+    """Bare-number costs a thread stored before wrapping, rewrapped under the same keys."""
+    return {
+        key: run_cost_metadata_value(float(value))
+        for key, value in metadata.items()
+        if key.startswith(_RUN_COST_PREFIXES)
+        and isinstance(value, (int, float))
+        and not isinstance(value, bool)
+    }
+
+
 LIVE_RUN_COST_JOB = "agent_cost_live"
 # How often a live run's cost is read: often for its first ten minutes, then less, for
 # six hours at most.
@@ -120,13 +153,30 @@ async def schedule_agent_cost_refresh(state: Mapping[str, Any], *, attempt: int 
     return True
 
 
-async def _store_run_cost(payload: AgentCostRefresh, cost: float, client: LangGraphClient) -> None:
-    """Record the run's cost on its thread's metadata for the dashboard."""
+async def _store_run_cost(payload: AgentCostRefresh, cost: float) -> None:
+    """Record the final cost and rewrap older costs without overwriting newer values."""
+    thread_id = payload["thread_id"]
+    final_cost = {f"{RUN_COST_KEY_PREFIX}{payload['invocation_id']}": run_cost_metadata_value(cost)}
     try:
-        await client.threads.update(
-            payload["thread_id"],
-            metadata={f"{RUN_COST_KEY_PREFIX}{payload['invocation_id']}": cost},
+        for _ in range(2):
+            thread = await THREADS.get(thread_id, fresh=True)
+            if thread is None or not (older_costs := _unwrapped_run_costs(thread.metadata)):
+                break
+            if (
+                await THREADS.update_if_current(
+                    thread, metadata={**older_costs, **final_cost}, status=thread.status
+                )
+                is not None
+            ):
+                return
+    except Exception:  # noqa: BLE001
+        logger.info(
+            "Could not rewrap older run costs",
+            extra={"usage_run_id": payload["invocation_id"]},
+            exc_info=True,
         )
+    try:
+        await THREADS.update(thread_id, final_cost)
     except Exception:  # noqa: BLE001
         logger.warning(
             "Could not store run cost on thread",
@@ -135,11 +185,8 @@ async def _store_run_cost(payload: AgentCostRefresh, cost: float, client: LangGr
         )
 
 
-async def run_agent_cost_refresh(
-    state: Mapping[str, Any], *, client: LangGraphClient | None = None
-) -> dict[str, Any]:
+async def run_agent_cost_refresh(state: Mapping[str, Any]) -> dict[str, Any]:
     """Store one run's cost or enqueue the next bounded attempt."""
-    client = client or langgraph_client()
     raw_attempt = state.get("attempt")
     attempt = (
         raw_attempt if isinstance(raw_attempt, int) and not isinstance(raw_attempt, bool) else -1
@@ -187,7 +234,7 @@ async def run_agent_cost_refresh(
             )
             snapshot = None
         else:
-            await _store_run_cost(payload, snapshot.total_cost, client)
+            await _store_run_cost(payload, snapshot.total_cost)
             return {"status": "updated"}
 
     next_attempt = attempt + 1
@@ -361,7 +408,11 @@ class LiveRunCost:
             if cost != payload.get("reported_usd"):
                 await THREADS.update(
                     payload["thread_id"],
-                    {f"{RUN_COST_ESTIMATE_KEY_PREFIX}{payload['invocation_id']}": cost},
+                    {
+                        f"{RUN_COST_ESTIMATE_KEY_PREFIX}{payload['invocation_id']}": (
+                            run_cost_metadata_value(cost)
+                        )
+                    },
                 )
             # A call LangSmith prices takes seconds to land; one ended this long ago has.
             cutoff = datetime.now(UTC) - _LIVE_SETTLE

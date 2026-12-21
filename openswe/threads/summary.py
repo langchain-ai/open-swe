@@ -11,7 +11,7 @@ from urllib.parse import urlencode
 from fastapi import HTTPException
 
 from openswe.agent_api.client import MDA_RUNTIME, RUNTIME_METADATA_KEY
-from openswe.agent_cost import RUN_COST_ESTIMATE_KEY_PREFIX, RUN_COST_KEY_PREFIX
+from openswe.agent_cost import RUN_COST_ESTIMATE_KEY_PREFIX, RUN_COST_KEY_PREFIX, read_run_cost
 from openswe.dashboard.admin import is_admin
 from openswe.github.pull_requests import DiffStats, PullRequest
 from openswe.review.findings import (
@@ -570,9 +570,9 @@ class ThreadSummary(dict[str, object]):
 
 def _run_costs(metadata: Mapping[str, Any], prefix: str = RUN_COST_KEY_PREFIX) -> dict[str, float]:
     return {
-        key.removeprefix(prefix): float(cost)
-        for key, cost in metadata.items()
-        if key.startswith(prefix) and isinstance(cost, (int, float)) and not isinstance(cost, bool)
+        key.removeprefix(prefix): cost
+        for key, value in metadata.items()
+        if key.startswith(prefix) and (cost := read_run_cost(value)) is not None
     }
 
 

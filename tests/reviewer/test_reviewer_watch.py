@@ -969,7 +969,8 @@ async def test_push_event_pauses_when_auto_review_spend_cap_reached(
         "auto_review_invocation_ids": ["auto-1", "auto-2"],
         "run_cost_usd:initial-1": 25.0,
         "run_cost_usd:auto-1": 6.25,
-        "run_cost_usd:auto-2": 4.0,
+        # Wrapped, as costs are stored now; bare numbers above are from older threads.
+        "run_cost_usd:auto-2": {"usd": 4.0},
     }
     with (
         patch("openswe.webhooks.common.is_repo_auto_review_enabled", AsyncMock(return_value=True)),
