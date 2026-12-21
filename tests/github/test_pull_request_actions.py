@@ -401,6 +401,54 @@ async def test_queue_only_never_falls_back_to_direct_merge(
 
 
 @pytest.mark.parametrize(
+    ("below", "status", "error_message"),
+    [
+        ("closed", "enqueued", None),
+        ("closed", "failed", "Required checks have not passed"),
+        ("closed", "merged", "This pull request has already merged"),
+        ("open", None, "stacked on open pull requests"),
+    ],
+)
+async def test_queue_only_for_a_github_stack(
+    below: str, status: str | None, error_message: str | None
+) -> None:
+    def github(request: httpx2.Request) -> httpx2.Response:
+        path = request.url.path
+        if request.method == "POST":
+            assert "MergeQueueRequirement" in json.loads(request.content)["query"]
+            return response({"data": {"node": {"isMergeQueueEnabled": True}}})
+        if request.method == "PUT":
+            assert below == "closed"
+            assert path == "/repos/acme/app/pulls/2/merge-async"
+            assert json.loads(request.content) == {"sha": "a" * 40, "merge_action": "merge_queue"}
+            return response({"status": "pending", "details": {"uuid": "abc-123"}}, 202)
+        if path == "/repos/acme/app/pulls/2":
+            return response({"node_id": "PR_2", "head": {"sha": "a" * 40}, "stack": {"number": 9}})
+        if path == "/repos/acme/app/stacks/9":
+            return response(
+                {"pull_requests": [{"number": 1, "state": below}, {"number": 2, "state": "open"}]}
+            )
+        assert path == "/repos/acme/app/pulls/2/merge-async/abc-123"
+        assert status is not None
+        return response(
+            {"status": status, "details": {"message": "Required checks have not passed"}}
+        )
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(github)) as http:
+        pull = GitHubClient(http).repo("acme", "app").pull_request(2)
+        action = actions.MergeAction(
+            action="merge", sha="a" * 40, merge_method="squash", queue_only=True
+        )
+        if error_message is None:
+            result = await actions.act_on_pull_request(pull, action)
+            assert result.done and result.in_merge_queue
+        else:
+            with pytest.raises(HTTPException, match=error_message) as error:
+                await actions.act_on_pull_request(pull, action)
+            assert error.value.status_code == 422
+
+
+@pytest.mark.parametrize(
     "payload",
     [
         {"errors": [{"message": "Auto-merge is not allowed"}]},

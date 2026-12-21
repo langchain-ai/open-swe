@@ -1721,11 +1721,7 @@ class PullRequestClient:
         ``GitHubError`` or ``BackgroundMergeRefused``; ``BackgroundMergePending`` means it was
         still merging when Robin stopped waiting. ``queued`` means it was already in a merge queue.
         """
-        stack = (await self.pull()).get("stack")
-        if stack is not None and await self._stacked_on_open_pull(stack):
-            raise BackgroundMergeRefused(
-                "This pull request is stacked on open pull requests. Merge them first."
-            )
+        await self._require_no_open_downstack((await self.pull()).get("stack"))
         payload: dict[str, object] = {
             "sha": sha,
             "merge_method": method,
@@ -1734,6 +1730,14 @@ class PullRequestClient:
         }
         if commit_message is not None:
             payload["commit_message"] = commit_message
+        result = await self._submit_background_merge(payload)
+        if result.status == "merged":
+            return "merged"
+        if result.status == "enqueued":
+            return "queued"
+        raise BackgroundMergeRefused(result.details.message or "GitHub refused the merge.")
+
+    async def _submit_background_merge(self, payload: dict[str, object]) -> BackgroundMerge:
         try:
             response = await self.repo.github.request(
                 "PUT",
@@ -1755,11 +1759,13 @@ class PullRequestClient:
             if result.details.uuid is None:
                 raise ValueError("GitHub accepted a background merge without naming it")
             result = await self._background_merge_result(result.details.uuid)
-        if result.status == "merged":
-            return "merged"
-        if result.status == "enqueued":
-            return "queued"
-        raise BackgroundMergeRefused(result.details.message or "GitHub refused the merge.")
+        return result
+
+    async def _require_no_open_downstack(self, stack: object) -> None:
+        if stack is not None and await self._stacked_on_open_pull(stack):
+            raise BackgroundMergeRefused(
+                "This pull request is stacked on open pull requests. Merge them first."
+            )
 
     async def _stacked_on_open_pull(self, stack: object) -> bool:
         """Whether an open pull request sits below this one in its GitHub stack."""
@@ -1798,7 +1804,7 @@ class PullRequestClient:
     ) -> Literal["auto_merge", "queued"]:
         """Enable auto-merge or enter the queue for the head the person inspected.
 
-        This mutation requires repository auto-merge, including for queue entry.
+        Stacked PRs use GitHub's asynchronous API for queue entry.
         """
         pull = await self.pull()
         head = pull.get("head")
@@ -1824,6 +1830,20 @@ class PullRequestClient:
                 )
             if enabled is not True:
                 raise ValueError("GitHub did not confirm the merge queue requirement.")
+            stack = pull.get("stack")
+            if stack is not None:
+                await self._require_no_open_downstack(stack)
+                result = await self._submit_background_merge(
+                    {"sha": sha, "merge_action": "merge_queue"}
+                )
+                if result.status == "enqueued":
+                    return "queued"
+                if result.status == "merged":
+                    raise BackgroundMergeRefused("This pull request has already merged.")
+                raise BackgroundMergeRefused(
+                    result.details.message
+                    or "GitHub refused to add the pull request to the merge queue."
+                )
         mutation_input: dict[str, object] = {
             "pullRequestId": node_id,
             "expectedHeadOid": sha,

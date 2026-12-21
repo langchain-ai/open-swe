@@ -245,11 +245,16 @@ class MergeAction(_PullRequestActionBase):
             )
         except GitHubError as exc:
             raise HTTPException(exc.response.status_code, exc.message) from exc
-        except GraphQLError as exc:
+        except (GraphQLError, BackgroundMergeRefused) as exc:
             raise HTTPException(422, exc.message) from exc
-        except (httpx2.HTTPError, ValueError) as exc:
+        except BackgroundMergePending as exc:
             raise HTTPException(
-                502, "Could not confirm auto-merge. Refresh before retrying."
+                504, "GitHub is still processing queue entry. Refresh to check the PR."
+            ) from exc
+        except (httpx2.HTTPError, ValueError) as exc:
+            intent = "queue entry" if self.queue_only else "auto-merge"
+            raise HTTPException(
+                502, f"Could not confirm {intent}. Refresh before retrying."
             ) from exc
 
     async def _merge_now(
