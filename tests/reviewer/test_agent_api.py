@@ -3,7 +3,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from typing import Literal
 
 import jwt
@@ -1652,6 +1652,22 @@ async def test_mda_catalog_leaves_integrations_and_code_mode_to_mda(
         "overridden_scopes": [],
     }
     assert json.dumps(expected, separators=(",", ":")) in match.description
+    # Each lookup says how it was answered, on its span and on the request's log lines.
+    from contextlib import contextmanager
+
+    from langgraph_api.logging import worker_config
+
+    from openswe.agent_api import run_calls
+
+    lookups: list[dict[str, object]] = []
+
+    @contextmanager
+    def lookup_span(name: str, tags: dict[str, object]) -> Generator[None]:
+        assert name == "agent_api.resolve_tool"
+        lookups.append(tags)
+        yield
+
+    monkeypatch.setattr(run_calls, "apm_span", lookup_span)
     looked_up = ResolvedTool.model_validate(
         await TokenRun.answer(
             parts,
@@ -1661,6 +1677,9 @@ async def test_mda_catalog_leaves_integrations_and_code_mode_to_mda(
         )
     )
     assert looked_up.tool is not None and looked_up.tool.name == "mcp_search"
+    # This process read the run's set for ``tool_set`` above.
+    assert lookups == [{"resolve_tool.path": "memory", "resolve_tool.found": 1}]
+    assert (worker_config.get() or {})["resolve_tool_path"] == "memory"
     assert RUN.granted("mcp_search", looked_up.tool.grant)
     # Called directly, by its own name, it is the same operation.
     by_name = ResolvedTool.model_validate(
@@ -1684,6 +1703,11 @@ async def test_mda_catalog_leaves_integrations_and_code_mode_to_mda(
             assert found == (by_name.tool if name == "mcp_search" else found)
             assert (found and found.name) == (None if name == "excluded_tool" else name)
             assert found is None or RUN.granted(name, found.grant)
+            assert lookups[-1] == {
+                "resolve_tool.path": "picked",
+                "resolve_tool.found": int(found is not None),
+            }
+            assert (worker_config.get() or {})["resolve_tool_path"] == "picked"
     # One code cannot call is found too, to be called directly by its own name.
     [uuid_match, *_] = [ToolIndex.match(tool) for tool in index.search(_UUID_NAMED)]
     assert (uuid_match.name, uuid_match.code_name) == (_UUID_NAMED, None)

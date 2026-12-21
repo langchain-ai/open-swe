@@ -217,6 +217,11 @@ class ToolSet:
         return kept
 
     @classmethod
+    def read_here(cls, digest: str) -> bool:
+        """Whether this process has read the set kept under ``digest``."""
+        return digest in _read
+
+    @classmethod
     async def resolved(cls, digest: str, name: str) -> ToolSpec | None:
         """The tool a run calls as ``name`` in the set kept under ``digest``, as ``resolve``
         finds it, without reading the set for it.

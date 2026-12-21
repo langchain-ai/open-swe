@@ -295,6 +295,10 @@ async def test_deferred_discovery_is_resolved_and_called_under_the_same_run_gran
     assert (await call.resolve_tool(ToolLookup(name="mcp_lmt_fetch"))).tool is None
     spec = (await call.resolve_tool(ToolLookup(name="mcpLmtSearch"))).tool
     assert spec is not None and spec.name == "mcp_lmt_search" and spec.grant is not None
+    # A lookup that waited on discovery says so, apart from one the kept set answered.
+    from langgraph_api.logging import worker_config
+
+    assert (worker_config.get() or {})["resolve_tool_path"] == "late_mcp"
     operation = RunOperation(name=spec.name, grant=spec.grant, request_id="tool-call")
     pending = runtime.MCPTools()
     pending.discovery_pending = True

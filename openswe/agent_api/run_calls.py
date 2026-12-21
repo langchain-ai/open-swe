@@ -28,7 +28,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from typing import Final, cast
+from typing import Final, Literal, cast
 from uuid import UUID
 
 from langchain_core.messages import (
@@ -188,6 +188,7 @@ from openswe.threads.subagents import ThreadSubagents
 from openswe.trace_metadata import RunOrigin
 from openswe.users.models import User
 from openswe.utils.model_usage_metrics import ModelUsageMetrics
+from openswe.utils.startup_trace import apm_span
 from openswe.utils.thread_reads import shared_thread_reads
 
 logger = logging.getLogger(__name__)
@@ -197,6 +198,9 @@ _json_list = TypeAdapter(list[JsonValue])
 # Operations that can make the run's thread a task's coordinator mid-run, after its catalog
 # was planned without the task: their answer hands the run the task's context.
 _JOINS_TASK: Final = frozenset({"manage_baby_sit"})
+# How a tool lookup was answered: from the set this process has read, by PostgreSQL picking
+# the one tool out of the kept set, or by waiting on MCP discovery that outlasted startup.
+type _LookupPath = Literal["memory", "picked", "late_mcp"]
 
 
 class _CarriedEvents(BaseModel):
@@ -806,23 +810,38 @@ class TokenRun:
 
     async def resolve_tool(self, request: ToolLookup) -> ResolvedTool:
         """The tool the run calls as ``request.name``, with the run's grant of it."""
-        if self.run.settings.tools is None:
+        from langgraph_api.logging import set_logging_context
+
+        # The three ways a lookup is answered cost milliseconds to seconds, and neither a
+        # trace nor the access line could tell them apart. The span is sampled, the line is not.
+        tags: dict[str, object] = {}
+        with apm_span("agent_api.resolve_tool", tags):
+            resolved, path = await self._resolved(request.name)
+            tags["resolve_tool.path"] = path
+            tags["resolve_tool.found"] = int(resolved.tool is not None)
+            set_logging_context({"resolve_tool_path": path})
+        return resolved
+
+    async def _resolved(self, name: str) -> tuple[ResolvedTool, _LookupPath]:
+        """What ``resolve_tool`` answers for ``name``, and how it was found."""
+        digest = self.run.settings.tools
+        if digest is None:
             raise ToolSetNotKeptError("This run started before the backend kept its tools")
+        path: _LookupPath = "memory" if ToolSet.read_here(digest) else "picked"
         # Only the tool is read: the whole set is not worth reading to return one of it.
-        tool = await ToolSet.resolved(self.run.settings.tools, request.name)
+        tool = await ToolSet.resolved(digest, name)
         turn = self.run.settings.agent
-        name = request.name
         mcp_name = name.startswith("mcp_") or (name.startswith("mcp") and name[3:4].isupper())
         if tool is None and turn and turn.mcp_pending and mcp_name:
+            path = "late_mcp"
             tools = await self._late_mcp(await self._tool_set())
             tool = self._late_set(tools).resolve(name)
             if tool is None:
-                return ResolvedTool(pending=tools.pending)
+                return ResolvedTool(pending=tools.pending), path
         if tool is None:
-            return ResolvedTool()
-        return ResolvedTool(
-            tool=tool.model_copy(update={"grant": self.run.grant(tool.name, tool.mcp_target)})
-        )
+            return ResolvedTool(), path
+        granted = tool.model_copy(update={"grant": self.run.grant(tool.name, tool.mcp_target)})
+        return ResolvedTool(tool=granted), path
 
     async def check_shell(self, request: ShellCheck) -> ShellVerdict:
         """Whether the push and pull request guards let ``request``'s command run as it is."""
