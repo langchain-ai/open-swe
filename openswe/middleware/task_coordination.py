@@ -3,12 +3,11 @@ from typing import Self
 from runtime_api.catalog import TaskContext as LoopTaskContext
 
 from openswe.input_messages import run_context
-from openswe.middleware.trace import OpenSWEMiddleware
 from openswe.prompts import prompt
 from openswe.tasks.store import TaskContext, TaskDelegation, TaskMembership
 
 
-class TaskCoordinationMiddleware(OpenSWEMiddleware):
+class TaskCoordinationMiddleware:
     def __init__(self, thread_id: str, context: TaskContext | None) -> None:
         self.thread_id = thread_id
         self.context = context

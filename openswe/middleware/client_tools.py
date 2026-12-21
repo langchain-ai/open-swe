@@ -11,7 +11,6 @@ from langchain_core.messages import ToolMessage
 from langchain_core.tools import BaseTool, StructuredTool
 
 from openswe.client_tools import PENDING_ARTIFACT_KEY, ClientToolSpec
-from openswe.middleware.trace import OpenSWEMiddleware
 from openswe.prompts import prompt
 from openswe.utils.json_types import JsonObject
 
@@ -20,7 +19,7 @@ async def _runs_on_the_client(**_: object) -> str:
     raise RuntimeError("client tools are answered by ClientToolsMiddleware")
 
 
-class ClientToolsMiddleware(OpenSWEMiddleware):
+class ClientToolsMiddleware:
     def __init__(self, specs: Sequence[ClientToolSpec]) -> None:
         self.tools: Sequence[BaseTool] = [
             StructuredTool(
