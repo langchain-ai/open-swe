@@ -1544,7 +1544,8 @@ def model_call_guards(
         *([SubagentTimeoutReplyMiddleware()] if subagent else []),
         OutputLimitMiddleware(subagent=subagent),
         ReplayableHistoryMiddleware(),
-        FreeformEvalMiddleware(),
+        # Only the agent itself has code mode: a subagent is never offered ``eval``.
+        *([] if subagent else [FreeformEvalMiddleware()]),
         ModelCallTimeoutMiddleware(timeout_seconds),
         MalformedToolCallMiddleware(subagent=subagent),
         ModelRetriesMiddleware(),
