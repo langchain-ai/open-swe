@@ -35,6 +35,12 @@ LangSmith's agent setup sets them at deploy; set them in `.env` when you deploy 
   The build gives the code no other variable.
   The Slack app's name and icon are set at build, so `AGENT_NAME` and `AGENT_ICON` are listed.
 
+## Update your agent
+
+After `mda deploy` succeeds, push your changes to `main` in your GitHub repository to update your agent.
+If your deployment is connected to that repository and set to build on pushes to `main`, LangSmith Agent Server automatically redeploys your agent.
+You don't need to run `mda deploy` again for those updates.
+
 ## Tools
 
 - **GitHub:** Robin clones public repositories and hands back code changes as a patch.
