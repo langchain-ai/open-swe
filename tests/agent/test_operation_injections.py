@@ -2,17 +2,22 @@ import gc
 from typing import Annotated
 from unittest.mock import patch
 
-from langchain_core.tools import StructuredTool, tool
+from langchain_core.tools import BaseTool, StructuredTool, tool
 from langgraph.prebuilt import InjectedState
+from mcp.types import Tool
+from runtime_api.catalog import ToolSpec
 from runtime_api.tool_messages import MessageView
 
 from openswe.agent_api import operations
 from openswe.agent_api.operations import Injections
 from openswe.agent_api.run_catalog import RunCatalog
+from openswe.agent_api.tool_set_build import ToolSetBuild
+from openswe.mcp.models import MCPToolProvenance
+from openswe.mcp.runtime import MCPTools, _wrap_tool
 from openswe.prompts import apply_tool_descriptions
 from openswe.reviewer import reviewer_tools
 from openswe.sandboxes.tool_models import ToolDescription
-from openswe.sandboxes.tool_runtime import tool_parameters
+from openswe.sandboxes.tool_runtime import ToolSurface, tool_parameters
 from openswe.tools import get_thread, list_threads, slack_reply
 
 
@@ -103,3 +108,67 @@ def test_a_function_that_cannot_be_weakly_referenced_is_read_each_time() -> None
     object.__setattr__(built, "func", Unreferenceable())
 
     assert Injections.of(built) == Injections({})
+
+
+def _listed(
+    login: str, *, description: str = "Search the tracker.", limit: int | bool = 50
+) -> BaseTool:
+    """A person's MCP tool as one run start lists it: every start builds it anew."""
+    return _wrap_tool(
+        "tracker",
+        "https://tracker.example/mcp",
+        "streamable_http",
+        Tool(
+            name="search",
+            description=description,
+            input_schema={
+                "type": "object",
+                "properties": {"limit": {"type": "integer", "maximum": limit}},
+            },
+        ),
+        ("managed_tools", login),
+        (),
+        MCPToolProvenance(connection_name="tracker", scope="managed", overridden_scopes=[]),
+    )
+
+
+def _spec(listed: BaseTool, build: ToolSetBuild | None = None) -> ToolSpec:
+    by_name = {listed.name: listed}
+    (spec,) = RunCatalog.specs_for(
+        by_name, ToolSurface.describe(by_name), {}, from_code=True, build=build
+    )
+    return spec
+
+
+def test_a_start_reuses_the_spec_of_an_integration_it_lists_again() -> None:
+    """Each start lists a person's integrations as new tools; building every spec again
+    held the event loop, and the new specs missed the digest kept for the same set."""
+    # Both listings live at once, as the one a replica keeps for tool calls outlives a start.
+    listed, listed_again = _listed("ada"), _listed("ada")
+    first = _spec(listed)
+    again_build = ToolSetBuild()
+    again = _spec(listed_again, again_build)
+
+    assert again is first
+    assert again_build.counts["spec_cache_misses"] == 0
+    # Nothing of the tool but what the spec is kept by feeds it: it reads no run state.
+    assert Injections.of(listed_again) == Injections({})
+    assert not first.reads and not first.reads_all and first.message_view is None
+
+
+def test_a_kept_spec_is_not_reused_for_another_person_or_a_changed_tool() -> None:
+    ada = _spec(_listed("ada"))
+
+    theirs = _listed("grace")
+    grace = _spec(theirs)
+    assert grace.mcp_target == MCPTools.target(theirs) != ada.mcp_target
+
+    narrowed = _spec(_listed("ada", limit=10))
+    assert narrowed.parameters["properties"] == {"limit": {"type": "integer", "maximum": 10}}
+    # ``1`` and ``True`` are equal to Python, and different schemas to the model.
+    one, true = _spec(_listed("ada", limit=1)), _spec(_listed("ada", limit=True))
+    assert '"maximum":1}' in one.model_dump_json()
+    assert '"maximum":true}' in true.model_dump_json()
+    reworded = _spec(_listed("ada", description="Search every project."))
+    assert reworded.description.startswith("Search every project.")
+    assert narrowed.mcp_target == reworded.mcp_target == ada.mcp_target

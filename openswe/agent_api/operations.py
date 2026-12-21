@@ -10,6 +10,7 @@ import functools
 import weakref
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from types import CodeType
 from typing import Annotated, cast, get_args, get_origin, get_type_hints
 
 from langchain.tools import ToolRuntime
@@ -66,9 +67,21 @@ class Injections:
     # The argument that takes the tool runtime, if any.
     runtime: str | None = None
 
+    @staticmethod
+    def _function(tool: BaseTool) -> Callable[..., object] | None:
+        return getattr(tool, "coroutine", None) or getattr(tool, "func", None)
+
+    @classmethod
+    def code(cls, tool: BaseTool) -> CodeType | None:
+        """The compiled code of the function whose signature ``of`` reads, if it has any:
+        tools built by one definition share it, and with it their arguments' names and
+        the annotations as written."""
+        code = getattr(cls._function(tool), "__code__", None)
+        return code if isinstance(code, CodeType) else None
+
     @classmethod
     def of(cls, tool: BaseTool) -> Injections:
-        function = getattr(tool, "coroutine", None) or getattr(tool, "func", None)
+        function = cls._function(tool)
         if function is None:
             return cls({})
         # Every run's start reads every tool's, and resolving type hints is slow enough

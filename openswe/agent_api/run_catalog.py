@@ -8,6 +8,7 @@ the context names only: every tool is kept by digest (``run_tool_sets``), which
 """
 
 import asyncio
+import hashlib
 import logging
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
@@ -20,6 +21,7 @@ from uuid import UUID
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from pydantic import JsonValue, TypeAdapter
+from pydantic_core import to_json
 from runtime_api.catalog import (
     SEARCH_TOOLS,
     Catalog,
@@ -119,8 +121,12 @@ class RunStart:
     settings: RunSettings
 
 
+# Each tool's spec as last built, least recently used first, so a start that offers the
+# same tools hands ``ToolSet`` the same specs and finds their digest already worked out.
+# A person's own integrations come to several hundred specs of about 12 KB each, so this
+# holds about 25 people's at once, in about 200 MB.
 _SPEC_CACHE: Final[OrderedDict[tuple[object, ...], ToolSpec]] = OrderedDict()
-_SPEC_CACHE_LIMIT: Final = 1024
+_SPEC_CACHE_LIMIT: Final = 16_384
 
 
 class RunCatalog:
@@ -333,17 +339,25 @@ class RunCatalog:
             is_client = described.name in clients
             if target is not None:
                 mcp += 1
+            # An MCP tool is built again for every start, so its spec is kept by what the
+            # spec is made from: the rest of the key and its function's code, which takes
+            # the remote arguments alone and so injects the same for every tool that
+            # shares it. The target names whose connection the tool calls. The schema is
+            # compared as JSON text: equal Python values can differ there (``0``, ``false``).
+            code = None if target is None else Injections.code(tool)
+            schema = hashlib.blake2b(to_json(described.parameters), digest_size=16).digest()
             cache_key = (
-                id(tool),
+                id(tool) if code is None else code,
                 described.name,
                 described.description,
                 from_code,
                 is_client,
                 conn_key,
                 target,
+                schema,
             )
             cached = _SPEC_CACHE.get(cache_key)
-            if cached is not None and cached.parameters == described.parameters:
+            if cached is not None:
                 _SPEC_CACHE.move_to_end(cache_key)
                 specs.append(cached)
                 hits += 1
