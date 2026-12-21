@@ -229,7 +229,7 @@ class ThreadGrants {
 const PREVIEW_LIMIT = 64 * 1024;
 // A command must be reviewable in full; write longer ones to a file first.
 const COMMAND_LIMIT = 4000;
-// A read goes into the model's context; imports and exports move whole files with the sandbox.
+// A read goes into the model's context one page at a time; imports and exports move whole files with the sandbox.
 const READ_LIMIT = 64 * 1024;
 const IMPORT_LIMIT = 10 * 1024 * 1024;
 const EXPORT_BASE64_LIMIT = Math.ceil(IMPORT_LIMIT / 3) * 4 + 4;
@@ -255,6 +255,40 @@ class DialogText {
     const visible = DialogText.shown(text);
     if (visible.length <= PREVIEW_LIMIT) return visible;
     return `${visible.slice(0, PREVIEW_LIMIT)}\n\n[${visible.length - PREVIEW_LIMIT} more characters not shown; ${Buffer.byteLength(text)} bytes in all]`;
+  }
+}
+
+/** One bounded page of a UTF-8 file, starting at byte `offset`. */
+class TextPage {
+  private constructor(
+    readonly content: string,
+    readonly offset: number,
+    /** The byte the next page starts at, or null at the end of the file. */
+    readonly nextOffset: number | null,
+  ) {}
+
+  /** `bytes` is read one past `READ_LIMIT`, which tells whether more follows. */
+  static decode(bytes: Buffer, offset: number): TextPage {
+    const more = bytes.length > READ_LIMIT;
+    let text: string;
+    try {
+      // Streaming holds back a character the page limit cuts, leaving it to the next page.
+      text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+        bytes.subarray(0, READ_LIMIT),
+        { stream: more },
+      );
+    } catch {
+      throw new Error(
+        offset > 0 && ((bytes[0] ?? 0) & 0xc0) === 0x80
+          ? `Byte ${offset} starts inside a UTF-8 character; continue from the next_offset of the previous page`
+          : "Local file is not UTF-8 text; use local_import_file to process it as binary",
+      );
+    }
+    return new TextPage(
+      offset === 0 && text.startsWith("\ufeff") ? text.slice(1) : text,
+      offset,
+      more ? offset + Buffer.byteLength(text) : null,
+    );
   }
 }
 
@@ -328,6 +362,15 @@ class LocalAccessBridge {
       Buffer.byteLength(value) > 65536
     )
       throw new Error(`Invalid ${key}`);
+    return value;
+  }
+
+  /** The byte a read starts at; a backend without paging sends none. */
+  private offset(params: Record<string, unknown>): number | null {
+    const value = params.offset;
+    if (value == null) return null;
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
+      throw new Error("Invalid offset");
     return value;
   }
 
@@ -574,13 +617,20 @@ class LocalAccessBridge {
     const target = await this.target(requested, write);
     const content = write ? this.text(params, "content") : "";
     const limit = operation === "import" ? IMPORT_LIMIT : READ_LIMIT;
+    const readOffset = operation === "read" ? this.offset(params) : null;
+    const offset = readOffset ?? 0;
     const size = write ? 0 : (await stat(target)).size;
-    if (!write && size > limit)
-      throw new Error(
-        `Local file is ${size} bytes, over the ${operation === "import" ? "10 MiB import" : "64 KiB read"} limit`,
-      );
+    const wholeFileLimit =
+      operation === "import"
+        ? "10 MiB import"
+        : operation === "read" && readOffset === null
+          ? "64 KiB read"
+          : null;
+    // Nobody is asked to approve what cannot succeed; the exact size waits for approval.
+    if (wholeFileLimit && size > limit)
+      throw new Error(`Local file is over the ${wholeFileLimit} limit`);
     const action = {
-      read: `Read this exact local file?\n\nRequested: ${DialogText.shown(requested)}\nResolved target: ${DialogText.shown(target)}\n\nIts contents will be sent to the cloud agent (maximum 64 KiB).`,
+      read: `Read this exact local file?\n\nRequested: ${DialogText.shown(requested)}\nResolved target: ${DialogText.shown(target)}\nSize: ${size} bytes\n\n${offset ? `Its contents from byte ${offset}` : "Its contents"} will be sent to the cloud agent (maximum 64 KiB).`,
       write: `Write this exact local file?\n\nRequested: ${DialogText.shown(requested)}\nResolved target: ${DialogText.shown(target)}\n\nReplace its contents with:\n${DialogText.preview(content)}`,
       import: `Copy this exact local file into the cloud sandbox?\n\nRequested: ${DialogText.shown(requested)}\nResolved target: ${DialogText.shown(target)}\nSize: ${size} bytes\n\nA copy of the whole file will be uploaded to the cloud agent's sandbox (maximum 10 MiB).`,
     }[operation];
@@ -611,11 +661,19 @@ class LocalAccessBridge {
         await handle.writeFile(content, "utf8");
         return { path: target, written: true };
       }
-      // Bounded by the limit even if the file grew after approval.
+      if (offset > info.size)
+        throw new Error(
+          `Offset ${offset} is past the end of the ${info.size}-byte local file`,
+        );
+      if (wholeFileLimit && info.size > limit)
+        throw new Error(
+          `Local file is ${info.size} bytes, over the ${wholeFileLimit} limit`,
+        );
+      // Bounded by the limit even if the file grows while we read it.
       const buffer = Buffer.alloc(limit + 1);
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-      if (bytesRead > limit)
-        throw new Error(`Local file grew past the ${limit}-byte limit`);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
+      if (wholeFileLimit && bytesRead > limit)
+        throw new Error(`Local file grew past the ${wholeFileLimit} limit`);
       const bytes = buffer.subarray(0, bytesRead);
       if (operation === "import")
         return {
@@ -623,9 +681,14 @@ class LocalAccessBridge {
           size: bytesRead,
           content_base64: bytes.toString("base64"),
         };
+      const page = TextPage.decode(bytes, offset);
+      if (readOffset === null) return { path: target, content: page.content };
       return {
         path: target,
-        content: new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+        content: page.content,
+        size: info.size,
+        offset: page.offset,
+        next_offset: page.nextOffset,
       };
     } finally {
       await handle.close();

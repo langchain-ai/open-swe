@@ -8,6 +8,7 @@ const {
   rm,
   stat,
   symlink,
+  truncate,
   writeFile,
 } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
@@ -202,6 +203,7 @@ test("~ paths resolve under the person's home, and import returns whole binary f
   const harness = new LocalAccessHarness(home);
   harness.allow = true;
   const binary = Buffer.alloc(100 * 1024, 0xff);
+  binary.fill(0x61, 0, 64 * 1024 + 1);
   await writeFile(join(home, "note.txt"), "hello");
   await writeFile(join(home, "data.bin"), binary);
   await harness.bridge.ensure();
@@ -212,11 +214,19 @@ test("~ paths resolve under the person's home, and import returns whole binary f
     });
     assert.equal(read.result.content, "hello");
     assert.ok(harness.approvals.at(-1).includes("~/note.txt"));
-    const tooBig = await harness.action("local_action", {
+    const firstPage = await harness.action("local_action", {
       operation: "read",
       path: "~/data.bin",
+      offset: 0,
     });
-    assert.match(tooBig.error, /64 KiB read limit/);
+    assert.equal(firstPage.result.next_offset, 64 * 1024);
+    const notText = await harness.action("local_action", {
+      operation: "read",
+      path: "~/data.bin",
+      offset: firstPage.result.next_offset,
+    });
+    assert.match(notText.error, /not UTF-8 text.*local_import_file/);
+    assert.doesNotMatch(notText.error, /next_offset/);
     const imported = await harness.action("local_action", {
       operation: "import",
       path: "~/data.bin",
@@ -225,11 +235,72 @@ test("~ paths resolve under the person's home, and import returns whole binary f
     assert.ok(
       Buffer.from(imported.result.content_base64, "base64").equals(binary),
     );
+    await writeFile(join(home, "huge.bin"), "");
+    await truncate(join(home, "huge.bin"), 10 * 1024 * 1024 + 1);
+    const approvals = harness.approvals.length;
+    const huge = await harness.action("local_action", {
+      operation: "import",
+      path: "~/huge.bin",
+    });
+    assert.equal(huge.error, "Local file is over the 10 MiB import limit");
+    assert.equal(harness.approvals.length, approvals);
     const relative = await harness.action("local_action", {
       operation: "read",
       path: "note.txt",
     });
     assert.match(relative.error, /absolute or start with ~\//);
+  } finally {
+    await harness.bridge.close();
+    await rm(home, { recursive: true });
+  }
+});
+
+test("a file over 64 KiB reads in approved pages that rebuild it exactly", async () => {
+  const home = await mkdtemp(join(tmpdir(), "robin-local-pages-"));
+  const harness = new LocalAccessHarness(home);
+  harness.allow = true;
+  const limit = 64 * 1024;
+  // The three-byte characters straddle the page limit.
+  const text = `ab${"€".repeat(50_000)}`;
+  const size = Buffer.byteLength(text);
+  await writeFile(join(home, "plan.md"), text);
+  await writeFile(join(home, "exact.txt"), "x".repeat(limit));
+  await harness.bridge.ensure();
+  const read = (path: string, offset?: number) =>
+    harness.action("local_action", { operation: "read", path, offset });
+  try {
+    let rebuilt = "";
+    let pages = 0;
+    assert.match((await read("~/plan.md")).error, /64 KiB read limit/);
+    assert.equal(harness.approvals.length, 0);
+    let offset: number | null = 0;
+    while (offset !== null) {
+      const { result }: ActionReply = await read("~/plan.md", offset);
+      assert.ok(Buffer.byteLength(result.content as string) <= limit);
+      assert.equal(result.size, size);
+      assert.equal(result.offset, offset);
+      if (offset)
+        assert.ok(harness.approvals.at(-1).includes(`byte ${offset}`));
+      rebuilt += result.content;
+      offset = result.next_offset as number | null;
+      pages += 1;
+    }
+    assert.equal(rebuilt, text);
+    assert.equal(pages, 3);
+    // Every page asks the person again outside a grant.
+    assert.equal(harness.approvals.length, pages);
+
+    const exact = await read("~/exact.txt", 0);
+    assert.equal(exact.result.next_offset, null);
+    const end = await read("~/exact.txt", limit);
+    assert.equal(end.result.content, "");
+    assert.equal(end.result.next_offset, null);
+
+    assert.match((await read("~/plan.md", 3)).error, /next_offset/);
+    assert.match((await read("~/plan.md", size + 1)).error, /past the end/);
+    assert.match((await read("~/plan.md", -1)).error, /Invalid offset/);
+    harness.allow = false;
+    assert.match((await read("~/plan.md", size + 1)).error, /denied/);
   } finally {
     await harness.bridge.close();
     await rm(home, { recursive: true });

@@ -28,6 +28,8 @@ class LocalActionParams(BaseModel):
     expires_at: float = 0
     operation: Literal["read", "write", "execute", "import", "list", "export"]
     path: str | None = Field(default=None, max_length=4096)
+    # The byte a read starts at.
+    offset: int | None = Field(default=None, ge=0)
     sandbox_path: str | None = Field(default=None, max_length=4096)
     content: str | None = Field(default=None, max_length=65536)
     content_base64: str | None = Field(default=None, max_length=14_000_000)

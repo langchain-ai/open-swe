@@ -80,6 +80,17 @@ class LocalAccessRun:
             )
         )
 
+    async def read_file(self, path: str, offset: int) -> JsonObject:
+        """Read one approved page of a local file, starting at byte ``offset``."""
+        page = await self.perform(LocalActionParams(operation="read", path=path, offset=offset))
+        # A desktop app without paging ignores the offset and answers from the file's start.
+        if offset and page.get("offset") != offset:
+            raise ValueError(
+                "This Robin Desktop version cannot read from an offset; update it, "
+                "or use local_import_file"
+            )
+        return page
+
     async def import_file(self, path: str, sandbox_path: str | None) -> JsonObject:
         """Copy one approved local file into this thread's cloud sandbox."""
         result = await self.perform(LocalActionParams(operation="import", path=path))
@@ -129,11 +140,9 @@ async def local_ls(path: str) -> JsonObject:
 
 
 @access(Policy("private", actor="owner"))
-async def local_read_file(path: str) -> JsonObject:
-    """Read one local file after the desktop owner approves its exact path."""
-    return await LocalAccessRun.answer(
-        lambda run: run.perform(LocalActionParams(operation="read", path=path))
-    )
+async def local_read_file(path: str, offset: int = 0) -> JsonObject:
+    """Read one page of a local file after the desktop owner approves its exact path."""
+    return await LocalAccessRun.answer(lambda run: run.read_file(path, offset))
 
 
 @access(Policy("private", actor="owner"))

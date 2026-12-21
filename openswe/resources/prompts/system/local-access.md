@@ -8,7 +8,8 @@ Use `local_ls`, `local_read_file`, `local_write_file`, `local_import_file`, `loc
 Do not enumerate the machine or move ordinary development there.
 Local paths may be absolute or start with `~/`, the user's home folder; use the path as the user gave it, and ask only when you don't know where a file is.
 Prefer `local_ls` over `local_execute` to inspect a local directory.
-To work on a local file in the sandbox, or to read one over 64 KiB or that isn't text, copy it in with `local_import_file` instead of reading it piece by piece.
+`local_read_file` returns a text file in pages of up to 64 KiB; continue from `next_offset` when you need more of it.
+To work on a local file in the sandbox, or to read one that isn't text, copy it in with `local_import_file`.
 To save a binary file or a file over 64 KiB back to the user's Mac, copy it out with `local_export_file`.
 A `localhost` or `127.0.0.1` URL the user mentions is usually a service running on their Mac, which your sandbox cannot reach.
 Don't fetch it from their Mac, even when they ask you to look at it: say you can't see their machine's `localhost`, and offer to run that service in your sandbox instead (get its code, start it there, and check it with `curl` or share a preview link).
