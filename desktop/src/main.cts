@@ -234,6 +234,12 @@ const keyboardShortcuts = new KeyboardShortcuts(
   path.join(app.getPath("userData"), "keyboard-shortcuts.json"),
   desktopTabs.enabled,
 );
+const closeConfirmation = new CloseConfirmation(
+  app,
+  dialog,
+  appRuntime.name,
+  path.join(app.getPath("userData"), "confirm-quit.json"),
+);
 
 let shortcutCapture: {
   contents: Electron.WebContents;
@@ -605,6 +611,14 @@ function configureDesktopIpc() {
   ipcMain.handle("desktop:set-tabs-preference", (event, enabled: unknown) => {
     appTabIpc.requireTab(event, true);
     desktopTabs.set(enabled);
+  });
+  ipcMain.handle("desktop:get-confirm-quit", (event) => {
+    appTabIpc.requireTab(event);
+    return closeConfirmation.confirmQuit;
+  });
+  ipcMain.handle("desktop:set-confirm-quit", (event, enabled: unknown) => {
+    appTabIpc.requireTab(event, true);
+    closeConfirmation.setConfirmQuit(enabled);
   });
   ipcMain.handle("desktop:get-keyboard-shortcuts", (event) => {
     appTabIpc.requireTab(event);
@@ -1378,8 +1392,6 @@ async function loadApp(tab: Tab, url = APP_URL) {
   }
 }
 
-const closeConfirmation = new CloseConfirmation(app, dialog, appRuntime.name);
-
 function createMenu() {
   const backendSettingsItem = {
     label: "Backend URL…",
@@ -1464,7 +1476,17 @@ function createMenu() {
                   ),
               },
             ]
-          : [keyboardShortcuts.role("quit", "quit")]),
+          : [
+              {
+                label: `Quit ${app.name}`,
+                accelerator: keyboardShortcuts.accelerators("quit")[0],
+                click: () =>
+                  void closeConfirmation.request(
+                    "quit",
+                    BaseWindow.getFocusedWindow(),
+                  ),
+              },
+            ]),
       ],
     },
     {

@@ -51,12 +51,16 @@ test("preload commands validate IDs; local approval APIs only request presentati
     exposed.pendingLocalAccessThreads();
     exposed.localAccessRequests("thread");
     exposed.reviewLocalAccessRequest("request");
+    exposed.getConfirmQuitPreference();
+    exposed.setConfirmQuitPreference(true);
     assert.deepEqual(invocations, [
       ["desktop:set-local-access-thread", "thread", bounds],
       ["desktop:set-local-access-thread", "thread", null],
       ["desktop:pending-local-access-threads"],
       ["desktop:local-access-requests", "thread"],
       ["desktop:review-local-access-request", "request"],
+      ["desktop:get-confirm-quit"],
+      ["desktop:set-confirm-quit", true],
     ]);
   } finally {
     Module._load = originalLoad;

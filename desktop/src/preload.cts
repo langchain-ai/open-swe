@@ -77,6 +77,10 @@ contextBridge.exposeInMainWorld("openSweDesktop", {
     ipcRenderer.invoke("desktop:get-tabs-preference"),
   setDesktopTabsPreference: (enabled: boolean): Promise<void> =>
     ipcRenderer.invoke("desktop:set-tabs-preference", enabled),
+  getConfirmQuitPreference: (): Promise<boolean> =>
+    ipcRenderer.invoke("desktop:get-confirm-quit"),
+  setConfirmQuitPreference: (enabled: boolean): Promise<void> =>
+    ipcRenderer.invoke("desktop:set-confirm-quit", enabled),
   openThreadWindow: (href: string): Promise<void> =>
     ipcRenderer.invoke("desktop:open-thread-window", href),
   focusExistingThread: (href: string): Promise<boolean> =>
