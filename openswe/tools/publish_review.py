@@ -655,14 +655,17 @@ async def _publish_review_async(
             head_sha=head_sha,
             findings=await list_findings_async(thread_id),
         )
-        await ApprovalWithdrawal(
+        withdrawal = ApprovalWithdrawal(
             owner=owner, repo=repo, number=pr_number, keep_head=keeps_verdict
-        ).attempt(token=token)
+        )
+        await withdrawal.attempt(token=token)
         if not keeps_verdict:
             await PullRequestApproval.record_auto_approval(owner, repo, pr_number, "")
-        await _withdraw_open_swe_change_requests(
-            owner=owner, repo=repo, pr_number=pr_number, token=token
-        )
+        # The withdrawal's read of the reviews spares listing them again when Robin has none.
+        if not withdrawal.found_no_change_requests:
+            await _withdraw_open_swe_change_requests(
+                owner=owner, repo=repo, pr_number=pr_number, token=token
+            )
         await clear_review_started_comment(thread_id=thread_id, owner=owner, repo=repo, token=token)
         conclusion, check_title, check_summary = review_check_conclusion(0)
         await settle_review_check_run(
@@ -923,14 +926,15 @@ async def _publish_review_async(
         review_id if approved and not unresolvable_findings and isinstance(review_id, int) else None
     )
     if not apps_only:
-        live_head = await ApprovalWithdrawal(
+        withdrawal = ApprovalWithdrawal(
             owner=owner,
             repo=repo,
             number=pr_number,
             keep_head=approval_id is not None or keeps_verdict,
             expected_base_sha=base_sha if approval_id is not None or self_approved else None,
             review_id=review_id if isinstance(review_id, int) else None,
-        ).attempt(token=token)
+        )
+        live_head = await withdrawal.attempt(token=token)
         await ApprovalWithdrawal.cancel_guard(publication_guard)
         if live_head != head_sha:
             approval_id = None
@@ -945,7 +949,8 @@ async def _publish_review_async(
             await PullRequestApproval.record_auto_approval(
                 owner, repo, pr_number, head_sha if kept else ""
             )
-        if not config_errors:
+        # The withdrawal's read of the reviews spares listing them again when Robin has none.
+        if not config_errors and not withdrawal.found_no_change_requests:
             await _withdraw_open_swe_change_requests(
                 owner=owner, repo=repo, pr_number=pr_number, token=token
             )

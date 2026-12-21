@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import ClassVar, Final
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, PrivateAttr
 
 from openswe.github.http import GitHubClient
 from openswe.github.pull_request_status import PullRequestClient
@@ -32,8 +32,18 @@ class ApprovalWithdrawal(BaseModel):
     publication_head_sha: str | None = None
     # The review this follows: only its login's approvals, and none newer than it, are dismissed.
     review_id: int | None = None
+    # What this withdrawal's own read of the reviews said of Robin's change requests, if it read.
+    _open_swe_change_requests: bool | None = PrivateAttr(default=None)
 
     JOB: ClassVar[str] = "review_approval_withdrawal"
+
+    @property
+    def found_no_change_requests(self) -> bool:
+        """Whether this ran and read every change request on the pull request, none of them Robin's.
+
+        ``False`` also when it did not run, failed first, or could not tell.
+        """
+        return self._open_swe_change_requests is False
 
     @property
     def publication_marker(self) -> str:
@@ -72,6 +82,7 @@ class ApprovalWithdrawal(BaseModel):
             return None
         # One GraphQL read settles the common case, a pull request Robin has no stale approval on.
         standing = await pull.standing_approvals()
+        self._open_swe_change_requests = standing.open_swe_change_requests
         base_matches = self.expected_base_sha is None or standing.base == self.expected_base_sha
         live_head = standing.head if base_matches else None
         keep = live_head if self.keep_head else None

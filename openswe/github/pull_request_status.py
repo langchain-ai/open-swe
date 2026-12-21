@@ -313,6 +313,10 @@ query PullRequestStandingApprovals($owner: String!, $repo: String!, $number: Int
         pageInfo { hasNextPage }
         nodes { author { login } commit { oid } }
       }
+      changeRequests: reviews(states: CHANGES_REQUESTED, first: 100) {
+        pageInfo { hasNextPage }
+        nodes { author { login } }
+      }
     }
   }
 }
@@ -877,6 +881,8 @@ class StandingApprovals:
     head: str
     open_swe_commits: tuple[str | None, ...]
     base: str | None
+    # Whether a change request of Robin's stands; ``None`` when this read could not tell.
+    open_swe_change_requests: bool | None = None
 
     def any_besides(self, commit: str | None) -> bool:
         """Whether Robin approves anything but ``commit``; ``None`` spares nothing."""
@@ -966,6 +972,28 @@ class HeadChecks:
 
 class _CursorLoop(ValueError):
     """GitHub handed back a page cursor it had already given."""
+
+
+def _open_swe_change_requests(reviews: object) -> bool | None:
+    """Whether a change request in this GraphQL connection is Robin's.
+
+    ``None`` when it cannot tell: the connection is malformed or has a page left unread, or
+    none of its reviews is Robin's and one has an author GitHub does not name.
+    """
+    nodes = reviews.get("nodes") if isinstance(reviews, Mapping) else None
+    if not isinstance(reviews, Mapping) or not isinstance(nodes, list):
+        return None
+    unnamed = False
+    for node in nodes:
+        author = node.get("author") if isinstance(node, Mapping) else None
+        login = author.get("login") if isinstance(author, Mapping) else None
+        if not isinstance(login, str):
+            unnamed = True
+        elif login.lower() in OPEN_SWE_AUTHOR_LOGINS:
+            return True
+    page_info = reviews.get("pageInfo")
+    complete = isinstance(page_info, Mapping) and page_info.get("hasNextPage") is False
+    return False if complete and not unnamed else None
 
 
 def _graphql_pull(data: Mapping[str, object]) -> Mapping[str, object] | None:
@@ -1573,8 +1601,12 @@ class PullRequestClient:
         if not isinstance(page_info, Mapping) or page_info.get("hasNextPage") is not False:
             commits.append(None)
         base = pull.get("baseRefOid") if pull is not None else None
+        change_requests = pull.get("changeRequests") if pull is not None else None
         return StandingApprovals(
-            head=head, open_swe_commits=tuple(commits), base=base if isinstance(base, str) else None
+            head=head,
+            open_swe_commits=tuple(commits),
+            base=base if isinstance(base, str) else None,
+            open_swe_change_requests=_open_swe_change_requests(change_requests),
         )
 
     async def withdraw_open_swe_approvals(
