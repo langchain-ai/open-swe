@@ -38,7 +38,6 @@ from rt.backend import OpenSweBackend, RunLocal
 from rt.prompts import prompt
 from rt.run_prompt import ThreadPromptMiddleware
 from rt.tools import run_id
-from rt.tracing import MIDDLEWARE_TRACE_POLICY
 
 logger = logging.getLogger(__name__)
 SKILL_ROUTES: Final = ("/my-skills/", "/organization-skills/", "/skills/")
@@ -231,7 +230,6 @@ class RunSkillsMiddleware(SkillsMiddleware):
     """Use native discovery and pinning, replacing checkpointed metadata every run."""
 
     name = "SkillsMiddleware"
-    trace_policy = MIDDLEWARE_TRACE_POLICY
 
     def __init__(
         self,

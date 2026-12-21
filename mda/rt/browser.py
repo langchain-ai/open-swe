@@ -54,7 +54,6 @@ from rt.backend import BackendCallError, OpenSweBackend
 from rt.prompts import prompt
 from rt.session_handoff import HeldSessions
 from rt.tools import run_id
-from rt.tracing import MIDDLEWARE_TRACE_POLICY
 
 logger = logging.getLogger(__name__)
 
@@ -81,8 +80,6 @@ _BLOCKED_SITES: Final = (
 
 class ReportedBrowserMiddleware(BrowserMiddleware):
     """MDA's browser per thread: the backend hears its name once per process, its use once per run."""
-
-    trace_policy = MIDDLEWARE_TRACE_POLICY
 
     def __init__(self, backend: OpenSweBackend) -> None:
         super().__init__()

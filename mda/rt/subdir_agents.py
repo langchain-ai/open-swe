@@ -20,7 +20,6 @@ from pydantic import TypeAdapter, ValidationError
 from runtime_api.agent_docs import AGENT_DOC_FILENAMES
 
 from rt.loop import visible_messages
-from rt.tracing import MIDDLEWARE_TRACE_POLICY
 
 logger = logging.getLogger(__name__)
 
@@ -180,8 +179,6 @@ class _Step:
 
 class SubdirAgentsReadMiddleware(AgentMiddleware):
     """Append the instructions of the folders above a file to its ``read_file`` result."""
-
-    trace_policy = MIDDLEWARE_TRACE_POLICY
 
     state_schema = AgentState
 

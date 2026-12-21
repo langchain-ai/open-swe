@@ -32,7 +32,6 @@ from langchain_openai import ChatOpenAI
 from runtime_api.loop import ModelCall
 
 from rt.model_calls import PROMPT_CACHE_TTL
-from rt.tracing import MIDDLEWARE_TRACE_POLICY
 
 # The first OpenAI models that take ``prompt_cache_breakpoint``; earlier ones reject it.
 _OPENAI_BREAKPOINTS_SINCE: Final = (5, 6)
@@ -83,8 +82,6 @@ def _appended(
 class RunPromptMiddleware(AgentMiddleware):
     """Add the shared and execution prompts before skills and the thread prompt."""
 
-    trace_policy = MIDDLEWARE_TRACE_POLICY
-
     async def awrap_model_call(
         self,
         request: ModelRequest,
@@ -125,8 +122,6 @@ class RunPromptMiddleware(AgentMiddleware):
 
 class ThreadPromptMiddleware(AgentMiddleware):
     """Add what only the thread's prompt says, last, after the run's skills."""
-
-    trace_policy = MIDDLEWARE_TRACE_POLICY
 
     async def awrap_model_call(
         self,

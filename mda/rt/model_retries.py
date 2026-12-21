@@ -28,7 +28,6 @@ from langgraph.pregel.protocol import StreamChunk
 from runtime_api.gateway_auth import GatewayFailure
 
 from rt.models import is_first_chunk_deadline, middleware_retries
-from rt.tracing import MIDDLEWARE_TRACE_POLICY
 
 logger = logging.getLogger(__name__)
 MAX_RETRIES: Final = 5
@@ -276,8 +275,6 @@ def _retry_after(error: Exception) -> float | None:
 
 class ModelRetriesMiddleware(AgentMiddleware):
     """Retry transient model failures, superseding partial output without replaying tools."""
-
-    trace_policy = MIDDLEWARE_TRACE_POLICY
 
     async def awrap_model_call(
         self,

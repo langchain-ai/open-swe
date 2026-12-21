@@ -95,7 +95,7 @@ from rt.model_retries import (
 )
 from rt.models import calls_openai
 from rt.prompts import prompt
-from rt.tracing import MIDDLEWARE_TRACE_POLICY, TurnTrace
+from rt.tracing import TurnTrace
 
 logger = logging.getLogger(__name__)
 
@@ -622,12 +622,7 @@ def _failure_reply(text: str, kind: str) -> ModelResponse:
     return ModelResponse(result=[reply])
 
 
-class _ModelCallGuard(AgentMiddleware):
-    # Its request carries the whole conversation, which the model call's own trace has.
-    trace_policy = MIDDLEWARE_TRACE_POLICY
-
-
-class ReplayableHistoryMiddleware(_ModelCallGuard):
+class ReplayableHistoryMiddleware(AgentMiddleware):
     """Send each call a history the provider it goes to accepts, in a stable order."""
 
     # Marks a Gemini reply Vertex AI wrote. Vertex rejects the request outright
@@ -750,7 +745,7 @@ class ReplayableHistoryMiddleware(_ModelCallGuard):
         return response
 
 
-class FreeformEvalMiddleware(_ModelCallGuard):
+class FreeformEvalMiddleware(AgentMiddleware):
     """Offer ``eval`` to OpenAI's Responses API as a free-form tool, so its JavaScript is never JSON-escaped.
 
     A JSON string argument ends at the model's first unescaped quote, cutting the program short.
@@ -968,7 +963,7 @@ class FreeformEvalMiddleware(_ModelCallGuard):
         return self._normalize_response(response, described=described)
 
 
-class ModelCallTimeoutMiddleware(_ModelCallGuard):
+class ModelCallTimeoutMiddleware(AgentMiddleware):
     """Fail a model call that outlives its deadline instead of letting it hang."""
 
     def __init__(self, timeout_seconds: float = MODEL_CALL_TIMEOUT_SECONDS) -> None:
@@ -1001,7 +996,7 @@ class ModelCallTimeoutMiddleware(_ModelCallGuard):
             ) from exc
 
 
-class OutputLimitMiddleware(_ModelCallGuard):
+class OutputLimitMiddleware(AgentMiddleware):
     """Say when the provider cut a reply off at its output limit, and continue cut-off runs.
 
     The provider answers such a reply as a success. A subagent's reply without tool
@@ -1071,7 +1066,7 @@ class MalformedToolCallError(ModelError):
     is_retryable = True
 
 
-class MalformedToolCallMiddleware(_ModelCallGuard):
+class MalformedToolCallMiddleware(AgentMiddleware):
     """Fail a reply the provider ended because it could not complete the model's tool call.
 
     Gemini answers such a reply as a success (``MALFORMED_FUNCTION_CALL`` and its
@@ -1148,7 +1143,7 @@ class MalformedToolCallMiddleware(_ModelCallGuard):
         )
 
 
-class OutputLimitContinuationMiddleware(_ModelCallGuard):
+class OutputLimitContinuationMiddleware(AgentMiddleware):
     """Continue cutoffs after call counting, before the run treats the reply as final."""
 
     def __init__(self, *, max_continuations: int = _MAX_OUTPUT_LIMIT_CONTINUATIONS) -> None:

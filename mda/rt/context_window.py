@@ -24,8 +24,6 @@ from langchain_core.exceptions import ContextOverflowError
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages.utils import count_tokens_approximately
 
-from rt.tracing import MIDDLEWARE_TRACE_POLICY
-
 # As deepagents' own budget: 5% headroom on the advertised window, less the reply's room,
 # which is capped at a quarter of the window when a model asks for all of it.
 _HEADROOM: Final = 0.95
@@ -56,8 +54,6 @@ def routing_from(graph_model: BaseChatModel) -> Iterator[None]:
 
 class RoutedWindowMiddleware(AgentMiddleware):
     """Inside Robin's prompt, tool and retry middleware, so it checks the request sent."""
-
-    trace_policy = MIDDLEWARE_TRACE_POLICY
 
     async def awrap_model_call(
         self,

@@ -29,7 +29,6 @@ from runtime_api.loop import SANDBOX_UNREACHABLE, SandboxGone
 from rt.backend import OpenSweBackend
 from rt.sandbox_setup import SandboxUnavailableError
 from rt.tools import run_id
-from rt.tracing import MIDDLEWARE_TRACE_POLICY
 
 logger = logging.getLogger(__name__)
 
@@ -46,8 +45,6 @@ class SandboxUnreachableError(RunEndingError):
 
 
 class ToolErrorMiddleware(AgentMiddleware):
-    trace_policy = MIDDLEWARE_TRACE_POLICY
-
     def __init__(self, backend: OpenSweBackend) -> None:
         self._backend = backend
 

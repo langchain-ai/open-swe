@@ -47,6 +47,8 @@ def _ended(task: asyncio.Task[None]) -> None:
         logger.warning("A turn's trace was not reconciled before the runtime stopped")
 
 
+# Every middleware's, as the runtime's entry point sets it (``configure_trace_policy``): a hook's
+# request carries the whole conversation, which the model call's own trace has.
 MIDDLEWARE_TRACE_POLICY = TracePolicy(process_inputs=omit_payload)
 
 
@@ -399,8 +401,6 @@ class RootAgentTraceMiddleware(AgentMiddleware):
     though MDA already tagged them: deepagents starts its run with none, and the backend
     settles it only as the worker adopts its run token, after its run's metadata is fixed.
     """
-
-    trace_policy = MIDDLEWARE_TRACE_POLICY
 
     # Whom a call bills to, as the backend names it in a run's trace metadata.
     _BILLING_KEYS: Final = (

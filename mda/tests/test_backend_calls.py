@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import ExitStack, closing
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
+from importlib import import_module
 from pathlib import Path
 from typing import Final, Literal, Self, cast
 from unittest.mock import AsyncMock, MagicMock
@@ -4545,6 +4546,7 @@ async def test_backend_calls_carry_the_running_spans_trace_without_its_metadata(
     from managed_deepagents._managed_middleware import wrap_middleware_with_managed_runtime
     from rt.run_tools import RunModelCallLimit
 
+    import_module("agent")
     handed_off: list[object] = []
     default_hand_off = _aiter._default_aio_to_thread
 

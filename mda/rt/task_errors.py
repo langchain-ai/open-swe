@@ -11,8 +11,6 @@ from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.types import Command
 from managed_deepagents import RunEndingError
 
-from rt.tracing import MIDDLEWARE_TRACE_POLICY
-
 logger = logging.getLogger(__name__)
 
 
@@ -23,8 +21,6 @@ class TaskErrorMiddleware(AgentMiddleware):
     A failure that ends the run (``RunEndingError``, such as a sandbox that stopped
     answering), a pause and a cancellation go up unchanged.
     """
-
-    trace_policy = MIDDLEWARE_TRACE_POLICY
 
     @staticmethod
     def _error_fields(exc: Exception) -> dict[str, object]:

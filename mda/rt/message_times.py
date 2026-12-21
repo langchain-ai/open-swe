@@ -24,7 +24,6 @@ from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.types import Command
 
 from rt.backend import since_last_reply
-from rt.tracing import MIDDLEWARE_TRACE_POLICY
 
 CREATED_AT: Final = "created_at"
 
@@ -35,8 +34,6 @@ class MessageTimesMiddleware(AgentMiddleware):
     It adds no ``before_model`` node of its own: a node the graph already runs before
     the model calls ``stamp_before_model``.
     """
-
-    trace_policy = MIDDLEWARE_TRACE_POLICY
 
     async def stamp_before_model(self, state: AgentState) -> dict[str, object] | None:
         """Time what the model is about to read for the first time, as of now."""

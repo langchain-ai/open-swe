@@ -72,7 +72,6 @@ from rt.sandbox_setup import SandboxUnavailableError
 from rt.sandbox_use import SandboxUse
 from rt.tool_errors import SandboxUnreachableError, sandbox_unreachable
 from rt.tools import run_id
-from rt.tracing import MIDDLEWARE_TRACE_POLICY
 
 logger = logging.getLogger(__name__)
 
@@ -369,8 +368,6 @@ class ManagedSandboxMiddleware(AgentMiddleware):
     has run if the agent will write its result to the sandbox. ``tools`` finds the run's own
     tool a call names, which the graph registers none of.
     """
-
-    trace_policy = MIDDLEWARE_TRACE_POLICY
 
     # deepagents' sync subagent tool: the subagent's calls wait here themselves.
     _DELEGATES: Final = frozenset({"task"})

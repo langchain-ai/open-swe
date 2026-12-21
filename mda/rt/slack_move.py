@@ -44,7 +44,6 @@ from runtime_api.slack import (
 from rt.backend import OpenSweBackend
 from rt.message_times import MessageTimesMiddleware
 from rt.tools import run_id
-from rt.tracing import MIDDLEWARE_TRACE_POLICY
 
 logger = logging.getLogger(__name__)
 
@@ -59,8 +58,6 @@ class SlackMoveMiddleware(AgentMiddleware):
     Place it inside the transcript's reporting and outside ``RunToolsMiddleware``, which
     sends the tool to the backend otherwise.
     """
-
-    trace_policy = MIDDLEWARE_TRACE_POLICY
 
     def __init__(self, backend: OpenSweBackend) -> None:
         self._backend = backend
