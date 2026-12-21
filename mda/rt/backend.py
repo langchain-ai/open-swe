@@ -25,7 +25,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import ClassVar, Final, Protocol, cast
+from typing import ClassVar, Final, Literal, Protocol, cast
 from weakref import WeakKeyDictionary
 
 import httpx2
@@ -215,8 +215,65 @@ def since_last_reply[T](messages: Sequence[T]) -> Sequence[T]:
     return messages
 
 
-_TOOL_SPEC_CACHE: Final[OrderedDict[str, dict[str, ToolSpec]]] = OrderedDict()
-_TOOL_SPEC_CACHE_LIMIT: Final = 32
+class ListedSpecs:
+    """The specs of the tools runs' catalogs name, as this process read them, without grants.
+
+    Kept by the digest of the named specs themselves (``Catalog.tool_specs_digest``), so
+    runs that name the same specs share what one of them read, whoever each acts for; a
+    backend from before that digest has its runs' kept by their whole tool set
+    (``Catalog.tool_set``), which differs from person to person.
+    """
+
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        # Least recently used first.
+        self._kept: OrderedDict[tuple[str, str], dict[str, ToolSpec]] = OrderedDict()
+
+    @staticmethod
+    def key(catalog: Catalog) -> tuple[Literal["specs", "tool_set"], str] | None:
+        """What ``catalog``'s specs are kept by; None for a catalog that names neither digest."""
+        if catalog.tool_specs_digest:
+            return "specs", catalog.tool_specs_digest
+        if catalog.tool_set:
+            return "tool_set", catalog.tool_set
+        return None
+
+    def granted(self, catalog: Catalog) -> list[ToolSpec] | None:
+        """The specs ``catalog`` names, in its order, each with the run's own grant of it.
+
+        None when one has yet to be read, or the catalog carries no grant of one the run
+        may call: the backend then answers with them all.
+        """
+        key = self.key(catalog)
+        kept = self._kept.get(key) if key is not None else None
+        if key is None or kept is None or any(name not in kept for name in catalog.tool_names):
+            return None
+        grants = catalog.tool_grants
+        disabled = frozenset(catalog.disabled)
+        if any(name not in disabled and name not in grants for name in catalog.tool_names):
+            return None
+        self._kept.move_to_end(key)
+        return [
+            kept[name].model_copy(update={"grant": grants.get(name)}) for name in catalog.tool_names
+        ]
+
+    def keep(self, catalog: Catalog, specs: Sequence[ToolSpec]) -> None:
+        """Keep ``specs``, which the backend answered a run of ``catalog`` with, without
+        the run's grants."""
+        key = self.key(catalog)
+        if key is None:
+            return
+        kept = self._kept.setdefault(key, {})
+        for spec in specs:
+            kept[spec.name] = spec.model_copy(update={"grant": None})
+        self._kept.move_to_end(key)
+        while len(self._kept) > self._limit:
+            self._kept.popitem(last=False)
+
+
+# The specs of 112 named tools, the most a run names today, hold about 0.6 MB once read,
+# and of every tool the backend has about 0.7 MB, so this many hold under 50 MB.
+LISTED_SPECS: Final = ListedSpecs(64)
 _SUMMARIZATION_EVENT: Final = "_summarization_event"
 
 
@@ -440,52 +497,31 @@ class Run:
 
     async def load_tool_specs(
         self, run_id: str | None, *, state: Mapping[str, object] | None = None
-    ) -> None:
+    ) -> Literal["kept", "backend"] | None:
         """Read the specs of the tools its catalog names, once: its context names them only.
 
         A launched worker adopts its own run token and catalog first; an adopted catalog
-        already carries its specs unless the backend sent names only.
+        already carries its specs unless the backend sent names only. Answers where the
+        specs came from, what this process kept or the backend; None when it read none.
         """
         if self.awaiting_adoption:
             await self.adopt_current(run_id, state=state)
         catalog = self.catalog
         if not catalog.needs_tool_specs or self._token is None:
-            return
-        digest = catalog.tool_set
-        cached = _TOOL_SPEC_CACHE.get(digest) if digest is not None else None
-        if (
-            digest is not None
-            and cached is not None
-            and all(name in cached for name in catalog.tool_names)
-        ):
-            grants = catalog.tool_grants
-            disabled = frozenset(catalog.disabled)
-            if all(name in disabled or name in grants for name in catalog.tool_names):
-                _TOOL_SPEC_CACHE.move_to_end(digest)
-                restored = [
-                    cached[name].model_copy(update={"grant": grants.get(name)})
-                    for name in catalog.tool_names
-                ]
-                updated = catalog.model_copy(update={"operations": restored})
-                if self.adopted is not None:
-                    self.adopted = updated
-                else:
-                    self._planned = updated
-                return
-        names = ToolNames(run_id=run_id, names=catalog.tool_names)
-        listed = await call(self.backend, TOOL_SPECS, names)
-        if digest:
-            entry = _TOOL_SPEC_CACHE.setdefault(digest, {})
-            for spec in listed.tools:
-                entry[spec.name] = spec.model_copy(update={"grant": None})
-            _TOOL_SPEC_CACHE.move_to_end(digest)
-            while len(_TOOL_SPEC_CACHE) > _TOOL_SPEC_CACHE_LIMIT:
-                _TOOL_SPEC_CACHE.popitem(last=False)
-        updated = catalog.model_copy(update={"operations": listed.tools})
+            return None
+        kept = LISTED_SPECS.granted(catalog)
+        if kept is None:
+            names = ToolNames(run_id=run_id, names=catalog.tool_names)
+            operations = (await call(self.backend, TOOL_SPECS, names)).tools
+            LISTED_SPECS.keep(catalog, operations)
+        else:
+            operations = kept
+        updated = catalog.model_copy(update={"operations": operations})
         if self.adopted is not None:
             self.adopted = updated
         else:
             self._planned = updated
+        return "backend" if kept is None else "kept"
 
     @property
     def planned(self) -> Catalog:

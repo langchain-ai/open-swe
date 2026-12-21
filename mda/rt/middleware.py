@@ -120,6 +120,7 @@ from runtime_api.workers import LAUNCH_WORKER, WORKER_LAUNCHED, Launch, Launched
 
 from rt.backend import (
     BackendCallError,
+    ListedSpecs,
     OpenSweBackend,
     RunContext,
     RunLocal,
@@ -895,8 +896,17 @@ class BackendRunMiddleware(AgentMiddleware[RunState]):
         )
 
     async def _load_tool_specs(self) -> None:
-        async with trace("tool_specs.load", run_type="chain"):
-            await self._backend.run.load_tool_specs(run_id())
+        async with trace("tool_specs.load", run_type="chain") as span:
+            run = self._backend.run
+            source = await run.load_tool_specs(run_id())
+            if source is not None:
+                key = ListedSpecs.key(run.catalog)
+                span.add_metadata(
+                    {
+                        "tool_specs_from": source,
+                        "tool_specs_kept_by": None if key is None else key[0],
+                    }
+                )
 
     async def _proxied(self, runtime: Runtime, opened: OpenedSandbox) -> OpenedSandbox:
         """``opened``, once it has booted with the run's proxy config written there; or why it

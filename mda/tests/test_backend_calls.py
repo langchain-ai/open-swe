@@ -155,6 +155,7 @@ from runtime_api.provenance import Provenance
 from runtime_api.reports import REPORTS, Reports, ReportsTaken
 from runtime_api.route_questions import TaskDecision
 from runtime_api.tool_messages import MessageView
+from runtime_api.tool_search import ToolSpecs
 from runtime_api.workers import LAUNCH_WORKER
 
 
@@ -226,6 +227,112 @@ def _answering(monkeypatch: pytest.MonkeyPatch, backend: OpenSweBackend, answer:
         return ReportsTaken(replies=replies).model_dump(mode="json")
 
     monkeypatch.setattr(backend, "post", post)
+
+
+def _offering(*descriptions: str, grant: str, tool_set: str | None = None) -> Catalog:
+    """A run's catalog as the backend holds it: a tool for each of ``descriptions``, with
+    the run's ``grant`` of it."""
+    return Catalog(
+        operations=[
+            ToolSpec(
+                name=f"tool_{index}",
+                description=description,
+                parameters={"type": "object", "properties": {"query": {"type": "string"}}},
+                grant=f"{grant}-{index}",
+            )
+            for index, description in enumerate(descriptions)
+        ],
+        tool_set=tool_set,
+    )
+
+
+async def _specs_read(
+    monkeypatch: pytest.MonkeyPatch, offered: Catalog, *, digested: bool = True
+) -> tuple[list[ToolSpec], bool]:
+    """The specs a run of ``offered`` ends up with, started as its context carries the
+    catalog, and whether it read them from the backend; a backend that is not
+    ``digested`` named its tools' specs by the run's whole tool set alone."""
+    carried = offered.names_only()
+    if not digested:
+        carried = carried.model_copy(update={"tool_specs_digest": None})
+    monkeypatch.setenv("OPEN_SWE_BACKEND_URL", "https://backend.invalid")
+    backend = _run_backend(catalog=carried)
+    asked: list[JsonValue] = []
+
+    async def answer(name: str, body: dict[str, JsonValue]) -> BaseModel:
+        assert name == "tool_specs"
+        asked.append(body["names"])
+        return ToolSpecs(tools=offered.operations)
+
+    _answering(monkeypatch, backend, answer)
+    await backend.run.load_tool_specs("run-1")
+    assert asked in ([], [carried.tool_names])
+    return backend.run.catalog.operations, bool(asked)
+
+
+async def test_runs_that_name_the_same_specs_read_them_once_each_with_its_own_grants(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two people's runs name different tool sets, their integrations differing, but the
+    same listed specs: the second reads none from the backend, and the model is handed
+    exactly what the backend would have answered it with, in the same order."""
+    ada = _offering("Search.", "Reply.", grant="ada", tool_set="ada-set")
+    grace = _offering("Search.", "Reply.", grant="grace", tool_set="grace-set")
+
+    _, read = await _specs_read(monkeypatch, ada)
+    assert read
+    specs, read = await _specs_read(monkeypatch, grace)
+
+    assert not read
+    assert [spec.model_dump_json() for spec in specs] == [
+        spec.model_dump_json() for spec in grace.operations
+    ]
+
+    # A run whose tool reads differently in any way shares nothing with them, though its
+    # tools go by the same names in the same tool set.
+    lin = _offering("Search.", "Reply in French.", grant="lin", tool_set="ada-set")
+    specs, read = await _specs_read(monkeypatch, lin)
+    assert read
+    assert specs == lin.operations
+
+
+async def test_runs_of_a_backend_that_names_no_spec_digest_share_specs_by_tool_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A backend deployed before the digest, or a run checkpointed before it, names only
+    the run's whole tool set, and its specs are kept by that, as they were."""
+
+    async def read(tool_set: str) -> tuple[list[ToolSpec], bool]:
+        offered = _offering("Search.", grant="ada", tool_set=tool_set)
+        return await _specs_read(monkeypatch, offered, digested=False)
+
+    _, first = await read("one-set")
+    specs, again = await read("one-set")
+    _, other = await read("other-set")
+
+    assert (first, again, other) == (True, False, True)
+    assert specs == _offering("Search.", grant="ada").operations
+
+
+async def test_the_specs_a_process_keeps_stay_within_its_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The least recently used listing gives way to a new one, and is read again."""
+
+    async def read(description: str) -> bool:
+        return (await _specs_read(monkeypatch, _offering(description, grant="ada")))[1]
+
+    # Tests keep two (``conftest.listed_specs``).
+    assert [await read(description) for description in ("First.", "Second.", "Third.")] == [
+        True,
+        True,
+        True,
+    ]
+    assert [await read(description) for description in ("Third.", "Second.", "First.")] == [
+        False,
+        False,
+        True,
+    ]
 
 
 def _models(model: ModelSpec) -> Catalog:

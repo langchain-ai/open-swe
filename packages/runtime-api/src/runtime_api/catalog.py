@@ -7,6 +7,7 @@ subagents it may delegate to, the models it calls, the sandbox its file and shel
 run in, and what its middleware does around each model call.
 """
 
+import hashlib
 from collections.abc import Mapping
 from typing import ClassVar, Final, Literal, Self, cast
 
@@ -520,6 +521,11 @@ class Catalog(BaseModel):
     # once per process to search and resolve them itself (``runtime_api.tool_search``).
     # Every backend names one; a run with none finds nothing.
     tool_set: str | None = None
+    # A digest of the specs of the tools it names, in the order it names them and without
+    # their grants (``names_only``): the run keeps the specs it read by it, so runs that
+    # name the same specs read them once per process, whoever each acts for. None from a
+    # backend from before it, whose runs keep them by ``tool_set``.
+    tool_specs_digest: str | None = None
     # Pre-computed ``Prepared`` payload when the backend readied the turn during ``start_run``,
     # eliminating the separate ``/agent-api/prepare`` round trip from MDA.
     prepared: dict[str, JsonValue] | None = None
@@ -534,11 +540,24 @@ class Catalog(BaseModel):
             update={
                 "operations": [],
                 "tool_names": [tool.name for tool in self.operations],
+                "tool_specs_digest": self._specs_digest(),
                 "tool_grants": {
                     tool.name: tool.grant for tool in self.operations if tool.grant is not None
                 },
             }
         )
+
+    def _specs_digest(self) -> str | None:
+        """What tells its tools' specs from any others a run may be handed: every field of
+        each but its grant, the one field that differs between runs offered the same tool."""
+        if not self.operations:
+            return None
+        digest = hashlib.sha256()
+        for tool in self.operations:
+            digest.update(tool.model_dump_json(exclude={"grant"}).encode())
+            # Compact JSON holds no raw newline, so each spec ends where the next begins.
+            digest.update(b"\n")
+        return digest.hexdigest()
 
     @property
     def needs_tool_specs(self) -> bool:

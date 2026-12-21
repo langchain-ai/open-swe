@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from managed_deepagents import _sandbox_binding
+from rt import backend
 
 
 class UserConfigIsolation:
@@ -87,6 +88,15 @@ def pytest_unconfigure(config: pytest.Config) -> None:
 @pytest.fixture
 def user_config(request: pytest.FixtureRequest) -> UserConfigIsolation:
     return request.config.stash[_USER_CONFIG]
+
+
+@pytest.fixture(autouse=True)
+def listed_specs(monkeypatch: pytest.MonkeyPatch) -> backend.ListedSpecs:
+    """The tool specs the process has read, none at each test's start: catalogs that name
+    the same specs share them, as two tests' catalogs often do."""
+    kept = backend.ListedSpecs(2)
+    monkeypatch.setattr(backend, "LISTED_SPECS", kept)
+    return kept
 
 
 @pytest.fixture(autouse=True)

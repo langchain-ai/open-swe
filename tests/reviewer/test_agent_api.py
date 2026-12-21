@@ -1626,6 +1626,13 @@ async def test_mda_catalog_leaves_integrations_and_code_mode_to_mda(
     )
     assert sorted(spec.name for spec in listed.tools) == sorted(names)
     assert all(RUN.granted(spec.name, spec.grant) for spec in listed.tools)
+    # Its context names those specs by what they hold, the kept set's copies included, so
+    # a runtime that read them for another run's need not read them again.
+    from runtime_api.catalog import Catalog
+
+    carried = started.catalog.names_only()
+    assert carried.tool_specs_digest is not None
+    assert carried.tool_specs_digest == Catalog(operations=listed.tools)._specs_digest()
     # The catalog names the set its token does, which the run reads to search it itself,
     # without grants, which stay the backend's to give.
     assert catalog["tool_set"] == started.settings.tools
@@ -1916,6 +1923,40 @@ def test_a_tool_set_reads_the_same_whatever_order_its_schema_keys_arrive_in() ->
     assert ToolSet([stored]).digest == ToolSet([built]).digest
     # Lists keep their order: it can mean something, as in ``enum``.
     assert stored.parameters["required"] == ["url", "method"]
+
+
+def test_a_catalog_names_its_specs_by_every_field_but_the_grant() -> None:
+    """Runs share the specs a runtime read only where no field the runtime or the model
+    reads differs; the grant alone is each run's own."""
+    from runtime_api.catalog import Catalog, ToolSpec
+    from runtime_api.connections import ConnectionRef
+    from runtime_api.tool_messages import MessageView
+
+    built = ToolSpec(name="lookup", description="Look it up.", parameters={"type": "object"})
+    differing: dict[str, object] = {
+        "name": "look_up",
+        "description": "Look it up for Ada.",
+        "parameters": {"type": "object", "required": ["query"]},
+        "reads": ["messages"],
+        "reads_all": True,
+        "message_view": MessageView.SENDER,
+        "code_name": "lookup",
+        "mcp_target": "a" * 64,
+        "seconds": 5.0,
+        "connections": [ConnectionRef(slug="open-swe-github", owner="user")],
+        "runtime_runs": True,
+        "runs_last": True,
+    }
+
+    def digest(spec: ToolSpec) -> str | None:
+        return Catalog(operations=[spec]).names_only().tool_specs_digest
+
+    assert set(differing) == set(ToolSpec.model_fields) - {"grant"}
+    for field, value in differing.items():
+        assert digest(built.model_copy(update={field: value})) != digest(built), field
+    assert digest(built.model_copy(update={"grant": "ada's"})) == digest(built)
+    # A catalog that names no tools has no specs to name.
+    assert Catalog().names_only().tool_specs_digest is None
 
 
 def test_search_tools_ranks_name_matches_above_long_descriptions() -> None:
