@@ -311,6 +311,7 @@ _GATEWAY_PROVIDER_PATHS: Final[Mapping[str, str]] = {
     "fireworks": "/fireworks",
     "google_genai": "/vertex",
     "xai": "/xai/v1",
+    "langsmith": "/langchain/v1",
 }
 
 
@@ -410,6 +411,7 @@ _TIMEOUT_PROVIDER_PREFIXES: Final = (
     "google_genai:",
     "fireworks:",
     "xai:",
+    "langsmith:",
 )
 
 
@@ -477,7 +479,7 @@ def model_init_kwargs(
         _configure_openai_responses_kwargs(model_kwargs)
 
     init_model_id = model_id
-    if model_id.startswith(("baseten:", "xai:")):
+    if model_id.startswith(("baseten:", "xai:", "langsmith:")):
         init_model_id = model_id.split(":", 1)[1]
         model_kwargs["model_provider"] = "openai"
 

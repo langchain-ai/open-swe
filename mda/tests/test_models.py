@@ -152,6 +152,15 @@ def test_a_baseten_model_uses_the_gateway() -> None:
     assert model.openai_api_base == "https://gateway.smith.langchain.com/baseten/v1"
 
 
+def test_a_langsmith_hosted_model_uses_the_gateway() -> None:
+    model = build_model(ModelSpec(model_id="langsmith:moonshotai/Kimi-K3", kwargs={}))
+    assert isinstance(model, ChatOpenAI)
+    assert model.model_name == "moonshotai/Kimi-K3"
+    assert model.openai_api_base == "https://gateway.smith.langchain.com/langchain/v1"
+    assert model.streaming is True
+    assert model.max_retries == 0
+
+
 def test_an_xai_model_uses_gateway_responses_and_catalog_window() -> None:
     model = build_model(_spec("xai:grok-4.7", "xhigh"))
     assert isinstance(model, ChatOpenAI)

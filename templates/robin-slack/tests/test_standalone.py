@@ -71,6 +71,12 @@ def test_the_prompt_starts_with_the_agent_name(monkeypatch: pytest.MonkeyPatch) 
             None,
             id="model_without_medium_effort",
         ),
+        pytest.param(
+            "langsmith:moonshotai/Kimi-K3",
+            "langsmith:moonshotai/Kimi-K3",
+            None,
+            id="langsmith_hosted",
+        ),
         pytest.param("xai:not-in-catalog", "xai:not-in-catalog", None, id="not_in_catalog"),
     ],
 )

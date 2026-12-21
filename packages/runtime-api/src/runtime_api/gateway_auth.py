@@ -50,6 +50,8 @@ PROVIDER_NAMES: Final = {
     "fireworks": "Fireworks",
     "baseten": "Baseten",
     "xai": "xAI",
+    "langchain": "LangSmith",
+    "langsmith": "LangSmith",
 }
 
 
@@ -193,7 +195,7 @@ class GatewayBearer:
                         timeout=timeout, auth=_Httpx2BearerAuth(self)
                     ),
                 }
-            case "openai" | "baseten" | "xai":
+            case "openai" | "baseten" | "xai" | "langsmith":
                 return {
                     "api_key": PLACEHOLDER_API_KEY,
                     "http_async_client": openai.DefaultAsyncHttpxClient(

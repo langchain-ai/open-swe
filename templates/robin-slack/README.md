@@ -24,7 +24,7 @@ LangSmith's agent setup sets them at deploy; set them in `.env` when you deploy 
 | `AGENT_NAME` | The name the agent calls itself, and the Slack app's name, cut to Slack's 35 characters. | `Assistant` |
 | `TOOL_KIT_ID` | The tool kit Robin uses. | No tools from LangSmith |
 | `LANGSMITH_GATEWAY_BASE_URL` | The model gateway. | The US prod gateway |
-| `MODEL_ID` | The model every run calls through the gateway, as `provider:model`, for example `openai:gpt-6.2-sol`. The provider is `anthropic`, `openai`, `fireworks` or `xai`, and its key must be in your workspace's secrets. | `anthropic:claude-opus-5-5` |
+| `MODEL_ID` | The model every run calls through the gateway, as `provider:model`, for example `langsmith:moonshotai/Kimi-K3` or `openai:gpt-6.2-sol`. Use `langsmith` for LangSmith-hosted models, or `anthropic`, `openai`, `fireworks` or `xai` with the provider's key in your workspace's secrets. | `anthropic:claude-opus-5-5` |
 | `AGENT_ICON` | The Slack app's icon: one of the 16 presets in `channels/icons/`, named `<bird>-<style>` (birds `jay`, `puffin`, `kiwi`, `tawny`, `swift`, `heron`, `gentoo`, `emperor`; styles `light`, `dark`). Any other value stops the build with the list. | `jay-light` |
 
 `template.json` tells LangSmith's agent setup what to set:
