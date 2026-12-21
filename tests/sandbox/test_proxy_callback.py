@@ -477,9 +477,10 @@ async def test_enforce_caps_each_thread_and_tells_it_once(
     assert 0 < int(deny["headers"]["Retry-After"]) <= WINDOW.total_seconds() + 60
     assert "budget of 2 GitHub API calls an hour" in json.loads(deny["body"])["message"]
 
-    notes = await _notes(thread_id)
-    assert len(notes) == 1
-    assert "budget of 2 GitHub API calls an hour" in notes[0]
+    # The call that spends the last of the budget warns first; the refusal is told once.
+    low, capped = await _notes(thread_id)
+    assert "0 of its 2 GitHub API calls" in low
+    assert "budget of 2 GitHub API calls an hour" in capped
     # Refused calls never reached GitHub, so they leave the window as it was.
     assert (await SandboxGitHubCalls.window(thread_id)).total == 2
     # git spends no API quota and is never metered.

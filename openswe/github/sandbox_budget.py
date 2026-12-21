@@ -12,8 +12,10 @@ over HTTPS to ``github.com`` spends none of the API quota and is never metered.
 less than ``sandbox_github_brake_percent`` of an hourly quota is left, until that quota resets.
 The callback asks the proxy to answer a refused call with 429, the reason and a ``Retry-After``
 of when calls work again (a proxy without denial support answers an opaque ``502 callback
-resolution failed`` instead), and the thread is also sent a note saying why and until when. Anything that goes wrong while counting,
-such as the database being down, lets the call through.
+resolution failed`` instead), and the thread is also sent a note saying why and until when.
+Once a thread is down to its last tenth of the cap, ``enforce`` also sends it a note with how
+many calls it has left, so it can batch what it still needs before calls are refused.
+Anything that goes wrong while counting, such as the database being down, lets the call through.
 """
 
 import logging
@@ -44,7 +46,7 @@ from openswe.utils.thread_ops import queue_message_for_thread
 logger = logging.getLogger(__name__)
 
 Resource = Literal["core", "graphql"]
-RefusalReason = Literal["cap", "brake"]
+NoteReason = Literal["cap", "brake", "low"]
 
 METERED_HOST: Final = "api.github.com"
 WINDOW: Final = timedelta(hours=1)
@@ -84,8 +86,9 @@ class SandboxGitHubBudget(BaseModel):
         """Whether sandboxes' proxy configs send their API calls through the metering callback."""
         return (await cls.configured()).mode != "off"
 
-    async def admit(self, thread_id: str, call: ProxiedCall) -> Refusal | None:
-        """Count ``call`` against ``thread_id``; the refusal, when enforce turns it away."""
+    async def admit(self, thread_id: str, call: ProxiedCall) -> BudgetNote | None:
+        """Count ``call`` against ``thread_id``; under enforce, what to tell the thread: that
+        the call is refused, or that few calls are left."""
         resource = call.resource()
         # A brake engaged before an admin turned it off (0%) must not outlive that change.
         brake_until = await self.brake_until(resource) if self.brake_percent else None
@@ -95,15 +98,12 @@ class SandboxGitHubBudget(BaseModel):
                 select(func.pg_advisory_xact_lock(func.hashtextextended(thread_id, 0)))
             )
             window = await SandboxGitHubCalls.window(thread_id, session=session)
-            limits: list[Refusal] = []
+            left = max(0, self.per_hour - window.total)
+            limits: list[BudgetNote] = []
             if brake_until is not None:
-                limits.append(Refusal(reason="brake", until=brake_until, per_hour=self.per_hour))
-            if window.total >= self.per_hour:
-                limits.append(
-                    Refusal(
-                        reason="cap", until=window.frees_at(self.per_hour), per_hour=self.per_hour
-                    )
-                )
+                limits.append(self.note("brake", brake_until, left))
+            if not left:
+                limits.append(self.note("cap", window.frees_at(self.per_hour), left))
             # Calls work again only once every limit lifts, so refuse with the last to.
             refusal = max(limits, key=lambda limit: limit.until, default=None)
             refused = refusal is not None and self.mode == "enforce"
@@ -122,7 +122,15 @@ class SandboxGitHubBudget(BaseModel):
                 "sandbox_github_refused": refused,
             },
         )
-        return refusal if refused else None
+        if refused:
+            return refusal
+        left -= 1
+        if self.mode == "enforce" and left <= self.per_hour // 10:
+            return self.note("low", window.oldest_leaves_at(), left)
+        return None
+
+    def note(self, reason: NoteReason, until: datetime, left: int) -> BudgetNote:
+        return BudgetNote(reason=reason, until=until, per_hour=self.per_hour, left=left)
 
     @staticmethod
     async def brake_until(resource: Resource) -> datetime | None:
@@ -168,12 +176,18 @@ class ProxiedCall(BaseModel):
         return "graphql" if self.path.rstrip("/") == "/graphql" else "core"
 
 
-class Refusal(BaseModel):
-    """Why a thread's call was refused, and when calls work again."""
+class BudgetNote(BaseModel):
+    """What a thread is told about its GitHub API budget: why a call was refused and when calls
+    work again, or (``low``) how many calls it has left and when the oldest leave the window."""
 
-    reason: RefusalReason
+    reason: NoteReason
     until: datetime
     per_hour: int
+    left: int
+
+    @property
+    def refused(self) -> bool:
+        return self.reason != "low"
 
     def message(self) -> str:
         """Why the call was refused, as the sandbox's client sees it."""
@@ -193,14 +207,16 @@ class Refusal(BaseModel):
         return max(1, math.ceil((self.until - datetime.now(UTC)).total_seconds()))
 
     async def tell(self, thread_id: str) -> None:
-        """Send the thread a note about the refusal, once until calls work again."""
-        ttl = max(self.until - datetime.now(UTC), timedelta(minutes=1))
+        """Send the thread this note: a refusal once until calls work again, ``low`` once an hour."""
+        # A thread working near its cap would otherwise hear it's low every time a minute frees.
+        ttl = max(self.until - datetime.now(UTC), timedelta(minutes=1)) if self.refused else WINDOW
         if not await event_claims.claim(_NOTE_SCOPE, f"{thread_id}:{self.reason}", ttl=ttl):
             return
         note = prompt(
             "runs/sandbox-github-budget",
             reason=self.reason,
             per_hour=self.per_hour,
+            left=self.left,
             until=self.until.astimezone(UTC).strftime("%H:%M UTC"),
         )
         message = system_input(
@@ -227,6 +243,12 @@ class CallWindow:
             if left < cap:
                 return minute + timedelta(minutes=1) + WINDOW
         return datetime.now(UTC)
+
+    def oldest_leaves_at(self) -> datetime:
+        """When the oldest minute's calls leave the window; an hour from now when it is empty."""
+        if not self.minutes:
+            return datetime.now(UTC) + WINDOW
+        return self.minutes[0][0] + timedelta(minutes=1) + WINDOW
 
 
 class SandboxGitHubCalls(Base):

@@ -69,6 +69,7 @@ Application-owned model input uses an XML-like convention:
   In a thread that isn't private, say in `reason` that anyone who can open the thread can use the saved login, so they sign in at their own risk.
 - **Repository freshness:** Follow Repository Setup before relying on a checkout.
   Explicit read-only constraints take precedence over refresh defaults: use the available state and disclose freshness limitations.
+- Sandbox GitHub API calls can be capped per thread per hour: as a thread nears its cap it gets a note with the calls left and when more free up, and a call over it fails with `HTTP 429` naming when calls work again.
 - When debugging GitHub Actions failures, fetch only relevant logs with targeted `gh run view ... --log` or `gh api repos/<owner>/<repo>/actions/.../logs` calls.
   If log access is denied, report that the GitHub App likely needs optional `Actions: Read-only`; treat CI logs as potentially sensitive and summarize relevant excerpts instead of dumping or persisting full archives.
 - Sandbox GitHub API calls are rate-limited per thread: read the `github-bulk-reads` skill before looping `gh` calls over runs, jobs, or pull requests, and stop a loop at its first failed call.

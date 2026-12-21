@@ -413,9 +413,9 @@ class CallingSandbox:
         return await SandboxGitHubScope.of(self.thread_id, self.metadata)
 
     async def meter(self, request: SandboxCallbackRequest) -> None:
-        """Count a GitHub API call this sandbox's thread makes with its token; raises
-        ``ProxyCallbackDenial`` (429, with ``Retry-After``) when the budget refuses it, which
-        the proxy answers the sandbox's request with.
+        """Count a GitHub API call this sandbox's thread makes with its token, telling the thread
+        when few calls are left; raises ``ProxyCallbackDenial`` (429, with ``Retry-After``)
+        when the budget refuses it, which the proxy answers the sandbox's request with.
         It runs before the token is resolved, which can itself spend quota, so a refused call
         spends none. A call metering cannot count goes through. A private thread's calls
         spend its owner's own GitHub quota, not Robin's app's, so none of them is counted."""
@@ -425,7 +425,7 @@ class CallingSandbox:
         if budget.mode == "off" or not await (await self.github_scope()).reaches():
             return
         try:
-            refusal = await budget.admit(
+            note = await budget.admit(
                 self.thread_id, ProxiedCall(method=request.method, path=request.path)
             )
         except Exception:
@@ -435,19 +435,20 @@ class CallingSandbox:
                 exc_info=True,
             )
             return
-        if refusal is None:
+        if note is None:
             return
         try:
-            await refusal.tell(self.thread_id)
+            await note.tell(self.thread_id)
         except Exception:
             logger.warning(
-                "Could not tell the thread its GitHub calls are refused",
-                extra={"agent_thread_id": self.thread_id},
+                "Could not tell the thread about its GitHub API budget",
+                extra={"agent_thread_id": self.thread_id, "sandbox_github_note": note.reason},
                 exc_info=True,
             )
-        raise ProxyCallbackDenial(
-            429, refusal.message(), headers={"Retry-After": str(refusal.retry_after())}
-        )
+        if note.refused:
+            raise ProxyCallbackDenial(
+                429, note.message(), headers={"Retry-After": str(note.retry_after())}
+            )
 
     async def headers_for(self, host: str, *, port: int = _CONNECTION_PORT) -> ProxyCallbackAnswer:
         """The headers a request to ``host`` on ``port`` from this sandbox carries: the

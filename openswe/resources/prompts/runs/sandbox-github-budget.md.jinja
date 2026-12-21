@@ -1,3 +1,11 @@
+{% if reason == "low" %}
+When this warning was queued, this thread had {{ left }} of its {{ per_hour }} GitHub API calls an hour from the sandbox (`gh`, `curl https://api.github.com/...`) left.
+This is a snapshot, not a live count: later requests, including pages from the same command, may have used more of the budget.
+The oldest calls counted in that snapshot stop counting at {{ until }}.
+Once none are left, calls fail with `HTTP 429` until enough old ones stop counting.
+`git` clone, fetch and push to github.com don't count.
+Batch what you still need (one `gh api graphql` query instead of many REST calls, `--paginate` only when you need every page) and skip calls whose answer you already have.
+{% else %}
 {% if reason == "brake" %}
 Robin's GitHub App is close to its hourly GitHub API limit, so GitHub API calls from this sandbox (`gh`, `curl https://api.github.com/...`) are paused until {{ until }} to keep the rest for reviews and approvals.
 {% else %}
@@ -7,3 +15,4 @@ Refused calls fail with `HTTP 429` and this reason (or, on an older sandbox prox
 `git` clone, fetch and push to github.com still work.
 Carry on with work that needs no GitHub API calls, and batch what you still need once calls work again (one `gh api graphql` query instead of many REST calls, `--paginate` only when you need every page).
 If the work cannot continue without GitHub, say so and stop.
+{% endif %}
