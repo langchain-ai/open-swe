@@ -76,6 +76,7 @@ def tokens(agent_auth: AgentAuth, clock: Clock) -> AgentAccessTokens:
         deployment_key="deployment-key",
         transport=httpx2.MockTransport(agent_auth),
         clock=clock,
+        retry_delays=(0.0, 0.0),
     )
 
 
@@ -166,13 +167,71 @@ async def test_a_failure_says_nothing_about_access(
         await tokens.token(GATEWAY, PERSON)
 
 
+@pytest.mark.parametrize(
+    "error_cls",
+    [httpx2.ReadError, httpx2.ReadTimeout, httpx2.RemoteProtocolError],
+)
+async def test_transient_transport_errors_retry_and_recover(
+    agent_auth: AgentAuth,
+    clock: Clock,
+    error_cls: type[httpx2.TransportError],
+) -> None:
+    attempts = 0
+
+    def flaky(request: httpx2.Request) -> httpx2.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise error_cls("transient", request=request)
+        return agent_auth(request)
+
+    tokens = AgentAccessTokens(
+        token_url=TOKEN_URL,
+        deployment_key="deployment-key",
+        transport=httpx2.MockTransport(flaky),
+        clock=clock,
+        retry_delays=(0.0, 0.0),
+    )
+
+    assert await tokens.token(GATEWAY, PERSON) == "token-1"
+    assert attempts == 2
+
+
 async def test_an_unreachable_agent_auth_is_unavailable() -> None:
+    attempts = 0
+
     def unreachable(request: httpx2.Request) -> httpx2.Response:
+        nonlocal attempts
+        attempts += 1
         raise httpx2.ConnectError("refused", request=request)
 
     tokens = AgentAccessTokens(
-        token_url=TOKEN_URL, deployment_key="k", transport=httpx2.MockTransport(unreachable)
+        token_url=TOKEN_URL,
+        deployment_key="k",
+        transport=httpx2.MockTransport(unreachable),
+        retry_delays=(0.0, 0.0),
     )
 
     with pytest.raises(AgentAuthUnavailable, match="ConnectError"):
         await tokens.token(GATEWAY, PERSON)
+    assert attempts == 3
+
+
+async def test_non_retryable_http_errors_do_not_retry() -> None:
+    attempts = 0
+
+    def unsupported(request: httpx2.Request) -> httpx2.Response:
+        nonlocal attempts
+        attempts += 1
+        raise httpx2.UnsupportedProtocol("bad scheme", request=request)
+
+    tokens = AgentAccessTokens(
+        token_url=TOKEN_URL,
+        deployment_key="k",
+        transport=httpx2.MockTransport(unsupported),
+        retry_delays=(0.0, 0.0),
+    )
+
+    with pytest.raises(AgentAuthUnavailable, match="UnsupportedProtocol"):
+        await tokens.token(GATEWAY, PERSON)
+    assert attempts == 1

@@ -28,6 +28,12 @@ RENEW_BEFORE_EXPIRY_SECONDS: Final = 60.0
 _MAX_LIFETIME_SECONDS: Final = 300
 _TIMEOUT_SECONDS: Final = 5.0
 _CLIENT_CREDENTIALS: Final = "client_credentials"
+_RETRY_DELAYS_SECONDS: Final[tuple[float, ...]] = (0.1, 0.25)
+_RETRYABLE_TRANSPORT_ERRORS: Final = (
+    httpx2.NetworkError,
+    httpx2.TimeoutException,
+    httpx2.RemoteProtocolError,
+)
 
 
 class AgentAccessTokenError(Exception):
@@ -130,11 +136,13 @@ class AgentAccessTokens:
         deployment_key: str,
         transport: httpx2.AsyncBaseTransport | None = None,
         clock: Callable[[], float] = time.monotonic,
+        retry_delays: tuple[float, ...] = _RETRY_DELAYS_SECONDS,
     ) -> None:
         self.token_url = token_url
         self._deployment_key = deployment_key
         self._transport = transport
         self._clock = clock
+        self._retry_delays = retry_delays
         self._kept: dict[tuple[str, ActingFor], _Kept] = {}
         # A lock belongs to the loop that made it; isolated-loop workers each get their own.
         self._locks: weakref.WeakKeyDictionary[
@@ -182,21 +190,30 @@ class AgentAccessTokens:
             lock = locks[key] = asyncio.Lock()
         return lock
 
+    async def _post(self, form: dict[str, str]) -> httpx2.Response:
+        delays = iter(self._retry_delays)
+        async with httpx2.AsyncClient(
+            transport=self._transport, timeout=_TIMEOUT_SECONDS
+        ) as client:
+            while True:
+                try:
+                    return await client.post(
+                        self.token_url,
+                        data=form,
+                        headers={"x-api-key": self._deployment_key},
+                        follow_redirects=False,
+                    )
+                except _RETRYABLE_TRANSPORT_ERRORS as exc:
+                    if (delay := next(delays, None)) is None:
+                        raise AgentAuthUnavailable(type(exc).__name__) from None
+                    await asyncio.sleep(delay)
+                except httpx2.HTTPError as exc:
+                    raise AgentAuthUnavailable(type(exc).__name__) from None
+
     async def _mint(self, audience: str, acting_for: ActingFor) -> tuple[str, float]:
         """The token and how long it lasts, capped at Agent Auth's five minutes."""
         form = {"grant_type": _CLIENT_CREDENTIALS, "resource": audience, **acting_for.form()}
-        try:
-            async with httpx2.AsyncClient(
-                transport=self._transport, timeout=_TIMEOUT_SECONDS
-            ) as client:
-                response = await client.post(
-                    self.token_url,
-                    data=form,
-                    headers={"x-api-key": self._deployment_key},
-                    follow_redirects=False,
-                )
-        except httpx2.HTTPError as exc:
-            raise AgentAuthUnavailable(type(exc).__name__) from None
+        response = await self._post(form)
         body = self._body(response)
         status = response.status_code
         if status == HTTPStatus.OK:

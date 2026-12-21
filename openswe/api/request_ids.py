@@ -10,6 +10,9 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 logger = logging.getLogger(__name__)
 
 REQUEST_ID_HEADER = b"x-request-id"
+# Carried beside X-Request-ID by smith-go/robinproxy so edge proxies that replace
+# X-Request-ID with their own UUID do not break browser-to-backend correlation.
+ROBIN_REQUEST_ID_HEADER = b"x-robin-request-id"
 _REQUEST_ID_RE = re.compile(r"^req_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _DASHBOARD_API_PREFIX = "/dashboard/api/"
 _READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -34,12 +37,17 @@ def _safe_tag(tags: dict[str, str]) -> None:
 
 
 def _request_id(scope: Scope) -> str:
+    fallback: str | None = None
     for name, value in scope.get("headers", []):
         if name == REQUEST_ID_HEADER:
             candidate = value.decode("latin-1")
             if _REQUEST_ID_RE.match(candidate):
                 return candidate
-    return f"req_{uuid4()}"
+        elif name == ROBIN_REQUEST_ID_HEADER and fallback is None:
+            candidate = value.decode("latin-1")
+            if _REQUEST_ID_RE.match(candidate):
+                fallback = candidate
+    return fallback if fallback is not None else f"req_{uuid4()}"
 
 
 class RequestIdMiddleware:

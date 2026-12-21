@@ -79,3 +79,34 @@ def test_client_error_report_rejects_arbitrary_ids(span_tags: list[dict[str, str
     )
 
     assert response.status_code == 422
+
+
+def test_robin_request_id_header_survives_edge_replaced_x_request_id(
+    span_tags: list[dict[str, str]], caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        response = TestClient(_app()).put(
+            "/dashboard/api/settings",
+            headers={
+                "X-Request-ID": "0f8fad5b-d9cb-469f-a165-70867728950e",
+                "X-Robin-Request-Id": REQUEST_ID,
+            },
+        )
+
+    assert response.status_code == 409
+    assert response.headers["x-request-id"] == REQUEST_ID
+    assert {"request_id": REQUEST_ID} in span_tags
+    assert {"error_id": REQUEST_ID} in span_tags
+    [record] = _failures(caplog)
+    assert record.__dict__["error_id"] == REQUEST_ID
+
+
+def test_malformed_robin_request_id_header_is_ignored() -> None:
+    response = TestClient(_app()).put(
+        "/dashboard/api/settings",
+        headers={"X-Robin-Request-Id": "not-a-valid-id"},
+    )
+
+    assert response.status_code == 409
+    assert response.headers["x-request-id"] != "not-a-valid-id"
+    assert response.headers["x-request-id"].startswith("req_")
