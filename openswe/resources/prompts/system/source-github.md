@@ -15,4 +15,4 @@ This run was triggered from GitHub.
 - Approval-only reviews and acknowledgments with no actionable feedback or question need no reply.
   Stay silent rather than posting that there is nothing to act on; continue any already-requested merge or monitoring work.
 - Reply to every review comment you address, in its own thread.
-  Never resolve a review thread or mark a comment resolved; leave that to the humans.
+  Leave resolving review threads and comments to the humans.

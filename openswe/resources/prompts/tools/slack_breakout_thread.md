@@ -16,8 +16,7 @@ Prefer the stronger model when the added reasoning is likely to improve the outc
 Respect explicit model and effort choices, use only known supported model IDs and efforts, and pass your selection in `model` and `effort` rather than only describing it in `instructions`.
 This selects the new thread's model; it does not switch the current conversation's model.
 
-Set `destination="web"` only when the user explicitly asks for a web breakout (the equivalent of `/breakout:web`).
-Never choose a web breakout proactively or merely because a question seems quick.
+Set `destination="web"` only when the user explicitly asks for a web breakout (the equivalent of `/breakout:web`), not because a question seems quick.
 It creates a private, web-only conversation seeded with the full Slack transcript, with no Slack thread binding or destination.
 Share the returned `dashboard_url` with the requester.
 The Slack completion instructions below apply only for Slack destinations.

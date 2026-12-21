@@ -10,8 +10,7 @@ If their Slack user ID is unavailable, ask for it before posting.
 On an automation run, `channel_id` may instead be the automation creator's Slack member ID, which DMs them the run's result.
 No other member ID is accepted, and the post needs no mention.
 
-Never post a wall of text to a channel.
-Make `message` a short headline: one or two sentences with the outcome and the mention.
+Keep channel posts short: make `message` a headline of one or two sentences with the outcome and the mention.
 Put any further detail, such as lists, findings, or links, in `details`, which is posted as a reply in the headline's thread.
 On an automation run, a channel `message` longer than 400 characters is refused.
 

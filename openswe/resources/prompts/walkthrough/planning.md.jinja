@@ -15,8 +15,7 @@ Target a maximum of 10 steps for the whole walkthrough, including Other, regardl
 This is a ceiling, not a minimum or a goal to fill: fewer steps are usually better for small pull requests.
 Use only as many steps as the change needs.
 Budget the chunks before placing hunks, accounting for chunks already in the shared plan.
-For large pull requests, group changes into broader concepts rather than adding steps; the step budget takes priority over keeping each chunk short.
-Never meet the budget by hiding real behavior changes in Other.
+For large pull requests, group changes into broader concepts rather than adding steps; the step budget takes priority over keeping each chunk short, but not over keeping real behavior changes out of Other.
 
 A chunk is one coherent concept, told through the hunks that make it up, wherever they are: a new type and the code that reads it, a function and its callers, a behavior and the test that pins it.
 Gather related hunks from different files into one chunk instead of giving each hunk or each file its own.
@@ -41,7 +40,7 @@ Send to Other the hunks that hold nothing but:
 9. Changelog and config churn that restate the code.
 
 A hunk that mixes noise with a real change goes in a chunk, unless you split the noise off first.
-Never hide a real behavior change in Other: a new condition, a different call, a changed value, return path or data flow always goes in a chunk.
+A real behavior change goes in a chunk, not Other: a new condition, a different call, a changed value, return path or data flow.
 
 - `walkthrough_plan_chunk` places one chunk of hunks with a title and explanation, and can send hunks to Other in the same step.
   Use `replace` with existing chunk numbers to revise a step or merge several into one, especially when approaching the step budget.

@@ -36,8 +36,7 @@ Leave unit-test coverage in Other rather than walking through each test.
   If the page is missing, call `walkthrough_read`.
   If it ends with a continuation, pass that `start` to `walkthrough_read` to continue.
   Use `paths` for individual files or directories you still need.
-  Name hunks and split points exactly as the diff labels give them.
-  Never work them out from `git diff` yourself.
+  Name hunks and split points exactly as the diff labels give them, not as your own `git diff` would.
   Read surrounding source only when it changes your judgment about ordering or about whether a change is load-bearing.
 - Keep going until nothing is unplanned.
   Anything you leave unplanned is sent to Other when you finish, so never leave a meaningful hunk unplanned.

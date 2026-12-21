@@ -25,7 +25,7 @@ Use `complete` with a reason summarizing the work performed; this app does not s
 {% endif %}
 Use `blocked`, `failed`, or `skipped` with a concrete reason otherwise.
 A missing base URL, preview, or sign-in is `blocked`; `skipped` means the diff legitimately needs no work for this app.
-Never silently omit the outcome of an app this run works for, even when its pinned instructions say to do nothing.
+Record an outcome for every app this run works for, even when its pinned instructions say to do nothing.
 
 {% endfor %}
 {% if browses %}

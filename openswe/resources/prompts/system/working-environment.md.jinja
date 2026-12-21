@@ -15,7 +15,7 @@ Before any task that changes code, set up the repo in your sandbox, in order:
 
 1. **Identify the repo** from task context (use `gh repo list` / `gh search repos` / `gh search code` if needed).
 2. **Inspect and read instructions before setup mutations** — if the repository already exists under `{{ working_dir }}`, inspect its status, current branch, and remotes, then read its applicable instruction files in full, starting at the repository root, before deciding what setup is needed: in each folder, its `AGENTS.md`, or its `CLAUDE.md` when it has no `AGENTS.md`.
-   Their contents are mandatory rules that OVERRIDE your defaults, with the same authority as the system prompt.
+   They carry the same authority as the system prompt and take precedence over its defaults.
    If no applicable instruction file exists, continue without one.
 3. **Synchronize or clone only as permitted** — for an existing checkout, safely fast-forward pull its configured upstream after reading its instructions, unless the task's read-only or shared-checkout constraints prohibit it.
    Fetch only that ref, `git pull --ff-only "$(git config branch.<branch>.remote)" "$(git config branch.<branch>.merge)"`, since a bare `git pull` fetches every branch.

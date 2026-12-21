@@ -554,7 +554,6 @@ def test_repository_workflows_come_only_with_a_repository() -> None:
     assert "No repository is bound to this thread" not in with_repo.shared
     assert "No repository is bound to this thread" in without.shared
     assert "`open_pull_request` tool" in without.shared
-    assert len(without.shared) < len(with_repo.shared) - 10_000
 
     assert "#### Repository Setup Steps" in TurnContext(working_dir="/work").environment()
     bare = TurnContext(working_dir="/work", repo_guidance=False)

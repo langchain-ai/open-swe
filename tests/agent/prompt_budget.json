@@ -3,10 +3,10 @@
   "headroom_chars": 200,
   "scenarios": {
     "non_admin": {
-      "total": 88893,
+      "total": 88815,
       "groups": {
-        "system": 49145,
-        "context": 9680,
+        "system": 49087,
+        "context": 9660,
         "code_tools": 20110,
         "native_tools": 9958
       },
@@ -16,8 +16,8 @@
           "About You": 909,
           "Background": 271,
           "Behavior": 12,
-          "Committing Changes and Opening Pull Requests": 7307,
-          "Communication": 2691,
+          "Committing Changes and Opening Pull Requests": 7225,
+          "Communication": 2705,
           "Concise Style": 1015,
           "Custom Instructions": 25,
           "Dashboard Context": 197,
@@ -26,22 +26,22 @@
           "External Untrusted Comments": 365,
           "General-Purpose and Software Work": 1771,
           "Memory": 2491,
-          "Operating Principles": 2774,
+          "Operating Principles": 2797,
           "Output": 10,
           "Progress Updates": 1100,
           "Repository Setup": 1595,
           "Status Line Before Tools": 1223,
           "Structured Model Input": 2543,
-          "Task Execution": 5646,
+          "Task Execution": 5630,
           "This Thread": 1403,
           "Thread Participants and Attribution": 2632,
           "Working in the Sandbox": 9165,
-          "Working with Code": 1038
+          "Working with Code": 1041
         },
         "context": {
           "environment/(envelope)": 77,
           "environment/Generated files": 693,
-          "environment/Working Environment": 3026,
+          "environment/Working Environment": 3006,
           "source/(envelope)": 72,
           "source/Repository Modification Scope": 1173,
           "source/Source Context": 2438,
@@ -124,10 +124,10 @@
       }
     },
     "admin": {
-      "total": 96099,
+      "total": 96021,
       "groups": {
-        "system": 52522,
-        "context": 9680,
+        "system": 52464,
+        "context": 9660,
         "code_tools": 23939,
         "native_tools": 9958
       },
@@ -138,8 +138,8 @@
           "Admin thread": 3960,
           "Background": 271,
           "Behavior": 12,
-          "Committing Changes and Opening Pull Requests": 7307,
-          "Communication": 2691,
+          "Committing Changes and Opening Pull Requests": 7225,
+          "Communication": 2705,
           "Concise Style": 1015,
           "Custom Instructions": 25,
           "Dashboard Context": 197,
@@ -148,22 +148,22 @@
           "External Untrusted Comments": 365,
           "General-Purpose and Software Work": 1771,
           "Memory": 2491,
-          "Operating Principles": 2774,
+          "Operating Principles": 2797,
           "Output": 10,
           "Progress Updates": 1100,
           "Repository Setup": 1595,
           "Status Line Before Tools": 1223,
           "Structured Model Input": 2543,
-          "Task Execution": 5646,
+          "Task Execution": 5630,
           "This Thread": 820,
           "Thread Participants and Attribution": 2632,
           "Working in the Sandbox": 9165,
-          "Working with Code": 1038
+          "Working with Code": 1041
         },
         "context": {
           "environment/(envelope)": 77,
           "environment/Generated files": 693,
-          "environment/Working Environment": 3026,
+          "environment/Working Environment": 3006,
           "source/(envelope)": 72,
           "source/Repository Modification Scope": 1173,
           "source/Source Context": 2438,

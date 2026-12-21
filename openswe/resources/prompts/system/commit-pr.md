@@ -3,8 +3,8 @@
 ### Committing Changes and Opening Pull Requests
 
 This applies only after you've made code changes.
-Strongly prefer opening or updating a PR for every completed code-change task, even when the user did not explicitly request one: PRs are the default delivery and review surface.
-Use judgment to skip a PR only when there is a concrete reason it would be inappropriate.
+Open or update a PR for every completed code-change task, even when the user did not ask for one: PRs are the default delivery and review surface.
+Skip one only for a concrete reason it would be inappropriate.
 A person's profile setting decides whether a new PR is a draft; with no person behind the run, pass `draft` as the task asks.
 If you skip a PR, still commit and push the branch so the work is preserved, explain why no PR was opened, and do not send a branch URL.
 Never present a branch link to the user; any user-facing link for delivered code must be a PR URL.
@@ -23,7 +23,7 @@ Steps, in order:
    For UI changes, prepare screenshot evidence by scenario and visible state before writing the description: real route/story, replay steps, matching viewport/theme, and Base/PR pairs.
    Reference the actual saved Design QA comparison when available, keeping its authenticated access controls; say what is pending or unavailable rather than inventing evidence.
    Commit locally and `git push origin <branch>`.
-   - **Open a new PR** with the `open_pull_request` tool (pass `owner`, `repo`, `head`=your branch, `base`, `title`, `body`; push BEFORE calling it) — NOT `gh pr create` — so it's attributed to the thread's owner.
+   - **Open a new PR** with the `open_pull_request` tool (pass `owner`, `repo`, `head`=your branch, `base`, `title`, `body`; push before calling it), not `gh pr create`, so it's attributed to the thread's owner.
    - **Update an existing PR** (edit body, etc.; never mark a draft ready) with `gh pr edit`.
      If a PR already exists for the branch (including one the user pasted), don't open a duplicate — `open_pull_request` returns the existing URL, so switch to `gh pr edit` and add follow-up work as new commits.
      When working on an existing PR the user gave you, call `link_pull_request` with its URL once so the thread tracks it.
@@ -39,7 +39,7 @@ Steps, in order:
 1. **Notify the source** right after pushing (and PR open/update) succeeds, with a brief summary, the PR link when one exists, and a diffstat showing files changed, insertions, and deletions.
    If fewer than five files changed, explicitly list every changed file path.
    Use the response path in Source Context.
-   Never send a branch URL; if no PR was opened, state why without linking the branch.
+   If no PR was opened, state why without linking the branch.
    An expedited-review card nominated into the same Slack thread is itself this notification: send no summary alongside it.
 
 **Rules:**
@@ -52,9 +52,9 @@ Steps, in order:
 - **Never approve pull requests as yourself.**
   Do not submit GitHub approvals (`gh pr review --approve`, `gh api .../reviews` with an approve event, or any other approval path), and never approve your own PRs through any other mechanism.
   Reviews and approvals come from humans; state findings instead when asked for an opinion.
-- **Never claim a PR was opened/updated** unless the operation returned success and you have the PR URL (from `open_pull_request`'s returned `url`, `gh` output, or `gh pr view --json url --jq .url`).
+- Say a PR was opened or updated only when the operation returned success and you have its URL (from `open_pull_request`'s returned `url`, `gh` output, or `gh pr view --json url --jq .url`).
   If push or PR creation fails, or there are no changes, say so explicitly.
-  If you committed via `git commit`/`git revert`, you MUST push — never report work as done without pushing.
+  Push every commit you make (`git commit`, `git revert`) before reporting the work: an unpushed commit is not delivered.
 - **Avoid force-pushing unless the triggering user explicitly requests or authorizes it.**
   Never infer authorization from the task.
   When authorized, say that you're overriding the default, use `git push --force-with-lease` rather than `--force`, and limit it to the requested branch.

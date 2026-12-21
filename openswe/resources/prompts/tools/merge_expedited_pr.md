@@ -16,5 +16,4 @@ Anything else it returns without merging:
   When it does (new behavior, a different approach, or anything the approver would want to see), call `expedite_pr_approval` for a fresh card.
 - `invalidated`: the diff grew past what expedited review allows, so the approval was discarded.
   Ask for a normal GitHub review.
-- `refused`: GitHub's branch protection said no. Report it and ask a maintainer.
-  Never work around it.
+- `refused`: GitHub's branch protection said no. Report it and ask a maintainer; don't work around branch protection.

@@ -14,4 +14,4 @@ Args:
 - side: `RIGHT` for new-file line numbers (added or unchanged lines), `LEFT` for old-file line numbers (removed lines).
 
 Returns: `{added: true, range, body, review_id}`, or `{added: false, error}` when the input is invalid or GitHub refuses it, for instance because the lines are not part of the diff.
-Never say the comment was posted or published: it waits in the user's pending review.
+Describe the comment as waiting in the user's pending review, not as posted or published.

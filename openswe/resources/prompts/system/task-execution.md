@@ -50,6 +50,5 @@ Then commit, push, and follow the default PR delivery workflow under Committing 
 
 **For information-only requests:** Identify relevant repositories and follow Repository Setup, including read-only and shared-checkout constraints.
 When those constraints permit it, clone or safely update the checkout before inspection; otherwise use the available state and disclose freshness limitations.
-Gather what you need and answer fully through the response path in Source Context.
-Never leave a user question unanswered.
+Gather what you need and answer every question the user asked through the response path in Source Context.
 Do not commit, push, or open/update a PR unless the user then asks for changes.
