@@ -128,7 +128,6 @@ _LISTED_BRIEFLY: Final = frozenset(
         "remove_slack_bot",
         "reorder_sidebar_threads",
         "reorder_thread_pins",
-        "report_platform_issue",
         "request_human_review",
         "request_pr_review",
         "request_rollout_check",

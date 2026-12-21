@@ -3,11 +3,11 @@
   "headroom_chars": 200,
   "scenarios": {
     "non_admin": {
-      "total": 89069,
+      "total": 88893,
       "groups": {
         "system": 49145,
         "context": 9680,
-        "code_tools": 20286,
+        "code_tools": 20110,
         "native_tools": 9958
       },
       "sections": {
@@ -90,7 +90,6 @@
           "tools.recheckPrApproval": 221,
           "tools.reorderSidebarThreads": 332,
           "tools.reorderThreadPins": 192,
-          "tools.reportPlatformIssue": 176,
           "tools.requestHumanReview": 330,
           "tools.requestPrReview": 153,
           "tools.requestRolloutCheck": 149,
@@ -125,11 +124,11 @@
       }
     },
     "admin": {
-      "total": 96275,
+      "total": 96099,
       "groups": {
         "system": 52522,
         "context": 9680,
-        "code_tools": 24115,
+        "code_tools": 23939,
         "native_tools": 9958
       },
       "sections": {
@@ -227,7 +226,6 @@
           "tools.removeSlackBot": 183,
           "tools.reorderSidebarThreads": 332,
           "tools.reorderThreadPins": 192,
-          "tools.reportPlatformIssue": 176,
           "tools.requestHumanReview": 330,
           "tools.requestPrReview": 153,
           "tools.requestRolloutCheck": 149,

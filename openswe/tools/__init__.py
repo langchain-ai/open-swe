@@ -54,7 +54,6 @@ _TOOL_MODULES = {
     "read_usage": ".usage",
     "record_dictation_transcript": ".record_dictation_transcript",
     "record_human_input": ".record_human_input",
-    "report_platform_issue": ".report_platform_issue",
     "upload_session": ".upload_session",
     "request_human_review": ".request_human_review",
     "request_pr_review": "openswe.slack.tools.request_pr_review",
@@ -154,7 +153,6 @@ __all__ = [
     "read_usage",
     "record_dictation_transcript",
     "record_human_input",
-    "report_platform_issue",
     "upload_session",
     "request_human_review",
     "request_pr_review",
@@ -291,7 +289,6 @@ if TYPE_CHECKING:
     from openswe.tools.record_human_input import record_human_input
     from openswe.tools.repair_data import execute_database_sql, write_database_rows
     from openswe.tools.reply_to_finding_thread import reply_to_finding_thread
-    from openswe.tools.report_platform_issue import report_platform_issue
     from openswe.tools.request_human_review import (
         assign_human_reviewer,
         auto_assign_human_reviewer,

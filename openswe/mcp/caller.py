@@ -38,7 +38,6 @@ _TOOL_MODULES: Final = (
     "openswe.tools.projects",
     "openswe.tools.user_skills",
     "openswe.tools.threads",
-    "openswe.tools.report_platform_issue",
     "openswe.tools.upload_session",
     "openswe.slack.tools.request_pr_review",
     "openswe.tools.recheck_pr_approval",
