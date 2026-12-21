@@ -32,6 +32,7 @@ from openswe.github import channel
 from openswe.github import webhook as github_webhooks
 from openswe.github.pull_request_key import PullRequestKey
 from openswe.mda_channels import api, github_deliveries
+from openswe.tools import threads as threads_tool
 from openswe.users import User
 from openswe.webhooks import common as webhook_common
 from openswe.webhooks import event_log
@@ -409,6 +410,8 @@ async def test_an_installation_change_drops_the_cached_repository_listings(
 ) -> None:
     forget = AsyncMock()
     monkeypatch.setattr(channel, "forget_cached_repos", forget)
+    forget_read_passes = AsyncMock()
+    monkeypatch.setattr(threads_tool, "forget_thread_read_passes", forget_read_passes)
     forget_installations = AsyncMock()
     monkeypatch.setattr(channel.INSTALLATIONS, "forget_all", forget_installations)
     payload: dict[str, JsonValue] = {
@@ -446,6 +449,33 @@ async def test_an_installation_change_drops_the_cached_repository_listings(
     )
     assert delivered.work == ("forget_cached_repos",)
     assert forget.await_count == 2
+    # Leaving the org is such a change too, so the thread tools ask GitHub about everyone.
+    assert forget_read_passes.await_count == 2
+    forget_installations.assert_awaited_once()
+
+
+async def test_an_installation_change_still_drops_installations_when_thread_cache_fails(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    forget = AsyncMock()
+    monkeypatch.setattr(channel, "forget_cached_repos", forget)
+    monkeypatch.setattr(
+        threads_tool,
+        "forget_thread_read_passes",
+        AsyncMock(side_effect=ConnectionError("cache unavailable")),
+    )
+    forget_installations = AsyncMock()
+    monkeypatch.setattr(channel.INSTALLATIONS, "forget_all", forget_installations)
+    payload: dict[str, JsonValue] = {
+        "action": "created",
+        "installation": {"id": 42, "account": {"id": 3, "login": "acme"}},
+        "sender": {"id": 2, "login": "ada", "type": "User"},
+    }
+
+    delivered = await _deliver(app, "installation", payload)
+
+    assert delivered.work == ("forget_cached_repos",)
+    forget.assert_awaited_once()
     forget_installations.assert_awaited_once()
 
 

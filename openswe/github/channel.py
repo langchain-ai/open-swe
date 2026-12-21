@@ -225,11 +225,24 @@ async def _route_comment(act: ActOnGitHubDelivery) -> GitHubThreadRun | None:
     return channel.run
 
 
+async def _forget_access() -> None:
+    """Who is in the org or reaches what changed: forget everyone's repository listing
+    and everyone's pass of the thread tools' login gate."""
+    from openswe.tools.threads import forget_thread_read_passes
+
+    try:
+        await forget_thread_read_passes()
+    finally:
+        await forget_cached_repos()
+
+
 async def _forget_installations() -> None:
-    """An installation or its repositories changed: forget everyone's repository listing
+    """An installation or its repositories changed: forget what an access change does
     and which installation each repository is in."""
-    await forget_cached_repos()
-    await INSTALLATIONS.forget_all()
+    try:
+        await _forget_access()
+    finally:
+        await INSTALLATIONS.forget_all()
 
 
 def _tasks(
@@ -248,7 +261,7 @@ def _tasks(
         ),
         # An access change leaves each repository in its installation.
         "forget_cached_repos": (
-            _forget_installations if event in INSTALLATION_EVENTS else forget_cached_repos
+            _forget_installations if event in INSTALLATION_EVENTS else _forget_access
         ),
         "track_pull_request_state": lambda: common.update_agent_thread_pr_state(payload),
         "track_pull_request_usage": lambda: common.update_agent_pr_usage_from_webhook(

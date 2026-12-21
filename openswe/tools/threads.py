@@ -1,12 +1,15 @@
 """Discover, inspect, and manage Open SWE threads."""
 
 import asyncio
+import hashlib
 import json
 import logging
+import time
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Annotated, Any, Literal
+from datetime import timedelta
+from typing import Annotated, Any, ClassVar, Literal
 from xml.etree import ElementTree
 
 from fastapi import HTTPException
@@ -69,6 +72,7 @@ from openswe.threads.workflow_approval import (
 from openswe.tools.mcp_exposure import expose_mcp
 from openswe.trace_metadata import RunOrigin
 from openswe.users import User
+from openswe.users.authorization import allowed_logins, allowed_orgs
 from openswe.utils.dashboard_handoff import RELAYED_FROM_KEY
 from openswe.utils.dashboard_links import (
     dashboard_plan_url,
@@ -163,7 +167,102 @@ def _config() -> dict[str, Any]:
     return as_json_object(config)
 
 
-async def _actor(state: Mapping[str, Any] | None = None) -> _Actor | None:
+class _ReadGate:
+    """The GitHub login gate as only `get_thread` and `list_threads` ask it.
+
+    A login that passed is not checked with GitHub again for ``PASS_FOR``. GitHub's
+    webhook for a change to who is in the org or reaches what drops every pass
+    (``forget``), so someone removed from the org is refused at their next read; were the
+    webhook lost, they could keep reading threads through those two tools for at most
+    ``PASS_FOR`` after their last check. Each read still checks the thread itself
+    (``assert_thread_readable``), which lets an admin read other people's private threads,
+    so ``_actor`` never asks this for an admin. Everything that writes asks
+    ``enforce_github_login_gate`` every time.
+
+    Only the pass is kept, in the cache the replicas share, as when GitHub was asked. A
+    refusal or a failed check is never kept, and a cache that cannot answer means GitHub
+    is asked.
+    """
+
+    PASS_FOR: ClassVar[timedelta] = timedelta(seconds=60)
+    CACHE_TIMEOUT: ClassVar[float] = 0.25
+    FORGET_TIMEOUT: ClassVar[float] = 2.0
+    # When ``forget`` last ran. A pass GitHub was asked for before then may predate the
+    # change that dropped it, so it does not count; the mark outlives every such pass.
+    FORGOTTEN_AT_KEY: ClassVar[str] = "openswe:thread-read-gate-forgotten-at:v1"
+    FORGOTTEN_AT_FOR: ClassVar[timedelta] = timedelta(minutes=10)
+    # Replicas' clocks disagree a little, so a pass asked for this soon before a
+    # ``forget`` does not count either.
+    CLOCK_SKEW_MS: ClassVar[int] = 5_000
+
+    @classmethod
+    async def enforce(cls, login: str) -> None:
+        key = cls._key(login)
+        cached = await cls._passed_recently(key)
+        logger.info("Thread read gate asked", extra={"gate_cached": cached})
+        if cached:
+            return
+        asked_at_ms = cls._now_ms()
+        await enforce_github_login_gate(login)
+        await cls._remember_pass(key, asked_at_ms)
+
+    @classmethod
+    async def forget(cls) -> None:
+        """Drop everyone's pass. Raises when the shared cache cannot be told."""
+        from langgraph_api.cache import cache_set
+
+        async with asyncio.timeout(cls.FORGET_TIMEOUT):
+            await cache_set(cls.FORGOTTEN_AT_KEY, cls._now_ms(), cls.FORGOTTEN_AT_FOR)
+
+    @staticmethod
+    def _now_ms() -> int:
+        return int(time.time() * 1000)
+
+    @staticmethod
+    def _key(login: str) -> str:
+        """One entry per login and allowlist, so a changed allowlist asks GitHub again."""
+        gate = json.dumps([login.strip().lower(), allowed_logins(), allowed_orgs()])
+        return f"openswe:thread-read-gate:v2:{hashlib.sha256(gate.encode()).hexdigest()}"
+
+    @classmethod
+    async def _passed_recently(cls, key: str) -> bool:
+        from langgraph_api.cache import cache_get
+
+        try:
+            async with asyncio.timeout(cls.CACHE_TIMEOUT):
+                asked_at_ms, forgotten_at_ms = await asyncio.gather(
+                    cache_get(key), cache_get(cls.FORGOTTEN_AT_KEY)
+                )
+        except Exception:
+            logger.warning("Thread read gate cache read failed", exc_info=True)
+            return False
+        if not isinstance(asked_at_ms, int) or isinstance(asked_at_ms, bool):
+            return False
+        return not (
+            isinstance(forgotten_at_ms, int) and forgotten_at_ms + cls.CLOCK_SKEW_MS >= asked_at_ms
+        )
+
+    @classmethod
+    async def _remember_pass(cls, key: str, asked_at_ms: int) -> None:
+        from langgraph_api.cache import cache_set
+
+        try:
+            async with asyncio.timeout(cls.CACHE_TIMEOUT):
+                await cache_set(key, asked_at_ms, cls.PASS_FOR)
+        except Exception:
+            logger.warning("Thread read gate cache write failed", exc_info=True)
+
+
+async def forget_thread_read_passes() -> None:
+    """Make `get_thread` and `list_threads` ask GitHub about everyone again."""
+    await _ReadGate.forget()
+
+
+async def _actor(state: Mapping[str, Any] | None = None, *, reading: bool = False) -> _Actor | None:
+    """The triggering user, once the login gate lets them in.
+
+    Only ``_reader`` passes ``reading``, which accepts a login's recent pass (``_ReadGate``).
+    """
     config = _config()
     configurable = as_json_object(config.get("configurable"))
     email_value = configurable.get("user_email")
@@ -194,7 +293,9 @@ async def _actor(state: Mapping[str, Any] | None = None) -> _Actor | None:
         if current_login and current_login.lower() != login.lower():
             login = current_login
             email = None
-        await enforce_github_login_gate(login)
+        # An admin reads other people's private threads, so an admin's pass is never kept.
+        kept_pass = reading and not is_admin(email, login=login)
+        await (_ReadGate.enforce(login) if kept_pass else enforce_github_login_gate(login))
     except HTTPException:
         return None
     return _Actor(login=login, email=email, name=login)
@@ -202,7 +303,7 @@ async def _actor(state: Mapping[str, Any] | None = None) -> _Actor | None:
 
 async def _reader(state: Mapping[str, Any] | None = None) -> _Actor | None:
     """Who reads threads: the triggering user, else the automation or allowed bot running this."""
-    if actor := await _actor(state):
+    if actor := await _actor(state, reading=True):
         return actor
     cfg = RunConfig.parse(_config().get("configurable"))
     if record := await schedules.authorized_schedule_run(cfg):
