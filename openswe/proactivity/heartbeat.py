@@ -1,8 +1,9 @@
 """Robin's proactive heartbeat: keep track of a person's work and offer help where it moved.
 
-Once an hour, one job beats for every opted-in person. A beat
-outside 5am to midnight on a weekday in their Slack timezone, or while Slack says they are out of
-office, does nothing. Without a Slack timezone, only UTC weekdays are eligible.
+Once an hour, the tick job queues one staggered per-person job for every opted-in person across the
+hour so heartbeats do not all land at ``:00``. A beat outside 5am to midnight on a weekday in their
+Slack timezone, or while Slack says they are out of office, does nothing. Without a Slack timezone,
+only UTC weekdays are eligible.
 Otherwise it starts a run in the person's hidden heartbeat thread that goes through their work
 streams in their user memory and updates them, searches their data sources (starting from what
 Robin recorded since the last beat, ``CheckInSignals``) for where Robin can help, and suggests
@@ -50,6 +51,9 @@ CHECK_IN_HOURS: Final = WorkHours(5, 24)
 _MAX_THREADS: Final = 20
 _SEARCH_PAGE: Final = 50
 _SEARCH_SCAN_CAP: Final = 500
+# Offset from the top of the hour and span across which opted-in people are spread.
+_STAGGER_LEAD: Final = timedelta(minutes=1)
+_STAGGER_WINDOW: Final = timedelta(minutes=55)
 _SYSTEM: Final[SystemIdentity] = {
     "id": "system:proactive-heartbeat",
     "display_name": "Robin heartbeat",
@@ -63,6 +67,7 @@ type BeatOutcome = Literal["started", "checking_in", "busy", "away"]
 @dataclass(frozen=True)
 class ProactiveHeartbeat:
     JOB: ClassVar[str] = "proactive_heartbeat"
+    PERSON_JOB: ClassVar[str] = "proactive_heartbeat_person"
     MANUAL_JOB: ClassVar[str] = "proactive_heartbeat_manual"
     SCHEDULE: ClassVar[str] = "0 * * * *"
 
@@ -70,25 +75,46 @@ class ProactiveHeartbeat:
     now: datetime
     manual: bool = False
 
+    @staticmethod
+    def _stagger_offset(index: int, total: int) -> timedelta:
+        """Place person ``index`` of ``total`` evenly across the hour, off ``:00``."""
+        return _STAGGER_LEAD + (_STAGGER_WINDOW * index) / total
+
     @classmethod
     async def run(cls, job: Job) -> None:
-        """Beat once for every person who opted into proactivity."""
+        """Queue staggered per-person beats for every person opted into proactivity."""
         logger.info("Proactive heartbeat tick started", extra={"job_id": str(job.id)})
         async with postgres.session() as session:
             user_ids = list(
                 await session.scalars(
-                    select(User.id).where(
-                        User.preferences.contains({"experimental_proactivity": True})
-                    )
+                    select(User.id)
+                    .where(User.preferences.contains({"experimental_proactivity": True}))
+                    .order_by(User.id)
                 )
             )
         now = datetime.now(UTC)
-        for user_id in user_ids:
-            await cls._run_person(user_id, now, manual=False)
+        hour = now.strftime("%Y%m%d%H")
+        total = len(user_ids)
+        if user_ids:
+            async with postgres.transaction() as conn:
+                for index, user_id in enumerate(user_ids):
+                    await queue.schedule(
+                        cls.PERSON_JOB,
+                        {"user_id": str(user_id)},
+                        due_at=now + cls._stagger_offset(index, total),
+                        key=f"{cls.PERSON_JOB}:{user_id}:{hour}",
+                        replace=False,
+                        conn=conn,
+                    )
         logger.info(
             "Proactive heartbeat tick finished",
-            extra={"job_id": str(job.id), "opted_in_count": len(user_ids)},
+            extra={"job_id": str(job.id), "opted_in_count": total},
         )
+
+    @classmethod
+    async def run_scheduled(cls, job: Job) -> None:
+        """Beat once for one person at their staggered slot in the hour."""
+        await cls._run_person(UUID(str(job.payload["user_id"])), datetime.now(UTC), manual=False)
 
     @classmethod
     async def trigger(cls, user: User, *, conn: AsyncConnection | None = None) -> None:

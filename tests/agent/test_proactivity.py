@@ -538,3 +538,92 @@ async def test_heartbeat_reads_past_a_page_of_automation_runs(
     threads = await heartbeat._recent_threads()
 
     assert [thread.thread_id for thread in threads] == [row.thread_id for row in rows[50:]]
+
+
+async def test_hourly_tick_staggers_opted_in_people_across_the_hour(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import asynccontextmanager
+
+    users = [uuid7(), uuid7(), uuid7()]
+    scheduled: list[dict[str, object]] = []
+    sentinel_conn = object()
+
+    class _Session:
+        async def scalars(self, _stmt: object) -> list[UUID]:
+            return users
+
+    @asynccontextmanager
+    async def fake_session():
+        yield _Session()
+
+    @asynccontextmanager
+    async def fake_transaction():
+        yield sentinel_conn
+
+    async def fake_schedule(
+        kind: str,
+        payload: dict[str, JsonValue],
+        *,
+        due_at: datetime,
+        key: str,
+        replace: bool,
+        conn: object,
+    ) -> None:
+        scheduled.append(
+            {
+                "kind": kind,
+                "payload": payload,
+                "due_at": due_at,
+                "key": key,
+                "replace": replace,
+                "conn": conn,
+            }
+        )
+
+    class _Clock:
+        @staticmethod
+        def now(_tz: object = None) -> datetime:
+            return NOW
+
+    monkeypatch.setattr(heartbeat_module.postgres, "session", fake_session)
+    monkeypatch.setattr(heartbeat_module.postgres, "transaction", fake_transaction)
+    monkeypatch.setattr(heartbeat_module.queue, "schedule", fake_schedule)
+    monkeypatch.setattr(heartbeat_module, "datetime", _Clock)
+
+    await ProactiveHeartbeat.run(Job.model_construct(id=uuid7(), payload={}))
+
+    assert len(scheduled) == 3
+    due_times = [cast(datetime, item["due_at"]) for item in scheduled]
+    assert due_times == [
+        NOW + timedelta(minutes=1),
+        NOW + timedelta(minutes=1) + timedelta(minutes=55) / 3,
+        NOW + timedelta(minutes=1) + timedelta(minutes=110) / 3,
+    ]
+    assert all(NOW < due < NOW + timedelta(hours=1) for due in due_times)
+    assert [item["kind"] for item in scheduled] == [ProactiveHeartbeat.PERSON_JOB] * 3
+    assert [item["key"] for item in scheduled] == [
+        f"{ProactiveHeartbeat.PERSON_JOB}:{uid}:2026111915" for uid in users
+    ]
+    assert all(item["replace"] is False and item["conn"] is sentinel_conn for item in scheduled)
+
+
+async def test_scheduled_person_job_runs_non_manual_and_swallows_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user = User(id=uuid7(), preferences={"experimental_proactivity": True})
+    seen: list[bool] = []
+
+    async def get(user_id: UUID, **_: object) -> User | None:
+        return user if user_id == user.id else None
+
+    async def failing_beat(self: ProactiveHeartbeat) -> None:
+        seen.append(self.manual)
+        raise RuntimeError("transient slack failure")
+
+    monkeypatch.setattr(User, "get", get)
+    monkeypatch.setattr(ProactiveHeartbeat, "beat", failing_beat)
+
+    await ProactiveHeartbeat.run_scheduled(Job.model_construct(payload={"user_id": str(user.id)}))
+
+    assert seen == [False]
