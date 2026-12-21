@@ -23,10 +23,21 @@ class LangSmithCaller:
     tenant_id: str | None = None
     """The workspace LangSmith verified the credential for; without one, LangSmith uses
     the workspace the credential carries."""
+    organization_id: str | None = None
+    """The organization LangSmith verified the credential for. Organization-scoped
+    LangSmith routes need it for a browser session token, which names no organization."""
 
     def headers(self, *, tenant_id: str | None = None) -> dict[str, str]:
         tenant = tenant_id or self.tenant_id
         return {**self.credential, **({"X-Tenant-Id": tenant} if tenant else {})}
+
+    def organization_headers(self) -> dict[str, str]:
+        """Headers for an organization-scoped LangSmith route, such as gateway policies."""
+        organization = self.organization_id
+        return {
+            **self.credential,
+            **({"X-Organization-Id": organization} if organization else {}),
+        }
 
     @staticmethod
     def of_request(session: Mapping[str, object]) -> LangSmithCaller | None:

@@ -221,7 +221,9 @@ class DashboardAuthentication:
                 "avatar_url": user.avatar_url,
             },
             user,
-            LangSmithCaller(headers, identity.ls_user_id, identity.tenant_id),
+            LangSmithCaller(
+                headers, identity.ls_user_id, identity.tenant_id, identity.organization_id
+            ),
         )
 
     @asynccontextmanager

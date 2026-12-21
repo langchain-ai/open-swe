@@ -13,12 +13,20 @@ from openswe.dashboard.langsmith_login import LangSmithLogin
 from openswe.dashboard.principal import LangSmithCaller
 from openswe.users import User
 
-# A dashboard request's own credential, a personal API key here, and what each request
-# to LangSmith must carry for it or for the person's stored login grant.
-REQUEST_CALLER = LangSmithCaller({"x-api-key": "lsv2_pt_personal"}, "ls-alice", "ws-1")
+# A dashboard request's own credential: a personal API key, or the browser session token
+# LangSmith's web app sends, which names no organization. Gateway policies are
+# organization-scoped, so each request to them must name the organization the credential
+# was verified for; the stored login grant names its own.
+REQUEST_CALLERS = {
+    "request": LangSmithCaller({"x-api-key": "lsv2_pt_personal"}, "ls-alice", "ws-1", "org-1"),
+    "browser": LangSmithCaller(
+        {"authorization": "Bearer supabase-session"}, "ls-alice", "ws-1", "org-1"
+    ),
+}
 CARRIED = {
     "stored": {"authorization": "Bearer langsmith-test-token"},
-    "request": {"x-api-key": "lsv2_pt_personal", "x-tenant-id": "ws-1"},
+    "request": {"x-api-key": "lsv2_pt_personal", "x-organization-id": "org-1"},
+    "browser": {"authorization": "Bearer supabase-session", "x-organization-id": "org-1"},
 }
 
 
@@ -29,7 +37,7 @@ def _principal(monkeypatch, user: User, credential: str) -> gateway.DashboardPri
     monkeypatch.setattr(
         LangSmithLogin, "authorize_user", AsyncMock(side_effect=AssertionError("stored grant"))
     )
-    return replace(principal, request_caller=REQUEST_CALLER)
+    return replace(principal, request_caller=REQUEST_CALLERS[credential])
 
 
 @pytest.mark.asyncio
@@ -160,7 +168,7 @@ def _policy(policy_id: str, matchers: dict[str, str], *, limit: int, spend: floa
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("credential", ["stored", "request"])
+@pytest.mark.parametrize("credential", ["stored", "request", "browser"])
 async def test_gateway_spend_shows_robins_budget_before_the_persons_own(
     monkeypatch, langsmith_users, production, credential
 ):
@@ -194,7 +202,8 @@ async def test_gateway_spend_shows_robins_budget_before_the_persons_own(
     assert len(sent) == 2
     for headers in sent:
         carried = {
-            name: headers.get(name) for name in ("authorization", "x-api-key", "x-tenant-id")
+            name: headers.get(name)
+            for name in ("authorization", "x-api-key", "x-tenant-id", "x-organization-id")
         }
         assert {name: value for name, value in carried.items() if value} == CARRIED[credential]
 

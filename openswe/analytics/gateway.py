@@ -169,7 +169,7 @@ class GatewaySpend(BaseModel):
             ) as client:
                 response = await client.get(
                     langsmith_issuer() + "/v1/platform/gateway-policies",
-                    headers=caller.headers(),
+                    headers=caller.organization_headers(),
                     params={
                         "policy_type": "spend_cap",
                         "subject_matcher_key": "user_id",
@@ -214,7 +214,7 @@ class GatewaySpend(BaseModel):
         agent = robin_agent()
         if agent is None:
             return []
-        subject, headers = caller.subject, caller.headers()
+        subject, headers = caller.subject, caller.organization_headers()
         try:
             response = await client.get(
                 langsmith_issuer() + "/v1/platform/gateway-policies",
