@@ -1566,6 +1566,7 @@ async def test_public_worker_can_only_reply_to_its_owners_relaying_private_threa
     ("preference", "expected_model"),
     [
         ("anthropic:claude-opus-5-5", "anthropic:claude-opus-5-5"),
+        ("google_genai:gemini-4-neon", "google_genai:gemini-4-neon"),
         ("", None),
         ("example:retired-model", None),
     ],

@@ -85,7 +85,7 @@ class ThreadIdentity:
         preferences = user.typed_preferences
         preferred = preferences.default_thread_model
         option = available_requested_models(fable_enabled=settings.fable_enabled).get(preferred)
-        if option and option.get("can_be_default", True):
+        if option and option.get("can_be_personal_default", option.get("can_be_default", True)):
             effort = preferences.default_thread_effort
             return preferred, effort if effort in option["efforts"] else option["default_effort"]
         return None, None

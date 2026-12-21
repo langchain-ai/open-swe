@@ -58,7 +58,9 @@ class AgentPreferencesPatch(BaseModel):
     @classmethod
     def validate_default_thread_model(cls, value: str | None) -> str | None:
         if value and not any(
-            model["id"] == value and not model.get("hidden") and model.get("can_be_default", True)
+            model["id"] == value
+            and not model.get("hidden")
+            and model.get("can_be_personal_default", model.get("can_be_default", True))
             for model in SUPPORTED_MODELS
         ):
             raise ValueError("Choose a supported default model, or Auto")
