@@ -5,6 +5,7 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from datetime import timedelta
+from enum import StrEnum
 
 from runtime_api.team_review import TeamReviewAssignment, TeamReviewAssignments
 
@@ -16,6 +17,13 @@ from openswe.run_config import RunConfig
 
 _SHA = re.compile(r"[0-9a-f]{40}")
 _MAX_PATCH_BYTES = 100_000
+
+
+class AssignmentRejection(StrEnum):
+    REVIEWER_DISABLED = "reviewer_disabled"
+    INVALID_CHANGED_FILE = "invalid_changed_file"
+    NO_ELIGIBLE_PATCHES = "no_eligible_patches"
+    PATCH_BUDGET_EXCEEDED = "patch_budget_exceeded"
 
 
 class TeamReviewPlanner:
@@ -64,19 +72,26 @@ class TeamReviewPlanner:
                 definition_sha=registry.sha, head_sha=head, assignments=assignments
             )
 
-    @staticmethod
+    @classmethod
     def assignment(
-        agent: TeamAgent, files: Sequence[Mapping[str, object]], *, replay: bool = False
+        cls, agent: TeamAgent, files: Sequence[Mapping[str, object]], *, replay: bool = False
     ) -> TeamReviewAssignment | None:
+        result = cls.build_assignment(agent, files, replay=replay)
+        return result if isinstance(result, TeamReviewAssignment) else None
+
+    @staticmethod
+    def build_assignment(
+        agent: TeamAgent, files: Sequence[Mapping[str, object]], *, replay: bool = False
+    ) -> TeamReviewAssignment | AssignmentRejection:
         if agent.config.mode != "shadow" or agent.config.model is None:
-            return None
+            return AssignmentRejection.REVIEWER_DISABLED
         changes: list[dict[str, str]] = []
         for file in files:
             name, old_name = file.get("filename"), file.get("previous_filename")
             if not isinstance(name, str) or (
                 file.get("status") == "renamed" and not isinstance(old_name, str)
             ):
-                return None
+                return AssignmentRejection.INVALID_CHANGED_FILE
             paths = (old_name, name) if isinstance(old_name, str) else (name,)
             if not replay and not any(agent.config.includes(path) for path in paths):
                 continue
@@ -87,8 +102,10 @@ class TeamReviewPlanner:
                 continue
             changes.append({"path": name, "previous_path": paths[0], "patch": patch})
         payload = json.dumps(changes, ensure_ascii=False)
-        if not changes or len(payload.encode()) > _MAX_PATCH_BYTES:
-            return None
+        if not changes:
+            return AssignmentRejection.NO_ELIGIBLE_PATCHES
+        if len(payload.encode()) > _MAX_PATCH_BYTES:
+            return AssignmentRejection.PATCH_BUDGET_EXCEEDED
         if agent.context:
             payload = json.dumps(
                 {"patches": changes, "reference_material": dict(agent.context)}, ensure_ascii=False

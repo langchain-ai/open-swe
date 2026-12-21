@@ -4,13 +4,14 @@ import asyncio
 import os
 import re
 from collections.abc import Mapping
+from enum import StrEnum
 from typing import Literal, TypedDict
 from uuid import UUID
 
 import httpx2
 from langsmith import get_current_run_tree
 from langsmith.schemas import Example
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from runtime_api.models import (
     GATEWAY_MODEL_ROUTE_HEADER,
     GATEWAY_SERVICE_HEADER,
@@ -18,16 +19,34 @@ from runtime_api.models import (
     gateway_base_url,
     make_model,
 )
-from runtime_api.team_review import TeamReviewAssignment, dispatch_team_review
+from runtime_api.team_review import (
+    IncompleteTeamReview,
+    TeamReviewAssignment,
+    dispatch_team_review,
+)
 
 from evals.reviewer.diagnostics import Failure, Stage
 from evals.reviewer.judge import JUDGE_MODEL
 from openswe.github.http import GitHubClient
 from openswe.review.team_agents import TeamAgent, TeamAgentRegistry
-from openswe.review.team_review import TeamReviewPlanner
+from openswe.review.team_review import AssignmentRejection, TeamReviewPlanner
 
 _REPO = re.compile(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+")
 _SHA = re.compile(r"[0-9a-f]{40}")
+
+
+class ReplayFailureReason(StrEnum):
+    INVALID_REPOSITORY = "invalid_repository"
+    INVALID_PINNED_SHAS = "invalid_pinned_shas"
+    INVALID_COMPARISON = "invalid_comparison"
+    COMPARISON_FILE_LIMIT = "comparison_file_limit"
+    INVALID_REVIEW_RESPONSE = "invalid_review_response"
+
+
+class ReplayComparisonError(ValueError):
+    def __init__(self, reason: ReplayFailureReason | AssignmentRejection) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 class _Finding(BaseModel):
@@ -162,26 +181,33 @@ class TeamReplay:
                     "publish_completed": True,
                 }
             except Exception as exc:
-                self.errors[example.id] = Failure.capture(stage, exc)
+                reason: StrEnum | None = None
+                if isinstance(exc, (ReplayComparisonError, IncompleteTeamReview)):
+                    reason = exc.reason
+                elif stage == Stage.REVIEW and isinstance(exc, ValidationError):
+                    reason = ReplayFailureReason.INVALID_REVIEW_RESPONSE
+                self.errors[example.id] = Failure.capture(stage, exc, reason=reason)
 
     async def _assignment(self, inputs: Mapping[str, object]) -> TeamReviewAssignment:
         repo, base, head = (inputs.get(key) for key in ("repo", "base_sha", "head_sha"))
         if not isinstance(repo, str) or not _REPO.fullmatch(repo):
-            raise ValueError("Expected a benchmark repository in owner/repo format")
+            raise ReplayComparisonError(ReplayFailureReason.INVALID_REPOSITORY)
         if (
             not isinstance(base, str)
             or not isinstance(head, str)
             or not (_SHA.fullmatch(base) and _SHA.fullmatch(head))
         ):
-            raise ValueError("Expected pinned base and head SHAs")
+            raise ReplayComparisonError(ReplayFailureReason.INVALID_PINNED_SHAS)
         owner, name = repo.split("/")
-        comparison = await self.github.repo(owner, name).compare(base, head)
-        if len(comparison.files) >= 300 or not (
-            assignment := TeamReviewPlanner.assignment(self.agent, comparison.files, replay=True)
-        ):
-            raise ValueError(
-                "Benchmark comparison has no eligible patches or exceeds replay limits"
-            )
+        try:
+            comparison = await self.github.repo(owner, name).compare(base, head)
+        except ValueError as exc:
+            raise ReplayComparisonError(ReplayFailureReason.INVALID_COMPARISON) from exc
+        if len(comparison.files) >= 300:
+            raise ReplayComparisonError(ReplayFailureReason.COMPARISON_FILE_LIMIT)
+        assignment = TeamReviewPlanner.build_assignment(self.agent, comparison.files, replay=True)
+        if isinstance(assignment, AssignmentRejection):
+            raise ReplayComparisonError(assignment)
         return assignment
 
     async def replay(self, inputs: dict[str, object]) -> _ReplayOutput:

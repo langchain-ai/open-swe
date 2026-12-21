@@ -1,5 +1,6 @@
 """The reviewer runtime's one-shot read of scoped team review assignments."""
 
+from enum import StrEnum
 from typing import Literal
 
 import httpx2
@@ -41,6 +42,18 @@ TEAM_REVIEW_ASSIGNMENTS = Endpoint(
 )
 
 
+class IncompleteResponseReason(StrEnum):
+    OUTPUT_TOKEN_LIMIT = "output_token_limit"
+    UNEXPECTED_STOP = "unexpected_stop"
+    OUTPUT_SIZE_LIMIT = "output_size_limit"
+
+
+class IncompleteTeamReview(ValueError):
+    def __init__(self, reason: IncompleteResponseReason) -> None:
+        super().__init__("Team reviewer response was incomplete")
+        self.reason = reason
+
+
 class _Block(BaseModel):
     type: str
     text: str = ""
@@ -67,8 +80,13 @@ async def dispatch_team_review(
     reply.raise_for_status()
     message = _Message.model_validate_json(reply.content)
     findings = "\n".join(block.text for block in message.content if block.type == "text")
-    if require_complete and (message.stop_reason != "end_turn" or len(findings) > 16000):
-        raise ValueError("Team reviewer response was incomplete")
+    if require_complete:
+        if message.stop_reason == "max_tokens":
+            raise IncompleteTeamReview(IncompleteResponseReason.OUTPUT_TOKEN_LIMIT)
+        if message.stop_reason != "end_turn":
+            raise IncompleteTeamReview(IncompleteResponseReason.UNEXPECTED_STOP)
+        if len(findings) > 16000:
+            raise IncompleteTeamReview(IncompleteResponseReason.OUTPUT_SIZE_LIMIT)
     return {
         "status": "completed",
         "returned_model": message.model,
