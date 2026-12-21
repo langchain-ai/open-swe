@@ -6,7 +6,6 @@ history and streams are still read through these graphs, which hold no tools.
 """
 
 from deepagents import create_deep_agent
-from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
 from langchain_core.runnables import RunnableConfig
 from langgraph.pregel import Pregel
 
@@ -24,10 +23,4 @@ async def read_only_graph(config: RunnableConfig) -> Pregel:
             "This thread predates Managed Deep Agents and is read-only. "
             "Start a new thread to continue."
         )
-    return create_deep_agent(
-        system_prompt="",
-        tools=[],
-        middleware=[
-            AnthropicPromptCachingMiddleware(ttl="1h", unsupported_model_behavior="ignore")
-        ],
-    ).with_config(bindable_config(config))
+    return create_deep_agent(system_prompt="", tools=[]).with_config(bindable_config(config))
