@@ -559,9 +559,19 @@ async def call_with_fallback(
                     return await handler(attempt_request)
         except Exception as exc:
             if (message := model_access_message(exc, route=await RUN_GATEWAY.route())) is not None:
+                gateway_failure = GatewayFailure.of(exc)
+                policy_block = GatewayPolicyBlock.of(exc)
+                error_info: dict[str, object] = {"error_type": type(exc).__name__}
+                if gateway_failure is not None:
+                    error_info["cause"] = gateway_failure.cause
+                    if gateway_failure.provider:
+                        error_info["provider"] = gateway_failure.provider
+                    error_info["status"] = gateway_failure.status
+                elif policy_block is not None:
+                    error_info["cause"] = "spend_limit_reached"
                 logger.warning(
                     "Model access error surfaced to the person",
-                    extra={"model_access_error": {"error_type": type(exc).__name__}},
+                    extra={"model_access_error": error_info},
                 )
                 return _failure_reply(message, "model_access")
             refusal = exc if isinstance(exc, ModelRefusalError) else None
