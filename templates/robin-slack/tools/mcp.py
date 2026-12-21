@@ -14,8 +14,8 @@ def platform_api_base(endpoint: str) -> str:
 
 
 def tool_kit_url(endpoint: str, kit_id: str) -> str:
-    """The MCP URL of the tool kit ``kit_id``."""
-    return f"{platform_api_base(endpoint)}/v1/managed-tools/kits/{kit_id}/mcp"
+    """The MCP URL of the tool kit ``kit_id``, in search mode."""
+    return f"{platform_api_base(endpoint)}/v1/managed-tools/kits/{kit_id}/mcp?mode=search"
 
 
 def tool_kit_servers(
