@@ -68,8 +68,8 @@ def test_the_prompt_starts_with_the_agent_name(monkeypatch: pytest.MonkeyPatch) 
 @pytest.mark.parametrize(
     ("model_id", "want_model_id", "want_reasoning_effort"),
     [
-        pytest.param(None, "anthropic:claude-opus-5-5", None, id="not_set"),
-        pytest.param("  ", "anthropic:claude-opus-5-5", None, id="blank"),
+        pytest.param(None, "langsmith:moonshotai/kimi-k3", None, id="not_set"),
+        pytest.param("  ", "langsmith:moonshotai/kimi-k3", None, id="blank"),
         pytest.param("openai:gpt-6.2-sol", "openai:gpt-6.2-sol", None, id="openai"),
         pytest.param(
             "fireworks:accounts/fireworks/models/kimi-k3p1-pro",
@@ -78,8 +78,8 @@ def test_the_prompt_starts_with_the_agent_name(monkeypatch: pytest.MonkeyPatch) 
             id="model_without_medium_effort",
         ),
         pytest.param(
-            "langsmith:moonshotai/Kimi-K3",
-            "langsmith:moonshotai/Kimi-K3",
+            "langsmith:moonshotai/kimi-k3.1-pro",
+            "langsmith:moonshotai/kimi-k3.1-pro",
             None,
             id="langsmith_hosted",
         ),

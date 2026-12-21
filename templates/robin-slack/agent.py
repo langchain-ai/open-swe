@@ -6,9 +6,11 @@ agent. What Robin's backend would answer it, this deployment answers in its own
 process (``standalone.backend``): no Robin server, port or database stands behind it.
 """
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
 
+from deepagents import SubAgent
 from langchain.agents.middleware import configure_trace_policy
 from managed_deepagents import (
     DeepAgentDefinition,
@@ -60,6 +62,7 @@ def _params(runtime: ManagedServerRuntime) -> AgentParams:
 def agent(params: AgentParams) -> DeepAgentDefinition:
     model = with_summary_failures(build_model(params.models.model))
     subagent_model = with_summary_failures(build_model(params.models.subagent_model))
+    sync_subagents: Sequence[SubAgent] = _PARTS.sync_subagents(subagent_model)
     return define_deep_agent(
         name="robin-slack",
         model=model,
@@ -67,7 +70,7 @@ def agent(params: AgentParams) -> DeepAgentDefinition:
         routes=_PARTS.routes,
         # The Slack thread's sandbox, which MDA creates and keeps for the thread.
         sandbox=_PARTS.sandbox,
-        subagents=_PARTS.sync_subagents(subagent_model),
+        subagents=sync_subagents,
         middleware=[MemoryScopeMiddleware(_BACKEND), *_PARTS.middleware],
         tools=[*schedule_tools()],
         memory=memory if params.memory else None,

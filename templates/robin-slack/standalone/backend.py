@@ -41,12 +41,7 @@ from runtime_api.loop import (
     Prepare,
     Prepared,
 )
-from runtime_api.models import (
-    DEFAULT_ANTHROPIC_MODEL,
-    DEFAULT_MODEL_EFFORT,
-    chosen_model,
-    model_supports_effort,
-)
+from runtime_api.models import DEFAULT_MODEL_EFFORT, chosen_model, model_supports_effort
 from runtime_api.operations import CHECK_SHELL, RunRequest, ShellCheck, ShellVerdict
 from runtime_api.reports import REPORTS, Reports, ReportsTaken
 from runtime_api.skills import SKILLS, RunSkills, SkillsRequest
@@ -54,6 +49,7 @@ from runtime_api.skills import SKILLS, RunSkills, SkillsRequest
 from standalone.agent_name import agent_name
 
 _PROMPT: Final = Path(__file__).with_name("system.md")
+_DEFAULT_DEPLOYMENT_MODEL_ID: Final = "langsmith:moonshotai/kimi-k3"
 # Reports with nothing for a backend to do here: the thread's checkpoints hold the
 # transcript, and a run that hits its step limit already says so in its final message,
 # which MDA posts to Slack. Any other report asks a backend to act (tell the person their
@@ -185,7 +181,7 @@ class StandaloneBackend:
     @staticmethod
     def _deployment_model() -> ModelSpec:
         """The model `MODEL_ID` names for every run, or the default one."""
-        model_id = os.environ.get("MODEL_ID", "").strip() or DEFAULT_ANTHROPIC_MODEL
+        model_id = os.environ.get("MODEL_ID", "").strip() or _DEFAULT_DEPLOYMENT_MODEL_ID
         effort = (
             DEFAULT_MODEL_EFFORT if model_supports_effort(model_id, DEFAULT_MODEL_EFFORT) else None
         )
