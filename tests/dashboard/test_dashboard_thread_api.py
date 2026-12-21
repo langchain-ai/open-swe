@@ -2726,6 +2726,114 @@ async def test_running_filter_reads_only_threads_that_can_run(monkeypatch) -> No
 
     assert {item["id"] for item in result["items"]} == {"t1", "t2"}
     assert "t0" not in run_list_thread_ids
+    expected_run_started_ms = int(datetime(2026, 12, 1, 0, 0, tzinfo=UTC).timestamp() * 1000)
+    by_id = {item["id"]: item for item in result["items"]}
+    assert by_id["t1"]["latestRunStartedAt"] == expected_run_started_ms
+
+
+async def test_running_all_page_redacts_other_users_private_threads(monkeypatch) -> None:
+    monkeypatch.setenv("CONFIGURED_ADMINS", "admin")
+    threads = _make_threads(3, resolved_before=0)
+    threads[0]["metadata"] = {
+        **cast(dict[str, object], threads[0]["metadata"]),
+        "owner_login": "alice",
+        "visibility": "private",
+        "title": "Alice secret",
+        "repo_owner": "acme",
+        "repo_name": "secret-only",
+        "final_message": "Secret response",
+    }
+    threads[1]["metadata"] = {
+        **cast(dict[str, object], threads[1]["metadata"]),
+        "owner_login": "admin",
+        "visibility": "private",
+        "title": "Admin private",
+        "repo_owner": "acme",
+        "repo_name": "admin-only",
+    }
+    threads[2]["metadata"] = {
+        **cast(dict[str, object], threads[2]["metadata"]),
+        "owner_login": "bob",
+        "visibility": "public",
+        "title": "Bob public",
+        "repo_owner": "acme",
+        "repo_name": "public-repo",
+    }
+    await _index_threads(threads)
+    for thread_id in ("t0", "t1", "t2"):
+        await thread_index.set_status(thread_id, "busy")
+
+    class FakeThreads:
+        async def update(self, *, thread_id, metadata):
+            return None
+
+    class FakeClient:
+        threads = FakeThreads()
+
+    async def latest_run(thread_id: str) -> MdaRun:
+        return MdaRun.model_validate(
+            {
+                "run_id": f"run-{thread_id}",
+                "status": "running",
+                "created_at": "2026-12-21T08:53:17Z",
+            }
+        )
+
+    patch_thread_module(monkeypatch, "langgraph_client", lambda: FakeClient())
+    monkeypatch.setattr(
+        RUNTIMES, "runs_on", lambda _runtime, _metadata: SimpleNamespace(latest_run=latest_run)
+    )
+
+    result = await thread_listing.list_dashboard_threads_page(
+        "admin",
+        email=None,
+        include_all=True,
+        redact_other_private=True,
+        status="running",
+    )
+
+    by_id = {item["id"]: item for item in result["items"]}
+    expected_run_started_ms = int(datetime(2026, 12, 21, 8, 53, 17, tzinfo=UTC).timestamp() * 1000)
+
+    assert by_id["t0"]["privateRedacted"] is True
+    assert by_id["t0"]["title"] == "Private thread"
+    assert by_id["t0"]["repoFullName"] == ""
+    assert by_id["t0"]["ownerLogin"] is None
+    assert by_id["t0"]["finalMessage"] is None
+    assert by_id["t0"]["latestRunStartedAt"] == expected_run_started_ms
+
+    assert by_id["t1"].get("privateRedacted") is not True
+    assert by_id["t1"]["title"] == "Admin private"
+    assert by_id["t1"]["latestRunStartedAt"] == expected_run_started_ms
+
+    assert by_id["t2"]["title"] == "Bob public"
+    assert by_id["t2"]["latestRunStartedAt"] == expected_run_started_ms
+
+    # Search, repo, and source filters must not act as an oracle for redacted private threads.
+    for filter_kwargs in (
+        {"query": "Alice secret"},
+        {"repo": "acme/secret-only"},
+        {"source": "dashboard"},
+    ):
+        filtered = await thread_listing.list_dashboard_threads_page(
+            "admin",
+            email=None,
+            include_all=True,
+            redact_other_private=True,
+            status="running",
+            **filter_kwargs,
+        )
+        assert "t0" not in {item["id"] for item in filtered["items"]}
+
+    repos = await thread_listing.list_dashboard_thread_repos(
+        "admin",
+        email=None,
+        include_all=True,
+        redact_other_private=True,
+    )
+    repo_names = {entry["repoFullName"] for entry in repos}
+    assert "acme/secret-only" not in repo_names
+    assert {"acme/admin-only", "acme/public-repo"} <= repo_names
 
 
 @pytest.mark.parametrize("status", ["interrupted", "error"])

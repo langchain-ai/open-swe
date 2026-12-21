@@ -1467,12 +1467,14 @@ async def _launch_agent_schedule_record(
     # The run is durable now; bookkeeping failures must not release delivery claims.
     log_context = {"schedule_id": schedule_id, "thread_id": thread_id, "run_id": run_id}
     try:
+        started_at_ms = now_ms()
         await client.threads.update(
             thread_id=thread_id,
             metadata={
                 "latest_run_id": run_id,
+                "latest_run_started_at_ms": started_at_ms,
                 "latest_run_status": "pending",
-                "updated_at_ms": now_ms(),
+                "updated_at_ms": started_at_ms,
             },
         )
     except Exception:

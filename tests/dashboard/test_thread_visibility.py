@@ -853,6 +853,11 @@ async def test_email_admin_can_cancel_private_thread(private_thread, monkeypatch
     monkeypatch.setattr(handlers, "_cancel_active_thread_runs", AsyncMock(return_value=[]))
     with pytest.raises(HTTPException):
         await handlers.admin_cancel_dashboard_thread("private-thread", "someone")
-    await handlers.admin_cancel_dashboard_thread(
+    result = await handlers.admin_cancel_dashboard_thread(
         "private-thread", "someone", email="admin@example.com"
     )
+    assert result["privateRedacted"] is True
+    assert result["title"] == "Private thread"
+    assert result["repoFullName"] == ""
+    assert result["ownerLogin"] is None
+    assert result["finalMessage"] is None

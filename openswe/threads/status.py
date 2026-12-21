@@ -90,6 +90,9 @@ async def refresh_thread_status(
                 if latest is not None:
                     expected_run_id = latest.run_id
                     metadata_update["latest_run_id"] = latest.run_id
+                    metadata_update["latest_run_started_at_ms"] = int(
+                        latest.created_at.timestamp() * 1000
+                    )
                     metadata_update["latest_run_status"] = latest.status
                     raw_project = latest.metadata.get(TRACE_PROJECT_KEY)
                     metadata_update[LATEST_RUN_TRACE_PROJECT_KEY] = (

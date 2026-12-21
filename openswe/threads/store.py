@@ -110,6 +110,7 @@ _BACKEND_ONLY_MDA_KEYS: Final[frozenset[str]] = frozenset(
         "final_message_at",
         "injected_dynamic_context_hashes",
         "latest_run_id",
+        "latest_run_started_at_ms",
         "latest_run_status",
         "recent_message_ids",
         "sandbox_federated_rules",
@@ -393,7 +394,11 @@ class ThreadStore:
         await index.set_status(
             thread_id,
             "busy",
-            metadata={"latest_run_id": run_id, "latest_run_status": "pending"},
+            metadata={
+                "latest_run_id": run_id,
+                "latest_run_started_at_ms": int(time.time() * 1000),
+                "latest_run_status": "pending",
+            },
         )
 
     async def archive_task_workers(

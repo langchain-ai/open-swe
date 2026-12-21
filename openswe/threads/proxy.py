@@ -431,14 +431,16 @@ class ThreadSend:
             recent_ids = ThreadHistory.with_message_id(metadata, built.message_id)
 
             def _post_run_metadata(started_run_id: str) -> Mapping[str, JsonValue]:
+                now_ms = _now_ms()
                 return {
                     "latest_run_id": started_run_id,
+                    "latest_run_started_at_ms": now_ms,
                     # Later runs inherit the send's run metadata; its timing is this run's.
                     DashboardRunTimeline.STARTED_RUNS_KEY: DashboardRunTimeline.started(
                         metadata, received_at_ms=self.received_at_ms, run_id=started_run_id
                     ),
                     "latest_run_status": "pending",
-                    "updated_at_ms": _now_ms(),
+                    "updated_at_ms": now_ms,
                     **(
                         {ThreadHistory.RECENT_IDS_KEY: recent_ids} if recent_ids is not None else {}
                     ),

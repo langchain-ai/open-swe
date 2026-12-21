@@ -24,6 +24,7 @@ SUCCEEDED_BY_KEY: Final = "succeeded_by"
 RUN_KEYS: Final = frozenset(
     {
         "latest_run_id",
+        "latest_run_started_at_ms",
         "latest_run_status",
         LATEST_RUN_TRACE_PROJECT_KEY,
         LATEST_RUN_TRACE_PROJECT_RUN_ID_KEY,

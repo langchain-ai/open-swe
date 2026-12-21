@@ -578,6 +578,80 @@ class ThreadSummary(dict[str, object]):
                     isinstance(r, dict) and r.get("autoFix") is True for r in records
                 )
 
+    @staticmethod
+    def redact_private(summary: Mapping[str, Any]) -> dict[str, Any]:
+        """Strip another person's private thread down to what admin operations need."""
+        return {
+            "id": summary.get("id"),
+            "title": "Private thread",
+            "repo": "",
+            "repoFullName": "",
+            "branch": "",
+            "model": "",
+            "effort": None,
+            "modelSelection": None,
+            "adminThread": False,
+            "concierge": False,
+            "visibility": "private",
+            "privateRedacted": True,
+            "subagents": [],
+            "ownerLogin": None,
+            "ownerId": None,
+            "continuedFromThreadId": None,
+            "projectId": None,
+            "planStatus": None,
+            "source": None,
+            "origin": None,
+            "threadCategory": None,
+            "triggerKind": None,
+            "triggeringBot": None,
+            "automationCanPost": None,
+            "automationId": None,
+            "automationName": None,
+            "automationActionPosted": False,
+            "status": summary.get("status"),
+            "pendingWorkflowApproval": False,
+            "latestRunId": summary.get("latestRunId"),
+            "latestRunStartedAt": summary.get("latestRunStartedAt"),
+            "unreadResponseId": None,
+            "viewed": bool(summary.get("viewed", True)),
+            "viewedAt": None,
+            "resolved": bool(summary.get("resolved", False)),
+            "resolvedAt": None,
+            "createdAt": summary.get("createdAt"),
+            "updatedAt": summary.get("updatedAt"),
+            "traceUrl": None,
+            "costUsd": None,
+            "runCosts": {},
+            "runCostEstimates": {},
+            "finalMessage": None,
+            "sourceUrl": None,
+            "sourceAppUrl": None,
+            "sandboxId": None,
+            "browser": None,
+            "messages": [],
+        }
+
+    @classmethod
+    def redact_other_private(
+        cls, summary: Mapping[str, Any], viewer_login: str | None
+    ) -> dict[str, Any]:
+        """Redact another person's private thread summary, keeping the viewer's own intact."""
+        if summary.get("visibility") == "private" and not thread_is_owner(
+            {"owner_login": summary.get("ownerLogin")}, viewer_login
+        ):
+            return cls.redact_private(summary)
+        item = dict(summary)
+        workers = item.get("taskWorkers")
+        if isinstance(workers, list):
+            item["taskWorkers"] = [
+                cls.redact_other_private(worker, viewer_login)
+                if isinstance(worker, Mapping)
+                else worker
+                for worker in workers
+            ]
+        return item
+
 
 def _run_costs(metadata: Mapping[str, Any], prefix: str = RUN_COST_KEY_PREFIX) -> dict[str, float]:
     return {
@@ -645,6 +719,7 @@ async def _thread_summary(
     *,
     latest_run_status: str | None = None,
     latest_run_id: str | None = None,
+    latest_run_started_at: int | None = None,
     viewer_login: str | None = None,
     read_states: Mapping[str, JsonObject] | None = None,
     owner_ids: Mapping[str, str] | None = None,
@@ -740,6 +815,11 @@ async def _thread_summary(
                 automation_can_post = True
             except HTTPException:
                 logger.debug("Automation composer is read-only", extra={"thread_id": thread_id})
+    run_started_at = (
+        latest_run_started_at
+        if latest_run_started_at is not None
+        else metadata.get("latest_run_started_at_ms")
+    )
     run_costs = _run_costs(metadata)
     summary = ThreadSummary()
     summary |= {
@@ -789,6 +869,9 @@ async def _thread_summary(
         "status": status,
         "pendingWorkflowApproval": workflow_review.pending,
         "latestRunId": _thread_run_id(metadata, latest_run_id),
+        "latestRunStartedAt": (
+            int(run_started_at) if isinstance(run_started_at, (int, float)) else None
+        ),
         "unreadResponseId": read_position.response_id,
         "viewed": read_position.viewed,
         "viewedAt": int(viewed_at) if isinstance(viewed_at, (int, float)) else None,
@@ -851,9 +934,9 @@ async def _refresh_latest_run_metadata(
     timings: dict[str, float] | None = None,
     return_minimal: bool = False,
     runs_timeout: float | None = None,
-) -> tuple[ThreadLike, str | None, str | None, str | None]:
-    """The thread with its latest run recorded in its metadata, and that run's status, id
-    and trace project, all from one read of the thread's runtime.
+) -> tuple[ThreadLike, str | None, str | None, str | None, int | None]:
+    """The thread with its latest run recorded in its metadata, and that run's status, id,
+    trace project, and start time (ms), all from one read of the thread's runtime.
 
     The trace project is ``None`` only when that read failed: a thread with no run yet
     traces into the default project.
@@ -861,7 +944,7 @@ async def _refresh_latest_run_metadata(
     record = timings if timings is not None else {}
     thread_id = thread.get("thread_id") or thread.get("id")
     if not isinstance(thread_id, str) or not thread_id:
-        return thread, None, None, None
+        return thread, None, None, None, None
     metadata = thread_metadata(thread)
     runtime: Runtime = "mda" if metadata.get(RUNTIME_METADATA_KEY) == MDA_RUNTIME else "local"
     with phase(record, "runs_list"):
@@ -870,15 +953,17 @@ async def _refresh_latest_run_metadata(
                 run = await RUNTIMES.runs_on(runtime, metadata).latest_run(thread_id)
         except Exception:  # noqa: BLE001
             logger.debug("Could not fetch latest run for thread %s", thread_id, exc_info=True)
-            return thread, None, None, None
+            return thread, None, None, None, None
     trace_project = THREADS.trace_project_of(run)
     if run is None:
-        return thread, None, None, trace_project
+        return thread, None, None, trace_project, None
+    run_started_at_ms = int(run.created_at.timestamp() * 1000)
     metadata_update: dict[str, Any] = {}
     if run.status != metadata.get("latest_run_status"):
         metadata_update["latest_run_status"] = run.status
     if run.run_id != metadata.get("latest_run_id"):
         metadata_update["latest_run_id"] = run.run_id
+        metadata_update["latest_run_started_at_ms"] = run_started_at_ms
     if not run.active and metadata.get(LATEST_RUN_TRACE_PROJECT_RUN_ID_KEY) != run.run_id:
         # A settled thread's summary reads its trace project from here, not its runtime.
         raw_project = run.metadata.get(TRACE_PROJECT_KEY)
@@ -900,4 +985,4 @@ async def _refresh_latest_run_metadata(
                 )
             else:
                 thread = {**as_thread_dict(thread), "metadata": {**metadata, **metadata_update}}
-    return thread, run.status, run.run_id, trace_project
+    return thread, run.status, run.run_id, trace_project, run_started_at_ms
