@@ -3,7 +3,7 @@
 import asyncio
 import importlib
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Final
 
@@ -59,9 +59,26 @@ pin_single_event_loop()
 AGENT_MCP = agent_mcp_server.build_mount()
 
 # Imported on first use by the requests and jobs that follow a deploy, each holding the
-# loop for up to a second and a half in production: LangSmith's runs API, which loads
-# every resource the SDK has, and the OpenAI chat models behind model profiles.
-_FIRST_USE_IMPORTS: Final = ("langsmith.resources", "langchain_openai")
+# loop for up to three seconds in production: LangSmith's runs API, which loads every
+# resource the SDK has, the OpenAI chat models behind model profiles, and the GitHub App
+# calls. GitHub's SDK keeps each model in a module of its own, renumbered by a schema
+# release and imported when a call first reads the model, so those are named by model.
+_FIRST_USE_IMPORTS: Final[Mapping[str, tuple[str, ...]]] = {
+    "langsmith.resources": (),
+    "langchain_openai": (),
+    "githubkit_schemas.v2022_11_28.rest.apps": (),
+    "githubkit_schemas.v2022_11_28.models": (
+        "AppInstallationsInstallationIdAccessTokensPostBody",
+        "BasicError",
+        "Installation",
+        "InstallationRepositoriesGetResponse200",
+        "InstallationToken",
+        "UserInstallationsGetResponse200",
+        "UserInstallationsInstallationIdRepositoriesGetResponse200",
+        "ValidationError",
+        "ValidationErrorSimple",
+    ),
+}
 _WARM_MDA_CONNECTIONS: Final = 8
 _WARM_CONNECTIONS_SECONDS: Final = 10.0
 
@@ -143,9 +160,11 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception:  # noqa: BLE001
         # Runs still build whatever is missing on first use, just more slowly.
         logger.warning("Warming the agent build failed", exc_info=True)
-    for module in _FIRST_USE_IMPORTS:
+    for module, names in _FIRST_USE_IMPORTS.items():
         try:
-            importlib.import_module(module)
+            imported = importlib.import_module(module)
+            for name in names:
+                getattr(imported, name)
         except Exception:  # noqa: BLE001
             logger.warning(
                 "Importing a module ahead of use failed",
