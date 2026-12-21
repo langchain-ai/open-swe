@@ -115,3 +115,7 @@ To change what it says, add your own reply by cause to `standalone/model_failure
 ```bash
 make -C ../.. robin-slack-test
 ```
+
+## License
+
+[MIT](LICENSE)
