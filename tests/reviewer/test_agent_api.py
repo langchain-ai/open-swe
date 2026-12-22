@@ -1924,6 +1924,47 @@ async def test_one_tool_of_an_unread_set_resolves_as_the_index_does() -> None:
     tool_sets._read.clear()
 
 
+@pytest.mark.usefixtures("registry_db")
+async def test_the_tools_a_catalog_names_are_read_from_an_unread_set_as_the_set_lists_them() -> (
+    None
+):
+    from runtime_api.catalog import ToolSpec
+
+    from openswe.agent_api import tool_sets
+    from openswe.agent_api.tool_sets import ToolSet, ToolSetNotKeptError
+
+    def spec(name: str) -> ToolSpec:
+        # Declared in the tool's own argument order, which JSONB does not keep.
+        parameters = {"type": "object", "properties": {"url": {"type": "string"}, "at": {}}}
+        return ToolSpec(name=name, description=name, parameters=parameters, grant="g")
+
+    # Out of order, two by one name, and one the graph excludes, which a catalog may name.
+    kept = ToolSet(
+        [spec("zeta"), spec("hidden"), spec("beta"), spec("alpha"), spec("beta")],
+        excluded=["hidden"],
+    )
+    digest = await kept.keep()
+    names = ["zeta", "beta", "hidden", "missing"]
+
+    tool_sets._read.clear()
+    with pytest.MonkeyPatch.context() as unread:
+        unread.setattr(ToolSet, "_from_stored", None)
+        listed = await ToolSet.listed(digest, names)
+        assert digest not in tool_sets._read
+        assert await ToolSet.listed(digest, []) == []
+        with pytest.raises(ToolSetNotKeptError):
+            await ToolSet.listed("0" * 64, names)
+    assert [tool.name for tool in listed] == ["beta", "beta", "hidden", "zeta"]
+    assert [tool.model_dump_json() for tool in listed] == [
+        tool.model_dump_json() for tool in kept.specs(names)
+    ]
+    # Once the process has read the set, for a search, it answers from what it read.
+    read = await ToolSet.kept(digest)
+    again = await ToolSet.listed(digest, names)
+    assert all(a is b for a, b in zip(again, read.specs(names), strict=True))
+    tool_sets._read.clear()
+
+
 def test_a_tool_set_reads_the_same_whatever_order_its_schema_keys_arrive_in() -> None:
     from runtime_api.catalog import ToolSpec
 

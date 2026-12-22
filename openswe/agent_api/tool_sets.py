@@ -22,8 +22,8 @@ from uuid import UUID, uuid7
 from pydantic import BaseModel, JsonValue, TypeAdapter
 from runtime_api.catalog import ToolSpec
 from runtime_api.tool_search import ToolIndex
-from sqlalchemy import ForeignKey, Select, bindparam, delete, func, or_, select, update
-from sqlalchemy.dialects.postgresql import JSONB, insert
+from sqlalchemy import ForeignKey, Select, String, bindparam, delete, func, or_, select, update
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, aggregate_order_by, insert
 from sqlalchemy.orm import Mapped, mapped_column
 
 from openswe.agent_api.tool_set_build import ToolSetBuild
@@ -66,6 +66,31 @@ class KeptToolSet(Base):
     updated_by: Mapped[UUID | None] = mapped_column(
         ForeignKey(User.id, ondelete="SET NULL"), default=None
     )
+
+    @classmethod
+    def listing(cls) -> Select[tuple[list[JsonValue]]]:
+        """One row for the set kept under ``digest``, with those of its tools that go by
+        one of ``names``, in the order the set keeps them."""
+        listed = (
+            func.jsonb_array_elements(cls.tools)
+            .table_valued("value", with_ordinality="position", name="listed")
+            .render_derived()
+        )
+        named = listed.c.value.op("->>")("name") == func.any(
+            bindparam("names", type_=ARRAY(String))
+        )
+        tools = (
+            select(
+                func.coalesce(
+                    func.jsonb_agg(aggregate_order_by(listed.c.value, listed.c.position)),
+                    func.jsonb_build_array(),
+                )
+            )
+            .where(named)
+            .correlate(cls)
+            .scalar_subquery()
+        )
+        return select(tools.label("tools")).where(cls.digest == bindparam("digest"))
 
 
 class _Digested(BaseModel):
@@ -241,6 +266,28 @@ class ToolSet:
             raise ToolSetNotKeptError(digest)
         return None if row.tool is None else ToolSpec.model_validate(row.tool)
 
+    @classmethod
+    async def listed(cls, digest: str, names: Sequence[str]) -> list[ToolSpec]:
+        """The tools by ``names`` in the set kept under ``digest``, as ``specs`` answers
+        them, without reading the set for them.
+
+        A run reads the specs its catalog names as it starts, from whichever process
+        answers, and most have not read the run's set: every integration's tools come to
+        megabytes to read, validate and index for search, where the catalog names about a
+        tenth of them. PostgreSQL picks those out of the kept set instead.
+        """
+        read = _read.get(digest)
+        if read is not None:
+            _read.move_to_end(digest)
+            return read.specs(names)
+        async with postgres.reads() as conn:
+            row = (
+                await conn.execute(_LISTED, {"digest": digest, "names": list(names)})
+            ).one_or_none()
+        if row is None:
+            raise ToolSetNotKeptError(digest)
+        return cls(_specs.validate_python(row.tools)).specs(names)
+
     def specs(self, names: Iterable[str]) -> list[ToolSpec]:
         """The tools by ``names``, as a run's catalog names them."""
         wanted = set(names)
@@ -288,6 +335,9 @@ def _resolved() -> Select[tuple[JsonValue | None]]:
 
 
 _RESOLVED: Final = _resolved()
+
+
+_LISTED: Final = KeptToolSet.listing()
 
 
 async def purge_tool_sets() -> int:

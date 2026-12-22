@@ -28,7 +28,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from typing import Final, Literal, cast
+from typing import Final, Literal
 from uuid import UUID
 
 from langchain_core.messages import (
@@ -740,14 +740,21 @@ class TokenRun:
         self.kind.restore(state)
         return state
 
-    async def _tool_set(self) -> ToolSet:
-        if self.run.settings.tools is None:
+    @property
+    def _kept_tools(self) -> str:
+        """The digest the run's token names its tool set by."""
+        digest = self.run.settings.tools
+        if digest is None:
             raise ToolSetNotKeptError("This run started before the backend kept its tools")
-        return await ToolSet.kept(self.run.settings.tools)
+        return digest
+
+    async def _tool_set(self) -> ToolSet:
+        return await ToolSet.kept(self._kept_tools)
 
     async def tool_specs(self, request: ToolNames) -> ToolSpecs:
         """The specs of the tools the run's catalog names, with the run's grant of each."""
-        specs = (await self._tool_set()).specs(request.names)
+        # Only those are read: the whole set is not worth reading to return a tenth of it.
+        specs = await ToolSet.listed(self._kept_tools, request.names)
         return ToolSpecs(
             tools=[
                 tool.model_copy(update={"grant": self.run.grant(tool.name, tool.mcp_target)})
@@ -760,8 +767,7 @@ class TokenRun:
         and resolve itself; the grant of each it calls it still reads from here."""
         kept = await self._tool_set()
         # What the token names it by: digesting a set again would cost what it saves.
-        digest = cast(str, self.run.settings.tools)
-        return KeptTools(digest=digest, tools=kept.tools, excluded=kept.excluded)
+        return KeptTools(digest=self._kept_tools, tools=kept.tools, excluded=kept.excluded)
 
     async def _late_mcp(self, kept: ToolSet) -> MCPTools:
         turn = self.run.settings.agent
@@ -824,9 +830,7 @@ class TokenRun:
 
     async def _resolved(self, name: str) -> tuple[ResolvedTool, _LookupPath]:
         """What ``resolve_tool`` answers for ``name``, and how it was found."""
-        digest = self.run.settings.tools
-        if digest is None:
-            raise ToolSetNotKeptError("This run started before the backend kept its tools")
+        digest = self._kept_tools
         path: _LookupPath = "memory" if ToolSet.read_here(digest) else "picked"
         # Only the tool is read: the whole set is not worth reading to return one of it.
         tool = await ToolSet.resolved(digest, name)
