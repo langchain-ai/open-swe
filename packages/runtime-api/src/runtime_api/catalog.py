@@ -51,6 +51,9 @@ class RunModels(BaseModel):
     # other provider's default.
     fallback_models: dict[str, str | None] = {}
     fallback_model_id: str | None = None
+    fallback_reasoning_efforts: dict[str, str] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
     # False when a person started the run: a model they ask for in it is their pin, so it
     # goes without another provider's fallback.
     requested_falls_back: bool = True

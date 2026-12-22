@@ -52,7 +52,8 @@ async def manage_model_defaults(
     model provider's backup model.
 
     A model call switches to its provider's backup model while that provider keeps failing
-    transiently. ``set_backup`` makes ``model`` (another provider's) ``provider``'s backup,
+    transiently. ``set_backup`` makes ``model`` (another provider's) ``provider``'s backup
+    at the optional ``reasoning_effort`` (omit it to use the default effort).
     ``disable_backup`` gives ``provider`` no backup, and ``clear_backup`` restores the
     deployment's default. ``read`` shows each provider's backup and where it comes from:
     ``setting`` (an admin's choice), ``env`` (the deployment's) or ``default`` (built in).
@@ -70,14 +71,14 @@ async def manage_model_defaults(
     else:
         if provider is None:
             raise ValueError("Provide the provider whose backup model to change")
-        if role is not None or reasoning_effort is not None:
-            raise ValueError("Omit role and reasoning_effort when changing a backup model")
+        if role is not None:
+            raise ValueError("Omit role when changing a backup model")
         if action == "set_backup":
             if model is None:
                 raise ValueError("Provide the backup model, or use disable_backup for none")
-            await Settings.choose_fallback_model(provider, model)
-        elif model is not None:
-            raise ValueError(f"Omit model for {action}")
+            await Settings.choose_fallback_model(provider, model, reasoning_effort)
+        elif model is not None or reasoning_effort is not None:
+            raise ValueError(f"Omit model and reasoning_effort for {action}")
         elif action == "disable_backup":
             await Settings.choose_fallback_model(provider, None)
         else:
@@ -95,7 +96,11 @@ async def manage_model_defaults(
             for name, (model_field, effort_field) in _ROLE_FIELDS.items()
         },
         "backups": {
-            name: {"model": fallbacks.for_provider(name), "source": fallbacks.source(name)}
+            name: {
+                "model": fallbacks.for_provider(name),
+                "reasoning_effort": fallbacks.reasoning_efforts.get(name),
+                "source": fallbacks.source(name),
+            }
             for name in MODEL_PROVIDERS
         },
     }

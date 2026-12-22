@@ -208,10 +208,14 @@ def test_sanitize_redirect_to_prefers_dashboard_link_base_url(monkeypatch) -> No
 
     assert sanitize_redirect_to(None) == mount
     assert sanitize_redirect_to("/my-settings/connections") == f"{mount}/my-settings/connections"
+    assert sanitize_redirect_to("/o/ws-1/robin/my-settings/connections?tab=tools#add") == (
+        f"{mount}/my-settings/connections?tab=tools#add"
+    )
     assert sanitize_redirect_to(f"{mount}/agents/t1?tab=plan") == f"{mount}/agents/t1?tab=plan"
     for rejected in (
         "https://evil.example/agents",
         "https://beta.smith.example/o/ws-2/robin/agents",
+        "/o/ws-1/robin/login?redirect=/agents",
         f"{mount}/login?redirect=/agents",
         f"{mount}/dashboard/api/auth/callback",
     ):

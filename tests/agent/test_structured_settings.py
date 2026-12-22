@@ -93,6 +93,30 @@ async def test_all_global_fields_are_discoverable_and_roundtrip(
     assert (await get_instance_settings())["pr_summaries"] is False
 
 
+async def test_model_only_backup_patch_keeps_effort_only_for_unchanged_models() -> None:
+    sol = "openai:gpt-6.2-sol"
+    opus = "anthropic:claude-opus-5-5"
+    await upsert_instance_settings(
+        SettingsUpdate(
+            fallback_models={"anthropic": sol, "google_genai": sol, "openai": opus},
+            fallback_reasoning_efforts={
+                "anthropic": "high",
+                "google_genai": "high",
+                "openai": "max",
+            },
+        )
+    )
+    version = (await read_settings("instance"))["version"]
+    await patch_settings(
+        "instance",
+        {"fallback_models": {"anthropic": None, "google_genai": opus, "openai": opus}},
+        version,
+    )
+    stored = await get_instance_settings()
+    assert stored.fallbacks.chosen == {"anthropic": None, "google_genai": opus, "openai": opus}
+    assert stored.fallbacks.reasoning_efforts == {"openai": "max"}
+
+
 async def test_execution_schema_and_partial_write_preserve_defaults(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

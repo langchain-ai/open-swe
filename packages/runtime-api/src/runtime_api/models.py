@@ -589,10 +589,13 @@ class FallbackModels:
 
     chosen: Mapping[str, str | None] = field(default_factory=dict)
     deployment: str | None = None
+    reasoning_efforts: Mapping[str, str] = field(default_factory=dict)
 
     @classmethod
     def of(cls, models: RunModels) -> Self:
-        return cls(models.fallback_models, models.fallback_model_id)
+        return cls(
+            models.fallback_models, models.fallback_model_id, models.fallback_reasoning_efforts
+        )
 
     @classmethod
     def none(cls) -> Self:
@@ -651,7 +654,10 @@ class FallbackModels:
             or model_id.startswith(DISABLED_MODEL_PREFIXES)
         ):
             return None
-        options = ProviderModelOptions.build(model_id, None)
+        effort = self.reasoning_efforts.get(provider)
+        if provider not in self.chosen or (effort and not model_supports_effort(model_id, effort)):
+            effort = None
+        options = ProviderModelOptions.build(model_id, effort)
         return ModelSpec(
             model_id=model_id,
             kwargs=_json_object.validate_python(dict(options.kwargs)),

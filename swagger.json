@@ -10030,6 +10030,21 @@
             ],
             "title": "Fallback Models"
           },
+          "fallback_reasoning_efforts": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional reasoning effort per provider, for its explicitly chosen backup model.",
+            "title": "Fallback Reasoning Efforts"
+          },
           "featured_apps": {
             "anyOf": [
               {

@@ -402,7 +402,17 @@ async def patch_settings(
         for key, value in normalize_settings_for_response(snapshot.value).items()
         if key in SettingsUpdate.model_fields
     }
-    update = SettingsUpdate.model_validate(selected.validate({**current, **patch}).model_dump())
+    changes = {**current, **patch}
+    if "fallback_models" in patch and "fallback_reasoning_efforts" not in patch:
+        fallbacks = Settings.from_record(snapshot.value).fallbacks
+        models = SettingsUpdate.model_validate({"fallback_models": patch["fallback_models"]})
+        replacements = models.fallback_models or {}
+        changes["fallback_reasoning_efforts"] = {
+            provider: effort
+            for provider, effort in fallbacks.reasoning_efforts.items()
+            if replacements.get(provider) == fallbacks.chosen[provider]
+        }
+    update = SettingsUpdate.model_validate(selected.validate(changes).model_dump())
     if "review_apps" in patch:
         await selected.validate_apps(update)
     await upsert_instance_settings(

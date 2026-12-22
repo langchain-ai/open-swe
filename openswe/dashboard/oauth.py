@@ -200,9 +200,16 @@ def sanitize_redirect_to(redirect_to: str | None) -> str:
         return fallback
     trimmed = redirect_to.strip()
     if safe_relative := DashboardLinks.safe_relative_route(trimmed):
-        if fallback:
-            return f"{fallback.rstrip('/')}{safe_relative}"
-        return safe_relative
+        if not fallback:
+            return safe_relative
+        base = urlparse(fallback)
+        mount = base.path.rstrip("/")
+        path = urlparse(safe_relative).path
+        if mount and (path == mount or path.startswith(f"{mount}/")):
+            if DashboardLinks.is_blocked_redirect_path(path.removeprefix(mount)):
+                return fallback
+            return f"{base.scheme}://{base.netloc}{safe_relative}"
+        return f"{fallback.rstrip('/')}{safe_relative}"
     parsed = urlparse(trimmed)
     route = DashboardLinks.route(trimmed)
     if DashboardLinks.is_blocked_redirect_path(parsed.path) or (

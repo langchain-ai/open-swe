@@ -7,7 +7,8 @@ description: Where things live in Robin's dashboard (pages, routes, admin Defaul
 
 Dashboard paths are relative to the active deployment's base URL shown in **Dashboard Context**; use that value rather than assuming a hosted domain.
 
-Admins manage default models, reasoning effort and shared behavior under **Defaults** (`/admin`), or read and change default role models (including **Review scout**) and each provider's backup model (**Backup models**) with `manage_model_defaults`.
+Admins manage default models, reasoning effort and shared behavior under **Defaults** (`/admin`), or read and change default role models (including **Review scout**) and each provider's backup model and reasoning effort (**Backup Models**) with `manage_model_defaults`.
+In **Backup Models**, choosing an effort for an eligible deployment backup pins that model; choosing **Default** in the model picker restores the deployment's backup and clears the effort.
 A thread can override its own model, for example by asking the agent to switch to the performance model in that thread.
 Shared feature flags are the `feature_flags` subset of `instance` in `read_settings`/`patch_settings`: the agent-manageable booleans plus `slack_bot_trigger_mode`; null restores the built-in default, and personal flags go through `save_user_settings`.
 “Allow Fable models” is `fable_enabled`, and Fable's model safety policy applies when it is turned off.

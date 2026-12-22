@@ -83,28 +83,47 @@ async def test_manage_model_defaults_sets_disables_and_clears_a_providers_backup
         return backups[provider]
 
     read = await manage_model_defaults("read")
-    assert backup(read, "fireworks") == {"model": None, "source": "default"}
+    assert backup(read, "fireworks") == {
+        "model": None,
+        "reasoning_effort": None,
+        "source": "default",
+    }
 
-    await manage_model_defaults("set_backup", model=TestModels.OPENAI, provider="fireworks")
+    await manage_model_defaults(
+        "set_backup", model=TestModels.OPENAI, reasoning_effort="high", provider="fireworks"
+    )
     disabled = await manage_model_defaults("disable_backup", provider="anthropic")
-    assert backup(disabled, "fireworks") == {"model": TestModels.OPENAI, "source": "setting"}
-    assert backup(disabled, "anthropic") == {"model": None, "source": "setting"}
+    configured = {"model": TestModels.OPENAI, "reasoning_effort": "high", "source": "setting"}
+    assert backup(disabled, "fireworks") == configured
+    assert backup(disabled, "anthropic") == {
+        "model": None,
+        "reasoning_effort": None,
+        "source": "setting",
+    }
     assert (await get_settings())["org_guidelines"] == "Keep me"
 
     with pytest.raises(ValidationError, match="another provider"):
-        await manage_model_defaults("set_backup", model=TestModels.ANTHROPIC, provider="anthropic")
+        await manage_model_defaults("set_backup", model=TestModels.FIREWORKS, provider="fireworks")
+    with pytest.raises(ValidationError, match="not supported by backup model"):
+        await manage_model_defaults(
+            "set_backup", model=TestModels.OPENAI, reasoning_effort="invalid", provider="fireworks"
+        )
 
     cleared = await manage_model_defaults("clear_backup", provider="anthropic")
     assert backup(cleared, "anthropic") == {
         "model": PROVIDER_FALLBACK_MODELS["anthropic"],
+        "reasoning_effort": None,
         "source": "default",
     }
-    assert backup(cleared, "fireworks") == {"model": TestModels.OPENAI, "source": "setting"}
+    assert backup(cleared, "fireworks") == configured
     monkeypatch.setenv("LLM_FALLBACK_MODEL_ID", TestModels.FIREWORKS)
-    assert backup(await manage_model_defaults("read"), "anthropic") == {
+    cleared = await manage_model_defaults("clear_backup", provider="fireworks")
+    assert backup(cleared, "anthropic") == {
         "model": TestModels.FIREWORKS,
+        "reasoning_effort": None,
         "source": "env",
     }
+    assert (await get_settings()).response()["fallback_reasoning_efforts"] == {}
 
 
 @pytest.mark.usefixtures("registry_db")

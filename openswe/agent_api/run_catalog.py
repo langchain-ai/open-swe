@@ -421,6 +421,7 @@ class RunCatalog:
             vision=None if models.vision is None else spec(models.vision),
             fallback_models=dict(fallbacks.chosen),
             fallback_model_id=fallbacks.deployment,
+            fallback_reasoning_efforts=dict(fallbacks.reasoning_efforts),
             requested_falls_back=models.requested_falls_back,
         )
 

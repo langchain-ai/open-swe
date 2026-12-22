@@ -13,7 +13,7 @@ from langchain_core.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from pydantic import JsonValue
-from runtime_api.catalog import ModelSpec
+from runtime_api.catalog import ModelSpec, RunModels
 from runtime_api.operations import OPERATION, OperationResult, RunOperation
 from runtime_api.sandbox_setup import GitIdentity
 from starlette.types import Message, Receive, Scope, Send
@@ -992,7 +992,7 @@ async def test_remote_prompts_include_deployment_context(
 
 
 def test_every_model_a_run_starts_with_falls_back_to_its_providers_backup() -> None:
-    from runtime_api.models import PROVIDER_FALLBACK_MODELS, FallbackModels
+    from runtime_api.models import PROVIDER_FALLBACK_MODELS, FallbackModels, model_for
 
     from openswe.agent_api.run_catalog import RunCatalog
     from openswe.sandboxes.tool_runtime import ModelChoice, SurfaceModels
@@ -1006,7 +1006,13 @@ def test_every_model_a_run_starts_with_falls_back_to_its_providers_backup() -> N
         )
     )
     chosen = {"anthropic": None, "fireworks": TestModels.OPENAI}
-    models = RunCatalog(RunKind(), RUN, surface, {}, fallbacks=FallbackModels(chosen)).models()
+    models = RunCatalog(
+        RunKind(),
+        RUN,
+        surface,
+        {},
+        fallbacks=FallbackModels(chosen, reasoning_efforts={"fireworks": "high"}),
+    ).models()
 
     def fallback(spec: ModelSpec | None) -> str | None:
         return spec.fallback.model_id if spec and spec.fallback else None
@@ -1030,7 +1036,13 @@ def test_every_model_a_run_starts_with_falls_back_to_its_providers_backup() -> N
         models.vision.reasoning_effort,
     ) == ("high", "medium", "low", "medium")
     # So a model the run picks later, such as one a person asks for, falls back alike.
-    assert (models.fallback_models, models.fallback_model_id) == (chosen, None)
+    runtime_models = RunModels.model_validate_json(models.model_dump_json())
+    for spec in (
+        runtime_models.routes["fast"],
+        model_for(runtime_models, {"requested_model": TestModels.FIREWORKS}),
+    ):
+        assert spec.fallback is not None
+        assert spec.fallback.kwargs["reasoning"] == {"effort": "high", "summary": "auto"}
 
 
 def test_a_run_without_fallback_has_none_for_any_model_it_calls() -> None:

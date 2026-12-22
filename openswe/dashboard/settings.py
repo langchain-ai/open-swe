@@ -185,6 +185,11 @@ class SettingsUpdate(BaseModel):
     fails transiently: a model id, or None for no backup. A provider left out keeps the
     deployment's choice (``FallbackModels``); managed with ``manage_model_defaults``."""
 
+    fallback_reasoning_efforts: dict[str, str] | None = Field(
+        default=None,
+        description="Optional reasoning effort per provider, for its explicitly chosen backup model.",
+    )
+
     @field_validator("fallback_models")
     @classmethod
     def _fallback_models(cls, v: dict[str, str | None] | None) -> dict[str, str | None] | None:
@@ -315,6 +320,12 @@ class SettingsUpdate(BaseModel):
 
     @model_validator(mode="after")
     def _validate_model_pairs(self) -> SettingsUpdate:
+        for provider, effort in (self.fallback_reasoning_efforts or {}).items():
+            model = (self.fallback_models or {}).get(provider)
+            if model is None:
+                raise ValueError(f"{provider} backup reasoning effort set without a backup model")
+            if not model_supports_effort(model, effort):
+                raise ValueError(f"effort {effort!r} not supported by backup model {model!r}")
         for model_field, effort_field, role in _MODEL_PAIRS:
             _validate_model_effort_pair(
                 getattr(self, model_field),
@@ -475,6 +486,7 @@ def _default_settings() -> dict[str, Any]:
         "review_shadow_model": None,
         "review_shadow_reasoning_effort": None,
         "fallback_models": {},
+        "fallback_reasoning_efforts": {},
         "updated_at": None,
     }
 
@@ -577,7 +589,7 @@ def _audit_setting_value(field: str, value: object) -> AuditedSettingValue:
     # needs them to see what changed.
     if field in _AUDITED_MODEL_FIELDS and type(value) is str:
         return value
-    if field == "fallback_models" and isinstance(value, Mapping):
+    if field in {"fallback_models", "fallback_reasoning_efforts"} and isinstance(value, Mapping):
         return ", ".join(
             f"{provider}={model or 'none'}" for provider, model in sorted(value.items())
         )
@@ -686,12 +698,12 @@ class Settings(Mapping[str, Any]):
         return await Settings._edit(lambda _before: changes)
 
     @staticmethod
-    async def choose_fallback_model(provider: str, model: str | None) -> dict[str, object]:
+    async def choose_fallback_model(
+        provider: str, model: str | None, effort: str | None = None
+    ) -> dict[str, object]:
         """Make ``model`` (None: no backup) the backup model of ``provider``'s models."""
         return await Settings._edit(
-            lambda before: {
-                "fallback_models": {**Settings(before).fallbacks.chosen, provider: model}
-            }
+            lambda before: Settings(before).backup_changes(provider, {provider: model}, effort)
         )
 
     @staticmethod
@@ -700,15 +712,21 @@ class Settings(Mapping[str, Any]):
         if (refusal := FallbackModels.refusal(provider, None)) is not None:
             raise ValueError(refusal)
         return await Settings._edit(
-            lambda before: {
-                "fallback_models": {
-                    key: model
-                    for key, model in Settings(before).fallbacks.chosen.items()
-                    if key != provider
-                }
-            },
+            lambda before: Settings(before).backup_changes(provider, {}, None),
             reset_provider=provider,
         )
+
+    def backup_changes(
+        self, provider: str, replacement: Mapping[str, str | None], effort: str | None
+    ) -> dict[str, object]:
+        fallbacks = self.fallbacks
+        models = dict(fallbacks.chosen)
+        efforts = dict(fallbacks.reasoning_efforts)
+        models.pop(provider, None)
+        efforts.pop(provider, None)
+        if effort is not None:
+            efforts[provider] = effort
+        return {"fallback_models": {**models, **replacement}, "fallback_reasoning_efforts": efforts}
 
     @staticmethod
     def normalize_stored_models(record: Mapping[str, object]) -> dict[str, object]:
@@ -720,8 +738,11 @@ class Settings(Mapping[str, Any]):
                 field in _ROUTING_FIELDS and isinstance(opted_in, list) and field in opted_in
             ):
                 value[field], value[effort] = None, None
+        backups = Settings(value).fallbacks
         if value.get("fallback_models") is not None:
-            value["fallback_models"] = Settings._chosen_backups(value)
+            value["fallback_models"] = backups.chosen
+        if value.get("fallback_reasoning_efforts") is not None:
+            value["fallback_reasoning_efforts"] = backups.reasoning_efforts
         return value
 
     @staticmethod
@@ -734,6 +755,21 @@ class Settings(Mapping[str, Any]):
             for provider, model in value.items()
             if (model is None or isinstance(model, str))
             and FallbackModels.refusal(provider, model) is None
+        }
+
+    @staticmethod
+    def _backup_efforts(
+        record: Mapping[str, object], chosen: Mapping[str, str | None]
+    ) -> dict[str, str]:
+        value = record.get("fallback_reasoning_efforts")
+        if not isinstance(value, Mapping):
+            return {}
+        return {
+            provider: effort
+            for provider, effort in value.items()
+            if isinstance(effort, str)
+            and (model := chosen.get(provider)) is not None
+            and model_supports_effort(model, effort)
         }
 
     @staticmethod
@@ -816,6 +852,7 @@ class Settings(Mapping[str, Any]):
         return {
             **self._values,
             "fallback_models": fallbacks.chosen,
+            "fallback_reasoning_efforts": fallbacks.reasoning_efforts,
             "fallback_model_defaults": fallbacks.defaults(),
         }
 
@@ -823,8 +860,11 @@ class Settings(Mapping[str, Any]):
     def fallbacks(self) -> FallbackModels:
         """Each provider's backup model: an admin's choices the catalog still allows, over
         the deployment's."""
+        chosen = Settings._chosen_backups(self._values)
         return FallbackModels(
-            Settings._chosen_backups(self._values), ENV.LLM_FALLBACK_MODEL_ID.optional()
+            chosen,
+            ENV.LLM_FALLBACK_MODEL_ID.optional(),
+            Settings._backup_efforts(self._values, chosen),
         )
 
     @property
