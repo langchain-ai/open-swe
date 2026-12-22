@@ -168,7 +168,7 @@ Sign-in uses the deployed backend's existing LangSmith OAuth app and completes v
 1. Create a LangSmith OAuth app with the redirect URI:
 
    ```text
-   http://localhost:2024/dashboard/api/auth/langsmith/callback
+   http://localhost:2024/dashboard/api/langsmith/callback
    ```
 
 1. Add the OAuth credentials to `open-swe/.env`:
