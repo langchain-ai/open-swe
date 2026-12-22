@@ -23,7 +23,7 @@ from typing import Final, Literal, NoReturn
 
 from langchain.agents.middleware import ToolSearchMiddleware
 from langchain.agents.middleware.tool_search import DISPATCH_TOOL_NAME, SearchHit
-from langchain.agents.middleware.types import ModelRequest
+from langchain.agents.middleware.types import ModelRequest, ModelResponse
 from langchain.tools import ToolRuntime
 from langchain_core.messages import AIMessage, AnyMessage, ToolMessage
 from langchain_core.tools import BaseTool, StructuredTool
@@ -31,6 +31,7 @@ from langchain_quickjs import UnresolvedToolError
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.runtime import Runtime
 from langgraph.types import Command
+from langsmith import get_current_run_tree, trace
 from pydantic import JsonValue, ValidationError
 from runtime_api.catalog import SEARCH_TOOLS, Catalog, ToolSpec
 from runtime_api.endpoint import call
@@ -62,6 +63,11 @@ class _StartupToolIndex(ToolIndex):
     def __init__(self, kept: KeptTools) -> None:
         super().__init__(kept.tools, kept.excluded)
         self._kept = kept
+
+    @property
+    def kept(self) -> KeptTools:
+        """The set as the backend answered it."""
+        return self._kept
 
     def with_late_tools(self, tools: list[ToolSpec], catalog: Catalog) -> ToolIndex:
         """Build a separate index with the startup names taking precedence."""
@@ -122,6 +128,17 @@ _read: OrderedDict[str, _StartupToolIndex] = OrderedDict()
 _reading = threading.Lock()
 
 
+async def _read_set(backend: OpenSweBackend) -> _StartupToolIndex:
+    """The run's set, read from the backend and indexed, in a span of the trace that waits
+    on it: a set may come to megabytes, and nothing else shows where that wait went."""
+    if get_current_run_tree() is None:
+        return _StartupToolIndex(await call(backend, TOOL_SET, RunRequest(run_id=run_id())))
+    async with trace("tool_set.read", run_type="chain") as span:
+        index = _StartupToolIndex(await call(backend, TOOL_SET, RunRequest(run_id=run_id())))
+        span.add_metadata({"tool_set.tools": len(index.kept.tools)})
+        return index
+
+
 async def _startup_tool_index(backend: OpenSweBackend) -> _StartupToolIndex | None:
     """The immutable tool set the calling run started with, when its catalog names one."""
     digest = backend.run.catalog.tool_set
@@ -133,8 +150,8 @@ async def _startup_tool_index(backend: OpenSweBackend) -> _StartupToolIndex | No
             _read.move_to_end(digest)
             return index
     # Two runs missing the same set at once both read it, which costs a read, no more.
-    kept = await call(backend, TOOL_SET, RunRequest(run_id=run_id()))
-    index = _StartupToolIndex(kept)
+    index = await _read_set(backend)
+    kept = index.kept
     if kept.digest == digest:
         with _reading:
             _read[digest] = index
@@ -198,8 +215,64 @@ class SpecTool(BaseTool):
 _searched: ContextVar[tuple[str, bool]] = ContextVar("searched", default=("", False))
 
 
+# Whether the search's tools are asked for to shape a model call, which goes without them.
+_shaping_model_call: ContextVar[bool] = ContextVar("shaping_model_call", default=False)
+
+
+def _dispatches(reply: ModelResponse | AIMessage) -> bool:
+    """Whether the model's reply calls ``call_tool``."""
+    messages = [reply] if isinstance(reply, AIMessage) else reply.result
+    return any(
+        call["name"] == DISPATCH_TOOL_NAME
+        for message in messages
+        if isinstance(message, AIMessage)
+        for call in message.tool_calls
+    )
+
+
 class RobinToolSearchMiddleware(ToolSearchMiddleware):
-    """Keep Gemini from mangling argument keys such as Notion's ``date:Date:start``."""
+    """The tool search as Robin runs it: a model call does not wait for the run's set, and
+    Gemini is kept from mangling argument keys such as Notion's ``date:Date:start``."""
+
+    async def awrap_model_call(
+        self,
+        request: ModelRequest,
+        handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
+    ) -> ModelResponse | AIMessage:
+        """Call the model without reading the run's set, unless its reply calls ``call_tool``.
+
+        The middleware asks for the searchable tools before every model call, to take them
+        off the request and to turn a ``call_tool`` reply into the call it names. A run's
+        searchable tools are never on its request (``RunToolSearch.searchable`` leaves out
+        what the caller is offered), so only the second needs them. Reading them first held
+        the first model call of most runs for a set of megabytes that few of them search.
+
+        The call is shaped with no searchable tools, which hides nothing. A reply that calls
+        ``call_tool`` is then recorded again with the run's set, without calling the model
+        again.
+        """
+        if self.loading != "dispatch":
+            # Any other loading lists a call's tools from the set.
+            return await super().awrap_model_call(request, handler)
+        replies: list[ModelResponse] = []
+
+        async def call_model(shaped: ModelRequest) -> ModelResponse:
+            # Only the shaping goes without the set: whatever the call starts reads it.
+            _shaping_model_call.set(False)
+            replies.append(await handler(shaped))
+            return replies[-1]
+
+        async def replied(_: ModelRequest) -> ModelResponse:
+            return replies[-1]
+
+        _shaping_model_call.set(True)
+        try:
+            recorded = await super().awrap_model_call(request, call_model)
+        finally:
+            _shaping_model_call.set(False)
+        if not replies or not _dispatches(replies[-1]):
+            return recorded
+        return await super().awrap_model_call(request, replied)
 
     def prepare_request(
         self, request: ModelRequest, catalog: Mapping[str, BaseTool]
@@ -327,8 +400,9 @@ class RunToolSearch:
         runtime: Runtime,  # noqa: ARG002
     ) -> list[BaseTool]:
         """The run's tools a search finds and ``call_tool`` runs, as far as the run knows
-        them; never waits for integrations still listing."""
-        if not self._backend.run.catalog.search_tools:
+        them; never waits for integrations still listing. None to shape a model call
+        (``RobinToolSearchMiddleware.awrap_model_call``), which lists none of them."""
+        if _shaping_model_call.get() or not self._backend.run.catalog.search_tools:
             return []
         index = await run_tool_index(self._backend)
         if index is None:

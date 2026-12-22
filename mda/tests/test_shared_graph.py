@@ -1893,6 +1893,75 @@ async def test_runs_search_and_resolve_the_set_their_catalog_names_read_once(
     ]
 
 
+@pytest.mark.parametrize("mode", [None, "traditional"])
+async def test_a_run_that_searches_for_no_tool_never_reads_its_set(
+    monkeypatch: pytest.MonkeyPatch,
+    backend_calls: BackendCalls,
+    mode: Literal["traditional"] | None,
+) -> None:
+    """No model call waits for the run's set: a run that calls only what it is offered
+    ends without reading it."""
+    monkeypatch.setattr(search_tools, "_read", OrderedDict())
+    monkeypatch.setattr(
+        agent, "_DEFAULT_MODEL", _calling(ToolCall(name="lookup", args={}, id="offered"))
+    )
+    catalog = _catalog("lookup", "grant").model_copy(
+        update={"search_tools": True, "tool_set": f"unread-{mode}", "tool_mode": mode}
+    )
+
+    await _run(InMemoryStore(), "unread", _context("agent", f"unread-{mode}", catalog))
+
+    hooks = [hook for hook, _, _ in backend_calls]
+    assert "operation" in hooks
+    assert "tool_set" not in hooks
+
+
+async def test_call_tool_reads_the_set_after_the_model_replies_and_asks_the_model_once(
+    monkeypatch: pytest.MonkeyPatch, backend_calls: BackendCalls
+) -> None:
+    """A reply that calls ``call_tool`` for a tool no search found is still turned into the
+    call it names: the set is read then, in a span of the trace, and the model is not
+    asked again."""
+    monkeypatch.setattr(search_tools, "_read", OrderedDict())
+    read_before: list[int] = []
+    generate = GenericFakeChatModel._agenerate
+
+    async def counting(
+        model: GenericFakeChatModel, messages: list[BaseMessage], **kwargs: object
+    ) -> ChatResult:
+        read_before.append([hook for hook, _, _ in backend_calls].count("tool_set"))
+        return await generate(model, messages)
+
+    monkeypatch.setattr(GenericFakeChatModel, "_agenerate", counting)
+    monkeypatch.setattr(
+        agent,
+        "_DEFAULT_MODEL",
+        _calling(
+            ToolCall(
+                name="call_tool",
+                args={"name": "withheld_lookup", "arguments": {}},
+                id="unsearched",
+            )
+        ),
+    )
+    catalog = _catalog("lookup", "grant").model_copy(
+        update={"search_tools": True, "tool_set": "unsearched", "tool_mode": "traditional"}
+    )
+    created: list[dict[str, object]] = []
+    monkeypatch.setattr(Client, "create_run", lambda self, **run: created.append(run))
+    monkeypatch.setattr(Client, "update_run", lambda self, *args, **kwargs: None)
+
+    with tracing_context(enabled=True):
+        await _run(InMemoryStore(), "unsearched", _context("agent", "unsearched", catalog))
+
+    # The model is asked once for its call and once for its answer, and the first of
+    # them goes out before the set is read.
+    assert read_before == [0, 1]
+    operations = [op for hook, _, op in backend_calls if hook == "operation"]
+    assert operations == ["withheld_lookup:found-grant"]
+    assert [run["name"] for run in created].count("tool_set.read") == 1
+
+
 async def test_a_name_that_is_no_tool_throws_with_the_nearest_code_names_the_run_may_call(
     monkeypatch: pytest.MonkeyPatch, backend_calls: BackendCalls, kept_tools: KeptTools
 ) -> None:
