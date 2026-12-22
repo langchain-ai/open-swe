@@ -268,6 +268,19 @@ The `local-gh-dev` skill in `.claude/skills/` walks through the whole loop, incl
 
 Robin is developed in LangChain's internal monorepo, so pull requests in this repository are not previewed.
 Dev and staging follow `main` and are for post-merge testing.
+Each has two addresses, because its pages are mounted in LangSmith and not served by its backend.
+Staging's are:
+
+| | Address |
+|---|---|
+| Backend: the API and sign-in | `https://a-robin-st-production-e9d46-e84b9a36d9105b69828bfec418186664.staging.langgraph.app` |
+| Pages | `https://beta.smith.langchain.com/o/8f32dc68-61a1-439c-81d3-33511ef55527/robin` |
+
+Dev's are not listed here; ask a maintainer for them.
+Give the backend to anything that calls Robin's API, such as `DASHBOARD_API_URL` above; open threads and reviews under the pages address.
+The backend serves no pages, so a thread link built from it does not open.
+A deployment names its own pages in `dashboard_link_base_url` of `GET /dashboard/api/desktop/environments`, which needs no sign-in.
+The earlier `staging.robin.langchain.dev` and `preview.robin.langchain.dev` hosts are retired and no longer resolve.
 For local UI iteration against a deployed backend, see [Use the UI](#use-the-ui).
 
 ## Desktop app (experimental)

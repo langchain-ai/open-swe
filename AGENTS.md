@@ -151,6 +151,9 @@ Before changing how Robin reads or writes an external system (GitHub, Slack, Lan
 Include the answers production actually gives: partial data, permission-limited fields, rate limits and missing resources, not only the complete happy path.
 Tell whoever asked what you could not check against production.
 
+Take staging's address from `docs/DEVELOPMENT.md` ("Pre-release testing") and ask for dev's; never take either from an old link or message.
+Each has a backend address and a separate pages address, and retired hosts no longer resolve.
+
 Tests are maintenance cost.
 Add one only when you can name a concrete regression existing coverage would miss.
 
