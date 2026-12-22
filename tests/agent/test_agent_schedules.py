@@ -2321,3 +2321,43 @@ async def test_member_automation_saves_and_runs_with_a_selected_model(fake_clien
     config = fake_client.runs.created[-1]["config"]["configurable"]
     assert (config["agent_model_id"], config["agent_effort"]) == (TestModels.PERFORMANCE, "high")
     assert config["model_selection"] == "explicit"
+
+
+async def test_system_automation_uses_auto_unless_model_is_selected(
+    fake_client, auth, monkeypatch: pytest.MonkeyPatch
+) -> None:  # noqa: ANN001, ARG001
+    monkeypatch.setenv("CONFIGURED_ADMINS", "bob")
+    created = await schedules.create_agent_schedule(
+        "bob",
+        ScheduleCreateBody(
+            prompt="Check dependencies",
+            system=True,
+            triggers=[ScheduleTrigger(cron="0 9 * * *")],
+        ),
+    )
+    schedule_id = created["id"]
+    assert (created["model"], created["effort"]) == ("Default", None)
+
+    assert (await schedules.trigger_agent_schedule(schedule_id, login="bob"))["status"] == "started"
+    config = fake_client.runs.created[-1]["config"]["configurable"]
+    assert "agent_model_id" not in config
+    assert config.get("model_selection") != "explicit"
+
+    await schedules.update_agent_schedule(
+        schedule_id,
+        "bob",
+        ScheduleUpdateBody(model_id=TestModels.PERFORMANCE, effort="high"),
+    )
+    assert (await schedules.trigger_agent_schedule(schedule_id, login="bob"))["status"] == "started"
+    config = fake_client.runs.created[-1]["config"]["configurable"]
+    assert (config["agent_model_id"], config["agent_effort"]) == (TestModels.PERFORMANCE, "high")
+    assert config["model_selection"] == "explicit"
+
+    cleared = await schedules.update_agent_schedule(
+        schedule_id, "bob", ScheduleUpdateBody(model_id="auto")
+    )
+    assert (cleared["model"], cleared["effort"]) == ("Default", None)
+    assert (await schedules.trigger_agent_schedule(schedule_id, login="bob"))["status"] == "started"
+    config = fake_client.runs.created[-1]["config"]["configurable"]
+    assert "agent_model_id" not in config
+    assert config.get("model_selection") != "explicit"

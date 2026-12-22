@@ -159,7 +159,6 @@ from openswe.sandboxes.tool_runtime import (
     SurfaceSubagent,
     ToolSurface,
 )
-from openswe.schedules.policy import AutomationPolicy
 from openswe.search_policy import SHELL_SEARCH_EXCLUDED_TOOLS
 from openswe.slack.client import get_slack_user_timezone, remember_slack_user_timezone
 from openswe.slack.dm import is_concierge_thread, is_dm_channel
@@ -2393,22 +2392,11 @@ async def agent_catalog(config: RunnableConfig, surface: ToolSurface) -> None:
     logger.info("Using Robin default agent model: model=%s effort=%s", model_id, profile_effort)
 
     adaptive_model_routing = settings.model_routing_enabled if settings else False
-    # A thread a person runs on Auto goes through the classifier, unless the Balanced/Performance
-    # split experiment is enabled. A model a person picks (in the composer, by a command,
-    # or by asking for it in a message) is
-    # always run, and system automations, API clients and Slack bots keep the model they
-    # would run without routing.
-    personal_automation = (
-        bool(cfg.schedule_id)
-        and (
-            await _timed(
-                thread_id,
-                "factory.automation_policy",
-                AutomationPolicy.for_schedule(cfg.schedule_id),
-            )
-        ).personal
-    )
-    automated = RoutingArm.automated(cfg) and not personal_automation
+    # A thread or automation on Auto goes through the classifier, unless the Balanced/Performance
+    # split experiment is enabled. A model picked explicitly (in the composer, an automation,
+    # by a command, or by asking for it in a message) is always run, and API clients and
+    # Slack bots keep the model they would run without routing.
+    automated = RoutingArm.skips_routing(cfg)
     routes_enabled = adaptive_model_routing and cfg.source != "incidents_agent" and not automated
     user_model_choice = (
         (cfg.agent_model_id, cfg.agent_effort)

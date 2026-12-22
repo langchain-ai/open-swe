@@ -15,7 +15,6 @@ from openswe.dashboard.settings import Settings
 from openswe.mcp.runtime import MCPTools
 from openswe.sandboxes.state import SANDBOX_BACKENDS
 from openswe.sandboxes.tool_runtime import ModelChoice, SurfaceModels, ToolSurface
-from openswe.schedules.policy import AutomationPolicy
 from openswe.server import PrepareAgentRunMiddleware, _registered_tool_name, agent_catalog
 from openswe.threads import index
 from openswe.threads.index import IndexedThread
@@ -146,12 +145,7 @@ async def test_tool_experiment_enrolls_only_new_human_threads(
     config = _base_config()
     config["configurable"].update(source=source, schedule_id=schedule)
     config["metadata"] = {"human_input": human}
-    with patch(
-        "openswe.server.AutomationPolicy.for_schedule",
-        new_callable=AsyncMock,
-        return_value=AutomationPolicy(None),
-    ):
-        planned = await _agent_catalog(config, thread_settings=stored)
+    planned = await _agent_catalog(config, thread_settings=stored)
     surface = cast(ToolSurface, planned["surface"])
     assert (surface.tool_mode is not None) == enrolled
     if "tool_mode" in stored:
@@ -475,12 +469,7 @@ async def test_followup_clears_neon_opt_in_when_no_route_uses_neon() -> None:
     )
 
 
-async def test_a_personal_automation_runs_on_auto_without_limits(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        AutomationPolicy, "for_schedule", AsyncMock(return_value=AutomationPolicy(None))
-    )
+async def test_automation_runs_on_auto_unless_model_is_selected() -> None:
     config = _base_config()
     config["configurable"].update(source="schedule", schedule_id="schedule-1")
     with patch("openswe.server.store_thread_settings", new_callable=AsyncMock):
@@ -490,16 +479,32 @@ async def test_a_personal_automation_runs_on_auto_without_limits(
         )
 
     surface = cast(ToolSurface, agent["surface"])
-    # It runs as its creator and is billed to them, so like their own threads it is
-    # routed on Auto, may use subagents, and has no token budget of its own.
     assert surface.loop.routing is not None and surface.loop.routing.mode == "auto"
     assert surface.subagents
+
+    pinned = _base_config()
+    pinned["configurable"].update(
+        source="schedule",
+        schedule_id="schedule-1",
+        model_selection="explicit",
+        agent_model_id=TestModels.ALT,
+        agent_effort="high",
+    )
+    with patch("openswe.server.store_thread_settings", new_callable=AsyncMock):
+        pinned_agent = await _agent_catalog(
+            pinned,
+            settings=Settings({**_MODEL_DEFAULTS, "model_routing_split": False}),
+        )
+
+    assert _main_model(pinned_agent).model_id == TestModels.ALT
+    pinned_loop = cast(ToolSurface, pinned_agent["surface"]).loop
+    assert pinned_loop.model_experiment is None
+    assert pinned_loop.routing is not None and pinned_loop.routing.mode is None
 
 
 @pytest.mark.parametrize(
     "configurable",
     [
-        {"source": "schedule", "schedule_id": "schedule-1"},
         {"source": "api"},
         {"source": "slack", "slack_thread": {"channel_id": "C1", "triggering_bot_id": "B1"}},
     ],
@@ -508,10 +513,6 @@ async def test_an_automated_thread_is_left_out_of_the_experiment(
     configurable: dict[str, object], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("openswe.server.RoutingArm.tier", lambda _: "performance")
-    # A system automation keeps the global default; a personal one runs on Auto.
-    monkeypatch.setattr(
-        AutomationPolicy, "for_schedule", AsyncMock(return_value=AutomationPolicy(None, True))
-    )
     config = _base_config()
     config["configurable"].update(configurable)
     with patch("openswe.server.store_thread_settings", new_callable=AsyncMock) as store:
@@ -1098,12 +1099,7 @@ async def test_only_a_person_watching_their_pinned_model_goes_without_a_fallback
     run_metadata: dict[str, object],
     pinned_thread: str | None,
     falls_back: bool,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Even a person's own automation runs unwatched.
-    monkeypatch.setattr(
-        AutomationPolicy, "for_schedule", AsyncMock(return_value=AutomationPolicy(None))
-    )
     config = _base_config()
     config["configurable"].update(configurable)
     config["metadata"] = dict(run_metadata)

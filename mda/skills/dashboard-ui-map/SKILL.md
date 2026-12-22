@@ -85,7 +85,7 @@ Publication does not stop the source sandbox.
   Schedule triggers accept an IANA time zone (for example, America/New_York) and follow its daylight saving changes; omitted time zones preserve UTC scheduling.
   A personal automation runs as its creator and is billed to them.
   It uses **Auto** unless you pick a model and reasoning effort in the editor or with `create_automation` or `update_automation`.
-  Admins also create **system** automations, which belong to the deployment and use the workspace default unless a model is selected.
+  Admins also create **system** automations, which belong to the deployment and use **Auto** unless a model is selected.
   An automation an admin creates, personal or system, may run as an admin thread.
   People see their own automations; only admins see system ones, and they switch the list to **All** to inspect, pause or delete anyone's, as `list_automations` does with `all_users`.
 - **Usage** (`/usage`): view agent usage and reviewer statistics.

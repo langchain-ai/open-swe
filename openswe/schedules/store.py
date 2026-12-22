@@ -1344,8 +1344,7 @@ async def _agent_run_config(
         )
         configurable["agent_model_id"] = model
         configurable["agent_effort"] = effort
-        if record.get("system") is not True:
-            configurable["model_selection"] = "explicit"
+        configurable["model_selection"] = "explicit"
     return {"configurable": configurable, "metadata": agent_version_metadata()}
 
 

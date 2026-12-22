@@ -33,7 +33,7 @@ Args:
 - icon: Optional appearance, a dashboard picker key like `icon:sparkle` or one emoji like `emoji:🚀`.
   Omit for the default.
 - model_id: Optional supported model ID.
-  With no model selected, personal automations use Auto and system automations use the workspace default.
+  With no model selected, automations use Auto.
 - effort: Reasoning effort supported by the selected model.
   Supply it whenever you select a model.
 - system: Admins only.

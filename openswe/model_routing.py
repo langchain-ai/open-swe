@@ -46,6 +46,11 @@ class RoutingArm:
         )
 
     @classmethod
+    def skips_routing(cls, cfg: RunConfig) -> bool:
+        """Whether an API client or Slack bot started the run (automations may use Auto)."""
+        return cfg.source == "api" or bool(cfg.slack_thread and cfg.slack_thread.triggering_bot_id)
+
+    @classmethod
     def person_started(cls, cfg: RunConfig, run_metadata: Mapping[str, object]) -> bool:
         """Whether a person's own message on Slack or the dashboard started the run.
 

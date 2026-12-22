@@ -33,15 +33,6 @@ class AutomationPolicy:
         return cls(await User.automation_creator(record), system=record.get("system") is True)
 
     @classmethod
-    async def for_schedule(cls, schedule_id: str) -> AutomationPolicy:
-        """The policy of the automation a run was started for; a deleted one is personal
-        and has no owner, so it stays bounded."""
-        from openswe.schedules.store import get_agent_schedule
-
-        record = await get_agent_schedule(schedule_id)
-        return cls(None) if record is None else await cls.for_record(record)
-
-    @classmethod
     async def for_records(cls, records: Sequence[Mapping[str, object]]) -> list[AutomationPolicy]:
         """Each record's policy, reading creators by id in one query; rows saved before the
         creator's id are read by login."""
