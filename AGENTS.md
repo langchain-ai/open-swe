@@ -79,8 +79,6 @@ The backend never runs middleware around a model call; the only middleware objec
 - User-initiated UI mutations are optimistic: update immediately, roll back on failure, show an error toast.
   Skip this only when an immediate update would be unsafe or misleading.
   Slack Block Kit counts: update the clicked message before slow GitHub or Slack calls.
-- The dashboard (`ui/`) builds with the React Compiler, which memoizes components, values and callbacks itself.
-  Write derived values and handlers as plain expressions; keep `useMemo`/`useCallback` only where a hook's dependency list needs a stable identity.
 - Create database migrations with `make migration m="Short description"`.
 - Delayed, retried or periodic background work goes through the job queue: `queue.schedule(kind, payload, due_at=..., key=...)` from `openswe/jobs/queue.py`, with its handler registered in `openswe/jobs/kinds.py`.
   A handler raises to retry with backoff.

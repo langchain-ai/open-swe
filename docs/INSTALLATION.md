@@ -4,8 +4,8 @@ This guide deploys Robin for a team.
 To run it on your own machine while developing, use the [development guide](DEVELOPMENT.md) instead.
 For an existing deployment, complete the [Robin rollout checklist](ROBIN_ROLLOUT.md), including external app profiles and required-check rules.
 
-Robin is one deployment: a LangGraph server that runs the graphs declared in [`langgraph.json`](../langgraph.json), the FastAPI app (`openswe.webapp:app`) that owns the webhooks and the dashboard API, and the web dashboard, served from the same origin at `/`.
-Webhooks, the dashboard, GitHub login, and the API all share the deployment's URL, so there is no second frontend deploy and no cross-origin cookie or CORS setup.
+Robin is one deployment: a LangGraph server that runs the graphs declared in [`langgraph.json`](../langgraph.json) and the FastAPI app (`openswe.webapp:app`) that owns the webhooks and the API the UI calls.
+Robin's web UI is a page of LangSmith (`smith-frontend/src/Pages/Robin`), which signs people in with their LangSmith session; the deployment's own `/` only redirects page loads there (`DASHBOARD_LINK_BASE_URL`, step 6).
 
 ## Desktop client
 
@@ -143,12 +143,12 @@ Its initial revision may remain stopped until step 6, when you configure the Git
 Connect the langchainplus repository to a new deployment in LangSmith → Deployments, with `langgraph.open-swe.json` at the repository root as its config path.
 That file is `open-swe/langgraph.json` rendered for the repository root (`python3 .github/scripts/render_open_swe_langgraph.py`).
 `open-swe/langgraph.json` can't build an image itself, because the Managed Deep Agents SDK it installs lives outside `open-swe/`, in `sdks/managed-deepagents`.
-The image build bundles the dashboard (the `dockerfile_lines` in `langgraph.json`), so the deployment URL serves the UI at `/` and the API beneath it; a failed UI build is logged and the backend still deploys.
+The image build bundles the `ui/` shell (the `dockerfile_lines` in `langgraph.json`), which redirects page loads to the UI in LangSmith; a failed shell build is logged and the backend still deploys.
 The platform injects `LANGSMITH_API_KEY`, `LANGSMITH_TRACING`, and `LANGSMITH_PROJECT`.
 You will set the environment variables in step 6.
 
 **Standalone Docker.**
-From the root of a langchainplus checkout, the same manifest the platform builds makes a production LangGraph API server image (not the sandbox image), dashboard included:
+From the root of a langchainplus checkout, the same manifest the platform builds makes a production LangGraph API server image (not the sandbox image):
 
 ```bash
 langgraph build -c langgraph.open-swe.json -t open-swe
@@ -170,7 +170,6 @@ The example assumes Postgres and Redis run on the Docker host; `--add-host` is w
 If they run as containers, drop the flag and point `DATABASE_URI` / `REDIS_URI` at their service names on a shared network.
 Add the standalone Agent Server requirements: `DATABASE_URI`, `REDIS_URI`, `LANGSMITH_API_KEY`, and `LANGGRAPH_CLOUD_LICENSE_KEY`.
 Expose port `8000` through your ingress, and do not use scale-to-zero hosting: background runs rely on the Redis- and Postgres-backed workers staying up.
-The build bundles the dashboard; to serve a different build, set `DASHBOARD_STATIC_DIR` to a directory holding it.
 
 **Authentication.**
 The three `LANGGRAPH_AUTH_TYPE` lines matter.
@@ -453,12 +452,15 @@ Deploy it with `langsmith mda deploy` as [mda/README.md](../mda/README.md#build-
 
 On LangGraph Platform, set them under the deployment's environment variables; saving rolls out a new revision.
 With Docker, put them in the file you pass as `--env-file`.
-`DASHBOARD_BASE_URL` and `DASHBOARD_API_BASE_URL` are not needed: they default to `LANGGRAPH_URL` because the dashboard is served from the same origin.
+Set `DASHBOARD_LINK_BASE_URL` to the Robin page in LangSmith for the workspace `LANGSMITH_API_KEY` belongs to, `https://<langsmith-host>/o/<workspace-id>/robin`, and add that LangSmith origin to `DASHBOARD_ALLOWED_ORIGINS`.
+Page loads on the deployment redirect there with their path and query, and the links Robin sends in Slack, GitHub and notifications open there too; the API and webhooks stay on the deployment.
+Without it, `/` shows only a notice that the UI moved.
+`DASHBOARD_BASE_URL` and `DASHBOARD_API_BASE_URL` are not needed: they default to `LANGGRAPH_URL`.
 
 ## 7. Verify it works
 
-**Dashboard.**
-Open `<URL>`, click **Sign in with GitHub**, and you should land logged in.
+**UI.**
+Open `<URL>`: it redirects to Robin in LangSmith, signed in with your LangSmith session.
 With your login in `CONFIGURED_ADMINS`, **Defaults** (`/admin`) and the **Administration** pages (Integrations, Users, …) appear.
 Set **Admin → Defaults → Default repository** so runs that name no repository have somewhere to go.
 Start a task from the composer.
@@ -683,23 +685,6 @@ An app's [review step](PLUGINS.md#review-steps) has pull request reviews do work
 
 </details>
 
-<details id="dashboard-on-its-own-origin">
-<summary><strong>Dashboard on its own origin (separate frontend deployment)</strong></summary>
-
-The bundled dashboard needs none of this.
-Read on only if the dashboard is deployed separately from the backend.
-
-**A separate frontend deployment.**
-The `ui/` app also builds to a Nitro server (`ui/Dockerfile`) that renders on request.
-Set its `DASHBOARD_API_URL` to the backend URL; browser requests to `/dashboard/api/*` and webhook deliveries to `/webhooks/*` are proxied there, and server renders forward the `osw_session` cookie.
-Set `DASHBOARD_BASE_URL` and `DASHBOARD_API_BASE_URL` on the backend to the frontend origin and register `<frontend origin>/dashboard/api/auth/callback` on the GitHub App.
-To have the browser call the backend cross-origin instead, build the UI with `VITE_DASHBOARD_API_BASE_URL` set to the backend origin, keep `DASHBOARD_API_BASE_URL` on the backend origin, and add the frontend origin to `DASHBOARD_ALLOWED_ORIGINS`; the session is then resolved on the client after hydration.
-
-**Mount prefix.**
-If the server runs under a LangGraph `http.mount_prefix`, the Platform image builds the UI for that prefix automatically; locally pass it to the build (`DASHBOARD_BASE_PATH=/<prefix>/ make build-dashboard`) and keep `LANGGRAPH_URL` on the mounted URL.
-
-</details>
-
 <details id="datadog-rum">
 <summary><strong>Datadog RUM</strong></summary>
 
@@ -834,10 +819,11 @@ User identity and membership checks still apply to public runs.
 - Login rejected with an authorization error: add the login to `ALLOWED_GITHUB_USERS`, or configure `ALLOWED_GITHUB_ORGS` and grant the App Organization → Members permission.
 - Admin pages 403: add your GitHub login or email to `CONFIGURED_ADMINS`.
 
-### Dashboard shows the LangGraph JSON instead of the UI, or 404s at `/`
+### `/` shows a "moved" notice, the LangGraph JSON, or a 404
 
-- The image has no dashboard build.
-  On LangGraph Platform, check the build log for `dashboard build failed`; with Docker, run `make build-dashboard` before `docker build`, or set `DASHBOARD_STATIC_DIR` to a directory holding a build.
+- A "moved" notice: `DASHBOARD_LINK_BASE_URL` is not set (step 6).
+- The LangGraph JSON or a 404: the image has no `ui/` shell build.
+  On LangGraph Platform, check the build log for `dashboard build failed`; with Docker, run `make build-dashboard` before `docker build`.
 
 ### Sandbox creation failures
 

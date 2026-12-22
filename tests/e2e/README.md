@@ -54,70 +54,21 @@ It does not verify deployed identity resolution, Slack DM authorization, or isol
   PR files carry a real per-file `patch`, so eligibility checks that read the diff see what GitHub would return.
 - `langgraph.e2e.json` — backend dev-server config, with the same placeholder graph as production.
 - `static/{slack,github}.html` — the mock Slack/GitHub UIs (external SaaS we can't run locally).
-  The dashboard is **not** mocked — it's the real `ui/` app.
-- `global-setup.ts` — builds the real `ui/` SPA (once) so the harness can serve it.
-- `playwright.desktop.config.ts` + `tests/desktop.spec.ts` — launch Electron and drive the real pinned dcode ACP flow against the same fake model and GitHub state.
+  The Robin UI is **not** mocked; see below.
 
-## The dashboard — the real `ui/` app
+## The UI and the specs
 
-The dashboard is **not** mocked.
-The bot's "Open in Web" link (`DASHBOARD_BASE_URL/agents/{thread_id}`) loads the **actual built `ui/` React app** — served same-origin from the harness so `/dashboard/api/*` calls work without CORS.
-Specs sign in as the desktop app does: `/control/login` returns LangSmith tokens from the fake LangSmith's public application (`e2e-desktop`) and sets no cookie.
-The specs send the access token as the headers the desktop's main process adds (`Authorization`, `X-Organization-Id`, `X-Tenant-Id`), so Robin authenticates every request through LangSmith's `/auth` as in production.
-
-The UI is built by `global-setup.ts` with both API bases pointed at the harness, which then runs the app's own Nitro server on `E2E_UI_PORT` (default 3100).
-The harness proxies page requests to it, so the specs exercise real server rendering — the root session gate, the redirect, hydration — instead of a static shell.
-`ssr.spec.ts` asserts that on the raw response, because a server-rendering regression falls back to the client and otherwise passes unnoticed.
-
-It builds once; set `E2E_FORCE_UI_BUILD=1` to rebuild (e.g. after a UI change or port change).
-Requires `pnpm`.
+The Playwright specs, and the real Robin UI they drive, live in [`smith-frontend/robin-e2e`](../../../smith-frontend/robin-e2e/README.md).
+Its `global-setup.ts` builds Robin's standalone bundle (`pnpm build:robin-desktop`), serves it on port 3100, and proxies every other path to this harness on port 2024, so the browser sees one origin.
+Specs sign in as the desktop app does: `/control/login` returns LangSmith tokens from the fake LangSmith and sets no cookie, and Robin authenticates each request through LangSmith's `/auth` as in production.
 
 ## Run
 
-```bash
-pnpm install --frozen-lockfile
-pnpm run test:e2e:install
-pnpm run test:e2e            # browser suite
-pnpm --filter open-swe-e2e run test:auth # account recovery; no MDA runtime needed
-pnpm run test:e2e:desktop    # Electron + pinned uv dcode ACP
-```
-
-Watch it in human time:
+From `smith-frontend/` (needs PostgreSQL, uv and the `mda` CLI; see that README):
 
 ```bash
-SLOW_MO=700 pnpm exec playwright test --headed
+pnpm test:robin-e2e
+pnpm test:robin-e2e robin-e2e/tests/full_flow.spec.ts --headed
 ```
 
-The webServer is reused locally, so re-running a single spec against a warm `langgraph dev` is the fast iteration loop — prefer that over the whole suite:
-
-```bash
-pnpm exec playwright test tests/full_flow.spec.ts
-```
-
-## Artifacts (replay a run)
-
-Recording costs real time on every spec, so browser tests keep a **trace** (DOM-snapshot timeline + network + console + source) and a **video** only for a failed attempt; failures also get a screenshot.
-Set `E2E_ARTIFACTS=1` to capture both unconditionally, which is what you want when a spec passes but does the wrong thing.
-The Desktop test records an Electron trace and a success screenshot.
-Artifacts land in `test-results/<test>/` and `playwright-report/`:
-
-```bash
-pnpm exec playwright show-report                       # browse runs; each has a Trace tab
-pnpm exec playwright show-trace test-results/<test>/trace.zip   # open one trace directly
-```
-
-In CI the browser shards upload **playwright-report-1**, **playwright-report-2**, and **playwright-report-3**; Desktop uploads **playwright-report-desktop**.
-Each contains `playwright-report/` and `test-results/`.
-Download the relevant artifact, then `pnpm exec playwright show-report <unzipped-dir>` (or drag a `trace.zip` onto <https://trace.playwright.dev>) to replay.
-
-The backend requires PostgreSQL: export `POSTGRES_URI` before running the suite or `langgraph dev` (a throwaway `docker run -d -p 5433:5432 -e POSTGRES_PASSWORD=postgres postgres:16` with `POSTGRES_URI=postgresql://postgres:postgres@localhost:5433/postgres` is enough).
-CI provides one as a job service.
-
-Poke at it by hand (from the repo root), each server in its own terminal:
-
-```bash
-tests/e2e/mda-dev.sh
-uv run --extra dev langgraph dev --config tests/e2e/langgraph.e2e.json --port 2024 \
-  --no-browser --allow-blocking --no-reload
-# open http://127.0.0.1:2024/mock/slack  and  /mock/github
-```
+`pnpm run dev:mock` here starts this harness on its own, for poking at the mock UIs at `/mock/slack` and `/mock/github`.

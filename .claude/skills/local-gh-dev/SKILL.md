@@ -1,11 +1,14 @@
 ---
 name: local-gh-dev
-description: Run the Open SWE dashboard locally against real GitHub data, signed in with the `gh` CLI instead of a per-machine GitHub App. Use when asked to run the app locally, test a dashboard change against real PRs, reproduce something a screenshot shows, or when local login fails with "GITHUB_APP_CLIENT_ID not configured".
+description: Run Robin's backend locally against real GitHub data, signed in with the `gh` CLI instead of a per-machine GitHub App, and drive it over HTTP. Use when asked to run Robin locally, test a backend change against real PRs, trigger a local review or agent run, or when local login fails with "GITHUB_APP_CLIENT_ID not configured".
 ---
 
-# Local dashboard on real GitHub data
+# Local Robin backend on real GitHub data
 
-The dashboard's per-user reads — the PR list, one PR's details, a PR preview — run on the signed-in person's own OAuth token.
+Robin's UI lives in LangSmith's frontend (`smith-frontend/src/Pages/Robin`) and signs in with your LangSmith session; to use it against a local backend, follow "Use the UI" in docs/DEVELOPMENT.md.
+This skill covers the backend on its own, signed in with `gh`.
+
+The backend's per-user reads — the PR list, one PR's details, a PR preview — run on the signed-in person's own OAuth token.
 `gh` already holds one, so local development needs no GitHub App: `/dashboard/api/auth/dev-login` turns `gh`'s credentials into a session.
 It is refused unless `langgraph dev` is the runtime, and the `ALLOWED_GITHUB_USERS` gate still applies.
 
@@ -14,16 +17,16 @@ It is refused unless `langgraph dev` is the runtime, and the `ALLOWED_GITHUB_USE
 1. Confirm `gh` is logged in.
    `gh auth status` — if not, `gh auth login`.
 
-2. Check the ports.
-   The backend wants 2024 and Vite wants 3000:
+2. Check the port.
+   The backend wants 2024:
 
    ```bash
-   lsof -nP -iTCP:3000,2024 -sTCP:LISTEN
+   lsof -nP -iTCP:2024 -sTCP:LISTEN
    ```
 
    Other worktrees run their own backends and E2E harnesses on 2024.
    Never kill one without asking.
-   Use another port instead and point Vite at it — every command below takes `PORT` for exactly that reason.
+   Use another port instead; the commands below use 2026.
 
 3. Make sure `.env` has these.
    The GitHub App keys are *not* needed; these are:
@@ -33,8 +36,7 @@ It is refused unless `langgraph dev` is the runtime, and the `ALLOWED_GITHUB_USE
    | `DASHBOARD_JWT_SECRET` | signs the session; any random string |
    | `ALLOWED_GITHUB_USERS` | your `gh api user --jq .login` |
    | `POSTGRES_URI` | skips the container step when one is already up |
-   | `DASHBOARD_BASE_URL` | `http://localhost:3000` |
-   | `DASHBOARD_API_BASE_URL` | `http://localhost:3000` |
+   | `DASHBOARD_BASE_URL` | `http://localhost:3000`; the `Origin` the CSRF check accepts, which the `curl` calls below send |
 
    Startup aborts with `ALLOWED_GITHUB_ORGS or ALLOWED_GITHUB_USERS must be configured` when the allowlist is missing.
 
@@ -45,15 +47,12 @@ It is refused unless `langgraph dev` is the runtime, and the `ALLOWED_GITHUB_USE
    uv run langgraph dev --no-browser --port 2026 --n-jobs-per-worker 10
    ```
 
-5. Start Vite against it:
+5. Get a session cookie from `gh`:
 
    ```bash
-   DASHBOARD_API_URL=http://127.0.0.1:2026 pnpm run dev
+   curl -sS -c /tmp/osw.txt -o /dev/null 'http://127.0.0.1:2026/dashboard/api/auth/dev-login?redirect_to=/review'
+   curl -sS -b /tmp/osw.txt http://127.0.0.1:2026/dashboard/api/me
    ```
-
-6. Open `http://localhost:3000` and press **Continue with GitHub**.
-   With no App configured it redirects to the `gh` login and lands you signed in.
-   To skip the page, go straight to `/dashboard/api/auth/dev-login?redirect_to=/agents/reviews`.
 
 ## Postgres
 
@@ -83,9 +82,10 @@ Nothing is stubbed; runs cost money and take minutes.
 1. `.env` needs `LANGSMITH_GATEWAY_API_KEY` (or `LANGSMITH_API_KEY`) with `gateway:invoke`.
    Configure provider keys in LangSmith workspace Provider Secrets; Robin never calls providers directly.
 
-2. Expose the dashboard on a real hostname (`make tunnel`, see docs/DEVELOPMENT.md).
-   Every run's sandbox is a LangSmith one Managed Deep Agents creates, and those **cannot work from a laptop's `localhost`**: the run PATCHes a proxy config whose `match_hosts` is the hostname of your `DASHBOARD_API_BASE_URL`, and the sandbox API rejects `localhost` with a bare `422 unknown` whose body never reaches the log.
-   It fails in `PrepareReviewerRunMiddleware.before_agent`, so the agent never starts and the review settles with zero findings — which reads exactly like a model that chose to say nothing.
+2. Expose the backend on a public HTTPS hostname and set `SANDBOX_PUBLIC_BASE_URL` to it (docs/DEVELOPMENT.md, step 3).
+   `make tunnel` forwards port 2024 only, so for a real run start the backend on 2024; on another port, run `ngrok http <port> --url https://<domain> --traffic-policy-file examples/ngrok/webhooks-only.yml` instead.
+   Every run's sandbox is a LangSmith one that Managed Deep Agents creates, and it reaches the backend for GitHub credentials through a proxy callback at that URL (`sandbox_api_base_url()` in `openswe/utils/dashboard_links.py`).
+   A `localhost` or plain-HTTP URL counts as none: the sandbox gets no callback, and its commands reach GitHub without credentials.
 
 3. Get a session cookie, then post the trigger.
    Mutations are CSRF-checked against `DASHBOARD_BASE_URL`, so send a matching `Origin` — without it you get `403 CSRF check failed`:
@@ -105,7 +105,7 @@ Nothing is stubbed; runs cost money and take minutes.
    tail -f logs/backend.log | grep -E --line-buffered "sandbox|Traceback|error_detail=[^N]|publish_review"
    ```
 
-5. Reviewer output lands where the dashboard reads it — findings in reviewer thread metadata, guidance points in `pull_request_guidance`.
+5. Reviewer output lands where the UI reads it — findings in reviewer thread metadata, guidance points in `pull_request_guidance`.
    Check the table directly when a page looks empty, to tell "the agent recorded nothing" apart from "the read path is broken":
 
    ```bash
@@ -120,23 +120,8 @@ Two traps when writing thread state by hand.
 `update_state` refuses a thread with no `graph_id`, normally set by its first run — set it yourself with `threads.update`.
 And `messages` appends, so an empty list clears nothing and the server will not coerce a `RemoveMessage` arriving as state; re-seeding means deleting the thread and recreating it.
 
-## Checking a page
-
-Use the `ego-browser` skill — it drives a real browser and keeps the session cookie.
-`curl` gets a 401 or the login redirect, because it has no session.
-
-Measure rather than eyeball when the question is about layout or density:
-
-```js
-await page.evaluate(() => {
-  const r = (e) => e && e.getBoundingClientRect()
-  return { viewport: [innerWidth, innerHeight], first: r(document.querySelector('li')) }
-})
-```
-
 ## Rebuilding after a change
 
-Vite hot-reloads `ui/src`.
 Python changes need the backend restarted — `langgraph dev` watches files, but a failed import leaves it down, so check it came back:
 
 ```bash

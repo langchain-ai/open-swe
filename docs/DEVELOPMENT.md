@@ -31,7 +31,7 @@ make install                                                 # uv sync --extra d
 Follow [Create a GitHub App](INSTALLATION.md#3-create-a-github-app) in the installation guide with these values, and install it on the repositories you want to test against:
 
 - **Callback URL**: `http://localhost:2024/dashboard/api/auth/callback`.
-  This is where GitHub sends the browser after "Sign in with GitHub" on your local dashboard.
+  This is where GitHub sends the browser when you connect your GitHub account.
 - **Webhook**: leave it off (untick **Active**).
   GitHub deliveries do not go to the backend: a deployed MDA's GitHub channel (`<deployment-url>/channels/github/events`) receives them and calls the backend's `/mda/channel-api/*`, which the tunnel from step 3 does not expose.
   Locally, start runs from the UI or Slack instead.
