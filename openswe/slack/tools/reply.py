@@ -141,6 +141,7 @@ async def send_slack_reply(
     *,
     option_user_id: str | None = None,
     option_responses: dict[str, str] | None = None,
+    allow_kickoff: bool = True,
 ) -> dict[str, Any]:
     """Post a reply in the run's Slack thread."""
     if option_user_id is not None and (
@@ -328,7 +329,9 @@ async def send_slack_reply(
                     str(thread_ts),
                     message_ts,
                     response_type=response_type,
-                    eligible=cfg.slack_kickoff_eligible is True and not cfg.slack_breakout,
+                    eligible=allow_kickoff
+                    and cfg.slack_kickoff_eligible is True
+                    and not cfg.slack_breakout,
                 )
             except Exception:
                 logger.exception(

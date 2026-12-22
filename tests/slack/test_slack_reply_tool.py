@@ -110,10 +110,10 @@ async def test_reply_on_behalf_tags_only_the_expired_login_owner(
 
 
 @pytest.mark.usefixtures("registry_db")
-@pytest.mark.parametrize("breakout", [False, True])
+@pytest.mark.parametrize("mode", ["standard", "breakout", "approval_card"])
 async def test_kickoff_stays_until_a_subsequent_reply_posts(
     monkeypatch: pytest.MonkeyPatch,
-    breakout: bool,
+    mode: str,
 ) -> None:
     monkeypatch.setattr(
         slack_reply_tool,
@@ -123,7 +123,7 @@ async def test_kickoff_stays_until_a_subsequent_reply_posts(
                 "thread_id": "thread-one",
                 "source": "slack",
                 "slack_kickoff_eligible": True,
-                "slack_breakout": breakout,
+                "slack_breakout": mode == "breakout",
                 "slack_thread": {"channel_id": "C1", "thread_ts": "1.0"},
             }
         },
@@ -137,11 +137,38 @@ async def test_kickoff_stays_until_a_subsequent_reply_posts(
         yield type("Slack", (), {"chat_delete": deleted})()
 
     monkeypatch.setattr(slack_reply_tool.SlackClient, "bot", bot)
-    assert await slack_reply_tool.slack_reply("Investigating", "progress") == {
-        "success": True,
-        "message_ts": "1.1",
-        "message_url": None,
-    }
+    if mode == "approval_card":
+        from openswe.slack.tools import offer_thread_reply
+
+        monkeypatch.setenv("DASHBOARD_JWT_SECRET", "test-secret")
+        monkeypatch.setattr(offer_thread_reply, "get_config", slack_reply_tool.get_config)
+        monkeypatch.setattr(
+            offer_thread_reply,
+            "resolve_thread_actor",
+            AsyncMock(return_value=SimpleNamespace(login="reviewer", email=None)),
+        )
+        monkeypatch.setattr(
+            offer_thread_reply.ThreadIdentity,
+            "user",
+            AsyncMock(
+                return_value=User(identities=[UserIdentity(provider="slack", external_id="U1")])
+            ),
+        )
+        metadata = {"source_context": {"slack_thread": {"channel_id": "C2", "thread_ts": "2.0"}}}
+        monkeypatch.setattr(
+            offer_thread_reply.THREADS,
+            "get",
+            AsyncMock(return_value=SimpleNamespace(metadata=metadata)),
+        )
+        monkeypatch.setattr(offer_thread_reply, "assert_thread_postable", AsyncMock())
+        monkeypatch.setattr(offer_thread_reply, "get_slack_permalink", AsyncMock(return_value=None))
+        assert (await offer_thread_reply.slack_offer_thread_reply("thread-two", "Done"))["success"]
+    else:
+        assert await slack_reply_tool.slack_reply("Investigating", "progress") == {
+            "success": True,
+            "message_ts": "1.1",
+            "message_url": None,
+        }
     assert await slack_reply_tool.slack_reply("Update", "final") == {
         "success": False,
         "error": "rate_limited",
@@ -150,6 +177,10 @@ async def test_kickoff_stays_until_a_subsequent_reply_posts(
         "hint": slack_reply_tool._slack_reply_failure_hint("rate_limited"),
     }
     deleted.assert_not_awaited()
+    if mode == "approval_card":
+        assert (await slack_reply_tool.slack_reply("Done", "final"))["success"]
+        deleted.assert_not_awaited()
+        return
     assert await slack_reply_tool.slack_reply("Update", "progress") == {
         "success": True,
         "message_ts": "1.2",
@@ -160,7 +191,7 @@ async def test_kickoff_stays_until_a_subsequent_reply_posts(
         "message_ts": "1.3",
         "message_url": None,
     }
-    if breakout:
+    if mode == "breakout":
         deleted.assert_not_awaited()
     else:
         deleted.assert_awaited_once_with(channel="C1", ts="1.1")

@@ -21,12 +21,15 @@ from openswe.config import ENV
 from openswe.slack.blocks import actions, block_payload, button, context, markdown, section
 from openswe.slack.channels import SlackChannel
 from openswe.slack.client import (
+    fetch_slack_thread_message_by_ts,
     post_slack_ephemeral_message,
     post_slack_thread_reply,
     update_slack_message,
 )
 from openswe.slack.dm import note_for_concierge
+from openswe.slack.http import SLACK_REQUEST_ERRORS
 from openswe.slack.payloads import SlackInteraction
+from openswe.slack.records import lookup_slack_thread_id
 from openswe.slack.responses import WebhookResponse, accepted, ignored
 from openswe.slack.webhook import SlackAuthorization
 from openswe.source_context import SourceContext
@@ -44,12 +47,55 @@ LIFETIME = timedelta(days=1)
 VALUE_MAX_CHARS = 2000
 
 
-class Destination(BaseModel):
-    """The Slack thread a reply goes to, and the agent thread that owns it."""
+# One refusal for every channel check, so it never shows whether a channel, or a
+# message in it, exists when the person can't see it.
+NO_CHANNEL_ACCESS = (
+    "Robin can only post an approved reply in an internal Slack conversation you can see."
+)
 
-    thread_id: str
+
+async def may_use_channel(channel_id: str, slack_user_id: str, *, unlinked: bool) -> bool:
+    """Whether the person can see this internal channel, before Robin reads anything in it.
+
+    Robin-linked threads may sit in any public channel; unlinked ones need a channel,
+    not a DM, that the person is in.
+    """
+    channel = await common.resolve_slack_channel_context(channel_id, use_cache=False)
+    if not channel.allows_operations:
+        return False
+    if unlinked and (not channel_id.startswith(("C", "G")) or channel.is_im or channel.is_mpim):
+        return False
+    public = channel.is_private is False and not channel.is_im and not channel.is_mpim
+    if public and not unlinked:
+        return True
+    try:
+        return await SlackChannel.has_member(channel_id, slack_user_id)
+    except SLACK_REQUEST_ERRORS:
+        logger.warning("Slack channel membership lookup failed", exc_info=True)
+        return False
+
+
+class Destination(BaseModel):
+    """The Slack thread a reply goes to, and its Robin thread if linked."""
+
+    thread_id: str | None = None
     channel_id: str
     thread_ts: str
+
+    async def assert_slack_access(self, slack_user_id: str) -> None:
+        unlinked = self.thread_id is None
+        if not await may_use_channel(self.channel_id, slack_user_id, unlinked=unlinked):
+            raise ValueError(NO_CHANNEL_ACCESS)
+        if self.thread_id is None:
+            parent = await fetch_slack_thread_message_by_ts(
+                self.channel_id, self.thread_ts, self.thread_ts
+            )
+            if (
+                parent is None
+                or parent.get("thread_ts") not in (None, self.thread_ts)
+                or parent.get("subtype") in {"tombstone", "message_deleted"}
+            ):
+                raise ValueError("The original Slack thread could not be verified.")
 
 
 class ThreadReply(Destination):
@@ -79,10 +125,14 @@ class ThreadReply(Destination):
         return hmac.new(secret, f"{BUTTON_TYPE}\n{fields}".encode(), hashlib.sha256).hexdigest()
 
     def value(self) -> str:
-        return json.dumps({"type": BUTTON_TYPE, **self.model_dump()}, ensure_ascii=False)
+        return json.dumps(
+            {"type": BUTTON_TYPE, **self.model_dump(exclude_none=True)}, ensure_ascii=False
+        )
 
     def blocks(self, approver_slack_id: str, link: str | None) -> list[JsonObject]:
         where = f"<{link}|the original thread>" if link else "the original thread"
+        if self.thread_id is None:
+            where = f"{where} in <#{self.channel_id}>"
         return block_payload(
             [
                 section(f"*Reply for {where}*, posted only when <@{approver_slack_id}> clicks:"),
@@ -115,18 +165,18 @@ class ThreadReply(Destination):
 
     async def assert_destination(self, clicker: SlackAuthorization) -> None:
         """Raise ``ValueError`` unless the clicker may still post in the same Slack thread."""
+        if self.thread_id is None:
+            if await lookup_slack_thread_id(self.channel_id, self.thread_ts):
+                raise ValueError("Robin has joined the original thread. Ask for a new reply card.")
+            await self.assert_slack_access(clicker.slack_user_id)
+            return
         thread = await THREADS.get(self.thread_id)
         if thread is None:
             raise ValueError("The original thread no longer exists.")
         slack = SourceContext.from_metadata(thread.metadata).slack_thread
         if slack is None or slack.location != (self.channel_id, self.thread_ts):
             raise ValueError("The original conversation moved, so this reply was not posted.")
-        channel = await common.resolve_slack_channel_context(self.channel_id, use_cache=False)
-        if not channel.allows_operations:
-            raise ValueError("The original channel is shared outside the workspace now.")
-        public = channel.is_private is False and not channel.is_im and not channel.is_mpim
-        if not public and not await SlackChannel.has_member(self.channel_id, clicker.slack_user_id):
-            raise ValueError("You aren't in the original conversation, so Robin won't post there.")
+        await self.assert_slack_access(clicker.slack_user_id)
         metadata = dict(thread.metadata)
         email = clicker.user.email if clicker.user is not None else None
         try:
@@ -138,14 +188,14 @@ class ThreadReply(Destination):
         self, interaction: SlackInteraction, background_tasks: BackgroundTasks
     ) -> WebhookResponse:
         clicker = await SlackAuthorization.resolve(interaction.user.id)
-        if clicker.user is None or str(clicker.user.id) != self.user_id:
+        if clicker.user is None or clicker.identity is None or str(clicker.user.id) != self.user_id:
             await post_slack_ephemeral_message(
                 interaction.channel_id,
                 interaction.user.id,
-                "Only the person who approved this reply can post it. No action was taken.",
+                "Only the signed-in approver can post this reply. No action was taken.",
                 interaction.message.thread_ts or None,
             )
-            return ignored("Thread reply belongs to someone else")
+            return ignored("Thread reply approver was not verified")
         if not await event_claims.claim(BUTTON_TYPE, self.nonce, ttl=LIFETIME):
             return ignored("Thread reply already posted")
         background_tasks.add_task(self._deliver, interaction, clicker)

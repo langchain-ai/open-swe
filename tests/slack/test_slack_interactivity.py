@@ -546,12 +546,24 @@ async def test_pr_handoff_opens_the_draft_as_a_linked_clicker_once(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "case",
-    ["approver", "someone_else", "forged", "unpostable", "moved", "external", "private"],
+    [
+        "approver",
+        "someone_else",
+        "forged",
+        "unpostable",
+        "moved",
+        "external",
+        "private",
+        "unlinked",
+        "unlinked_removed",
+        "unlinked_left_channel",
+    ],
 )
 async def test_thread_reply_posts_once_verbatim_for_its_approver(
     monkeypatch: pytest.MonkeyPatch, memory_event_claims: MemoryEventClaims, case: str
 ) -> None:
     from openswe.slack import thread_reply
+    from openswe.slack.tools import offer_thread_reply
 
     monkeypatch.setenv("DASHBOARD_JWT_SECRET", "test-secret")
     context = SlackChannelContext(is_ext_shared=False, is_pending_ext_shared=False)
@@ -591,18 +603,73 @@ async def test_thread_reply_posts_once_verbatim_for_its_approver(
     monkeypatch.setattr(thread_reply, "post_slack_ephemeral_message", notify)
     monkeypatch.setattr(slack_routes.common, "post_slack_ephemeral_message", notify)
     post = AsyncMock(return_value=True)
-    monkeypatch.setattr(thread_reply.SlackChannel, "has_member", AsyncMock(return_value=False))
+    has_member = AsyncMock(return_value=False)
+    monkeypatch.setattr(thread_reply.SlackChannel, "has_member", has_member)
     monkeypatch.setattr(thread_reply, "post_slack_thread_reply", post)
     concierge = AsyncMock()
     monkeypatch.setattr(thread_reply, "note_for_concierge", concierge)
-    reply = thread_reply.ThreadReply.new(
-        thread_reply.Destination(thread_id="thread-9", channel_id="C9", thread_ts="9.0"),
-        "Hi <@U9>, add /model:perf to **ship** it.",
-        user_id=str(approver.id),
-    )
-    if case == "forged":
-        reply = reply.model_copy(update={"text": "Something else entirely."})
-    blocks = reply.blocks("U1", None)
+    text = "Hi <@U9>, add /model:perf to **ship** it."
+    unlinked = case.startswith("unlinked")
+    thread_ts = "1797000000.000001" if unlinked else "9.0"
+    if unlinked:
+        root_url = "https://example.slack.com/archives/C9/p1797000000000001"
+        reply_ts = "1797000000.000002"
+        forwarded_url = "https://example.slack.com/archives/C9/p1797000000000002"
+        if case != "unlinked":
+            forwarded_url += "?thread_ts=" + thread_ts
+        lookup = AsyncMock(return_value=None)
+        monkeypatch.setattr(thread_reply, "lookup_slack_thread_id", lookup)
+        monkeypatch.setattr(offer_thread_reply, "lookup_slack_thread_id", lookup)
+        monkeypatch.setattr(offer_thread_reply, "get_config", lambda: {})
+        monkeypatch.setattr(
+            offer_thread_reply,
+            "resolve_thread_actor",
+            AsyncMock(return_value=SimpleNamespace(login=login)),
+        )
+        monkeypatch.setattr(
+            ThreadIdentity,
+            "user",
+            AsyncMock(return_value=SimpleNamespace(id=approver.id, slack_user_id="U1")),
+        )
+        monkeypatch.setattr(
+            offer_thread_reply, "get_slack_permalink", AsyncMock(return_value=root_url)
+        )
+        monkeypatch.setattr(
+            offer_thread_reply,
+            "fetch_slack_thread_message_by_ts",
+            AsyncMock(return_value={"ts": reply_ts, "thread_ts": thread_ts}),
+        )
+        parent = AsyncMock(return_value={"ts": thread_ts, "thread_ts": thread_ts})
+        monkeypatch.setattr(thread_reply, "fetch_slack_thread_message_by_ts", parent)
+        has_member.return_value = True
+        preview = AsyncMock(return_value={"success": True})
+        monkeypatch.setattr(offer_thread_reply, "send_slack_reply", preview)
+        with monkeypatch.context() as patch:
+            slack = AsyncMock()
+            slack.conversations_replies.return_value = {
+                "messages": [{"ts": reply_ts, "thread_ts": thread_ts}]
+            }
+            bot = AsyncMock()
+            bot.__aenter__.return_value = slack
+            patch.setattr(offer_thread_reply.SlackClient, "bot", lambda: bot)
+            result = await offer_thread_reply.slack_offer_thread_reply(forwarded_url, text)
+        assert result["success"] and result["original_thread_url"] == root_url
+        post.assert_not_awaited()
+        blocks = preview.await_args.kwargs["blocks"]
+        assert f"<{root_url}|the original thread> in <#C9>" in blocks[0]["text"]["text"]
+        if case == "unlinked_removed":
+            parent.return_value = None
+        if case == "unlinked_left_channel":
+            has_member.return_value = False
+    else:
+        reply = thread_reply.ThreadReply.new(
+            thread_reply.Destination(thread_id="thread-9", channel_id="C9", thread_ts=thread_ts),
+            text,
+            user_id=str(approver.id),
+        )
+        if case == "forged":
+            reply = reply.model_copy(update={"text": "Something else entirely."})
+        blocks = reply.blocks("U1", None)
     payload = _option_payload()
     payload["actions"][0] = blocks[2]["elements"][0] | {"action_ts": "3.0"}
     payload["message"]["blocks"] = blocks
@@ -611,7 +678,7 @@ async def test_thread_reply_posts_once_verbatim_for_its_approver(
     response = await slack_routes.slack_interactivity(_request(payload), background)
     await background()
 
-    if case != "approver":
+    if case not in {"approver", "unlinked"}:
         post.assert_not_awaited()
         notify.assert_awaited_once()
         assert not memory_event_claims.held
@@ -619,8 +686,8 @@ async def test_thread_reply_posts_once_verbatim_for_its_approver(
             assert postable.await_args.args[1] == "mdrxy"
         return
     assert response.get("status") == "accepted"
-    text = "Hi <@U9>, add /model:perf to **ship** it."
-    assert post.await_args.args == ("C9", "9.0", text)
+    assert post.await_args.args == ("C9", thread_ts, text)
+    assert post.await_args.kwargs["agent_thread_id"] == (None if unlinked else "thread-9")
     posted_blocks = post.await_args.kwargs["blocks"]
     assert posted_blocks[0] == {"type": "markdown", "text": text}
     assert posted_blocks[-1]["block_id"] == post.await_args.kwargs["notice"].block_id
@@ -699,3 +766,75 @@ async def test_only_the_owner_answers_an_mcp_choice_and_their_answer_starts_a_ru
     # The server wrote the option titles, so none reach the run's system message.
     assert "Allow once" not in dispatch.await_args.args[1]
     assert dispatch.await_args.kwargs["multitask_strategy"] == "enqueue"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("linked", [False, True])
+async def test_thread_reply_offer_hides_private_messages_from_nonmembers(
+    monkeypatch: pytest.MonkeyPatch, linked: bool
+) -> None:
+    from openswe.slack import thread_reply
+    from openswe.slack.tools import offer_thread_reply
+
+    monkeypatch.setenv("DASHBOARD_JWT_SECRET", "test-secret")
+    private = SlackChannelContext(is_ext_shared=False, is_pending_ext_shared=False, is_private=True)
+    contexts = {"C9": private, "D9": SlackChannelContext(is_im=True)}
+    monkeypatch.setattr(
+        thread_reply.common,
+        "resolve_slack_channel_context",
+        AsyncMock(side_effect=lambda channel, **_: contexts.get(channel, SlackChannelContext())),
+    )
+    monkeypatch.setattr(thread_reply.SlackChannel, "has_member", AsyncMock(return_value=False))
+    monkeypatch.setattr(offer_thread_reply, "get_config", lambda: {})
+    monkeypatch.setattr(
+        offer_thread_reply,
+        "resolve_thread_actor",
+        AsyncMock(return_value=SimpleNamespace(login="eve")),
+    )
+    monkeypatch.setattr(
+        ThreadIdentity,
+        "user",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                id="00000000-0000-0000-0000-000000000002", slack_user_id="U2"
+            )
+        ),
+    )
+    lookup = AsyncMock(return_value="thread-9" if linked else None)
+    monkeypatch.setattr(offer_thread_reply, "lookup_slack_thread_id", lookup)
+    threads = AsyncMock()
+    monkeypatch.setattr(offer_thread_reply.THREADS, "get", threads)
+    fetch = AsyncMock()
+    monkeypatch.setattr(offer_thread_reply, "fetch_slack_thread_message_by_ts", fetch)
+    monkeypatch.setattr(thread_reply, "fetch_slack_thread_message_by_ts", fetch)
+    preview = AsyncMock(return_value={"success": True})
+    monkeypatch.setattr(offer_thread_reply, "send_slack_reply", preview)
+
+    results = []
+    for exists in (True, False):
+        slack = AsyncMock()
+        slack.conversations_replies.return_value = {
+            "messages": [{"ts": "1797000000.000002", "thread_ts": "1797000000.000001"}]
+            if exists
+            else []
+        }
+        fetch.return_value = {"ts": "1797000000.000001"} if exists else None
+        bot = AsyncMock()
+        bot.__aenter__.return_value = slack
+        with monkeypatch.context() as patch:
+            patch.setattr(offer_thread_reply.SlackClient, "bot", lambda bot=bot: bot)
+            for url in (
+                "https://example.slack.com/archives/C9/p1797000000000002",
+                "https://example.slack.com/archives/C9/p1797000000000002"
+                "?thread_ts=1797000000.000001",
+                "https://example.slack.com/archives/D9/p1797000000000002",
+                "https://example.slack.com/archives/C404/p1797000000000002",
+            ):
+                results.append(await offer_thread_reply.slack_offer_thread_reply(url, "Hi"))
+        slack.conversations_replies.assert_not_awaited()
+
+    assert results == [{"success": False, "error": thread_reply.NO_CHANNEL_ACCESS}] * len(results)
+    lookup.assert_not_awaited()
+    threads.assert_not_awaited()
+    fetch.assert_not_awaited()
+    preview.assert_not_awaited()

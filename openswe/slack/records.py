@@ -532,20 +532,8 @@ async def lookup_slack_link_thread_id(url: str) -> str | None:
             return thread_id
     if thread_id := await lookup_slack_thread_id(channel, "0"):
         return thread_id
-    try:
-        async with SlackClient.bot() as client:
-            data = await client.conversations_replies(channel=channel, ts=timestamp, limit=1)
-        messages = data.get("messages", [])
-        if messages and isinstance(messages[0], Mapping):
-            root = messages[0].get("thread_ts") or messages[0].get("ts")
-            if isinstance(root, str) and root != timestamp:
-                return await lookup_slack_thread_id(channel, root)
-    except SLACK_REQUEST_ERRORS as exc:
-        logger.warning(
-            "Slack permalink lookup failed",
-            extra={"slack_channel": channel, "slack_error": slack_error(exc)},
-        )
-    return None
+    root = await SlackClient.resolve_thread_root(channel, timestamp)
+    return await lookup_slack_thread_id(channel, root) if root and root != timestamp else None
 
 
 async def bind_slack_thread_id(
