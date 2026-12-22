@@ -150,6 +150,8 @@ async def test_nomination_keeps_card_posted_by_concurrent_settlement(
         "draft",
         "active",
         "active_ready",
+        "active_ready_unposted",
+        "active_ready_closed",
         "active_send_failed",
         "active_changed",
         "active_post_failed",
@@ -220,6 +222,8 @@ async def test_dashboard_selects_review_workflow(
     )
     approval.awaiting_ready = case in {
         "active_ready",
+        "active_ready_unposted",
+        "active_ready_closed",
         "active_send_failed",
         "active_pending_other_user",
     }
@@ -236,11 +240,19 @@ async def test_dashboard_selects_review_workflow(
     )
     monkeypatch.setattr(SlackChannel, "name_for", AsyncMock(return_value="reviews"))
     monkeypatch.setattr(HumanReviewRequest, "log_event", AsyncMock())
-    send = AsyncMock(
-        return_value=Outcome("GitHub did not mark the pull request ready: nope")
-        if case == "active_send_failed"
-        else Outcome("Confirmed.", dm_card_success=True)
-    )
+
+    async def sending(request: HumanReviewRequest, **_: object) -> Outcome:
+        """The author's Send click, which undrafts the PR and posts their card."""
+        if case == "active_send_failed":
+            return Outcome("GitHub did not mark the pull request ready: nope")
+        request.awaiting_ready = False
+        if case != "active_ready_unposted":
+            request.slack_message_ts = "1.0"
+        if case == "active_ready_closed":
+            request.state = "cancelled"
+        return Outcome("Confirmed.", dm_card_success=True)
+
+    send = AsyncMock(side_effect=sending)
     monkeypatch.setattr("openswe.human_review.dashboard.handle_vote", send)
 
     saved: dict[UUID, HumanReviewRequest] = {}
@@ -268,6 +280,8 @@ async def test_dashboard_selects_review_workflow(
     async def read_pull() -> JsonObject | None:
         if case in {
             "active_ready",
+            "active_ready_unposted",
+            "active_ready_closed",
             "active_send_failed",
             "active_other_user",
             "active_pending_other_user",
@@ -411,6 +425,16 @@ async def test_dashboard_selects_review_workflow(
     if case == "active_send_failed":
         assert not result.success
         assert result.error == "GitHub did not mark the pull request ready: nope"
+        return
+    if case == "active_ready_unposted":
+        # Without its card, the only link would be the author's own DM.
+        assert not result.success
+        assert "has not posted to Slack yet" in result.error
+        assert not result.permalink
+        return
+    if case == "active_ready_closed":
+        assert not result.success
+        assert result.error == "This review request is no longer open."
         return
     if case in {"request_cancelled", "request_removed"}:
         assert not result.success

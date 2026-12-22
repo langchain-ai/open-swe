@@ -159,7 +159,15 @@ class DashboardReviewRequest:
         outcome = await handle_vote(draft, decision="ready", user=self.origin.requester)
         if not outcome.dm_card_success:
             return RequestResult(success=False, error=outcome.message)
-        sent = await HumanReviewRequest.get(draft.id) or draft
+        sent = await HumanReviewRequest.get(draft.id)
+        if sent is None or not sent.active:
+            return RequestResult(success=False, error="This review request is no longer open.")
+        if not sent.slack_message_ts:
+            # Without the card, the link would be the author's own DM, not a review reviewers see.
+            return RequestResult(
+                success=False,
+                error="The request was sent, but the review card has not posted to Slack yet.",
+            )
         return RequestResult(
             success=True,
             request_id=str(sent.id),

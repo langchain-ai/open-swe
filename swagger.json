@@ -4176,6 +4176,11 @@
             "title": "Available",
             "type": "boolean"
           },
+          "awaiting_publication": {
+            "default": false,
+            "title": "Awaiting Publication",
+            "type": "boolean"
+          },
           "awaiting_ready": {
             "default": false,
             "title": "Awaiting Ready",

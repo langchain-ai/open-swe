@@ -14,6 +14,8 @@ from openswe.github.pull_requests import PullRequest
 from openswe.github.repo_files import RepoSettings
 from openswe.human_review import routes, standard
 from openswe.human_review.requests import HumanReviewRequest
+from openswe.users import User
+from openswe.users.models import UserIdentity
 
 
 def test_review_channel_most_files_and_ties(monkeypatch: MonkeyPatch) -> None:
@@ -111,6 +113,43 @@ async def test_active_review_links_to_slack_when_permalink_lookup_fails(
         )
     assert result.active
     assert result.permalink.endswith("/dashboard/api/slack/open?channel=C1&message_ts=123.456")
+
+
+@pytest.mark.parametrize("posted", [False, True])
+async def test_confirmed_review_is_pending_until_its_card_posts(
+    posted: bool, github_app: AsyncMock
+) -> None:
+    author = User(identities=[UserIdentity(provider="github", external_id="1")])
+    pr = PullRequest(owner="lc", repo="repo", number=7, author_user_id=author.id)
+    active = HumanReviewRequest(
+        pull_request_id=pr.id,
+        head_sha="abc",
+        kind="expedited",
+        slack_channel_id="C1",
+        slack_message_ts="123.456" if posted else "",
+        slack_dm_channel_id="D1",
+        slack_dm_message_ts="4.0",
+    )
+    active.pull_request = pr
+    with (
+        patch.object(routes, "require_repo_access_for_user", AsyncMock()),
+        patch.object(HumanReviewRequest, "active_for", AsyncMock(return_value=active)),
+        patch.object(routes.User, "for_login", AsyncMock(return_value=author)),
+        patch(
+            "openswe.slack.client.get_slack_permalink", AsyncMock(return_value="https://slack/x")
+        ),
+        patch(
+            "openswe.human_review.requests.get_slack_permalink",
+            AsyncMock(return_value="https://slack/x"),
+        ),
+    ):
+        result = await routes.api_human_review_availability(
+            "lc", "repo", 7, session={"sub": "ada"}, active_only=True
+        )
+    assert result.active
+    assert result.awaiting_publication is not posted
+    # Before the card posts, the only link is the author's DM, not a review anyone can open.
+    assert result.permalink == ("https://slack/x" if posted else "")
 
 
 @pytest.mark.parametrize("expired", [False, True])

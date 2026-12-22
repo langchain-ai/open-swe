@@ -7,6 +7,7 @@ The feature is experimental and off by default.
 
 The agent posts a tiny PR's full diff in the Slack thread.
 For a draft, the PR's author first clicks **Mark ready & send** in an author-only Slack DM, or **Send for review** on the dashboard's review page.
+Until the card posts in Slack, the review page shows **Review request pending** instead of linking to it.
 Then one person other than the author approves, and the click submits that person's GitHub review at once.
 Once checks and reviews are clean, the agent calls a merge tool that merges.
 The approval survives a later commit only if it leaves the diff shown on the card unchanged.
