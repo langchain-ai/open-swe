@@ -49,7 +49,7 @@ rt.models.build_model = _scripted  # ty: ignore[invalid-assignment]
 
 
 @pytest.fixture(autouse=True)
-def _no_robin_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+def _no_hosted_backend(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPEN_SWE_BACKEND_URL", raising=False)
     REPLIES.clear()
     REQUESTS.clear()

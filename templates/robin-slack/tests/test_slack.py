@@ -45,7 +45,7 @@ def test_the_slack_app_takes_the_picked_icon(agent_icon: str, want: str) -> None
     assert agent_icon_path(agent_icon) == want
 
 
-@pytest.mark.parametrize("agent_icon", ["robin-light", "puffin", "Puffin-Dark"])
+@pytest.mark.parametrize("agent_icon", ["unknown-light", "puffin", "Puffin-Dark"])
 def test_an_unknown_icon_names_the_ones_setup_offers(agent_icon: str) -> None:
     with pytest.raises(ValueError, match="jay-light, jay-dark"):
         agent_icon_path(agent_icon)

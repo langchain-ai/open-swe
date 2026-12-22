@@ -50,6 +50,6 @@ def test_the_tool_kit_url_hangs_off_the_platform_api_base(
         pytest.param("", [], id="no kit yet"),
     ],
 )
-def test_robin_gets_langsmith_tools_only_from_its_own_kit(kit_id: str, want: list[str]) -> None:
+def test_the_agent_gets_langsmith_tools_only_from_its_own_kit(kit_id: str, want: list[str]) -> None:
     servers = tool_kit_servers("https://api.smith.langchain.com", kit_id)
     assert [server["url"] for server in servers.values()] == want

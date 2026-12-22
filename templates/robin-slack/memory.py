@@ -1,4 +1,4 @@
-"""Robin's memory layers, declared here for the mda CLI; ``agent.py`` decides per run whether
+"""The agent's memory layers, declared here for the mda CLI; ``agent.py`` decides per run whether
 to mount them. This shadows the runtime's ``memory`` module, so it keeps its export."""
 
 from typing import Final

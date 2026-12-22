@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Use these instructions to set up Robin in Slack as a Managed Agent.
+Use these instructions to set up AI Teammate in Slack as a Managed Agent.
 Install and test the template first, then offer a one-step default deploy or quick customization before deploying on the default US Cloud path.
 
 ## How to set up
@@ -8,7 +8,7 @@ Install and test the template first, then offer a one-step default deploy or qui
 1. Clone the repo and run `uv sync` from the template directory.
 2. Run the command under "Test" in `README.md` and confirm it passes.
 3. Before deploying, ask one short question offering two choices:
-   - **Deploy with defaults:** `Assistant`, `Jay` light icon, and LangSmith-hosted `Kimi K3` (no API key needed with gateway credits).
+   - **Deploy with defaults:** `AI Teammate`, `Jay` light icon, and LangSmith-hosted `Kimi K3` (no API key needed with gateway credits).
      If the user chooses defaults, skip straight to deploy with no `.env` file and no further setup questions.
    - **Customize first:** Let the user say what they want to change in one reply (for example, name, icon and light/dark style, or model), or ask only about the items they want to customize.
 4. Keep user-facing questions in plain language.
@@ -16,8 +16,8 @@ Install and test the template first, then offer a one-step default deploy or qui
    Don't force all eight icons or every model into a narrow multiple-choice widget, and don't tell the user to type a raw `provider:model` string.
    Only show icon previews if the user wants to customize the icon (inline from `channels/icons/` if your chat client renders images or HTML, otherwise list the eight birds and offer to open `channels/icons/` or the preview table in `README.md`).
 5. Map any customized choices behind the scenes:
-   - **Agent name** → `AGENT_NAME` (up to 35 characters; default `Assistant`).
-     Ask for a custom name in free text (leaving it blank keeps `Assistant`); if your prompt widget requires suggestions, use names from the UI's suggestions such as `Maple`, `Ripley`, `Dash`, `Juniper`, `Pepper`, or `Scout`—don't suggest `Robin`.
+   - **Agent name** → `AGENT_NAME` (up to 35 characters; default `AI Teammate`).
+     Ask for a custom name in free text (leaving it blank keeps `AI Teammate`); if your prompt widget requires suggestions, use names from the UI's suggestions such as `Maple`, `Ripley`, `Dash`, `Juniper`, `Pepper`, or `Scout`.
    - **Icon and style** → `AGENT_ICON=<bird>-<style>` (default `jay-light`; birds: `jay`, `puffin`, `kiwi`, `tawny`, `swift`, `heron`, `gentoo`, `emperor`; styles: `light` default, `dark`).
    - **Model** → `MODEL_ID`:
      - **LangSmith hosted** (no API key needed with gateway credits): `Kimi K3` (default; leave `MODEL_ID` unset or `langsmith:moonshotai/kimi-k3`), `Kimi K3.1 Pro` (`langsmith:moonshotai/Kimi-K3.1-Pro`), or `GLM 5.3` (`langsmith:zai-org/GLM-5.3`).
@@ -32,13 +32,13 @@ Install and test the template first, then offer a one-step default deploy or qui
 
 ## Defaults
 
-- Default choices are `Assistant`, `jay-light`, and LangSmith hosted `Kimi K3` (leaving `AGENT_NAME`, `AGENT_ICON`, and `MODEL_ID` unset).
+- Default choices are `AI Teammate`, `jay-light`, and LangSmith hosted `Kimi K3` (leaving `AGENT_NAME`, `AGENT_ICON`, and `MODEL_ID` unset).
 - On the default GCP US LangSmith Cloud installation, don't set `LANGSMITH_ENDPOINT`, `LANGSMITH_WORKSPACE_ID`, `LANGSMITH_GATEWAY_BASE_URL`, or a LangSmith API key.
   No `.env` is needed unless the user picks a non-default option above.
 - If the user is targeting another Cloud installation, follow the regional instructions in `README.md`.
   Don't guess their installation or send a regional deploy to the US gateway.
 - Leave `TOOL_KIT_ID` unset unless the user asks to override it.
-  Without a tool kit, Robin has no LangSmith tools.
+  Without a tool kit, the agent has no LangSmith tools.
 
 ## When the user needs to act
 

@@ -1,6 +1,6 @@
 import os
 
-DEFAULT_AGENT_NAME = "Assistant"
+DEFAULT_AGENT_NAME = "AI Teammate"
 
 
 def agent_name() -> str:

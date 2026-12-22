@@ -1,6 +1,6 @@
-# Robin in Slack
+# AI Teammate in Slack
 
-Robin's coding agent as one Managed Deep Agent.
+AI Teammate is a Managed Agent that works with your team in Slack.
 Mention it in Slack, it works in a sandbox, and it answers in the thread.
 
 ## Set it up
@@ -19,8 +19,8 @@ With LLM Gateway credits, you don't need a provider API key or a `.env` file.
    Open the link and approve the app in Slack.
    Keep the deploy session open: setup continues when Slack reports the approval.
    Redeploys to an existing deployment with Slack already connected skip this prompt and keep the existing Slack app.
-1. Once `mda deploy` completes, DM Robin in Slack or use the Studio link if shown.
-   If you configured a tool kit, ask Robin to use one of its apps and follow any connection link it gives you.
+1. Once `mda deploy` completes, DM AI Teammate in Slack or use the Studio link if shown.
+   If you configured a tool kit, ask the agent to use one of its apps and follow any connection link it gives you.
 
 ### Deploy to another Cloud installation
 
@@ -33,7 +33,7 @@ LANGSMITH_GATEWAY_BASE_URL=https://eu.gateway.smith.langchain.com
 ```
 
 The CLI uses the endpoint to decide where to sign in.
-Robin doesn't get the gateway URL from sign-in; without the override it calls the default US gateway.
+The agent doesn't get the gateway URL from sign-in; without the override it calls the default US gateway.
 Set `LANGSMITH_WORKSPACE_ID` only if you need to target a specific workspace instead of using the CLI's workspace selection.
 
 ### Model options
@@ -49,12 +49,12 @@ LangSmith's agent setup can set these variables at deploy time.
 For CLI deploys, use [`.env.example`](.env.example) to see which defaults you can override.
 When customizing `AGENT_NAME` or `AGENT_ICON` in a CLI deploy, pass them in the deploy command's environment (for example, `AGENT_NAME="Maple" AGENT_ICON="jay-dark" uv run mda deploy`) in addition to `.env` so the Slack app build uses your selection.
 The Slack app's display name and icon are applied when the app is first created; redeploying an existing deployment updates runtime settings (`AGENT_NAME`, `MODEL_ID`) without recreating the Slack app—update an existing app's name or icon in Slack, or deploy a separate Agent Server with `--name`.
-Set `TOOL_KIT_ID` only if you want Robin to use a LangSmith tool kit, such as one with Linear and Notion.
+Set `TOOL_KIT_ID` only if you want the agent to use a LangSmith tool kit, such as one with Linear and Notion.
 
 | Variable | What it sets | Without it |
 | --- | --- | --- |
-| `AGENT_NAME` | The name the agent calls itself, and the Slack app's name, cut to Slack's 35 characters. | `Assistant` |
-| `TOOL_KIT_ID` | The tool kit Robin uses. | No tools from LangSmith |
+| `AGENT_NAME` | The name the agent calls itself, and the Slack app's name, cut to Slack's 35 characters. | `AI Teammate` |
+| `TOOL_KIT_ID` | The tool kit the agent uses. | No tools from LangSmith |
 | `LANGSMITH_GATEWAY_BASE_URL` | The model gateway. For CLI deploys, set it only when targeting another installation. | The GCP US gateway |
 | `MODEL_ID` | The model every run calls through the gateway, as `provider:model`. Use `langsmith` for LangSmith-hosted models, or `anthropic`, `openai`, `fireworks`, or `xai` with the provider's key in your workspace's secrets. | `langsmith:moonshotai/kimi-k3` |
 | `AGENT_ICON` | The Slack app's icon: one of the 16 presets in `channels/icons/`, named `<bird>-<style>` (birds `jay`, `puffin`, `kiwi`, `tawny`, `swift`, `heron`, `gentoo`, `emperor`; styles `light`, `dark`). Any other value stops the build with the list. | `jay-light` |
@@ -88,16 +88,16 @@ You don't need to run `mda deploy` again for those updates.
 
 ## Tools
 
-- **GitHub:** Robin clones public repositories and hands back code changes as a patch.
+- **GitHub:** The agent clones public repositories and hands back code changes as a patch.
 - **Tool kit:** the tool kit `TOOL_KIT_ID` names.
-  Robin uses each tool as the person who asked, and asks them to connect a tool that is missing.
-  Without `TOOL_KIT_ID`, Robin has no tools from LangSmith.
-- **Schedules:** ask Robin to follow up later or to repeat a task.
+  The agent uses each tool as the person who asked, and asks them to connect a tool that is missing.
+  Without `TOOL_KIT_ID`, the agent has no tools from LangSmith.
+- **Schedules:** ask the agent to follow up later or to repeat a task.
   These are the MDA SDK's schedule tools: each schedule belongs to the person who asked, so someone who hasn't linked their Slack account to LangSmith can't make one.
 
 ## Replies when the model can't be reached
 
-When a model call fails, Robin tells the person why in the thread.
+When a model call fails, the agent tells the person why in the thread.
 To change what it says, add your own reply by cause to `standalone/model_failure_replies.py`; causes you leave out keep the default reply.
 
 | Cause | When |

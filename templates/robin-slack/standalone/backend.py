@@ -1,10 +1,7 @@
-"""The Robin backend's calls, answered in this deployment's own process.
+"""Runtime backend calls answered inside this deployment.
 
-Robin's graph asks its backend to plan each run and calls it as the run goes. This
-deployment has no Robin backend, so it plans every run the same way here and answers
-only the calls a run of that plan makes: preparing the turn, the run's reports, the
-gateway credential, the shell guard and the run's skills. Anything else needs Robin's
-backend, so it fails the call rather than pretending to have done it.
+This deployment plans runs locally and handles turn setup, reports, gateway
+credentials, shell checks and skills. It refuses calls that need a hosted backend.
 """
 
 import os
@@ -67,7 +64,6 @@ _TAKEN: Final = frozenset(
     }
 )
 _MAX_RUN_CONTEXTS: Final = 4096
-# The sandbox Robin's backend creates for a thread by default, without its image.
 _SANDBOX: Final = SandboxSpec(
     create=SandboxCreate(
         fs_capacity_bytes=128 * 1024**3,
@@ -86,7 +82,7 @@ def introduction(agent_name: str) -> str:
 
 
 class StandaloneBackend:
-    """What Robin's backend would answer this deployment's runs, from this process alone."""
+    """The runtime backend for a standalone deployment."""
 
     def __init__(self, system_prompt: str) -> None:
         self._system_prompt = system_prompt
@@ -120,7 +116,7 @@ class StandaloneBackend:
 
     def catalog(self, graph: Graph) -> Catalog:
         if graph != "agent":
-            raise BackendCallError(f"This deployment plays only Robin's agent, not {graph!r}")
+            raise BackendCallError(f"This deployment supports only the Slack agent, not {graph!r}")
         key = self._run_id()
         with self._scopes_lock:
             scope = self._scopes.get(key) if key else None
@@ -171,9 +167,7 @@ class StandaloneBackend:
         try:
             return await self._handlers.dispatch(name, None, body)
         except UnknownEndpointError as exc:
-            raise BackendCallError(
-                f"{name} needs Robin's backend, which this deployment has none of"
-            ) from exc
+            raise BackendCallError(f"{name} requires a hosted backend") from exc
 
     async def _prepare(self, _context: None, _request: Prepare) -> Prepared:
         return Prepared(update={"rendered_system_prompt": self._system_prompt})
@@ -202,7 +196,8 @@ class StandaloneBackend:
         for item in request.items:
             if item.endpoint not in _TAKEN:
                 return ReportsTaken(
-                    replies=replies, refused=f"{item.endpoint} needs Robin's backend"
+                    replies=replies,
+                    refused=f"{item.endpoint} requires a hosted backend",
                 )
             replies.append({})
         return ReportsTaken(replies=replies)

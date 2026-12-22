@@ -8,6 +8,109 @@ resolution-markers = [
 ]
 
 [[package]]
+name = "ai-teammate"
+version = "0.0.0"
+source = { virtual = "." }
+dependencies = [
+    { name = "ai-teammate-runtime" },
+    { name = "managed-deepagents" },
+]
+
+[package.dev-dependencies]
+test = [
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "ai-teammate-runtime", editable = "vendor/ai-teammate-runtime" },
+    { name = "managed-deepagents", specifier = "==0.11.7.dev8" },
+]
+
+[package.metadata.requires-dev]
+test = [
+    { name = "pytest", specifier = ">=9.1.1" },
+    { name = "pytest-asyncio", specifier = ">=1.4.0" },
+]
+
+[[package]]
+name = "ai-teammate-runtime"
+version = "0.0.0"
+source = { editable = "vendor/ai-teammate-runtime" }
+dependencies = [
+    { name = "ai-teammate-runtime-api" },
+    { name = "deepagents" },
+    { name = "httpx2" },
+    { name = "jinja2" },
+    { name = "langchain", extra = ["mcp"] },
+    { name = "langchain-anthropic" },
+    { name = "langchain-fireworks" },
+    { name = "langchain-google-genai" },
+    { name = "langchain-openai" },
+    { name = "langchain-quickjs" },
+    { name = "langsmith" },
+    { name = "managed-deepagents" },
+    { name = "markdownify" },
+    { name = "mcp" },
+    { name = "pydantic" },
+    { name = "stagehand" },
+    { name = "stagehand-middleware" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "ai-teammate-runtime-api", editable = "vendor/ai-teammate-runtime-api" },
+    { name = "deepagents", specifier = "==0.7.54" },
+    { name = "httpx2", specifier = ">=2.12.0" },
+    { name = "jinja2", specifier = ">=3.1.6" },
+    { name = "langchain", extras = ["mcp"], specifier = ">=1.7.1" },
+    { name = "langchain-anthropic", specifier = ">=1.9.2" },
+    { name = "langchain-fireworks", specifier = ">=1.8.3,<2.0.0" },
+    { name = "langchain-google-genai", specifier = ">=4.6.0" },
+    { name = "langchain-openai", specifier = ">=1.8.11,<2.0.0" },
+    { name = "langchain-quickjs", editable = "vendor/langchain-quickjs" },
+    { name = "langsmith", specifier = ">=0.18.1" },
+    { name = "managed-deepagents", specifier = ">=0.10.4" },
+    { name = "markdownify", specifier = "==1.2.3" },
+    { name = "mcp", specifier = ">=2.2.0" },
+    { name = "pydantic", specifier = ">=2.11" },
+    { name = "stagehand", specifier = "==4.4.0" },
+    { name = "stagehand-middleware", specifier = "==0.1.2" },
+]
+
+[package.metadata.requires-dev]
+test = [
+    { name = "pytest", specifier = ">=9.1.1" },
+    { name = "pytest-asyncio", specifier = ">=1.4.0" },
+]
+
+[[package]]
+name = "ai-teammate-runtime-api"
+version = "0.0.0"
+source = { editable = "vendor/ai-teammate-runtime-api" }
+dependencies = [
+    { name = "httpx2" },
+    { name = "langchain" },
+    { name = "langchain-openai" },
+    { name = "langchain-typesafe" },
+    { name = "markdownify" },
+    { name = "pillow" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "httpx2", specifier = ">=2.12.0" },
+    { name = "langchain", specifier = ">=1.4.10" },
+    { name = "langchain-openai", specifier = ">=1.8.8,<2.0.0" },
+    { name = "langchain-typesafe", specifier = "==0.1.0" },
+    { name = "markdownify", specifier = ">=1.2.3" },
+    { name = "pillow", specifier = ">=13" },
+    { name = "pydantic", specifier = ">=2.11" },
+]
+
+[[package]]
 name = "aiofile"
 version = "3.14.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1663,82 +1766,6 @@ wheels = [
 ]
 
 [[package]]
-name = "open-swe-runtime"
-version = "0.0.0"
-source = { editable = "vendor/open-swe-runtime" }
-dependencies = [
-    { name = "deepagents" },
-    { name = "httpx2" },
-    { name = "jinja2" },
-    { name = "langchain", extra = ["mcp"] },
-    { name = "langchain-anthropic" },
-    { name = "langchain-fireworks" },
-    { name = "langchain-google-genai" },
-    { name = "langchain-openai" },
-    { name = "langchain-quickjs" },
-    { name = "langsmith" },
-    { name = "managed-deepagents" },
-    { name = "markdownify" },
-    { name = "mcp" },
-    { name = "open-swe-runtime-api" },
-    { name = "pydantic" },
-    { name = "stagehand" },
-    { name = "stagehand-middleware" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "deepagents", specifier = "==0.7.54" },
-    { name = "httpx2", specifier = ">=2.12.0" },
-    { name = "jinja2", specifier = ">=3.1.6" },
-    { name = "langchain", extras = ["mcp"], specifier = ">=1.7.1" },
-    { name = "langchain-anthropic", specifier = ">=1.9.2" },
-    { name = "langchain-fireworks", specifier = ">=1.8.3,<2.0.0" },
-    { name = "langchain-google-genai", specifier = ">=4.6.0" },
-    { name = "langchain-openai", specifier = ">=1.8.11,<2.0.0" },
-    { name = "langchain-quickjs", editable = "vendor/langchain-quickjs" },
-    { name = "langsmith", specifier = ">=0.18.1" },
-    { name = "managed-deepagents", specifier = ">=0.10.4" },
-    { name = "markdownify", specifier = "==1.2.3" },
-    { name = "mcp", specifier = ">=2.2.0" },
-    { name = "open-swe-runtime-api", editable = "vendor/open-swe-runtime-api" },
-    { name = "pydantic", specifier = ">=2.11" },
-    { name = "stagehand", specifier = "==4.4.0" },
-    { name = "stagehand-middleware", specifier = "==0.1.2" },
-]
-
-[package.metadata.requires-dev]
-test = [
-    { name = "pytest", specifier = ">=9.1.1" },
-    { name = "pytest-asyncio", specifier = ">=1.4.0" },
-]
-
-[[package]]
-name = "open-swe-runtime-api"
-version = "0.0.0"
-source = { editable = "vendor/open-swe-runtime-api" }
-dependencies = [
-    { name = "httpx2" },
-    { name = "langchain" },
-    { name = "langchain-openai" },
-    { name = "langchain-typesafe" },
-    { name = "markdownify" },
-    { name = "pillow" },
-    { name = "pydantic" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "httpx2", specifier = ">=2.12.0" },
-    { name = "langchain", specifier = ">=1.4.10" },
-    { name = "langchain-openai", specifier = ">=1.8.8,<2.0.0" },
-    { name = "langchain-typesafe", specifier = "==0.1.0" },
-    { name = "markdownify", specifier = ">=1.2.3" },
-    { name = "pillow", specifier = ">=13" },
-    { name = "pydantic", specifier = ">=2.11" },
-]
-
-[[package]]
 name = "openai"
 version = "3.72.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2411,33 +2438,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/cf/0e/faf7c7e36630561e3e9611730c47510cd972dd5fde8f95941ff78f76accd/rich_rst-2.2.0.tar.gz", hash = "sha256:b1e6a67f8f694a6f36035624bf73e2b1a0a4be13edaf3ba5e654d9758b61073a", size = 326270, upload-time = "2026-09-27T19:12:42.163Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d1/4e/716b42bf066e180c1235783b46f095a5d871d05dca7006d2295aac29c491/rich_rst-2.2.0-py3-none-any.whl", hash = "sha256:1ea1c43813dc4a8d86475fce27ffb74e0ada3d4656c9f8130ba2a59868055fe9", size = 279274, upload-time = "2026-09-27T19:12:40.548Z" },
-]
-
-[[package]]
-name = "robin-slack"
-version = "0.0.0"
-source = { virtual = "." }
-dependencies = [
-    { name = "managed-deepagents" },
-    { name = "open-swe-runtime" },
-]
-
-[package.dev-dependencies]
-test = [
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "managed-deepagents", specifier = "==0.11.7.dev8" },
-    { name = "open-swe-runtime", editable = "vendor/open-swe-runtime" },
-]
-
-[package.metadata.requires-dev]
-test = [
-    { name = "pytest", specifier = ">=9.1.1" },
-    { name = "pytest-asyncio", specifier = ">=1.4.0" },
 ]
 
 [[package]]

@@ -52,17 +52,19 @@ _OFFERED = [
     "update_schedule",
     "delete_schedule",
 ]
-# What only Robin's hosted deployment offers.
+# What only a hosted deployment offers.
 _HOSTED = ["/my-skills/", "/organization-skills/", "slack_reply", "open_pull_request", "browser"]
 
 
-def test_the_prompt_starts_with_the_agent_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("AGENT_NAME", "Jarvis")
+@pytest.mark.parametrize(("name", "want"), [("", "AI Teammate"), ("Jarvis", "Jarvis")])
+def test_the_prompt_starts_with_the_agent_name(
+    monkeypatch: pytest.MonkeyPatch, name: str, want: str
+) -> None:
+    monkeypatch.setenv("AGENT_NAME", name)
 
     prompt = StandaloneBackend.from_files()._system_prompt
 
-    assert prompt.startswith("You are Jarvis, your team's agent in Slack.\nYou work in a sandbox")
-    assert "Robin" not in prompt
+    assert prompt.startswith(f"You are {want}, your team's agent in Slack.\nYou work in a sandbox")
 
 
 @pytest.mark.parametrize(
@@ -173,7 +175,7 @@ async def _turn(
         pytest.param(None, id="no context"),
     ],
 )
-async def test_a_slack_turn_runs_robins_graph_with_no_robin_backend(
+async def test_a_slack_turn_runs_with_a_local_backend(
     sandbox: MagicMock, context_root: Path, context: dict[str, object] | None
 ) -> None:
     REPLIES.extend(
@@ -228,10 +230,10 @@ async def test_the_model_is_offered_only_what_its_prompt_describes(
     assert "git apply" in read.text
 
 
-async def test_a_call_only_robins_backend_answers_fails() -> None:
+async def test_a_call_requiring_a_hosted_backend_fails() -> None:
     backend = OpenSweBackend.in_process()
     assert isinstance(backend, StandaloneBackend)
-    with pytest.raises(BackendCallError, match="needs Robin's backend"):
+    with pytest.raises(BackendCallError, match="requires a hosted backend"):
         await backend.post(f"{API_PREFIX}operation", {}, timeout=1.0, delivery="once")
     batch = Reports(
         items=[
@@ -248,9 +250,9 @@ async def test_a_call_only_robins_backend_answers_fails() -> None:
             delivery="once",
         )
     )
-    # Only the run's start is taken: telling the person their sandbox is gone needs Robin.
+    # Only the run's start is taken: notifying Slack about the lost sandbox requires a hosted backend.
     assert len(answer.replies) == 1
-    assert answer.refused == "sandbox_unreachable needs Robin's backend"
+    assert answer.refused == "sandbox_unreachable requires a hosted backend"
 
 
 def test_each_thread_gets_a_sandbox_that_expires_and_comes_back() -> None:

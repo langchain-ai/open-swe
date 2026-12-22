@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "graph_id": "ai-teammate",
   "deploy_variables": {
     "agent_name": "AGENT_NAME",
     "tool_kit_id": "TOOL_KIT_ID",

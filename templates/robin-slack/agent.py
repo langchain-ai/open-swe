@@ -1,10 +1,4 @@
-"""Robin's coding agent, deployed on its own: Slack's messages start its runs and it
-answers them in their threads.
-
-It is Robin's graph (``rt.graph``), the same middleware and tools as Robin's hosted
-agent. What Robin's backend would answer it, this deployment answers in its own
-process (``standalone.backend``): no Robin server, port or database stands behind it.
-"""
+"""AI Teammate runs in response to Slack messages and replies in their threads."""
 
 from collections.abc import Sequence
 from pathlib import Path
@@ -38,8 +32,7 @@ keep_span_bookkeeping_on_the_loop()
 _BACKEND: Final = StandaloneBackend.from_files()
 OpenSweBackend.serve_in_process(_BACKEND)
 set_model_failure_replies(MODEL_FAILURE_REPLIES)
-# Only its own skills, not Robin's hosted ones or a Hub's; and no browser, which reports
-# to Robin's backend.
+# Load only local skills; the browser requires a hosted backend.
 _PARTS: Final = build_parts(
     "agent", Path(__file__).resolve().parent, browse=False, hub_skills=False
 )
@@ -64,7 +57,7 @@ def agent(params: AgentParams) -> DeepAgentDefinition:
     subagent_model = with_summary_failures(build_model(params.models.subagent_model))
     sync_subagents: Sequence[SubAgent] = _PARTS.sync_subagents(subagent_model)
     return define_deep_agent(
-        name="robin-slack",
+        name="ai-teammate",
         model=model,
         context_schema=RunContext,
         routes=_PARTS.routes,

@@ -1,4 +1,4 @@
-"""The tools each run can use in LangSmith: Robin's tool kit, used as the person who asked."""
+"""The tools each run can use in LangSmith: the agent's tool kit, used as the person who asked."""
 
 import os
 
