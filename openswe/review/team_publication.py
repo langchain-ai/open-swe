@@ -2,6 +2,7 @@
 
 import hashlib
 import logging
+import re
 from collections import Counter
 from collections.abc import Mapping
 from typing import ClassVar
@@ -273,11 +274,22 @@ class TeamPublication(BaseModel):
                     "body": f"## Robin Review\n\n{summary}\n\n{settled}",
                 }
             )
-        else:
-            start, boundary, tail = body.partition("\n- **Robin · Active**")
-            if boundary:
-                line, newline, rest = tail.partition("\n")
-                updated = f"{start}{boundary}{line}\n{summary}{newline}{rest}"
-            else:
-                updated = f"{body}\n\n{summary}"
-            await pull.edit_review(review_id, f"{updated}\n\n{settled}")
+            return
+
+        await pull.edit_review(review_id, f"{self.with_summary(body, summary)}\n\n{settled}")
+
+    @staticmethod
+    def with_summary(body: str, summary: str) -> str:
+        if count_marker := re.search(r"^<!-- robin-primary-findings:([0-9]+) -->$", body, re.M):
+            count = int(count_marker[1])
+            result = (
+                f"{count} potential {'issue' if count == 1 else 'issues'} reported."
+                if count
+                else "No issues reported."
+            )
+            return body.replace(count_marker[0], f"- **Robin · Active** — {result}\n{summary}", 1)
+        start, boundary, tail = body.partition("\n- **Robin · Active**")
+        if boundary:
+            line, newline, rest = tail.partition("\n")
+            return f"{start}{boundary}{line}\n{summary}{newline}{rest}"
+        return f"{body}\n\n{summary}"

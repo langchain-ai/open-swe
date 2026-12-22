@@ -6,6 +6,7 @@ from runtime_api.team_review import TeamFinding, TeamResult, TeamReviewPublicati
 
 from openswe.github.http import Comparison, GitHubClient, RepoClient
 from openswe.github.pull_request_status import PullRequestClient
+from openswe.review.publish import render_review_body
 from openswe.review.team_agents import TeamAgent, TeamAgentConfig, TeamAgentRegistry
 from openswe.review.team_publication import TeamPublication
 
@@ -149,10 +150,15 @@ async def test_only_shadow_reviewers_that_ran_report_a_status(monkeypatch, mode)
         "head": {"sha": _HEAD, "repo": {"full_name": "org/repo"}},
         "base": {"repo": {"full_name": "org/repo", "private": True}},
     }
+    primary_body = render_review_body(
+        pr_number=1, surfaced_count=1, team_review_marker=job.marker("thread", "run")
+    )
+    assert "found 1 potential issue" in primary_body
+    assert "Robin · Active" not in primary_body
     pull.review.return_value = {
         "user": {"login": "robin-agent[bot]"},
         "commit_id": _HEAD,
-        "body": job.marker("thread", "run"),
+        "body": primary_body,
     }
     await job.publish(pull)
     pull.comment.assert_not_awaited()
@@ -160,7 +166,10 @@ async def test_only_shadow_reviewers_that_ran_report_a_status(monkeypatch, mode)
     pull.create_review.assert_not_awaited()
     if mode == "shadow":
         _, body = pull.edit_review.await_args.args
-        assert "Security · Shadow** — Review timed out." in body
+        assert (
+            "- **Robin · Active** — 1 potential issue reported.\n"
+            "- **Security · Shadow** — Review timed out."
+        ) in body
         assert "Never" not in body
     else:
         pull.edit_review.assert_not_awaited()

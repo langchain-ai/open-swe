@@ -720,6 +720,11 @@ async def _publish_review_async(
     request_changes = bool(config_errors)
     # The pending review deleted to make way for this one, once one was.
     cleared_pending_review: int | None = None
+    team_review_marker = (
+        TeamPublication.marker(thread_id, reviewer_run_id)
+        if not apps_only and reviewer_run_id
+        else None
+    )
     # GitHub forbids approving or requesting changes on your own pull request; comment instead.
     for _ in range(2):
         review_body = render_review_body(
@@ -735,10 +740,8 @@ async def _publish_review_async(
             skills_unavailable=skills_unavailable,
             app_results=app_results,
             apps_only=apps_only,
+            team_review_marker=team_review_marker,
         )
-
-        if not apps_only and reviewer_run_id:
-            review_body += "\n\n" + TeamPublication.marker(thread_id, reviewer_run_id)
         if approved and publication is not None:
             review_body = f"{review_body}\n\n{publication.publication_marker}"
         review_request: dict[str, Any] = {
@@ -861,9 +864,8 @@ async def _publish_review_async(
                 skills_unavailable=skills_unavailable,
                 app_results=app_results,
                 apps_only=apps_only,
+                team_review_marker=team_review_marker,
             )
-            if not apps_only and reviewer_run_id:
-                retry_body += "\n\n" + TeamPublication.marker(thread_id, reviewer_run_id)
             retry_response = await post_pull_request_review(
                 owner=owner,
                 repo=repo,
