@@ -832,11 +832,16 @@ async def test_a_message_starts_an_old_format_run_and_streams_it_from_its_first_
 
 
 @pytest.mark.parametrize(
-    ("strategy", "takeable"),
+    ("strategy", "steer", "takeable"),
     [
-        pytest.param(None, True, id="steers-by-default"),
-        pytest.param("interrupt", True, id="steers-whatever-else-it-asks"),
-        pytest.param("enqueue", False, id="waits-when-asked"),
+        pytest.param(None, None, True, id="steers-by-default"),
+        pytest.param("interrupt", None, True, id="steers-whatever-else-it-asks"),
+        pytest.param("enqueue", None, False, id="waits-when-asked"),
+        pytest.param("enqueue", True, True, id="steers-when-flagged"),
+        pytest.param("enqueue", "true", False, id="waits-unless-flagged-true"),
+        pytest.param("enqueue", False, False, id="waits-when-flagged-false"),
+        pytest.param(None, False, False, id="waits-when-flagged-false-without-strategy"),
+        pytest.param(None, "true", False, id="waits-unless-flagged-true-without-strategy"),
     ],
 )
 async def test_a_message_on_a_busy_thread_waits_as_a_run_the_live_one_may_take(
@@ -845,10 +850,12 @@ async def test_a_message_on_a_busy_thread_waits_as_a_run_the_live_one_may_take(
     dashboard: Dashboard,
     people: None,
     strategy: str | None,
+    steer: JsonValue,
     takeable: bool,
 ) -> None:
-    """A follow-up is a queued run of its own. Unless its sender asked it to wait, MDA's
-    steering may take it into the live run; it carries the webhook the live run has."""
+    """A follow-up is a queued run of its own. When its sender flags it ``steer: true``,
+    or sends no ``enqueue``, MDA's steering may take it into the live run; it carries the
+    webhook the live run has."""
     monkeypatch.setattr(dispatch, "COMPLETION_WEBHOOK_URL", "https://backend.test/run-complete")
     await _thread({**SHARED, "latest_run_id": RUN}, status="busy")
     mda.answers[("POST", f"/threads/{THREAD}/runs")] = lambda _: httpx2.Response(
@@ -864,6 +871,8 @@ async def test_a_message_on_a_busy_thread_waits_as_a_run_the_live_one_may_take(
     }
     if strategy is not None:
         run["multitask_strategy"] = strategy
+    if steer is not None:
+        run["metadata"] = {"steer": steer}
 
     response = await dashboard.request("POST", f"/threads/{THREAD}/runs/stream", json=run)
 
@@ -875,6 +884,7 @@ async def test_a_message_on_a_busy_thread_waits_as_a_run_the_live_one_may_take(
     # Its sender alone may withdraw it.
     assert started["metadata"]["queued_by"] == "ada"
     assert started["metadata"].get("mda_takeable") is (True if takeable else None)
+    assert started["metadata"].get("steer") is (True if takeable else None)
     assert started["webhook"] == "https://backend.test/run-complete"
     [message] = started["input"]["messages"]
     assert set(started["input"]) == {"messages"} and message["id"] == "m-2"

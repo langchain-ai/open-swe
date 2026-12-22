@@ -1498,8 +1498,8 @@ async def test_proxy_commands_sends_a_busy_threads_message_as_a_follow_up(monkey
 
     handled: list[bool] = []
 
-    async def follow_up(self: object, *args: object, enqueue: bool, **kwargs: object) -> SentRun:
-        handled.append(enqueue)
+    async def follow_up(self: object, *args: object, steer: bool, **kwargs: object) -> SentRun:
+        handled.append(steer)
         return SentRun(run_id="run-1", steered=True)
 
     mentioned_as: list[str] = []
@@ -1524,7 +1524,7 @@ async def test_proxy_commands_sends_a_busy_threads_message_as_a_follow_up(monkey
     )
 
     assert status_code == 200
-    assert handled == [False]
+    assert handled == [True]
     assert mentioned_as == ["queued-1"]
 
 

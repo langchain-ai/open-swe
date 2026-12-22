@@ -33,6 +33,7 @@ from langgraph_sdk import get_client
 from langgraph_sdk.client import LangGraphClient
 from langgraph_sdk.errors import NotFoundError
 from langgraph_sdk.schema import Run
+from managed_deepagents import STEER_METADATA_KEY
 from managed_deepagents._agent_auth import AgentAuth, AgentAuthContext
 from managed_deepagents._channels.binding import handler_threads_key
 from managed_deepagents._connections import (
@@ -1375,6 +1376,13 @@ class MdaRuntime:
         MDA's own ``run.start`` would drop the context, which is what carries the run token,
         so the backend builds the body and creates the run itself (:meth:`create_run`).
         """
+        # MDA's steering takes only a run the backend marked so: whatever a client sent
+        # for those keys is dropped.
+        metadata = {
+            key: value
+            for key, value in start.metadata.items()
+            if key not in {TAKEABLE_METADATA_KEY, STEER_METADATA_KEY}
+        }
         payload: dict[str, JsonValue] = {
             "assistant_id": "agent",
             "input": start.input,
@@ -1384,9 +1392,9 @@ class MdaRuntime:
                     dispatch.V3_STREAMING_CONFIG_KEY: False,
                     "thread_id": thread_id,
                 },
-                "metadata": start.metadata,
+                "metadata": metadata,
             },
-            "metadata": write.acting(start.metadata),
+            "metadata": write.acting(metadata),
             **start.run_format.run_fields(),
             "on_completion": "keep",
             "if_not_exists": "create",
@@ -1400,8 +1408,13 @@ class MdaRuntime:
             payload["command"] = start.command
         if start.takeable:
             # MDA's steering takes only a run marked so, and one with the live run's own
-            # webhook, which reports the taken message's work when that run ends.
-            payload["metadata"] = {**write.acting(start.metadata), TAKEABLE_METADATA_KEY: True}
+            # webhook, which reports the taken message's work when that run ends. Older
+            # MDA builds read only ``mda_takeable``.
+            payload["metadata"] = {
+                **write.acting(metadata),
+                TAKEABLE_METADATA_KEY: True,
+                STEER_METADATA_KEY: True,
+            }
         # As on dispatched runs: the run-complete webhook settles the thread in the index.
         if dispatch.COMPLETION_WEBHOOK_URL:
             payload["webhook"] = dispatch.COMPLETION_WEBHOOK_URL

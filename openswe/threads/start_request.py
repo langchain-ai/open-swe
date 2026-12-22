@@ -7,6 +7,7 @@ from dataclasses import dataclass, field, replace
 from typing import Literal, get_args
 
 from fastapi import HTTPException
+from managed_deepagents import STEER_METADATA_KEY
 from pydantic import BaseModel, JsonValue
 from runtime_api.provenance import Provenance
 
@@ -151,6 +152,15 @@ class StartRequest:
                 "environment",
             }
         }
+
+    @property
+    def asks_to_steer(self) -> bool:
+        """Whether a follow-up should steer the live run rather than wait: a ``steer``
+        value decides when sent, and only ``true`` steers. Without one, ``enqueue`` waits
+        and any other strategy steers, as clients that predate the flag expect."""
+        if STEER_METADATA_KEY in self.metadata:
+            return self.metadata[STEER_METADATA_KEY] is True
+        return self.multitask_strategy != "enqueue"
 
     @property
     def promoted_message_id(self) -> str | None:

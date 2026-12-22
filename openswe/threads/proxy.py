@@ -363,7 +363,7 @@ class ThreadSend:
             sent = await self._follow_up(
                 message,
                 metadata,
-                enqueue=self.request.multitask_strategy == "enqueue",
+                steer=self.request.asks_to_steer,
                 offloading=offloading,
             )
             mentions.dispatch()
@@ -556,12 +556,12 @@ class ThreadSend:
         message: dict[str, JsonValue],
         metadata: dict[str, JsonValue],
         *,
-        enqueue: bool,
+        steer: bool,
         offloading: bool,
     ) -> SentRun:
         """Queue a message sent while a run is live as a run of its own behind it.
 
-        Unless its sender asked it to wait for the live run to end (``enqueue``), the
+        When its sender asked it to steer (:attr:`StartRequest.asks_to_steer`), the
         live run takes it into its next model call, or once it has answered: MDA's
         steering takes a queued run the same principal started. One it doesn't take,
         such as a teammate's on a channel's thread, runs next on its own.
@@ -573,7 +573,7 @@ class ThreadSend:
         if self.principal.machine:
             raise HTTPException(409, "thread is already running")
         # One the live run could never take waits for a run of its own.
-        takes = not enqueue and await self._live_run_takes(metadata)
+        takes = steer and await self._live_run_takes(metadata)
         built = await self._build(message, None, metadata, creating=False)
         built.follow_up = "steer" if takes else "wait"
         # Only its sender may withdraw it (``proxy_dashboard_thread_run_cancel``).
@@ -701,7 +701,7 @@ class ThreadSend:
         return await self._follow_up(
             self.request.as_command(relayed_from=self.relayed_from),
             dict(thread.metadata),
-            enqueue=self.request.multitask_strategy == "enqueue",
+            steer=self.request.asks_to_steer,
             offloading=False,
         )
 
