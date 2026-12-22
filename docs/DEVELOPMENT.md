@@ -7,6 +7,9 @@ Deploying it for a team is the [installation guide](INSTALLATION.md).
 These steps run from `open-swe/` in the LangSmith monorepo.
 `make dev-mda` builds from `../sdks` and `../scripts`, and the UI is in `../smith-frontend`; none of them is in the public `langchain-ai/open-swe` mirror.
 
+Most UI work only needs the frontend pointed at a deployed dev or staging backend ([Use the UI](#use-the-ui)).
+Run the whole stack below when you change the backend or MDA, and start with the web UI: the [desktop app](#desktop-app-experimental) against a local backend also needs a LangSmith OAuth app.
+
 ## Prerequisites
 
 - **Python 3.14+** and [uv](https://docs.astral.sh/uv/)
@@ -16,6 +19,7 @@ These steps run from `open-swe/` in the LangSmith monorepo.
 - Docker, for the local Postgres container (step 5)
 - A free [ngrok](https://ngrok.com/) account, so Slack and LangSmith's sandbox proxy can reach your local backend (step 3)
 - A Slack workspace where you may create apps, and a GitHub account or organization where you may create a GitHub App
+- Optional: the [GitHub CLI](https://cli.github.com/), signed in with `gh auth login`, to [sign in locally](#sign-in-locally-with-the-gh-cli) without a GitHub App
 
 ## 1. Install
 
@@ -126,7 +130,16 @@ Without the webhook pair, a thread reads as running until the backend's reconcil
 A localhost `COMPLETION_WEBHOOK_URL` is used only while `MDA_RUNTIME_URL` is localhost too: `langsmith mda dev` allows loopback webhooks, and a deployed MDA refuses them.
 
 Every Robin thread runs its model loop on Managed Deep Agents, from the project in `mda/`.
-Locally that is `make dev-mda` on port 2025, which reads its own `mda/.env`: set `OPEN_SWE_BACKEND_URL=http://localhost:2024` there, plus `LANGSMITH_API_KEY` and the same model key as above ([mda/README.md](../mda/README.md#run-locally)).
+Locally that is `make dev-mda` on port 2025, which reads its own `mda/.env` ([mda/README.md](../mda/README.md#run-locally)):
+
+```bash
+OPEN_SWE_BACKEND_URL="http://localhost:2024"
+LANGSMITH_API_KEY=""            # an API key; a `langsmith auth login` OAuth profile does not work here
+LANGSMITH_GATEWAY_API_KEY=""    # the same Gateway key as .env
+MDA_SERVICE_SECRET=""           # the same value as .env, when testing GitHub, Linear or Slack channels
+```
+
+Unset `ANTHROPIC_BASE_URL` in the shell that runs `make dev-mda` if another tool sets it.
 When the backend's sandboxes live in another LangSmith (`LANGSMITH_SANDBOX_ENDPOINT` above), set the same `LANGSMITH_SANDBOX_ENDPOINT`, `LANGSMITH_SANDBOX_API_KEY` and `LANGSMITH_SANDBOX_WORKSPACE_ID` in `mda/.env` too, so MDA opens each thread's sandbox there.
 
 `LANGGRAPH_URL` defaults to `http://localhost:2024`, and `DASHBOARD_BASE_URL` / `DASHBOARD_API_BASE_URL` default to it, so none of the three is needed locally.
@@ -293,8 +306,24 @@ make desktop                                                   # against your lo
 OPEN_SWE_BACKEND_URL=https://your-backend.example.com make desktop   # against a deployed one
 ```
 
-Desktop sign-in always goes through LangSmith OAuth (the `gh` [dev login](#sign-in-locally-with-the-gh-cli) does not serve it), so against a local backend it needs a LangSmith OAuth app: set `LANGSMITH_OAUTH_CLIENT_ID` and `LANGSMITH_OAUTH_CLIENT_SECRET` in `.env`, with `http://localhost:2024/dashboard/api/langsmith/callback` as its redirect URI.
-Without one, run the app against a deployed dev or staging backend.
+Desktop sign-in always goes through LangSmith OAuth, so the `gh` [dev login](#sign-in-locally-with-the-gh-cli) does not serve it:
+
+- the app always opens `/dashboard/api/auth/login?desktop=true&desktop_handoff=…` (`desktop/src/config.cts`);
+- `auth_login` (`openswe/dashboard/auth_routes.py`) skips the dev-login fallback for `desktop=true`, and dev-login issues no desktop handoff code;
+- `/dashboard/api/auth/desktop/langsmith-access` needs a stored LangSmith OAuth grant.
+
+Against a deployed dev or staging backend, nothing more is needed: sign-in uses that deployment's LangSmith OAuth app and returns to the app on a loopback callback (`http://127.0.0.1:<port>/callback`).
+That is the easier way to work on `desktop/` or the Robin UI.
+
+Against a local backend, create a LangSmith OAuth app with `http://localhost:2024/dashboard/api/langsmith/callback` as its redirect URI, and add it to `.env`:
+
+```bash
+LANGSMITH_OAUTH_CLIENT_ID=""
+LANGSMITH_OAUTH_CLIENT_SECRET=""
+LANGSMITH_CONNECTION_URL="https://dev.api.smith.langchain.com"   # only when the OAuth app is in dev LangSmith (staging: https://beta.api.smith.langchain.com)
+```
+
+Then run the backend stack (`make dev`, `make dev-mda`, and `make tunnel` for agent runs) and `make desktop`.
 `pnpm --dir desktop run pack` creates an unpacked application and `pnpm --dir desktop run dist` an installer.
 Packaged builds ask for the organization's backend URL on first launch and never default to the maintainers' deployment.
 
