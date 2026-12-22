@@ -192,6 +192,39 @@ async def test_search_filters_sorts_and_pages_like_the_agent_server() -> None:
     assert await ThreadSearch(metadata={"owner_login": "ada"}, limit=1).count() == 2
 
 
+async def test_only_a_text_search_opens_a_transaction() -> None:
+    """A search with no text is one statement on its own; a text search keeps its
+    transaction, which holds its limits to itself."""
+    from sqlalchemy import event
+    from sqlalchemy.engine import Connection
+
+    from openswe.database import postgres
+
+    await _seed()
+    seen: list[tuple[str, bool]] = []
+
+    def executed(conn: Connection, cursor: object, statement: str, *args: object) -> None:
+        driver = conn.connection.driver_connection
+        assert driver is not None
+        seen.append((statement.split(maxsplit=1)[0], driver.is_in_transaction()))
+
+    engine = postgres.engine().sync_engine
+    event.listen(engine, "before_cursor_execute", executed)
+    try:
+        found = await ThreadSearch(metadata={"owner_login": "ada"}).run()
+        counted = await ThreadSearch(metadata={"owner_login": "ada"}).count()
+        plain, seen[:] = list(seen), []
+        await ThreadSearch(text="app").run()
+        await ThreadSearch(text="app").count()
+    finally:
+        event.remove(engine, "before_cursor_execute", executed)
+
+    assert [thread.thread_id for thread in found] == ["t1", "t0"] and counted == 2
+    assert plain == [("SELECT", False), ("SELECT", False)]
+    # The driver begins a transaction with its first statement, the first ``SET``.
+    assert seen == [("SET", False), ("SET", True), ("SELECT", True)] * 2
+
+
 async def test_a_text_search_ranks_title_matches_and_recent_activity_first() -> None:
     now = datetime.now(UTC)
     for thread_id, metadata, age in [

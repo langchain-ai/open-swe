@@ -368,10 +368,12 @@ class ThreadSearch(BaseModel):
     async def run(self, *, conn: AsyncConnection | None = None) -> list[IndexedThread]:
         """The matching threads, read in ``conn``'s transaction when given.
 
-        A text search's limits then hold for the rest of that transaction.
+        A text search's limits then hold for the rest of that transaction. Without
+        ``conn``, only a text search opens a transaction, to keep its limits to itself;
+        any other is one statement, read on its own.
         """
         if conn is None:
-            async with transaction() as connection:
+            async with transaction() if self.text else reads() as connection:
                 return await self.run(conn=connection)
         where, params = self._where()
         order = "ASC" if self.sort_order == "asc" else "DESC"
@@ -396,7 +398,8 @@ class ThreadSearch(BaseModel):
 
     async def count(self) -> int:
         where, params = self._where()
-        async with transaction() as conn:
+        # As in ``run``: only a text search needs a transaction.
+        async with transaction() if self.text else reads() as conn:
             await self._limit_text_search(conn)
             counted = await conn.scalar(
                 text(f"SELECT count(*) FROM thread_index WHERE {where}"), params
