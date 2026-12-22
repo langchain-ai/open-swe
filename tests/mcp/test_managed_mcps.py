@@ -61,6 +61,54 @@ def remote(monkeypatch):
     return seen
 
 
+async def test_a_load_says_where_it_spent_its_time(monkeypatch, remote, caplog):
+    """A listing found in the shared cache is read, opened and made into tools, and the
+    load reports each of those for the step's span and for the log every load writes."""
+    private_thread(monkeypatch, "alice")
+    source = managed.PersonalTools("alice").source()
+    with caplog.at_level("INFO", logger=runtime.logger.name):
+        await runtime.load_mcp_tools(source)
+        caplog.clear()
+        tools = await runtime.load_mcp_tools(source)
+
+    assert len(remote) == 1 and len(tools) == 2
+    steps = {
+        "connections_ms",
+        "listing_read_ms",
+        "listing_open_ms",
+        "listing_open_cpu_ms",
+        "tool_wrap_ms",
+        "tool_wrap_cpu_ms",
+    }
+    assert steps | {"tools_listed", "listing_sealed_bytes"} == set(tools.spent)
+    assert all(tools.spent[step] >= 0 for step in steps)
+    assert tools.spent["tools_listed"] == 2
+    # The size of the copy the shared cache holds, which is what the read carries.
+    assert tools.spent["listing_sealed_bytes"] > 0
+    [resolved] = [r for r in caplog.records if r.getMessage() == "MCP catalogs resolved"]
+    assert resolved.mcp_catalog_hit == 1
+    assert {name: getattr(resolved, f"mcp_{name}") for name in tools.spent} == tools.spent
+
+
+async def test_a_listing_that_is_not_ready_in_time_reports_only_its_wait(monkeypatch, remote):
+    private_thread(monkeypatch, "alice")
+    release = asyncio.Event()
+    listed = runtime._discover_tools
+
+    async def slow(record):
+        await release.wait()
+        return await listed(record)
+
+    monkeypatch.setattr(runtime, "_discover_tools", slow)
+
+    tools = await runtime.load_mcp_tools(managed.PersonalTools("alice").source(), listing_wait=0.01)
+    release.set()
+
+    assert tools == [] and tools.loading
+    assert tools.spent["listing_read_ms"] >= 10
+    assert tools.spent["listing_open_ms"] == 0 and tools.spent["listing_sealed_bytes"] == 0
+
+
 async def test_a_private_owner_loads_the_whole_kit_as_themselves(monkeypatch, remote):
     metadata = private_thread(monkeypatch, "alice")
     tools = await runtime.load_mcp_tools(managed.PersonalTools("alice").source())

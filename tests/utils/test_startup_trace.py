@@ -1,3 +1,5 @@
+from collections.abc import Generator
+from contextlib import contextmanager
 from typing import Any, cast
 from unittest.mock import MagicMock
 
@@ -62,6 +64,56 @@ async def test_failed_phase_is_replayed_with_its_error() -> None:
 
     boot = next(run for run in client.updated if run["name"] == "sandbox.boot")
     assert boot["error"] == "RuntimeError: boom"
+
+
+async def test_a_phase_is_replayed_with_what_its_block_learned() -> None:
+    async with aphase("thread-6", "factory.mcp_tools", lookup="startup") as learned:
+        learned.update(listing_open_ms=12.5, tools_listed=630, connectable_ms=None)
+
+    client = await _flush_in_traced_node("thread-6")
+
+    step = next(run for run in client.created if run["name"] == "factory.mcp_tools")
+    # Beside what it opened with, and nothing for what it never found out.
+    assert step["inputs"]["lookup"] == "startup"
+    assert step["inputs"]["listing_open_ms"] == 12.5
+    assert step["inputs"]["tools_listed"] == 630
+    assert "connectable_ms" not in step["inputs"]
+
+
+async def test_a_phase_tags_its_apm_span_with_what_its_block_learned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spans: list[tuple[str, dict[str, Any]]] = []
+
+    @contextmanager
+    def span(name: str, tags: dict[str, Any]) -> Generator[None]:
+        try:
+            yield
+        finally:
+            # As the real span does: tags are read again as the block ends.
+            spans.append((name, dict(tags)))
+
+    monkeypatch.setattr(startup_trace, "apm_span", span)
+
+    with pytest.raises(RuntimeError):
+        async with aphase("thread-7", "factory.mcp_tools") as learned:
+            learned["listing_read_ms"] = 30.0
+            raise RuntimeError("boom")
+
+    # A step that fails still says what it had found by then.
+    assert spans == [
+        (
+            "agent.startup.factory.mcp_tools",
+            {"startup.thread_id": "thread-7", "startup.listing_read_ms": 30.0},
+        )
+    ]
+
+
+async def test_a_phase_with_no_thread_still_hands_its_block_a_dict() -> None:
+    async with aphase(None, "factory.mcp_tools") as learned:
+        learned["tools_listed"] = 1
+
+    assert startup_trace._PHASES == {}
 
 
 async def test_unfinished_phase_is_kept_for_the_next_flush() -> None:

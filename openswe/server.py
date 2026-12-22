@@ -1005,8 +1005,14 @@ async def _mcp_tools_for(
     tools = load_mcp_tools(personal.source(), listing_wait=listing_wait)
     if not connectable:
         return await tools
-    result, result_connectable = await asyncio.gather(tools, personal.connectable())
-    result.connectable = result_connectable
+
+    async def connectable_services() -> tuple[list[str], float]:
+        started = time.perf_counter()
+        return await personal.connectable(), round((time.perf_counter() - started) * 1000, 1)
+
+    result, (services, connectable_ms) = await asyncio.gather(tools, connectable_services())
+    result.connectable = services
+    result.spent["connectable_ms"] = connectable_ms
     return result
 
 
@@ -1020,10 +1026,14 @@ async def _run_mcp_tools(
 ) -> MCPTools:
     """The MCP tools the run may use; ``lookup`` is what the tool call that lists them
     found kept, which tells a listing a call waited for from a ``stale`` one it did not."""
-    async with aphase(thread_id, "factory.mcp_tools", lookup=lookup):
-        return await _mcp_tools_for(
+    async with aphase(thread_id, "factory.mcp_tools", lookup=lookup) as learned:
+        tools = await _mcp_tools_for(
             credential_login, listing_wait=listing_wait, connectable=connectable
         )
+        # Where the step spent its time, which its span alone does not say: most of a
+        # listing found in the cache is spent in none of the calls it makes.
+        learned.update(tools.spent)
+        return tools
 
 
 class AgentMcpCatalog:

@@ -7,10 +7,11 @@ import logging
 import re
 import weakref
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Generator, Iterable, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
-from time import time
+from time import perf_counter, thread_time, time
 from typing import TYPE_CHECKING, Any, Literal, Self, get_args
 
 import httpx2
@@ -75,6 +76,9 @@ class MCPTools(list[BaseTool]):
         self.loading: list[str] = []
         self.discovery_pending = False
         self.stale = False
+        # Where loading them spent its time, in milliseconds unless named otherwise: reading
+        # the connections, waiting for the shared listings, opening them, making the tools.
+        self.spent: dict[str, float | int] = {}
 
     @property
     def reusable(self) -> bool:
@@ -662,19 +666,39 @@ def _keep_listing(task: _ListingTask) -> None:
     task.add_done_callback(finished)
 
 
+@contextmanager
+def _unawaited(learned: dict[str, Any], step: str) -> Generator[None]:
+    """Time a block that never awaits, so all of its time holds the event loop: how long
+    it took (``<step>_ms``) and how much of that the thread spent running
+    (``<step>_cpu_ms``). The rest it spent waiting for the interpreter."""
+    cpu, start = thread_time(), perf_counter()
+    try:
+        yield
+    finally:
+        learned[f"{step}_ms"] = round((perf_counter() - start) * 1000, 1)
+        learned[f"{step}_cpu_ms"] = round((thread_time() - cpu) * 1000, 1)
+
+
 async def _cached_definitions(
-    source: MCPSource, record: MCPConnection, listing_wait: float
+    source: MCPSource, record: MCPConnection, listing_wait: float, learned: dict[str, Any]
 ) -> tuple[ListedTools, CatalogOutcome]:
-    """Read a shared listing, leaving an in-flight lookup to finish if it takes too long."""
+    """Read a shared listing, leaving an in-flight lookup to finish if it takes too long.
+    ``learned`` gets where the time went: waiting for the shared copy, then opening it."""
     catalog = await source.catalog(record)
+    started = perf_counter()
     lookup = asyncio.ensure_future(catalog.lookup())
     await asyncio.wait((lookup,), timeout=listing_wait)
+    learned["read_ms"] = round((perf_counter() - started) * 1000, 1)
     if not lookup.done():
         _keep_listing(lookup)
         logger.info("MCP tool listing deferred", extra={"mcp_name": record.name})
         return ListedTools(), "deferred"
     result = lookup.result()
-    definitions = ListedTools.opened(await SealedListing.open(result.value))
+    if isinstance(result.value, str):
+        learned["sealed_bytes"] = len(result.value)
+    # Decrypting, parsing and validating the copy: ``open`` is a coroutine that never awaits.
+    with _unawaited(learned, "open"):
+        definitions = ListedTools.opened(await SealedListing.open(result.value))
     if definitions is None:
         # Unreadable (a retired key, a damaged entry): as if nothing were cached.
         _keep_listing(asyncio.ensure_future(result.mutate()))
@@ -698,33 +722,37 @@ async def _load_tools(
     overridden_scopes: list[MCPScope],
     failures: list[str],
     listing_wait: float,
-) -> tuple[list[BaseTool], CatalogOutcome]:
+) -> tuple[list[BaseTool], CatalogOutcome, dict[str, Any]]:
+    """One connection's tools, how its listing was found, and where loading it spent its
+    time (``_cached_definitions``, then making a tool of each definition)."""
+    learned: dict[str, Any] = {}
     try:
-        definitions, outcome = await _cached_definitions(source, record, listing_wait)
-        tools = [
-            _wrap_tool(
-                record.name,
-                record.url,
-                record.transport,
-                definition,
-                definitions,
-                source.namespace,
-                sources,
-                MCPToolProvenance(
-                    connection_name=record.name,
-                    scope=source.scope,
-                    overridden_scopes=overridden_scopes,
-                ),
-            )
-            for definition in definitions
-            if record.allows_tool(definition.name)
-        ]
-        return tools, outcome
+        definitions, outcome = await _cached_definitions(source, record, listing_wait, learned)
+        with _unawaited(learned, "wrap"):
+            tools = [
+                _wrap_tool(
+                    record.name,
+                    record.url,
+                    record.transport,
+                    definition,
+                    definitions,
+                    source.namespace,
+                    sources,
+                    MCPToolProvenance(
+                        connection_name=record.name,
+                        scope=source.scope,
+                        overridden_scopes=overridden_scopes,
+                    ),
+                )
+                for definition in definitions
+                if record.allows_tool(definition.name)
+            ]
+        return tools, outcome, learned
     except Exception as exc:
         if source.scope == "managed":
             failures.append(_discovery_error(exc))
         logger.warning("MCP discovery failed", extra={"mcp_name": record.name})
-        return [], "failed"
+        return [], "failed", learned
 
 
 async def load_mcp_tools(
@@ -734,6 +762,7 @@ async def load_mcp_tools(
 ) -> MCPTools:
     """Combine sources in precedence order; later connections replace earlier names entirely."""
     result = MCPTools()
+    started = perf_counter()
     try:
         catalogs = await asyncio.gather(*(source.list_connections() for source in sources))
         resolved: dict[str, tuple[MCPSource, MCPConnection]] = {}
@@ -746,6 +775,7 @@ async def load_mcp_tools(
         # Missing scope data must not silently expose a lower-precedence connection.
         logger.warning("MCP settings unavailable")
         return result
+    result.spent["connections_ms"] = round((perf_counter() - started) * 1000, 1)
     connections = [
         (source, record)
         for _, (source, record) in sorted(resolved.items())
@@ -766,19 +796,36 @@ async def load_mcp_tools(
             for source, record in connections
         )
     )
-    outcomes = Counter(outcome for _, outcome in groups)
+    outcomes = Counter(outcome for _, outcome, _ in groups)
+    result.stale = bool(outcomes["stale"])
+    result.extend(tool for tools, _, _ in groups for tool in tools)
+    result.loading = [
+        record.name
+        for (_, record), (_, outcome, _) in zip(connections, groups, strict=True)
+        if outcome == "deferred"
+    ]
+    spent = [learned for _, _, learned in groups]
+    # The connections are read at once, so their waits overlap; opening a listing and
+    # making its tools hold the event loop, so those add up.
+    result.spent.update(
+        tools_listed=len(result),
+        listing_read_ms=max((entry.get("read_ms", 0.0) for entry in spent), default=0.0),
+        listing_sealed_bytes=sum(entry.get("sealed_bytes", 0) for entry in spent),
+        **{
+            f"{name}_{unit}": round(sum(entry.get(f"{step}_{unit}", 0.0) for entry in spent), 1)
+            for step, name in (("open", "listing_open"), ("wrap", "tool_wrap"))
+            for unit in ("ms", "cpu_ms")
+        },
+    )
     logger.info(
         "MCP catalogs resolved",
         extra={
-            f"mcp_catalog_{outcome}": outcomes[outcome]
-            for outcome in get_args(CatalogOutcome.__value__)
+            **{
+                f"mcp_catalog_{outcome}": outcomes[outcome]
+                for outcome in get_args(CatalogOutcome.__value__)
+            },
+            # Every load's, where a trace is kept for only some.
+            **{f"mcp_{name}": value for name, value in result.spent.items()},
         },
     )
-    result.stale = bool(outcomes["stale"])
-    result.extend(tool for tools, _ in groups for tool in tools)
-    result.loading = [
-        record.name
-        for (_, record), (_, outcome) in zip(connections, groups, strict=True)
-        if outcome == "deferred"
-    ]
     return result
