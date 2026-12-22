@@ -2491,6 +2491,14 @@ app.on("continue-activity", (event, type, _userInfo, details) => {
   desktopLinks.receive(details.webpageURL);
 });
 
+// A link another program hands to the app by name (`open -b <bundle id> <url>`
+// on macOS), such as a terminal client opening the thread it is showing. It is
+// held to the same rules as a Universal Link.
+app.on("open-url", (event, url) => {
+  event.preventDefault();
+  desktopLinks.receive(url);
+});
+
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 lifecycleLog.record("single-instance-lock", {
   acquired: hasSingleInstanceLock,

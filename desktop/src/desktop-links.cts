@@ -120,7 +120,12 @@ export class DesktopLinks {
       this.handlers.openApp(target);
       return;
     }
-    if (URL.canParse(url) && new URL(url).protocol === "https:") {
+    // A Universal Link is always HTTPS, but a link handed over by name can be
+    // plain HTTP: a backend on this machine serves its pages that way.
+    if (
+      URL.canParse(url) &&
+      ["http:", "https:"].includes(new URL(url).protocol)
+    ) {
       await this.handlers
         .openExternal(url)
         .catch((error: unknown) =>

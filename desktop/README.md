@@ -67,6 +67,7 @@ On macOS, Universal Links open agent and review pages in the app only when the U
 The app claims `robin.langchain.dev` and `openswe.langchain.dev` (`entitlements.mac.plist`).
 Links for other deployments open in the default browser instead.
 Associated domains are fixed in the signed app, so macOS may still launch Robin before it hands a mismatched link back to the browser.
+A link handed to the app by name follows the same rules, so another program can open a thread in it: `open -b com.langchain.openswe <thread URL>`.
 
 The shared backend's GitHub App must allow `<backend-url>/dashboard/api/auth/callback` as a callback URL.
 Set `ALLOWED_GITHUB_ORGS` or `ALLOWED_GITHUB_USERS` on that backend to control which GitHub users can create dashboard sessions.

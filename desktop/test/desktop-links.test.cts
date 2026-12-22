@@ -135,6 +135,17 @@ test("does not open failed or unsafe Slack resolutions", async () => {
   }
 });
 
+test("sends a plain HTTP link for another deployment to the browser", async () => {
+  const links = desktopLinks("https://preview.example");
+  links.ready();
+  links.open("http://localhost:2024/agents/thread-1");
+  await settle();
+  assert.deepEqual(links.browserLinks, [
+    "http://localhost:2024/agents/thread-1",
+  ]);
+  assert.deepEqual(links.appLinks, []);
+});
+
 test("does not forward unsafe activity URLs to the OS", async () => {
   const links = desktopLinks("https://preview.example");
   links.ready();
