@@ -29,7 +29,7 @@ from deepagents.middleware.skills import (
 from langchain.agents.middleware.types import ExtendedModelResponse, ModelRequest, ModelResponse
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
-from langsmith import Client
+from langsmith import Client, trace
 from runtime_api.endpoint import call
 from runtime_api.skill_hub import SkillHubSettings
 from runtime_api.skills import SKILLS, RunSkills, SkillsRequest
@@ -131,41 +131,47 @@ class HubSkillRoute(BackendProtocol):
     async def _opened(self) -> ContextHubBackend | None:
         run = self._runs.get(self._repos.backend.run)
         async with run.lock:
-            if run.opened:
-                return run.backend
-            run.opened = True
-            try:
-                named = await self._repos.named()
-                repo = (
-                    None
-                    if named is None
-                    else named.personal_repo
-                    if self._personal
-                    else named.organization_repo
-                )
-                if repo is None:
-                    return None
-                settings = await SkillHubSettings.from_env()
-                client = Client(
-                    api_url=settings.endpoint,
-                    api_key=settings.api_key.get_secret_value(),
-                    workspace_id=str(settings.workspace_id),
-                    auto_batch_tracing=False,
-                )
-                hub = ContextHubBackend(repo, client=client)
+            if not run.opened:
+                run.opened = True
                 try:
-                    listing = await hub.als("/")
-                finally:
-                    await asyncio.to_thread(client.close)
-                if listing.error:
-                    logger.warning(
-                        "Cannot open skills Hub snapshot", extra={"hub_error": listing.error}
-                    )
-                    return None
-                run.backend = hub
-            except Exception:
-                logger.exception("Cannot open run-scoped skills Hub; denying access")
+                    run.backend = await self._open()
+                except Exception:
+                    logger.exception("Cannot open run-scoped skills Hub; denying access")
         return run.backend
+
+    async def _open(self) -> ContextHubBackend | None:
+        """The run's Hub snapshot, pulled in a span of the trace that waits on it: the pull is
+        a round trip nothing else shows, and reading ahead starts it under an earlier hook."""
+        hub_kind = "personal" if self._personal else "organization"
+        async with trace("skills.hub_open", run_type="chain", metadata={"skills_hub": hub_kind}):
+            named = await self._repos.named()
+            repo = (
+                None
+                if named is None
+                else named.personal_repo
+                if self._personal
+                else named.organization_repo
+            )
+            if repo is None:
+                return None
+            settings = await SkillHubSettings.from_env()
+            client = Client(
+                api_url=settings.endpoint,
+                api_key=settings.api_key.get_secret_value(),
+                workspace_id=str(settings.workspace_id),
+                auto_batch_tracing=False,
+            )
+            hub = ContextHubBackend(repo, client=client)
+            try:
+                listing = await hub.als("/")
+            finally:
+                await asyncio.to_thread(client.close)
+            if listing.error:
+                logger.warning(
+                    "Cannot open skills Hub snapshot", extra={"hub_error": listing.error}
+                )
+                return None
+            return hub
 
     async def als(self, path: str) -> LsResult:
         hub = await self._opened()
@@ -332,9 +338,14 @@ class RunSkillsMiddleware(SkillsMiddleware):
             hubs = [route for route in routes.values() if isinstance(route, HubSkillRoute)]
             if len(hubs) > 1:
                 await asyncio.gather(*(hub.warm() for hub in hubs), return_exceptions=True)
-        return await super().abefore_agent(
-            cast(SkillsState, {**state, "skills_metadata": None}), runtime, config
-        )
+        # What is left of the hook outside this span is its wait for the Hub snapshots.
+        async with trace("skills.list", run_type="chain") as span:
+            listed = await super().abefore_agent(
+                cast(SkillsState, {**state, "skills_metadata": None}), runtime, config
+            )
+            if listed is not None:
+                span.add_metadata({"skills_listed": len(listed["skills_metadata"])})
+            return listed
 
     async def awrap_model_call(
         self, request: ModelRequest, handler: Callable[[ModelRequest], Awaitable[ModelResponse]]
