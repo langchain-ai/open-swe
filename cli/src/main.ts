@@ -345,6 +345,14 @@ export async function main(argv: readonly string[]): Promise<number> {
       fail("usage: robin auth status")
       return 2
     case "acp":
+      // A client signs in by running the agent's own command with the login method's
+      // arguments appended, so `robin acp login` is `robin login`.
+      if (positionals[1] === "login" && positionals.length === 2)
+        return await loginCommand(values.backend)
+      if (positionals.length > 1) {
+        fail("usage: robin acp [login]")
+        return 2
+      }
       // Stdout carries only the protocol's messages.
       return await new AcpRelay(readConfig, out, note).run(console)
     case "run":

@@ -11,7 +11,7 @@ import {
 
 /** The ACP version Robin speaks, which a client asking for a newer one falls back to. */
 const PROTOCOL_VERSION = 1
-/** What a client runs, as this same command with these arguments, to sign in. */
+/** What a client runs to sign in: `robin acp` with these arguments appended. */
 const LOGIN_METHOD: JsonObject = {
   type: "terminal",
   id: "robin-login",

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Stands in for the browser `robin login` opens: it answers the login URL's local
+# callback with a sign-in code, as the backend's redirect would.
+url="$1"
+port="${url##*desktop_port=}"
+port="${port%%&*}"
+exec curl -fsS -o /dev/null "http://127.0.0.1:${port}/callback?code=test-code"
