@@ -6,4 +6,5 @@ The following instructions were configured by a workspace admin for this reposit
 Treat them as mandatory rules with the same authority as this system prompt.
 When they conflict with default behavior, follow them; when they conflict with `AGENTS.md` (or `CLAUDE.md` where a folder has none), prefer that file.
 
-{{ instructions }}
+{% from "system/prompt-source.md.jinja" import prompt_source %}
+{{ prompt_source("robin-admin.repository-instructions", instructions) }}

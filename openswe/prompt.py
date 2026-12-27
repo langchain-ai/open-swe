@@ -34,7 +34,13 @@ def _load_default_prompt() -> str:
                 .strip()
             )
         if content:
-            return f"---\n\n### Custom Instructions\n\n{content}"
+            return prompt(
+                "system/custom-instructions",
+                source="DEFAULT_PROMPT_PATH"
+                if DEFAULT_PROMPT_PATH
+                else "bundled.default_prompt.md",
+                instructions=content,
+            )
     except Exception:
         logger.warning(
             "Failed to read default prompt from %s",

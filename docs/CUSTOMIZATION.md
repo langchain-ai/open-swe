@@ -456,7 +456,8 @@ DEFAULT_PROMPT_PATH="/path/to/my-org-prompt.md"
 ```
 
 **Format:** Write plain markdown.
-The content is injected as-is under a `### Custom Instructions` heading in the system prompt.
+The content is injected under `### Custom Instructions`, between `<prompt-source>` markers that distinguish the bundled file from a `DEFAULT_PROMPT_PATH` override.
+Robin also marks admin-configured repository instructions, execution instructions, and execution repository preferences so prompt audits can distinguish configured text from built-in guidance.
 Example:
 
 ```markdown
